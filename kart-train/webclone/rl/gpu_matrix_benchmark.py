@@ -206,6 +206,51 @@ def parse_stdout_fps(stdout: str) -> list[float]:
     return [float(m.group(1)) for m in re.finditer(r"\bfps=\s*(\d+(?:\.\d+)?)", stdout)]
 
 
+def extract_failure_reason(stdout: str, stderr: str, rc: int) -> tuple[str, list[str]]:
+    """Extract the real exception/error from train.py output, ignoring trailing RESULT shortcutEntries lines."""
+    combined = "\n".join(part for part in (stderr, stdout) if part)
+    lines = [ln.rstrip() for ln in combined.splitlines() if ln.strip()]
+    if not lines:
+        return f"exit code {rc}", []
+
+    # 1) Prefer the final exception line from a Python Traceback
+    tb_starts = [i for i, ln in enumerate(lines) if ln.startswith("Traceback (most recent call last)")]
+    if tb_starts:
+        tb_block = lines[tb_starts[-1]:]
+        for ln in reversed(tb_block[1:]):
+            stripped = ln.strip()
+            if stripped.startswith((
+                "Traceback (most recent call last)",
+                "During handling of the above exception",
+                "The above exception was the direct cause",
+                "RESULT ",
+            )):
+                continue
+            if not ln[:1].isspace():
+                return stripped[:240], tb_block[-12:]
+
+    # 2) Otherwise scan stderr first, then stdout, skipping trailing RESULT shortcutEntries= lines
+    for stream in (stderr, stdout):
+        s_lines = [ln.strip() for ln in stream.splitlines() if ln.strip()]
+        for ln in reversed(s_lines):
+            if ln.startswith("RESULT shortcutEntries="):
+                continue
+            return ln[:240], lines[-12:]
+
+    return f"exit code {rc}", lines[-12:]
+
+
+def build_trial_env() -> dict[str, str]:
+    env = os.environ.copy()
+    env["PYTHONUTF8"] = "1"
+    tools_node = KART_TRAIN / ".tools" / "node"
+    if tools_node.is_dir():
+        cur_path = env.get("PATH", "")
+        if str(tools_node) not in cur_path:
+            env["PATH"] = str(tools_node) + os.pathsep + cur_path
+    return env
+
+
 def run_single_trial(
     python_exe: str,
     track: str,
@@ -246,7 +291,8 @@ def run_single_trial(
     try:
         proc = subprocess.run(
             cmd,
-            cwd=str(KART_TRAIN),
+            cwd=str(HERE),
+            env=build_trial_env(),
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -266,6 +312,7 @@ def run_single_trial(
         wall_s = round(time.perf_counter() - t0, 2)
         peak_mib = monitor.stop()
 
+    error_tail: list[str] = []
     combined_low = (stdout + "\n" + stderr).lower()
     if status == "ok" and rc != 0:
         if any(pat in combined_low for pat in OOM_PATTERNS):
@@ -273,8 +320,7 @@ def run_single_trial(
             error_msg = "CUDA/Warp Out of Memory"
         else:
             status = "error"
-            tail = [ln.strip() for ln in (stderr or stdout).splitlines() if ln.strip()]
-            error_msg = tail[-1][:180] if tail else f"exit code {rc}"
+            error_msg, error_tail = extract_failure_reason(stdout, stderr, rc)
 
     csv_path = tmp_root / run_name / "output" / "progress.csv"
     rows = parse_progress_csv(csv_path)
@@ -304,6 +350,7 @@ def run_single_trial(
         **candidate,
         "status": status,
         "error": error_msg,
+        "errorTail": error_tail,
         "roundsCompleted": len(fps_series),
         "steadyFps": steady_fps,
         "warmupFps": warmup_fps,
@@ -502,6 +549,8 @@ def main(argv: list[str] | None = None) -> int:
 
     results: list[dict[str, Any]] = []
     oom_envs_ceiling: int | None = None
+    consecutive_errors = 0
+    printed_detail_errors: set[str] = set()
     with tempfile.TemporaryDirectory(prefix="kart_gpu_bench_") as td:
         tmp_root = Path(td)
         for idx, cand in enumerate(candidates, 1):
@@ -536,6 +585,7 @@ def main(argv: list[str] | None = None) -> int:
             )
             results.append(res)
             if res["status"] == "ok":
+                consecutive_errors = 0
                 print(
                     f"    -> 안정 FPS={res['steadyFps']:.1f} | 피크 VRAM={res['peakVramMib']} MiB ({res['peakVramPct']:.1f}%) "
                     f"| 소요={res['wallSec']:.1f}s",
@@ -543,8 +593,28 @@ def main(argv: list[str] | None = None) -> int:
                 )
             else:
                 print(f"    -> 실패 ({res['status']}): {res['error']}", flush=True)
-                if res["status"] == "oom" and (oom_envs_ceiling is None or cand["envs"] < oom_envs_ceiling):
-                    oom_envs_ceiling = cand["envs"]
+                if res["status"] == "oom":
+                    consecutive_errors = 0
+                    if oom_envs_ceiling is None or cand["envs"] < oom_envs_ceiling:
+                        oom_envs_ceiling = cand["envs"]
+                else:
+                    tail_lines = res.get("errorTail") or []
+                    err_key = res["error"]
+                    if tail_lines and err_key not in printed_detail_errors:
+                        printed_detail_errors.add(err_key)
+                        print("    --- train.py 상세 로그 (마지막 12줄) ---", flush=True)
+                        for tl in tail_lines:
+                            print(f"    | {tl}", flush=True)
+                        print("    ---------------------------------------", flush=True)
+                    consecutive_errors += 1
+                    if consecutive_errors >= 3 and not any(r["status"] == "ok" for r in results):
+                        print(
+                            "\n[중단] 연속 3회 일반 오류가 발생해 나머지 조합을 중단합니다. "
+                            "위 상세 로그를 확인해 환경을 점검한 뒤 다시 실행해 주세요.",
+                            file=sys.stderr,
+                            flush=True,
+                        )
+                        break
 
     evaluated = evaluate_results(results, max_vram_pct=args.max_vram_pct)
     winner = evaluated[0] if evaluated and evaluated[0]["eligible"] else None
