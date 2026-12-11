@@ -214,7 +214,33 @@ def _base_track(value) -> str:
     return virtual_walls.base_track(name).lower()
 
 
-def _check_record(detail: dict | None, path: Path, track: str, kart: int, race_label: str) -> None:
+def _same_race_label(recorded: str, expected: str, race_tuple=None) -> bool:
+    """Match race labels across CN/KO localizations and packed-worker flying-pet #id fallbacks."""
+    if recorded == expected:
+        return True
+    if race_tuple is None:
+        return False
+    norm = race_options.normalize(*race_tuple)
+    parts = [p.strip() for p in recorded.split("·") if p.strip()]
+    if len(parts) < 3 or tuple(parts[:3]) != tuple(norm[:3]):
+        return False
+    tail = " · ".join(parts[3:])
+    has_build = ("튜닝" in tail) or ("改装" in tail)
+    expect_build = bool(race_options.build_of(norm))
+    if has_build != expect_build:
+        return False
+    has_pet = ("플라잉 펫" in tail) or ("飞宠" in tail)
+    expect_pet = race_options.pet_of(norm)
+    if has_pet != bool(expect_pet):
+        return False
+    if expect_pet:
+        m = re.search(r"(?:플라잉 펫|飞宠)\s*#(\d+)", tail)
+        if m and int(m.group(1)) != expect_pet:
+            return False
+    return True
+
+
+def _check_record(detail: dict | None, path: Path, track: str, kart: int, race_label: str, race_tuple=None) -> None:
     """Reject a sidecar that names another map, kart or race instead of silently mixing it in."""
     if not detail:
         return
@@ -227,7 +253,7 @@ def _check_record(detail: dict | None, path: Path, track: str, kart: int, race_l
             recorded_kart = None
         if recorded_kart != kart:
             raise ValueError(f"진화 리플레이 {path.name}의 카트가 현재 학습 체인과 일치하지 않아 병합을 중단했습니다.")
-    if "race" in detail and isinstance(detail["race"], str) and detail["race"] != race_label:
+    if "race" in detail and isinstance(detail["race"], str) and not _same_race_label(detail["race"], race_label, race_tuple):
         raise ValueError(f"진화 리플레이 {path.name}의 경기 모드 및 속도 등급이 현재 학습 체인과 일치하지 않아 병합을 중단했습니다.")
 
 
@@ -278,11 +304,12 @@ def merge_evolution(job: str, data, count=EVOLUTION_LIMIT) -> dict:
     track = virtual_walls.base_track(
         str(newmap.option(target, "--map", "village_R01"))).lower()
     kart = newmap.kart_of(target)
-    race_label = race_options.label(*newmap.race_of(target))
+    race_tuple = newmap.race_of(target)
+    race_label = race_options.label(*race_tuple)
     files, players = [], []
     for record in chosen:
         path = record["path"]
-        _check_record(record["detail"], path, track, kart, race_label)
+        _check_record(record["detail"], path, track, kart, race_label, race_tuple)
         files.append({"name": path.name, "data": base64.b64encode(path.read_bytes()).decode("ascii")})
         players.append(record["label"])
     if not files:
