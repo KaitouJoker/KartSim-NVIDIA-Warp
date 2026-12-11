@@ -1208,3 +1208,17 @@ body[data-train-mode="base"] .taskPrimaryDock, body[data-train-mode="lora"] .tas
 .trashConfirmNote { margin: 0; color: var(--muted, #9aa4b2); }
 .trashConfirmWarn { margin: 0; color: #ff9f9f; }
 .trashConfirmActions { display: flex; justify-content: flex-end; gap: 8px; padding: 12px 18px 16px; }
+
+.jobsToolbarActions { margin-left: auto; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.trashManagerDialog { width: min(680px, calc(100vw - 32px)); max-height: min(82vh, 720px); }
+.trashManagerBody { padding: 12px 18px; overflow-y: auto; max-height: 54vh; }
+.trashEmptyState { padding: 28px 12px; text-align: center; color: var(--muted, #9aa4b2); font-size: 13px; }
+.trashItemList { display: flex; flex-direction: column; gap: 8px; }
+.trashItemRow { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 12px; border-radius: 8px; background: rgba(255, 255, 255, 0.04); border: 1px solid rgba(255, 255, 255, 0.08); }
+.trashItemInfo { min-width: 0; flex: 1 1 auto; display: flex; flex-direction: column; gap: 4px; }
+.trashItemName { font-size: 13px; font-weight: 600; word-break: break-all; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.trashItemSub { display: flex; flex-wrap: wrap; gap: 10px; font-size: 12px; color: var(--muted, #9aa4b2); }
+.trashItemBtns { flex: 0 0 auto; display: flex; align-items: center; gap: 6px; }
+.trashConflictBadge { font-size: 11px; font-weight: 600; padding: 1px 6px; border-radius: 4px; background: rgba(255, 120, 120, 0.18); color: #ff9f9f; }
+.trashManagerFooter { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 12px 18px 16px; border-top: 1px solid rgba(255, 255, 255, 0.08); }
+.trashManagerFooterRight { display: flex; align-items: center; gap: 8px; }

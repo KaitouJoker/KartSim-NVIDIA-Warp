@@ -592,6 +592,21 @@ class Hub:
             removed = jobs.pop(name)
             self.save()
             return {"ok": True, "job": removed, "lines": [f"deleted {name}"]}
+        if command == "restore-job":
+            name = body.get("job")
+            record = body.get("record")
+            if not isinstance(name, str) or not name or not NAME.match(name):
+                return {"error": f"유효하지 않은 작업명입니다: {name}"}
+            if name in jobs:
+                return {"error": f"{name} 작업이 이미 목록에 존재합니다."}
+            if not isinstance(record, dict):
+                return {"error": "복구할 작업 기록 데이터가 올바르지 않습니다."}
+            restored = dict(record)
+            if restored.get("status") in ACTIVE:
+                restored["status"] = "stopped"
+            jobs[name] = restored
+            self.save()
+            return {"ok": True, "job": restored, "lines": [f"restored {name}"]}
         if command == "stop":
             job = jobs.get(body.get("job"))
             if not job or job["status"] not in ACTIVE:

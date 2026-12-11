@@ -1224,12 +1224,16 @@ function renderGlobalTasks() {
   if (history) filtered.sort((a, b) => jobStart(b) - jobStart(a) || String(a.name).localeCompare(String(b.name)));
   const openMenu = $("#globalTasksBody details.jobMore[open]")?.dataset.jobMore;
   const trash = S.o?.trash || { count: 0, bytes: 0, path: "webclone/farm/trash" };
-  const trashLabel = trash.count
-    ? `휴지통 비우기 (${trash.count}개 · ${formatTrashBytes(trash.bytes)})`
-    : "휴지통 비우기 (비어 있음)";
+  const trashManageLabel = trash.count
+    ? `휴지통 복구 (${trash.count}개 · ${formatTrashBytes(trash.bytes)})`
+    : "휴지통 (비어 있음)";
+  const trashEmptyLabel = trash.count
+    ? `휴지통 비우기 (${trash.count}개)`
+    : "휴지통 비우기";
+  const trashActions = `<div class="jobsToolbarActions"><button type="button" class="small" data-act="trash-manager-open" title="휴지통(${esc(trash.path || "webclone/farm/trash")})에 보관된 모델을 확인하고 복구하거나 개별 삭제합니다">${esc(trashManageLabel)}</button><button type="button" class="small danger" data-act="trash-empty-open" ${trash.count ? "" : "disabled"} title="휴지통 폴더(${esc(trash.path || "webclone/farm/trash")}) 안의 삭제된 모델을 영구 삭제합니다">${esc(trashEmptyLabel)}</button></div>`;
   const toolbar = history
-    ? `<div class="jobsToolbar"><div class="viewFilters"><b>작업 기록</b><span>작업 ${filtered.length}건 · 생성 시각 최신순</span></div><button type="button" class="small danger trashEmptyBtn" data-act="trash-empty-open" ${trash.count ? "" : "disabled"} title="휴지통 폴더(${esc(trash.path || "webclone/farm/trash")}) 안의 삭제된 모델을 영구 삭제합니다">${esc(trashLabel)}</button></div>`
-    : `<div class="jobsToolbar"><div class="viewFilters">${filterButtons()}<span>작업 ${filtered.length}건</span></div></div>`;
+    ? `<div class="jobsToolbar"><div class="viewFilters"><b>작업 기록</b><span>작업 ${filtered.length}건 · 생성 시각 최신순</span></div>${trashActions}</div>`
+    : `<div class="jobsToolbar"><div class="viewFilters">${filterButtons()}<span>작업 ${filtered.length}건</span></div>${trashActions}</div>`;
   const body = history
     ? filtered.length
       ? `<div class="historyTableWrap"><div class="historyTable" role="table" aria-label="작업 기록"><div class="historyHeader" role="row"><div role="columnheader"></div><div role="columnheader">트랙</div><div role="columnheader"></div><div role="columnheader">카트</div><div role="columnheader">상태</div><div class="num" role="columnheader">최고 완주</div><div class="num" role="columnheader">최근 완주</div><div class="num" role="columnheader">실행</div><div class="num" role="columnheader">시드</div><div class="num" role="columnheader">생성 시각</div><div role="columnheader" aria-label="작업"></div></div>${filtered.map(historyRowHTML).join("")}</div></div>`
@@ -2360,6 +2364,11 @@ document.addEventListener("click", event => {
       "build-parts-best": () => bestKartBuildParts(),
       "analysis-job": () => openAnalysis(data.job),
       "job-trash-open": () => openTrashJobDialog(data.job),
+      "trash-manager-open": () => openTrashManager(),
+      "trash-manager-close": () => closeTrashManager(),
+      "trash-manager-refresh": () => loadTrashItems(),
+      "trash-item-restore": () => restoreTrashItem(data.trashId),
+      "trash-item-delete": () => openDeleteTrashItemDialog(data.trashId, data.job),
       "trash-empty-open": () => openEmptyTrashDialog(),
       "trash-confirm-ok": () => confirmTrashAction(),
       "trash-confirm-cancel": () => closeTrashDialog(),
@@ -2610,17 +2619,121 @@ function openEmptyTrashDialog() {
   if (!dialog.open) dialog.showModal();
 }
 
+function formatTrashDate(ts) {
+  if (!Number.isFinite(Number(ts)) || Number(ts) <= 0) return "—";
+  try {
+    return new Date(Number(ts) * 1000).toLocaleString("ko-KR", {
+      year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit",
+    });
+  } catch {
+    return "—";
+  }
+}
+
+function closeTrashManager() {
+  const dialog = $("#trashManagerDialog");
+  if (dialog?.open) dialog.close();
+}
+
+async function openTrashManager() {
+  const dialog = $("#trashManagerDialog");
+  if (!dialog) return;
+  if (!dialog.open) dialog.showModal();
+  await loadTrashItems();
+}
+
+async function loadTrashItems() {
+  const body = $("#trashManagerBody");
+  const meta = $("#trashManagerMeta");
+  const emptyBtn = $("#trashManagerEmptyBtn");
+  if (body) body.innerHTML = `<div class="trashEmptyState">휴지통 목록을 불러오는 중…</div>`;
+  try {
+    const response = await fetch("/api/trash");
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok || !data.ok) throw new Error(data.error || `불러오기 실패 (${response.status})`);
+    const items = Array.isArray(data.items) ? data.items : [];
+    const trash = data.trash || { count: items.length, bytes: 0, path: "webclone/farm/trash" };
+    if (meta) {
+      meta.textContent = `${items.length}개 항목 · ${formatTrashBytes(trash.bytes)} · ${trash.path || "webclone/farm/trash"}`;
+    }
+    if (emptyBtn) emptyBtn.disabled = items.length === 0;
+    if (!items.length) {
+      if (body) body.innerHTML = `<div class="trashEmptyState">휴지통이 비어 있습니다. 삭제한 모델은 영구 삭제 전까지 이곳에서 복구할 수 있습니다.</div>`;
+      return;
+    }
+    if (body) {
+      body.innerHTML = `<div class="trashItemList">${items.map(item => `
+        <div class="trashItemRow">
+          <div class="trashItemInfo">
+            <div class="trashItemName">${esc(item.name)}${item.conflict ? `<span class="trashConflictBadge" title="동일한 작업명 또는 파일이 이미 존재합니다">이름 충돌</span>` : ""}</div>
+            <div class="trashItemSub">
+              ${item.map ? `<span>트랙: <b>${esc(item.map)}</b></span>` : ""}
+              <span>삭제 시각: ${esc(formatTrashDate(item.trashedAt))}</span>
+              <span>용량: ${esc(formatTrashBytes(item.bytes))}</span>
+            </div>
+          </div>
+          <div class="trashItemBtns">
+            <button type="button" class="small" data-act="trash-item-restore" data-trash-id="${esc(item.id)}" ${item.conflict ? "disabled" : ""} title="${item.conflict ? "동일한 이름의 작업이나 파일이 이미 있어 복구할 수 없습니다" : "이 모델과 작업 기록을 원래 위치로 복구합니다"}">복구</button>
+            <button type="button" class="small danger" data-act="trash-item-delete" data-trash-id="${esc(item.id)}" data-job="${esc(item.name)}" title="이 항목만 영구 삭제합니다">영구 삭제</button>
+          </div>
+        </div>
+      `).join("")}</div>`;
+    }
+  } catch (error) {
+    if (body) body.innerHTML = `<div class="trashEmptyState">목록 로드 실패: ${esc(error.message)}</div>`;
+  }
+}
+
+async function restoreTrashItem(trashId) {
+  if (!trashId) return;
+  try {
+    const response = await fetch("/api/trash-restore", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id: trashId }),
+    });
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok || !result.ok) throw new Error(result.error || `복구 실패 (${response.status})`);
+    note(true, `${result.name} 모델을 복구했습니다.`);
+    await Promise.all([loadTrashItems(), refresh(true)]);
+  } catch (error) {
+    note(false, `복구 실패: ${error.message}`);
+  }
+}
+
+function openDeleteTrashItemDialog(trashId, jobName) {
+  const dialog = $("#trashConfirmDialog");
+  if (!dialog || !trashId) return;
+  pendingTrashAction = { kind: "delete-item", id: trashId, job: jobName || trashId };
+  $("#trashConfirmTitle").textContent = "이 항목을 영구 삭제할까요?";
+  $("#trashConfirmMeta").textContent = jobName || trashId;
+  $("#trashConfirmBody").innerHTML = `
+    <p class="trashConfirmWarn">휴지통의 <b>${esc(jobName || trashId)}</b> 모델 파일을 영구 삭제합니다. 삭제된 파일은 복구할 수 없습니다.</p>`;
+  const okBtn = $("#trashConfirmOk");
+  okBtn.disabled = false;
+  okBtn.textContent = "영구 삭제";
+  if (!dialog.open) dialog.showModal();
+}
+
 async function confirmTrashAction() {
   if (!pendingTrashAction) return;
   const action = pendingTrashAction;
   const okBtn = $("#trashConfirmOk");
   if (okBtn) {
     okBtn.disabled = true;
-    okBtn.textContent = action.kind === "empty" ? "비우는 중…" : "이동 중…";
+    okBtn.textContent = action.kind === "empty" ? "비우는 중…" : action.kind === "delete-item" ? "삭제 중…" : "이동 중…";
   }
   try {
-    const endpoint = action.kind === "empty" ? "/api/trash-empty" : "/api/job-trash";
-    const payload = action.kind === "empty" ? {} : { job: action.job };
+    const endpoint = action.kind === "empty"
+      ? "/api/trash-empty"
+      : action.kind === "delete-item"
+        ? "/api/trash-delete"
+        : "/api/job-trash";
+    const payload = action.kind === "empty"
+      ? {}
+      : action.kind === "delete-item"
+        ? { id: action.id }
+        : { job: action.job };
     const response = await fetch(endpoint, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -2631,14 +2744,18 @@ async function confirmTrashAction() {
     closeTrashDialog();
     if (action.kind === "empty") {
       note(true, `휴지통을 비웠습니다: ${result.count}개 삭제 (${formatTrashBytes(result.freedBytes)} 확보)`);
+    } else if (action.kind === "delete-item") {
+      note(true, `${result.name} 항목을 영구 삭제했습니다 (${formatTrashBytes(result.freedBytes)} 확보).`);
     } else {
       note(true, `${result.name} 모델을 휴지통으로 이동했습니다 (${formatTrashBytes(result.bytes)}).`);
     }
+    const mgr = $("#trashManagerDialog");
+    if (mgr?.open) await loadTrashItems();
     await refresh(true);
   } catch (error) {
     if (okBtn) {
       okBtn.disabled = false;
-      okBtn.textContent = action.kind === "empty" ? "영구 삭제" : "휴지통으로 이동";
+      okBtn.textContent = action.kind === "job" ? "휴지통으로 이동" : "영구 삭제";
     }
     note(false, `작업 실패: ${error.message}`);
   }

@@ -1974,6 +1974,165 @@ def empty_trash():
     return {"ok": True, "count": count, "freedBytes": freed, "trash": trash_summary()}
 
 
+def _arg_from_list(args, flag):
+    if not isinstance(args, list):
+        return None
+    for i, tok in enumerate(args):
+        if tok == flag and i + 1 < len(args):
+            return args[i + 1]
+        if isinstance(tok, str) and tok.startswith(flag + "="):
+            return tok.split("=", 1)[1]
+    return None
+
+
+def _resolve_trash_entry(trash_id):
+    if not isinstance(trash_id, str) or not trash_id or "/" in trash_id or "\\" in trash_id or ".." in trash_id:
+        raise ValueError("유효하지 않은 휴지통 항목 ID입니다.")
+    entry = (TRASH_DIR / trash_id).resolve()
+    try:
+        entry.relative_to(TRASH_DIR.resolve())
+    except ValueError:
+        raise ValueError("유효하지 않은 휴지통 경로입니다.")
+    if not entry.exists():
+        raise KeyError("해당 휴지통 항목을 찾을 수 없습니다.")
+    return entry
+
+
+def list_trash_items():
+    if not TRASH_DIR.is_dir():
+        return []
+    existing_jobs = set((hub_data().get("jobs") or {}).keys())
+    items = []
+    for entry in TRASH_DIR.iterdir():
+        if entry.name in (".DS_Store", "Thumbs.db"):
+            continue
+        meta = {}
+        meta_file = entry / "meta.json"
+        if entry.is_dir() and meta_file.is_file():
+            try:
+                raw = json.loads(meta_file.read_text("utf-8"))
+                if isinstance(raw, dict):
+                    meta = raw
+            except (OSError, ValueError):
+                pass
+        name = str(meta.get("name") or (entry.name.split("__", 1)[1] if "__" in entry.name else entry.name))
+        trashed_at = meta.get("trashedAt")
+        if not isinstance(trashed_at, (int, float)):
+            try:
+                trashed_at = entry.stat().st_mtime
+            except OSError:
+                trashed_at = 0
+        hub_job = meta.get("hubJob") if isinstance(meta.get("hubJob"), dict) else None
+        moved = meta.get("moved") if isinstance(meta.get("moved"), list) else []
+        conflict = name in existing_jobs or any(
+            isinstance(m, dict) and m.get("from") and Path(str(m["from"])).exists() for m in moved
+        )
+        args = hub_job.get("args") if hub_job else []
+        items.append({
+            "id": entry.name,
+            "name": name,
+            "trashedAt": trashed_at,
+            "bytes": _dir_size(entry),
+            "map": _arg_from_list(args, "--map") or "",
+            "kart": _arg_from_list(args, "--kart") or "",
+            "status": (hub_job.get("status") if hub_job else "") or "",
+            "movedCount": len(moved),
+            "hasHubJob": bool(hub_job),
+            "conflict": conflict,
+        })
+    items.sort(key=lambda x: (x.get("trashedAt") or 0, x.get("id") or ""), reverse=True)
+    return items
+
+
+def restore_trash_item(trash_id):
+    entry = _resolve_trash_entry(trash_id)
+    meta_file = entry / "meta.json"
+    if not meta_file.is_file():
+        raise ValueError("복구 메타데이터(meta.json)가 없어 자동 복구할 수 없습니다.")
+    meta = json.loads(meta_file.read_text("utf-8"))
+    if not isinstance(meta, dict):
+        raise ValueError("복구 메타데이터 형식이 올바르지 않습니다.")
+    job_name = str(meta.get("name") or "").strip()
+    if not job_name:
+        raise ValueError("복구할 작업 이름이 비어 있습니다.")
+    hub_job = meta.get("hubJob") if isinstance(meta.get("hubJob"), dict) else None
+    moved = meta.get("moved") if isinstance(meta.get("moved"), list) else []
+    data = hub_data()
+    if hub_job is not None and job_name in (data.get("jobs") or {}):
+        raise ValueError(f"'{job_name}' 작업이 이미 목록에 존재해 복구할 수 없습니다.")
+    plans = []
+    for item in moved:
+        if not isinstance(item, dict):
+            continue
+        bucket = str(item.get("bucket") or "")
+        orig_from = str(item.get("from") or "")
+        if not bucket or not orig_from:
+            continue
+        dest_path = Path(orig_from)
+        src_path = entry / bucket / dest_path.name
+        if not src_path.exists():
+            continue
+        if dest_path.exists():
+            raise ValueError(f"복구 대상 경로가 이미 존재합니다: {dest_path}")
+        plans.append((src_path, dest_path))
+    restored_files = 0
+    for src_path, dest_path in plans:
+        dest_path.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(src_path), str(dest_path))
+        restored_files += 1
+    if hub_job is not None:
+        if port_status(farm.PORT):
+            resp = farm.ask({"cmd": "restore-job", "job": job_name, "record": hub_job})
+            if isinstance(resp, dict) and resp.get("error"):
+                raise ValueError(resp["error"])
+        else:
+            hub_file = farm.STATE / "hub.json"
+            if hub_file.is_file():
+                raw = json.loads(hub_file.read_text("utf-8"))
+            else:
+                raw = {"jobs": {}, "workers": {}}
+            restored_rec = dict(hub_job)
+            if restored_rec.get("status") in ("queued", "running", "stopping"):
+                restored_rec["status"] = "stopped"
+            raw.setdefault("jobs", {})[job_name] = restored_rec
+            tmp = hub_file.with_name(f"hub.{os.getpid()}.tmp")
+            tmp.write_text(json.dumps(raw, ensure_ascii=False, indent=2), "utf-8")
+            os.replace(tmp, hub_file)
+    shutil.rmtree(entry, ignore_errors=True)
+    return {
+        "ok": True,
+        "id": trash_id,
+        "name": job_name,
+        "restoredFiles": restored_files,
+        "trash": trash_summary(),
+    }
+
+
+def delete_trash_item(trash_id):
+    entry = _resolve_trash_entry(trash_id)
+    freed = _dir_size(entry)
+    name = entry.name.split("__", 1)[1] if "__" in entry.name else entry.name
+    meta_file = entry / "meta.json"
+    if entry.is_dir() and meta_file.is_file():
+        try:
+            raw = json.loads(meta_file.read_text("utf-8"))
+            if isinstance(raw, dict) and raw.get("name"):
+                name = str(raw["name"])
+        except (OSError, ValueError):
+            pass
+    if entry.is_dir():
+        shutil.rmtree(entry)
+    else:
+        entry.unlink()
+    return {
+        "ok": True,
+        "id": trash_id,
+        "name": name,
+        "freedBytes": freed,
+        "trash": trash_summary(),
+    }
+
+
 def overview(kart=0, global_only=False, race=race_options.DEFAULT):
     """Scores for one kart, with machine occupancy and map training presence shared across all karts."""
     race = race_options.normalize(*race)
@@ -3343,6 +3502,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.reply(200, PAGE_SPECTATE.read_bytes(), "text/javascript; charset=utf-8")
             elif url.path == "/panel.js":
                 self.reply(200, PAGE_JS.read_bytes(), "text/javascript; charset=utf-8")
+            elif url.path == "/api/trash":
+                self.reply(200, {"ok": True, "items": list_trash_items(), "trash": trash_summary()})
             elif url.path == "/api/panel-health":
                 self.reply(200, {"application": config.PANEL_APPLICATION,
                                  "contract": config.PANEL_CONTRACT,
@@ -3704,6 +3865,44 @@ class Handler(BaseHTTPRequestHandler):
                     result = empty_trash()
                 except OSError as error:
                     return self.reply(500, {"error": f"휴지통 비우기 실패: {error}"})
+                return self.reply(200, result)
+            if self.path == "/api/trash-restore":
+                if origin and origin not in OWN_ORIGINS:
+                    return self.reply(403, {"error": "요청 출처가 올바르지 않습니다. 로컬 패널에서 다시 시도해 주세요."})
+                if self.headers.get("Content-Type", "").split(";")[0] != "application/json":
+                    return self.reply(400, {"error": "복구 요청 형식이 올바르지 않습니다."})
+                try:
+                    size = int(self.headers.get("Content-Length", 0))
+                    if not 0 < size <= 4096:
+                        raise ValueError("복구 요청 내용이 올바르지 않습니다.")
+                    body = json.loads(self.rfile.read(size))
+                    trash_id = body.get("id") if isinstance(body, dict) else None
+                    result = restore_trash_item(trash_id)
+                except KeyError as error:
+                    return self.reply(404, {"error": str(error.args[0] if error.args else error)})
+                except ValueError as error:
+                    return self.reply(400, {"error": str(error)})
+                except OSError as error:
+                    return self.reply(500, {"error": f"휴지통 복구 실패: {error}"})
+                return self.reply(200, result)
+            if self.path == "/api/trash-delete":
+                if origin and origin not in OWN_ORIGINS:
+                    return self.reply(403, {"error": "요청 출처가 올바르지 않습니다. 로컬 패널에서 다시 시도해 주세요."})
+                if self.headers.get("Content-Type", "").split(";")[0] != "application/json":
+                    return self.reply(400, {"error": "영구 삭제 요청 형식이 올바르지 않습니다."})
+                try:
+                    size = int(self.headers.get("Content-Length", 0))
+                    if not 0 < size <= 4096:
+                        raise ValueError("영구 삭제 요청 내용이 올바르지 않습니다.")
+                    body = json.loads(self.rfile.read(size))
+                    trash_id = body.get("id") if isinstance(body, dict) else None
+                    result = delete_trash_item(trash_id)
+                except KeyError as error:
+                    return self.reply(404, {"error": str(error.args[0] if error.args else error)})
+                except ValueError as error:
+                    return self.reply(400, {"error": str(error)})
+                except OSError as error:
+                    return self.reply(500, {"error": f"영구 삭제 실패: {error}"})
                 return self.reply(200, result)
             if self.path == "/api/replay-delete":
                 if origin and origin not in OWN_ORIGINS:
