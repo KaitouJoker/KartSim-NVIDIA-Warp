@@ -73,21 +73,21 @@ def project(stamps, sections):
     """
     by_id, incoming = _sections(sections)
     if not by_id:
-        raise ValueError("赛道没有可用的分段路线")
+        raise ValueError("트랙에 사용 가능한 구간 경로가 없습니다")
     poses = [(int(stamp.get("time", 0)) * 100, stamp["x"] / 10.0, -stamp["y"] / 10.0)
              for stamp in stamps]
     while len(poses) > 2 and abs(poses[0][1]) < 1e-6 and abs(poses[0][2]) < 1e-6 \
             and (poses[0][0] == poses[1][0] or math.dist(poses[0][1:], poses[1][1:]) > 100):
         poses.pop(0)
     if len(poses) < 3:
-        raise ValueError("KSV 里的采样点太少")
+        raise ValueError("KSV의 샘플 포인트가 너무 적습니다")
 
     first_id = min(by_id)
     starts = {section_id for section_id, section in by_id.items() if first_id in (section.get("next") or ())}
     starts.add(first_id)
     _, current, local = _nearest(by_id, poses[0][1], poses[0][2], starts)
     if current is None:
-        raise ValueError("KSV 的起点不在赛道分段上")
+        raise ValueError("KSV의 시작 지점이 트랙 구간 위에 있지 않습니다")
     completed = -float(by_id[current]["length"]) if current in starts - {first_id} else 0.0
     previous = max(0.0, completed + local)
     grid = poses[0][1:]
@@ -114,7 +114,7 @@ def project(stamps, sections):
         if moved is None and time_ms >= 0 and math.dist((x, z), grid) > 0.5:
             moved = len(rows) - 1
     if moved is None or moved == 0:
-        raise ValueError("KSV 里没有找到发车后的移动")
+        raise ValueError("KSV에서 출발 이후의 이동 기록을 찾을 수 없습니다")
     return rows, moved
 
 
@@ -162,7 +162,7 @@ def _position(points, progress):
 def build(track, source, best_ms, stamps, sections):
     """Return the compact reference JSON for one completed KSV."""
     if not isinstance(best_ms, int) or best_ms <= 0:
-        raise ValueError("KSV 没有有效的完赛用时")
+        raise ValueError("KSV에 유효한 완주 기록이 없습니다")
     rows, moved = project(stamps, sections)
     # The first sampled move is up to one 100 ms tick after the real GO.  Back
     # off one sample so the reference's clock starts on the grid, not one tick
@@ -172,7 +172,7 @@ def build(track, source, best_ms, stamps, sections):
     finish_ms = start_ms + best_ms
     finish_progress = _interp(rows, finish_ms, lambda row: row[3]) - start_progress
     if finish_progress < 50:
-        raise ValueError("KSV 的终点进度不合理")
+        raise ValueError("KSV의 결승 지점 진행도가 비정상적입니다")
 
     samples, kept = [[0, 0.0]], [(0.0, start[1], start[2])]
     for time_ms, x, z, progress, _ in rows[moved:]:

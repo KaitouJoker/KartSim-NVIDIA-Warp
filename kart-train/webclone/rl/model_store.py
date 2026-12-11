@@ -65,7 +65,7 @@ KNOWN_WEIGHT_FILES = ("best.pt", "last.pt", "eval.pt", "farthest.pt", "best_lora
 def safe_name(name: str) -> str:
     text = str(name or "").strip()
     if not text or text in (".", "..") or not SAFE_NAME.fullmatch(text):
-        raise ValueError(f"模型目录名无效：{name!r}（仅允许字母、数字、下划线、点、短横线，长度 1–80）")
+        raise ValueError(f"모델 디렉터리 이름이 올바르지 않습니다: {name!r} (영문자, 숫자, 밑줄, 마침표, 하이픈만 허용, 길이 1–80)")
     return text
 
 

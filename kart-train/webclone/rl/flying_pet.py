@@ -18,15 +18,15 @@ MARKER_PATTERN = MARKER + r"[1-9]\d{0,5}"
 _MARKER_RE = re.compile(rf"^{MARKER}(?P<id>[1-9]\d{{0,5}})$")
 
 STAT_LABELS = (
-    ("forwardAccel", "前进加速"),
-    ("dragFactor", "风阻系数"),
-    ("driftEscapeForce", "漂移脱离力"),
-    ("cornerDrawFactor", "弯道加速"),
-    ("normalBoosterTime", "个人加速时长"),
-    ("teamBoosterTime", "组队加速时长"),
-    ("itemBoosterTime", "道具加速时长"),
-    ("startForwardAccelSpeed", "竞速起步加速"),
-    ("startForwardAccelItem", "道具起步加速"),
+    ("forwardAccel", "전진 가속"),
+    ("dragFactor", "공기 저항 계수"),
+    ("driftEscapeForce", "드리프트 탈출력"),
+    ("cornerDrawFactor", "코너 가속"),
+    ("normalBoosterTime", "개인 부스터 시간"),
+    ("teamBoosterTime", "팀 부스터 시간"),
+    ("itemBoosterTime", "아이템 부스터 시간"),
+    ("startForwardAccelSpeed", "스피드전 스타트 부스터"),
+    ("startForwardAccelItem", "아이템전 스타트 부스터"),
 )
 
 
@@ -35,15 +35,15 @@ def normalize(pet) -> int:
     if pet is None or pet == "" or pet == 0 or pet == "0":
         return 0
     if isinstance(pet, bool):
-        raise ValueError(f"飞宠编号无效：{pet!r}")
+        raise ValueError(f"플라잉 펫 번호가 올바르지 않습니다: {pet!r}")
     if isinstance(pet, int):
         value = pet
     elif isinstance(pet, str) and re.fullmatch(r"\d{1,6}", pet.strip()):
         value = int(pet.strip())
     else:
-        raise ValueError(f"飞宠编号必须是 0–999999 的整数：{pet!r}")
+        raise ValueError(f"플라잉 펫 번호는 0–999999 사이의 정수여야 합니다: {pet!r}")
     if not 0 <= value <= 999_999:
-        raise ValueError(f"飞宠编号超出范围：{value}")
+        raise ValueError(f"플라잉 펫 번호가 허용 범위를 벗어났습니다: {value}")
     return value
 
 
@@ -56,7 +56,7 @@ def from_marker(text: str) -> int:
 def stats_summary(stats: dict | None) -> str:
     """Human-readable summary of non-zero flying-pet physics stats."""
     if not isinstance(stats, dict):
-        return "无额外竞速属性加成"
+        return "추가 스피드전 능력치 없음"
     parts = []
     for key, title in STAT_LABELS:
         raw = stats.get(key, 0)
@@ -68,7 +68,7 @@ def stats_summary(stats: dict | None) -> str:
             rounded = round(value, 4)
             text = f"+{rounded:g}" if rounded > 0 else f"{rounded:g}"
             parts.append(f"{title} {text}")
-    return " · ".join(parts) if parts else "无额外竞速属性加成"
+    return " · ".join(parts) if parts else "추가 스피드전 능력치 없음"
 
 
 def _node_executable(client: Path) -> str:
@@ -104,7 +104,7 @@ def ensure_catalog(client, bench) -> Path | None:
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
         if result.returncode != 0:
-            raise RuntimeError(f"没能导出飞宠物理资料：{(result.stderr or result.stdout)[-400:]}")
+            raise RuntimeError(f"플라잉 펫 물리 데이터를 내보내지 못했습니다: {(result.stderr or result.stdout)[-400:]}")
     return output if output.is_file() else None
 
 
@@ -129,9 +129,9 @@ def _shop_fallback() -> dict:
                     pets[str(pid)] = {
                         "itemId": pid,
                         "internalId": str(item.get("internalId") or ""),
-                        "name": str(item.get("name") or f"飞宠 #{pid}"),
+                        "name": str(item.get("name") or f"플라잉 펫 #{pid}"),
                         "stats": {},
-                        "summary": "待加载飞宠属性",
+                        "summary": "플라잉 펫 능력치 불러오는 중",
                     }
         except (OSError, ValueError):
             pets = {}
@@ -168,7 +168,7 @@ def entries(client=None) -> list[dict]:
             {
                 "id": int(row["itemId"]),
                 "internalId": str(row.get("internalId") or ""),
-                "name": str(row.get("name") or f"飞宠 #{row['itemId']}"),
+                "name": str(row.get("name") or f"플라잉 펫 #{row['itemId']}"),
                 "stats": dict(row.get("stats") or {}),
                 "summary": str(row.get("summary") or stats_summary(row.get("stats"))),
             }
@@ -190,7 +190,7 @@ def pet_row(pet, client=None) -> dict | None:
     return {
         "id": pid,
         "internalId": str(row.get("internalId") or ""),
-        "name": str(row.get("name") or f"飞宠 #{pid}"),
+        "name": str(row.get("name") or f"플라잉 펫 #{pid}"),
         "stats": dict(row.get("stats") or {}),
         "summary": str(row.get("summary") or stats_summary(row.get("stats"))),
     }
@@ -203,7 +203,7 @@ def check(pet, client=None) -> int:
         return 0
     pets = catalog(client).get("pets") or {}
     if pets and str(pid) not in pets:
-        raise ValueError(f"飞宠编号 {pid} 不在当前可用飞宠目录中。")
+        raise ValueError(f"플라잉 펫 번호 {pid}은(는) 현재 사용 가능한 플라잉 펫 목록에 없습니다.")
     return pid
 
 
@@ -213,13 +213,13 @@ def short(pet, client=None) -> str:
     if pid == 0:
         return ""
     row = pet_row(pid, client)
-    return row["name"] if row else f"飞宠 #{pid}"
+    return row["name"] if row else f"플라잉 펫 #{pid}"
 
 
 def label(pet, client=None) -> str:
     """Full display name with itemId; '无飞宠' for 0."""
     pid = normalize(pet)
     if pid == 0:
-        return "无飞宠"
+        return "플라잉 펫 없음"
     row = pet_row(pid, client)
-    return f"{row['name']} (#{pid})" if row else f"飞宠 #{pid}"
+    return f"{row['name']} (#{pid})" if row else f"플라잉 펫 #{pid}"

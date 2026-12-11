@@ -134,11 +134,11 @@ def apply_training_affinity(percent):
         handle = kernel.GetCurrentProcess()
         allowed, system = ctypes.c_size_t(), ctypes.c_size_t()
         if not kernel.GetProcessAffinityMask(handle, ctypes.byref(allowed), ctypes.byref(system)):
-            raise OSError("无法读取训练进程的 CPU 亲和性")
+            raise OSError("학습 프로세스의 CPU 선호도를 읽을 수 없습니다.")
         cpus = [bit for bit in range(ctypes.sizeof(allowed) * 8) if allowed.value & (1 << bit)]
         mask = sum(1 << bit for bit in cpus[:reserved_cpu_count(len(cpus), percent)])
         if not kernel.SetProcessAffinityMask(handle, mask):
-            raise OSError("无法设置训练进程的 CPU 预留")
+            raise OSError("학습 프로세스의 CPU 예약을 설정할 수 없습니다.")
     elif hasattr(os, "sched_getaffinity"):
         cpus = sorted(os.sched_getaffinity(0))
         os.sched_setaffinity(0, cpus[:reserved_cpu_count(len(cpus), percent)])
@@ -163,7 +163,7 @@ def instance_lock(hub):
             fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
         handle.close()
-        raise SystemExit("这台电脑已经连着这个派活主机了，只需要保留一个 PowerShell。")
+        raise SystemExit("이 PC는 이미 해당 작업 호스트에 연결되어 있습니다. PowerShell 창은 하나만 유지해 주세요.")
     return handle
 
 
@@ -210,9 +210,9 @@ def probe_python(executable):
         if result.returncode == 0:
             return json.loads(result.stdout.strip().splitlines()[-1])
         stderr = result.stderr if isinstance(result.stderr, str) else str(result.stderr or "")
-        say(f"训练环境校验未通过（{executable}）：{stderr.strip()[-1000:]}")
+        say(f"학습 환경 검증 실패({executable}): {stderr.strip()[-1000:]}")
     except (OSError, ValueError, IndexError, subprocess.SubprocessError) as error:
-        say(f"训练环境校验未通过（{executable}）：{error}")
+        say(f"학습 환경 검증 실패({executable}): {error}")
     return None
 
 
@@ -298,13 +298,13 @@ def prepare_python(folder, *, in_place=False, reuse_current=True):
     target = Path(sys.executable) if in_place else runtime_python(folder)
     gpu = cuda_supported()
     if nvidia_present() and not gpu:
-        say("检测到 NVIDIA 显卡，但当前 CUDA Torch 不满足显卡计算能力或驱动版本要求，将使用 CPU 训练环境。")
+        say("NVIDIA GPU가 감지되었지만 현재 CUDA Torch가 GPU 연산 능력 또는 드라이버 버전 요구 사항을 충족하지 않아 CPU 학습 환경을 사용합니다.")
     configured = os.environ.get("KART_FARM_CUDA_PYTHON") if reuse_current else None
     if configured:
         info = probe_python(configured)
         if (not info or (info.get("python") and Path(info["python"]).resolve() != Path(configured).resolve())
                 or info.get("device") != "cuda"):
-            raise RuntimeError("KART_FARM_CUDA_PYTHON 指定的环境不能运行 CUDA，请修正或清除此变量。")
+            raise RuntimeError("KART_FARM_CUDA_PYTHON에 지정된 환경에서 CUDA를 실행할 수 없습니다. 해당 환경 변수를 수정하거나 제거해 주세요.")
         return info
 
     def valid_probe(executable, info):
@@ -330,20 +330,20 @@ def prepare_python(folder, *, in_place=False, reuse_current=True):
         info = probe_python(sys.executable)
         if valid_probe(sys.executable, info):
             return info
-    say(f"正在准备 {'GPU' if gpu else 'CPU'} 训练环境：{target}")
-    say("首次安装会解包大型训练组件，下载完成后可能需要耐心等待约 3 分钟，请不要关闭窗口。")
+    say(f"{'GPU' if gpu else 'CPU'} 학습 환경을 준비하는 중: {target}")
+    say("최초 설치 시 대용량 학습 패키지의 압축을 해제하므로 다운로드 완료 후 약 3분 정도 소요될 수 있습니다. 창을 닫지 말고 기다려 주세요.")
     mirror = "https://mirrors.aliyun.com/pypi/simple"
 
     def install(args):
         result = subprocess.run(args, stdin=subprocess.DEVNULL,
                                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         if result.returncode:
-            raise RuntimeError(f"训练环境安装失败（退出码 {result.returncode}），请查看上面的安装日志后重试。")
+            raise RuntimeError(f"학습 환경 설치에 실패했습니다(종료 코드 {result.returncode}). 위 설치 로그를 확인한 뒤 다시 시도해 주세요.")
 
     if not target.exists():
-        say("正在创建独立 Python 环境…")
+        say("독립 Python 환경을 생성하는 중…")
         install([sys.executable, "-m", "venv", str(folder / ".venv")])
-    say("正在安装基础依赖，下载完成后这里可能暂时没有速度显示…")
+    say("기본 의존성을 설치하는 중입니다. 다운로드 완료 후 일시적으로 진행 속도가 표시되지 않을 수 있습니다…")
     install([str(target), "-m", "pip", "install", "--upgrade", "pip", "--index-url", mirror])
     install([str(target), "-m", "pip", "install", "numpy>=1.26", "--index-url", mirror])
     if gpu:
@@ -353,23 +353,23 @@ def prepare_python(folder, *, in_place=False, reuse_current=True):
     # wheel's dependencies from the same official index.
     flavor = "cu128" if gpu else "cpu"
     torch_index = TORCH_INDEXES[flavor]
-    say(f"正在从 PyTorch 官方仓库安装 {'CUDA 12.8' if gpu else 'CPU'} 版 Torch：{torch_index}")
-    say("正在下载并安装 Torch；下载进度由 pip 显示…")
+    say(f"PyTorch 공식 저장소에서 {'CUDA 12.8' if gpu else 'CPU'} 버전 Torch를 설치하는 중: {torch_index}")
+    say("Torch를 다운로드하고 설치하는 중입니다. 다운로드 진행률은 pip에 표시됩니다…")
     install([str(target), "-m", "pip", "install", "--upgrade", "--force-reinstall",
              TORCH_PACKAGE, "--index-url", torch_index])
-    say("Torch 安装完成，正在执行 CUDA/CPU 实测校验…")
+    say("Torch 설치가 완료되었습니다. CUDA/CPU 실제 동작 검증을 실행하는 중…")
     info = probe_python(target)
     if not info or (gpu and (info["device"] != "cuda" or not info.get("cuda_ok", True))):
         detail = ""
         if info:
             detail = (f"torch.cuda.is_available={info.get('cuda_available')}, "
-                      f"Torch CUDA={info.get('cuda_version') or '无'}, "
-                      f"GPU={info.get('gpu') or '未识别'}"
-                      + (f", 初始化错误={info['cuda_error']}" if info.get('cuda_error') else "")
-                      + (f", 实测错误={info['test_error']}" if info.get('test_error') else ""))
-        raise RuntimeError("训练环境安装后未通过设备实测"
-                           + (f"（{detail}）" if detail else "")
-                           + "，暂停接任务；请查看 python-setup.log。")
+                      f"Torch CUDA={info.get('cuda_version') or '없음'}, "
+                      f"GPU={info.get('gpu') or '인식 안 됨'}"
+                      + (f", 초기화 오류={info['cuda_error']}" if info.get('cuda_error') else "")
+                      + (f", 테스트 오류={info['test_error']}" if info.get('test_error') else ""))
+        raise RuntimeError("학습 환경 설치 후 장치 검증을 통과하지 못했습니다"
+                           + (f"({detail})" if detail else "")
+                           + ". 작업 수신을 일시 중지합니다. python-setup.log를 확인해 주세요.")
     return info
 
 
@@ -428,15 +428,15 @@ def load_dashboard(hub, folder):
         return importlib.import_module("worker_dashboard")
     except (OSError, urllib.error.URLError, ImportError) as error:
         raise SystemExit(
-            "训练状态页模块下载失败。请先在派活主机重启 farm.py serve，再重新运行 worker。"
-            f"\n下载地址：{hub.rstrip('/')}/worker_dashboard.py\n原因：{error}"
+            "학습 상태 페이지 모듈 다운로드에 실패했습니다. 먼저 작업 호스트에서 farm.py serve를 재시작한 뒤 worker를 다시 실행해 주세요."
+            f"\n다운로드 주소: {hub.rstrip('/')}/worker_dashboard.py\n원인: {error}"
         ) from error
 
 
 def missing():
     problems = []
     if not shutil.which("node"):
-        problems.append("没找到 Node.js：到 nodejs.org 下载 LTS 版安装，然后重新打开 PowerShell。")
+        problems.append("Node.js를 찾을 수 없습니다: nodejs.org에서 LTS 버전을 다운로드해 설치한 뒤 PowerShell을 다시 열어 주세요.")
     return problems
 
 
@@ -455,7 +455,7 @@ class Training:
         return version.read_text() if version.exists() else ""
 
     def install(self, version):
-        say("下载训练包…")
+        say("학습 패키지 다운로드 중…")
         archive = zipfile.ZipFile(io.BytesIO(self.call("/package")))
         self.pack.mkdir(exist_ok=True)
         for name in archive.namelist():
@@ -465,7 +465,7 @@ class Training:
                 (self.pack / "warp_env").mkdir(exist_ok=True)
                 target_file = self.pack / name
             else:
-                raise SystemExit("训练包里有不该出现的路径，已拒绝")
+                raise SystemExit("학습 패키지에 허용되지 않은 경로가 포함되어 있어 거부되었습니다.")
             target_file.write_bytes(archive.read(name))
         (self.pack / "VERSION").write_text(version)
 
@@ -550,7 +550,7 @@ class Training:
             self.log.close()
             raise
         self.job, self.sent, self.stop_requested_at = job, {}, None
-        say(f"开始训练 {job['name']}（{self.python}）：{' '.join(args[3:])}")
+        say(f"학습 시작 {job['name']} ({self.python}): {' '.join(args[3:])}")
 
     def upload(self):
         run = self.pack / "runs" / self.job["name"]
@@ -582,7 +582,7 @@ class Training:
             self.log.close()
             self.finished = {"job": self.job["name"], "exit": self.process.returncode}
             if self.process.returncode != 0:
-                # The panel only shows "出错"; ship the reason the trainer printed.
+                # The panel only shows "오류"; ship the reason the trainer printed.
                 log = self.pack / "runs" / self.job["name"] / "log.txt"
                 try:
                     reason = failure_reason(log.read_text("utf-8", "replace"))
@@ -590,7 +590,7 @@ class Training:
                         self.finished["error"] = reason
                 except OSError:
                     pass
-            say(f"训练 {self.job['name']} 结束（退出码 {self.process.returncode}）")
+            say(f"학습 {self.job['name']} 종료(종료 코드 {self.process.returncode})")
             self.process = None
         if self.finished or self.process:
             self.upload()
@@ -602,7 +602,7 @@ class Training:
         if self.stop_requested_at is None:
             self.stop_requested_at = time.monotonic()
         if (force or time.monotonic() - self.stop_requested_at >= STOP_GRACE_SECONDS) and self.process.poll() is None:
-            say(f"训练 {self.job['name']} 停止超时，强制结束训练进程树")
+            say(f"학습 {self.job['name']} 중지 시간 초과로 학습 프로세스 트리를 강제 종료합니다.")
             if os.name == "nt":
                 subprocess.run(["taskkill", "/PID", str(self.process.pid), "/T", "/F"], timeout=10,
                                creationflags=subprocess.CREATE_NO_WINDOW)
@@ -675,7 +675,7 @@ class Worker:
             except OSError as error:
                 training.job, training.sent = job, {}
                 training.finished = {"job": job["name"], "exit": f"start failed: {error}"}
-                say(f"训练 {job['name']} 启动失败：{error}")
+                say(f"학습 {job['name']} 시작 실패: {error}")
         for training in self.trainings:
             if training.process and training.job["name"] in reply.get("load_profiles", {}) and not draining:
                 run = training.pack / "runs" / training.job["name"]
@@ -686,7 +686,7 @@ class Worker:
 
     def start_python_setup(self):
         # Keep heartbeats, the panel and shutdown responsive while large wheels download.
-        self.python_wait = "正在准备训练环境（首次可能需下载 CUDA Torch），详情见 python-setup.log。"
+        self.python_wait = "학습 환경을 준비하는 중입니다(최초 실행 시 CUDA Torch 다운로드가 필요할 수 있음). 자세한 내용은 python-setup.log를 확인하세요."
         self.python_state = "preparing"
         try:
             with (self.folder / "python-setup.log").open("ab") as output:
@@ -698,7 +698,7 @@ class Worker:
                     **({"start_new_session": True} if os.name != "nt" else {}))
         except OSError as error:
             self.python_state = "failed"
-            self.python_wait = f"训练环境准备失败：{error}；可在面板点击重试安装。"
+            self.python_wait = f"학습 환경 준비 실패: {error}. 패널에서 설치 재시도를 클릭할 수 있습니다."
             say(self.python_wait)
 
     def check_python_setup(self):
@@ -709,15 +709,15 @@ class Worker:
         try:
             result = json.loads((self.folder / "python-runtime.json").read_text("utf-8"))
             if code != 0 or "error" in result:
-                raise ValueError(result.get("error", f"退出码 {code}"))
+                raise ValueError(result.get("error", f"종료 코드 {code}"))
             self.python = Path(result["python"])
             self.python_info = result
             self.python_wait = ""
             self.python_state = "ready"
-            say(f"训练环境已就绪：{self.python}；Torch {result['torch']}；device={result['device']} {result['gpu']}")
+            say(f"학습 환경 준비 완료: {self.python}; Torch {result['torch']}; device={result['device']} {result['gpu']}")
         except (OSError, ValueError, KeyError) as error:
             self.python_state = "failed"
-            self.python_wait = f"训练环境准备失败，暂停接任务：{error}；请查看 python-setup.log，修复后在面板重试安装。"
+            self.python_wait = f"학습 환경 준비에 실패하여 작업 수신을 일시 중지합니다: {error}. python-setup.log를 확인해 문제를 해결한 뒤 패널에서 설치를 다시 시도해 주세요."
             say(self.python_wait)
 
     def stop_python_setup(self):
@@ -749,7 +749,7 @@ class Worker:
         return reports
 
     def shutdown(self):
-        say("正在保存并回传训练结果，再退出…")
+        say("학습 결과를 저장하고 전송한 뒤 종료합니다…")
         deadline = time.monotonic() + STOP_GRACE_SECONDS
         for training in self.trainings:
             training.stop()
@@ -759,7 +759,7 @@ class Worker:
             try:
                 self.step(draining=True)
             except OSError as error:
-                say(f"退出时暂时无法回传：{error}")
+                say(f"종료 중 일시적으로 결과를 전송할 수 없습니다: {error}")
                 # Keep pending results until uploads and the final poll both succeed.
             time.sleep(1)
 
@@ -773,16 +773,16 @@ class Worker:
             self.dashboard = start_dashboard_process(Path(dashboard_module.__file__), self.folder,
                                                       dashboard_port, self.hub)
             if dashboard_started(self.dashboard):
-                say(f"训练状态页已启动：http://0.0.0.0:{dashboard_port}/（同一网络内可用本机 IP 访问）")
+                say(f"학습 상태 페이지 시작됨: http://0.0.0.0:{dashboard_port}/ (동일 네트워크에서 이 PC의 IP로 접속 가능)")
             else:
-                say(f"训练状态页没能启动：端口 {dashboard_port} 被占用，多半是上次没关掉的旧状态页。"
-                    "训练不受影响；结束命令行含 worker_dashboard 的 python 进程后重开 worker 即可。")
+                say(f"학습 상태 페이지를 시작할 수 없습니다: 포트 {dashboard_port}이(가) 이미 사용 중입니다(이전 상태 페이지가 종료되지 않았을 가능성이 높습니다). "
+                    "학습에는 영향이 없으며, 명령줄에 worker_dashboard가 포함된 python 프로세스를 종료한 뒤 worker를 다시 실행하면 됩니다.")
         except OSError as error:
-            say(f"训练状态页无法监听端口 {dashboard_port}：{error}")
+            say(f"학습 상태 페이지가 포트 {dashboard_port}에서 수신 대기할 수 없습니다: {error}")
         info = {"cpus": os.cpu_count(), "memory_mb": physical_memory_mb(),
                 "system": platform.system(), "python": platform.python_version(),
                 "worker_version": WORKER_VERSION}
-        say(f"本机入口 {self.headers['X-Worker']}；每台电脑只需保留一个训练窗口。")
+        say(f"로컬 워커 식별자: {self.headers['X-Worker']}; PC당 학습 창은 하나만 유지하면 됩니다.")
         approved, told = False, ""
         last_hello = 0
 
@@ -799,29 +799,29 @@ class Worker:
                     hello = json.loads(self.call("/hello", info))
                     last_hello = time.monotonic()
                     if hello.get("protocol", 1) < 4:
-                        tell("已连接，等待主机更新调度程序；保留这个窗口即可。")
+                        tell("연결되었습니다. 호스트가 스케줄러를 업데이트할 때까지 이 창을 그대로 유지해 주세요.")
                         time.sleep(5)
                         continue
                     approved = hello["approved"]
-                    tell("已连上主机，等待任务。" if approved else f"已连上主机，等待批准（本机名称 {self.headers['X-Worker']}）…")
+                    tell("호스트에 연결되었습니다. 작업을 대기 중입니다." if approved else f"호스트에 연결되었습니다. 승인 대기 중(호스트명: {self.headers['X-Worker']})…")
                 if approved:
                     self.step()
                     if self.shutdown_requested:
                         self.shutdown()
                         return
                     running = sum(t.process is not None for t in self.trainings)
-                    text = f"训练中：{running}/{self.slots} 个任务。" if running else f"已连上主机，等待任务（最多同时 {self.slots} 个）。"
+                    text = f"학습 중: {running}/{self.slots}개 작업." if running else f"호스트에 연결되었습니다. 작업 대기 중(최대 동시 {self.slots}개)."
                     tell(self.python_wait or text + (f" {self.resource_wait}" if self.resource_wait else ""))
             except urllib.error.HTTPError as error:
                 approved = approved and error.code != 403
-                tell(f"主机拒绝了请求（{error.code}），稍后重试…")
+                tell(f"호스트가 요청을 거부했습니다({error.code}). 잠시 후 다시 시도합니다…")
             except OSError as error:
-                tell(f"连不上主机，稍后重试…（{error}）")
+                tell(f"호스트에 연결할 수 없습니다. 잠시 후 다시 시도합니다…({error})")
             if self.dashboard_port is not None:
                 try:
                     write_dashboard_state(self.folder, self.trainings, self.dashboard_port)
                 except OSError as error:
-                    say(f"训练状态页快照写入失败：{error}")
+                    say(f"학습 상태 페이지 스냅샷 저장 실패: {error}")
             time.sleep(5)
 
     def stop_dashboard(self):
@@ -862,7 +862,7 @@ def main():
     sys.stdout.reconfigure(errors="replace")
     problems = missing()
     if problems:
-        raise SystemExit("还差这些准备，做完后把刚才那行命令再执行一次：\n  " + "\n  ".join(problems))
+        raise SystemExit("다음 준비 사항을 먼저 완료한 뒤 방금 명령어를 다시 실행해 주세요:\n  " + "\n  ".join(problems))
     folder = Path(sys.argv[2]) if len(sys.argv) > 2 else Path(__file__).resolve().parent
     with instance_lock(sys.argv[1]):
         worker = Worker(sys.argv[1], folder, sys.argv[3] if len(sys.argv) > 3 else "")

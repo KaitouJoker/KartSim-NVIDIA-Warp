@@ -1,7 +1,7 @@
-"""灰色的图（训练环境还加载不了的图）按“被什么挡住”分组。用法和背景见 docs/灰色地图-要做的准备.md。
+"""비활성 트랙(학습 환경에서 아직 불러올 수 없는 트랙)을 "차단 원인"별로 분류합니다. 사용법과 배경은 docs/灰色地图-要做的准备.md를 참고하세요.
 
-  python greymaps.py         分组计数（竞速图、道具图）
-  python greymaps.py --md    把灰色的竞速图逐张列成 Markdown 表格
+  python greymaps.py         그룹별 개수 집계(스피드 트랙, 아이템 트랙)
+  python greymaps.py --md    비활성 스피드 트랙을 Markdown 표로 나열
 
 It runs bench/track-survey.ts (the page's own track reader) over the local mirror and joins the result with the map
 list of newmap.py. Nothing is changed; the survey's output is track-survey.json next to the game client.
@@ -17,10 +17,10 @@ import train
 # route surface kinds (src/world/route-tag.ts) the kart's physics does nothing with (driving/vehicle-commands.ts
 # handleVehicleRouteSurfaceTag acts on rails only; the stage does the warp): weather, camera and light effects
 COSMETIC = {"rain", "snow", "lensflare", "flash", "shake", "wave", "zoom", "noop", "empty"}
-LABELS = {"cosmetic": "只影响画面的路面标记", "rail": "滑轨", "warpnext": "传送", "rider-school": "驾照考试的提示点",
-          "unclosed": "网页版也没做完的路面标记", "moving": "会动的路面", "obstacle": "会动的障碍物（网页版会跑）",
-          "object-known": "机关（网页版认识这一类）",
-          "object-unknown": "机关（网页版没有对应的处理）", "error": "赛道文件读不出来", "no-laps": "游戏的赛道表里没有它的圈数"}
+LABELS = {"cosmetic": "화면 효과 전용 노면 마커", "rail": "레일", "warpnext": "워프", "rider-school": "라이선스 시험 안내 지점",
+          "unclosed": "웹 버전에서도 미완성된 노면 마커", "moving": "움직이는 노면", "obstacle": "움직이는 장애물(웹 버전에서는 동작)",
+          "object-known": "기믹(웹 버전에서 유형 인식)",
+          "object-unknown": "기믹(웹 버전에 대응 처리 없음)", "error": "트랙 파일 읽기 실패", "no-laps": "게임 트랙 목록에 랩 수 정보 없음"}
 
 
 def survey():
@@ -59,26 +59,26 @@ def main():
     args = ap.parse_args()
     found, maps = survey(), newmap.maps()
     if args.md:
-        print("| 图 | 编号 | 圈数 | 被什么挡住 |\n|---|---|---|---|")
+        print("| 트랙 | ID | 랩 수 | 차단 원인 |\n|---|---|---|---|")
         grey = [row for row in maps if row["gameType"] == "speed" and not row["trainable"]]
         for row in sorted(grey, key=lambda row: (features(row, found.get(row["track"], {})), row["track"])):
-            print(f"| {row['name']} | {row['track']} | {row['laps']} | {'、'.join(LABELS[key] for key in features(row, found.get(row['track'], {})))} |")
+            print(f"| {row['name']} | {row['track']} | {row['laps']} | {', '.join(LABELS[key] for key in features(row, found.get(row['track'], {})))} |")
         return
-    for kind, title in (("speed", "竞速图"), ("item", "道具图")):
+    for kind, title in (("speed", "스피드 트랙"), ("item", "아이템 트랙")):
         rows = [row for row in maps if row["gameType"] == kind]
         grey = [(row, features(row, found.get(row["track"], {}))) for row in rows if not row["trainable"]]
-        print(f"{title}：共 {len(rows)} 张，能练 {len(rows) - len(grey)} 张，灰色 {len(grey)} 张")
+        print(f"{title}: 총 {len(rows)}개, 학습 가능 {len(rows) - len(grey)}개, 비활성 {len(grey)}개")
         each = collections.Counter(key for _, has in grey for key in has)
         for key in LABELS:
             if each[key]:
-                print(f"  有{LABELS[key]}的：{each[key]} 张")
-        print("  按组合分（一张图只算进一组）：")
+                print(f"  {LABELS[key]} 포함: {each[key]}개")
+        print("  조합별 분류(각 트랙은 한 그룹에만 집계):")
         for combo, n in collections.Counter(has for _, has in grey).most_common():
             names = [row["track"] for row, has in grey if has == combo]
-            print(f"    {n:3d} 张  {' + '.join(LABELS[key] for key in combo) or '（没查出原因）'}：{'、'.join(names[:8])}{' …' if n > 8 else ''}")
+            print(f"    {n:3d}개  {' + '.join(LABELS[key] for key in combo) or '(원인 미상)'}: {', '.join(names[:8])}{' …' if n > 8 else ''}")
         print()
-    others = collections.Counter(row["gameType"] or "不在游戏的赛道表里" for row in maps if row["gameType"] not in ("speed", "item"))
-    print("其余的图（不是竞速图也不是道具图）：" + "，".join(f"{name} {n} 张" for name, n in others.most_common()))
+    others = collections.Counter(row["gameType"] or "게임 트랙 목록에 없음" for row in maps if row["gameType"] not in ("speed", "item"))
+    print("기타 트랙(스피드·아이템 트랙 제외): " + ", ".join(f"{name} {n}개" for name, n in others.most_common()))
 
 
 if __name__ == "__main__":

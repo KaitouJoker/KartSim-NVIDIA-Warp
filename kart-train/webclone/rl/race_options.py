@@ -78,11 +78,11 @@ def normalize(mode=None, version=None, tier=None, build=None, pet=None):
     version = version or DEFAULT_VERSION
     tier = tier or DEFAULT_TIER
     if mode not in BOOSTER:
-        raise ValueError(f"模式不认识：{mode}。可用：{'、'.join(MODES)}")
+        raise ValueError(f"알 수 없는 모드입니다: {mode}. 사용 가능: {', '.join(MODES)}")
     if version not in SPEEDS:
-        raise ValueError(f"速度版本不认识：{version}。可用：{'、'.join(SPEEDS)}")
+        raise ValueError(f"알 수 없는 속도 버전입니다: {version}. 사용 가능: {', '.join(SPEEDS)}")
     if tier not in SPEEDS[version]:
-        raise ValueError(f"{version} 没有速度档 {tier}。可用：{'、'.join(SPEEDS[version])}")
+        raise ValueError(f"{version}에는 속도 등급 {tier}이(가) 없습니다. 사용 가능: {', '.join(SPEEDS[version])}")
     build = kart_build.normalize(build)
     pet = flying_pet.normalize(pet)
     if pet:
@@ -173,8 +173,8 @@ def label(mode=None, version=None, tier=None, build=None, pet=None):
     mode, version, tier = race[:3]
     built, pet_id = build_of(race), pet_of(race)
     return (f"{mode} · {version} · {tier}"
-            + (f" · 改装 {kart_build.label(built)}" if built else "")
-            + (f" · 飞宠 {flying_pet.short(pet_id)}" if pet_id else ""))
+            + (f" · 튜닝 {kart_build.label(built)}" if built else "")
+            + (f" · 플라잉 펫 {flying_pet.short(pet_id)}" if pet_id else ""))
 
 
 def short_label(mode=None, version=None, tier=None, build=None, pet=None):
@@ -183,8 +183,8 @@ def short_label(mode=None, version=None, tier=None, build=None, pet=None):
     built, pet_id = build_of(race), pet_of(race)
     text = f"{mode} · {tier}" if version == DEFAULT_VERSION else f"{mode} · {version} · {tier}"
     return (text
-            + (f" · 改装 {kart_build.short(built)}" if built else "")
-            + (f" · 飞宠 {flying_pet.short(pet_id)}" if pet_id else ""))
+            + (f" · 튜닝 {kart_build.short(built)}" if built else "")
+            + (f" · 플라잉 펫 {flying_pet.short(pet_id)}" if pet_id else ""))
 
 
 def cli_args(mode=None, version=None, tier=None, build=None, pet=None):

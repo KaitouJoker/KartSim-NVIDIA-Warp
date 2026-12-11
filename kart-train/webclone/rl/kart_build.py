@@ -19,7 +19,7 @@ import subprocess
 from pathlib import Path
 
 SLOTS = ("engine", "handle", "wheel", "booster")
-SLOT_NAMES = {"engine": "引擎", "handle": "方向盘", "wheel": "车轮", "booster": "加速器"}
+SLOT_NAMES = {"engine": "엔진", "handle": "핸들", "wheel": "휠", "booster": "부스터"}
 # No capturing groups: race_options embeds BODY in the patterns that read markers out of job and file names.
 BODY = (r"(?:e\d{1,4})?(?:h\d{1,4})?(?:w\d{1,4})?(?:b\d{1,4})?(?:x\d{1,2})?"
         r"(?:p[0-9a]{4}|s(?:[1-9][0-5]){3})?(?:c(?:[1-9][1-3]){3})?")
@@ -30,17 +30,17 @@ _CODE = re.compile(r"(?:e(?P<engine>\d{1,4}))?(?:h(?P<handle>\d{1,4}))?(?:w(?P<w
 MARKER = "kb"
 MARKER_PATTERN = MARKER + r"(?=[ehwbxpsc])" + BODY
 
-CLASSIC_STATS = ("速度", "弯道", "漂移", "加速器")
+CLASSIC_STATS = ("속도", "코너링", "드리프트", "부스터")
 CLASSIC_BUDGET = 35   # points of strengthening level 5 (the game's c20)
 XUN_BUDGET = 15       # level * (level + 1) / 2 at level 5
 # The game's ability table (library `Er`): what a cube function and a 迅 skill number mean.
-CUBE_NAMES = {1: "最高速度", 2: "加速度", 3: "弯道加速度", 4: "组队加速器时间", 5: "个人加速器时间",
-              6: "启动加速器时间", 7: "变形加速度", 8: "集气速度", 9: "漂移最佳化"}
-SKILL_NAMES = {1: "普通行驶加速度", 2: "弯道加速", 3: "最高速度", 4: "加速时间", 5: "组队加速时间",
-               6: "启动加速时间", 7: "变形加速度", 8: "漂移最佳化", 9: "集气速度"}
+CUBE_NAMES = {1: "최고 속도", 2: "가속도", 3: "코너 가속도", 4: "팀 부스터 시간", 5: "개인 부스터 시간",
+              6: "스타트 부스터 시간", 7: "변신 가속도", 8: "게이지 충전 속도", 9: "드리프트 최적화"}
+SKILL_NAMES = {1: "일반 주행 가속도", 2: "코너 가속", 3: "최고 속도", 4: "부스터 시간", 5: "팀 부스터 시간",
+               6: "스타트 부스터 시간", 7: "변신 가속도", 8: "드리프트 최적화", 9: "게이지 충전 속도"}
 # X / V1 garage parts (the game's T20): value ranges per quality; V1 engines and wheels sit 100 higher.
 PART_RANGES = ((810, 900, 10, 4), (910, 1000, 10, 3), (1005, 1050, 5, 2), (1053, 1080, 3, 1))
-GRADE_NAMES = {1: "终极", 2: "稀有", 3: "高级", 4: "普通"}
+GRADE_NAMES = {1: "레전드", 2: "레어", 3: "고급", 4: "일반"}
 # The garage offers no cube to the first four generations, which the game recognises by the kart's name.
 _EARLY = re.compile(r"(?:^|[\s_-])(?:C1|E2|G3|R4)(?:$|[\s_-])", re.I)
 
@@ -54,7 +54,7 @@ def decode(code):
     code = str(code or "").strip()
     match = _CODE.fullmatch(code)
     if not code or not match:
-        raise ValueError(f"改装码无法识别：{code}")
+        raise ValueError(f"튜닝 코드를 인식할 수 없습니다: {code}")
     build = {"parts": {slot: int(match[slot]) for slot in SLOTS if match[slot] is not None}}
     if match["exceed"] is not None:
         build["exceed"] = int(match["exceed"])
@@ -96,21 +96,21 @@ def normalize(code):
     build = decode(code)
     for slot, value in build["parts"].items():
         if value < 1:
-            raise ValueError(f"{SLOT_NAMES[slot]}的部件数值无效：{value}")
+            raise ValueError(f"{SLOT_NAMES[slot]} 파츠 수치가 올바르지 않습니다: {value}")
     if "exceed" in build and not 1 <= build["exceed"] <= 10:
-        raise ValueError("超负荷类型必须在 1..10 内")
+        raise ValueError("익시드 타입은 1..10 범위여야 합니다")
     points = build.get("points")
     if points and (len(points) != 4 or max(points) > 10 or sum(points) > CLASSIC_BUDGET):
-        raise ValueError(f"强化点数每项 0..10，总共最多 {CLASSIC_BUDGET} 点")
+        raise ValueError(f"강화 포인트는 항목당 0..10, 총 최대 {CLASSIC_BUDGET}포인트입니다")
     skills = build.get("skills")
     if skills:
         if len({skill for skill, _ in skills}) != 3:
-            raise ValueError("迅强化的三个性能槽不能选同一个技能")
+            raise ValueError("Xun 강화의 3개 슬롯에는 같은 스킬을 중복 선택할 수 없습니다")
         if sum(value for _, value in skills) > XUN_BUDGET:
-            raise ValueError(f"迅强化最多 {XUN_BUDGET} 点")
+            raise ValueError(f"Xun 강화는 최대 {XUN_BUDGET}포인트입니다")
     cube = build.get("cube")
     if cube and len({function for function, _ in cube}) != 3:
-        raise ValueError("改装魔方的三项功能不能重复")
+        raise ValueError("튜닝 큐브의 3가지 옵션은 중복될 수 없습니다")
     return encode(build)
 
 
@@ -140,17 +140,17 @@ def label(code):
     """The build in words, for a job card or a message: 引擎 1080 · 强化 10/10/10/5 · 魔方 最高速度3 …"""
     code = normalize(code)
     if not code:
-        return "原装"
+        return "순정"
     build, text = decode(code), []
     text += [f"{SLOT_NAMES[slot]} {value}" for slot, value in build["parts"].items()]
     if "exceed" in build:
-        text.append(f"超负荷 {build['exceed']}")
+        text.append(f"익시드 {build['exceed']}")
     if build.get("points"):
-        text.append("强化 " + "/".join(str(value) for value in build["points"]))
+        text.append("강화 " + "/".join(str(value) for value in build["points"]))
     if build.get("skills"):
-        text.append("强化 " + " ".join(f"{SKILL_NAMES[skill]}{value}" for skill, value in build["skills"] if value))
+        text.append("강화 " + " ".join(f"{SKILL_NAMES[skill]}{value}" for skill, value in build["skills"] if value))
     if build.get("cube"):
-        text.append("魔方 " + " ".join(f"{CUBE_NAMES[function]}{level}" for function, level in build["cube"]))
+        text.append("큐브 " + " ".join(f"{CUBE_NAMES[function]}{level}" for function, level in build["cube"]))
     return " · ".join(text)
 
 
@@ -158,17 +158,17 @@ def short(code):
     """A few characters for a crowded line: 部件×4 强化35 魔方."""
     code = normalize(code)
     if not code:
-        return "原装"
+        return "순정"
     build, text = decode(code), []
     if build["parts"]:
-        text.append(f"部件×{len(build['parts'])}")
+        text.append(f"파츠×{len(build['parts'])}")
     if "exceed" in build:
-        text.append(f"超负荷{build['exceed']}")
+        text.append(f"익시드{build['exceed']}")
     used = sum(build.get("points") or ()) + sum(value for _, value in build.get("skills") or ())
     if used:
-        text.append(f"强化{used}")
+        text.append(f"강화{used}")
     if build.get("cube"):
-        text.append("魔方")
+        text.append("큐브")
     return " ".join(text)
 
 
@@ -194,7 +194,7 @@ def check(code, able, kart=None):
     if not code:
         return ""
     if kart == 0 or not able:
-        raise ValueError("练习车不能改装" if kart == 0 else "这辆车没有可核对的改装资料，不能带改装训练")
+        raise ValueError("연습카트는 튜닝할 수 없습니다" if kart == 0 else "이 카트는 검증 가능한 튜닝 데이터가 없어 튜닝 상태로 훈련할 수 없습니다")
     build = decode(code)
     family = able.get("parts")
     for index, slot in enumerate(SLOTS):
@@ -202,21 +202,21 @@ def check(code, able, kart=None):
         if value is None:
             continue
         if not family:
-            raise ValueError("这辆车不能在这里换部件（只有 X、V1、迅车型的部件已接入）")
+            raise ValueError("이 카트는 여기서 파츠를 교체할 수 없습니다(X, V1, Xun 세대 카트 파츠만 지원)")
         if able.get("locks", [False] * 4)[index]:
-            raise ValueError(f"这辆车的{SLOT_NAMES[slot]}槽是锁定的，不能换")
+            raise ValueError(f"이 카트의 {SLOT_NAMES[slot]} 슬롯은 잠겨 있어 교체할 수 없습니다")
         if family == "xun" and not 1 <= value <= 30:
-            raise ValueError(f"迅{SLOT_NAMES[slot]}的等级必须在 1..30 内")
+            raise ValueError(f"Xun {SLOT_NAMES[slot]} 레벨은 1..30 범위여야 합니다")
         if family in ("x", "v1") and value not in part_values(family, slot):
-            raise ValueError(f"{SLOT_NAMES[slot]} {value} 不在这代车的部件目录里")
+            raise ValueError(f"{SLOT_NAMES[slot]} {value}은(는) 이 세대 카트의 파츠 목록에 없습니다")
     if "exceed" in build and family != "xun":
-        raise ValueError("只有迅车型能改超负荷类型")
+        raise ValueError("익시드 타입은 Xun 세대 카트만 변경할 수 있습니다")
     if build.get("points") and able.get("progression") != "classic":
-        raise ValueError("这辆车没有 1–9 代的强化")
+        raise ValueError("이 카트는 1–9세대 강화를 지원하지 않습니다")
     if build.get("skills") and able.get("progression") != "xun":
-        raise ValueError("只有迅车型有迅强化")
+        raise ValueError("Xun 강화는 Xun 세대 카트만 지원합니다")
     if build.get("cube") and not able.get("cube"):
-        raise ValueError("这辆车不能用改装魔方")
+        raise ValueError("이 카트는 튜닝 큐브를 사용할 수 없습니다")
     return code
 
 
@@ -241,7 +241,7 @@ def ensure_catalog(client, bench):
         result = subprocess.run(command, cwd=client, capture_output=True, text=True, encoding="utf-8", errors="replace",
                                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         if result.returncode != 0:
-            raise RuntimeError(f"没能导出车型的改装资料：{(result.stderr or result.stdout)[-400:]}")
+            raise RuntimeError(f"카트 튜닝 데이터를 내보내지 못했습니다: {(result.stderr or result.stdout)[-400:]}")
     return output
 
 

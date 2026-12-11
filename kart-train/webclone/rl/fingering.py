@@ -1,14 +1,14 @@
-"""指法标准: the one 指法 JSON every tool of this repository reads and writes (FINGERING_STANDARD.md at the repository root).
+"""키 입력 표준: 이 저장소의 모든 도구가 읽고 쓰는 단일 키 입력 JSON (저장소 루트의 FINGERING_STANDARD.md 참고).
 
-The same rules as webclone/live/live-trajectory.ts (the page and the Node tools), the game's AI 榜 parser
-(client/src/timeattack/ai-input-file.ts) and its server (server-go/internal/data/airuns/input.go); the shared cases in
-webclone/live/fingering-cases.json keep the copies in step.
+webclone/live/live-trajectory.ts(웹 페이지 및 Node 도구), 게임의 AI 랭킹 파서
+(client/src/timeattack/ai-input-file.ts) 및 서버(server-go/internal/data/airuns/input.go)와 동일한 규칙을 따르며,
+webclone/live/fingering-cases.json의 공용 테스트 케이스로 일관성을 유지합니다.
 
-  python webclone/rl/fingering.py check 文件.json            is it a standard file? would the AI 榜 take it?
-  python webclone/rl/fingering.py upgrade 旧指法.json         an export older than the standard, as a standard file
-  python webclone/rl/fingering.py core 指法.json              only what the AI 榜 reads (a much smaller file)
-  python webclone/rl/fingering.py taps 指法.json              put the dual-booster taps into a file recorded with 自动双喷
-The last three write next to the input (-标准.json / -精简.json / -AI榜.json) or to --output, and never overwrite a file.
+  python webclone/rl/fingering.py check 파일.json            표준 파일인지, AI 랭킹에 등록 가능한지 확인
+  python webclone/rl/fingering.py upgrade 구버전키입력.json  표준 이전 내보내기 파일을 표준 파일로 변환
+  python webclone/rl/fingering.py core 키입력.json           AI 랭킹이 읽는 핵심 데이터만 유지(훨씬 작은 파일)
+  python webclone/rl/fingering.py taps 키입력.json           자동 더블 부스터로 기록된 파일에 더블 부스터 탭 추가
+뒤의 세 명령은 입력 파일 옆에 (-표준.json / -경량.json / -AI랭킹.json) 또는 --output 경로에 저장하며 기존 파일을 덮어쓰지 않습니다.
 """
 from __future__ import annotations
 
@@ -38,8 +38,8 @@ VIRTUAL = re.compile(r"([A-Za-z0-9][A-Za-z0-9_-]*)-vw-([A-Za-z0-9_-]{1,32})")  #
 # Tools of this project whose exports, before race.dualBoostAuto was written, came from a kart that arms its dual
 # booster (双喷) by itself: the game's 自动双重加速 setting, on by default and in the training environment.
 AUTO_DUAL_BOOST_SOURCES = ("training-model", "web-live", "converted-key-edges")
-AUTO_DUAL_BOOST_TEXT = ("这份指法是开着“自动双喷”跑出来的，游戏的 AI 榜会关掉自动双喷，上榜后少了这些双喷会走偏、撞墙。"
-                        "先把双喷补成按键（训练面板“KSV 录像 → 指法”里选这份文件再下载，或重新从任务卡导出）")
+AUTO_DUAL_BOOST_TEXT = ("이 키 입력은 '자동 더블 부스터'가 켜진 상태로 주행한 기록입니다. 게임의 AI 랭킹에서는 자동 더블 부스터가 꺼지므로, 그대로 등록하면 더블 부스터가 누락되어 경로를 이탈하거나 벽에 충돌합니다. "
+                        "먼저 더블 부스터를 키 입력으로 보정하세요(학습 패널의 'KSV 리플레이 → 키 입력'에서 이 파일을 선택해 다시 다운로드하거나, 작업 카드에서 다시 내보내기).")
 
 
 def _integer(value, low, high):
@@ -66,14 +66,14 @@ def is_fingering(data) -> bool:
 def standard_problems(data) -> list[str]:
     """Why a file is not a 指法标准 file; an empty list means every tool here and the game's AI 榜 parser accept it."""
     if not isinstance(data, dict):
-        return ["文件不是 JSON 对象"]
+        return ["파일이 JSON 객체가 아닙니다"]
     problems = []
     if data.get("format") != FORMAT:
-        problems.append(f"format 应为 {FORMAT}")
+        problems.append(f"format은 {FORMAT}여야 합니다")
     timing = data.get("timing")
     declared = timing.get("tickMs") if isinstance(timing, dict) else None
     if not isinstance(declared, int) or isinstance(declared, bool) or declared not in TICKS_MS:
-        problems.append("timing.tickMs 应为 " + " 或 ".join(str(value) for value in TICKS_MS))
+        problems.append("timing.tickMs는 " + " 또는 ".join(str(value) for value in TICKS_MS) + "여야 합니다")
     # A file with another tick length is read as 16 ms ticks for the rest of the check; it is not a standard file either way.
     tick_length = tick_ms(data)
     limit = max_ticks(tick_length)
@@ -84,43 +84,43 @@ def standard_problems(data) -> list[str]:
     track_ok = isinstance(track, str) and TRACK.fullmatch(track) is not None
     kart = race.get("kart").get("itemId") if isinstance(race.get("kart"), dict) else None
     if not track_ok:
-        problems.append("race.trackId 应为游戏的赛道编号（字母、数字、下划线，最多 64 个字符）")
+        problems.append("race.trackId는 게임의 트랙 ID(영문자, 숫자, 밑줄, 최대 64자)여야 합니다")
     if not _integer(kart, 0, 65535):
-        problems.append("race.kart.itemId 应为 0–65535 的车型编号")
+        problems.append("race.kart.itemId는 0–65535 범위의 카트 ID여야 합니다")
     if not _integer(race.get("laps"), 1, 9):
-        problems.append("race.laps 应为 1–9")
+        problems.append("race.laps는 1–9 사이여야 합니다")
     if not isinstance(source, dict):
-        problems.append("缺少 conversion.sourceConfiguration（赛道、车型、服务器、速度、资源版本、个人/组队氮气、起步位）")
+        problems.append("conversion.sourceConfiguration(트랙, 카트, 서버, 속도, 리소스 버전, 개인/팀 부스터, 출발 위치)이 누락되었습니다")
     else:
         if not isinstance(source.get("track"), str) or not track_ok or source["track"].lower() != track.lower():
-            problems.append("conversion.sourceConfiguration.track 与 race.trackId 不一致")
+            problems.append("conversion.sourceConfiguration.track이 race.trackId와 일치하지 않습니다")
         if not _integer(source.get("kart"), 0, 65535) or source.get("kart") != kart:
-            problems.append("conversion.sourceConfiguration.kart 与 race.kart.itemId 不一致")
+            problems.append("conversion.sourceConfiguration.kart가 race.kart.itemId와 일치하지 않습니다")
         if not isinstance(source.get("region"), str) or not source["region"]:
-            problems.append("conversion.sourceConfiguration.region 应写明服务器规则（如 国服）")
+            problems.append("conversion.sourceConfiguration.region에 서버 규칙(예: 国服)을 명시해야 합니다")
         if not isinstance(source.get("resourceVersion"), str) or not source["resourceVersion"]:
-            problems.append("conversion.sourceConfiguration.resourceVersion 应写明资源版本（如 p3553）")
+            problems.append("conversion.sourceConfiguration.resourceVersion에 리소스 버전(예: p3553)을 명시해야 합니다")
         if not _integer(source.get("speed"), 0, 9):
-            problems.append("conversion.sourceConfiguration.speed 应为 0–9 的速度编号")
+            problems.append("conversion.sourceConfiguration.speed는 0–9 범위의 속도 번호여야 합니다")
         if not isinstance(source.get("personalNitro"), bool):
-            problems.append("conversion.sourceConfiguration.personalNitro 应为 true（个人）或 false（组队）")
+            problems.append("conversion.sourceConfiguration.personalNitro는 true(개인전) 또는 false(팀전)여야 합니다")
         if not _integer(source.get("startSlot"), 0, 8):
-            problems.append("conversion.sourceConfiguration.startSlot 应为 0–8 的起步位")
+            problems.append("conversion.sourceConfiguration.startSlot은 0–8 범위의 출발 위치여야 합니다")
     ticks = data.get("ticks")
     if not isinstance(ticks, list) or not 1 <= len(ticks) <= limit:
-        return [*problems, f"ticks 应有 1–{limit} 拍（最多 10 分钟）"]
+        return [*problems, f"ticks는 1–{limit}틱(최대 10분)이어야 합니다"]
     for index, tick in enumerate(ticks):
         if not isinstance(tick, dict) or not _integer(tick.get("tick"), index, index) or not _integer(tick.get("timeMs"), index * tick_length, index * tick_length):
-            return [*problems, f"第 {index + 1} 拍的 tick / timeMs 不连续"]
+            return [*problems, f"{index + 1}번째 틱의 tick / timeMs가 연속적이지 않습니다"]
         edges = tick.get("edges")
         if not isinstance(edges, list):
-            return [*problems, f"第 {index + 1} 拍缺少按键事件 edges（没有事件时写空数组）"]
+            return [*problems, f"{index + 1}번째 틱에 키 입력 이벤트 edges가 없습니다(이벤트가 없으면 빈 배열 작성)"]
         if len(edges) > MAX_EDGES:
-            return [*problems, f"第 {index + 1} 拍的按键事件超过 {MAX_EDGES} 个"]
+            return [*problems, f"{index + 1}번째 틱의 키 입력 이벤트가 {MAX_EDGES}개를 초과했습니다"]
         for edge in edges:
             if not isinstance(edge, dict) or isinstance(edge.get("action"), bool) or edge.get("action") not in ACTIONS \
                     or not isinstance(edge.get("action"), int) or not isinstance(edge.get("down"), bool):
-                return [*problems, f"第 {index + 1} 拍包含标准以外的按键事件"]
+                return [*problems, f"{index + 1}번째 틱에 표준 외 키 입력 이벤트가 포함되어 있습니다"]
     return problems
 
 
@@ -144,11 +144,11 @@ def ranking_problems(data, size: int | None = None) -> list[str]:
         return problems
     source = data["conversion"]["sourceConfiguration"]
     if source["region"] != "国服":
-        problems.append(f"AI 榜目前只收国服规则的指法（这份是 {source['region']}）")
+        problems.append(f"AI 랭킹은 현재 중국 서버(国服) 규칙의 키 입력만 지원합니다(현재 파일: {source['region']})")
     if source["resourceVersion"] != RESOURCE:
-        problems.append(f"AI 榜目前只收 {RESOURCE} 资源版本的指法")
+        problems.append(f"AI 랭킹은 현재 {RESOURCE} 리소스 버전의 키 입력만 지원합니다")
     if size is not None and size > MAX_BYTES:
-        problems.append("文件超过 AI 榜的 8 MB 上限：用“精简”只保留按键事件后再上传")
+        problems.append("파일이 AI 랭킹의 8 MB 제한을 초과했습니다. '경량화'로 키 입력 이벤트만 남긴 뒤 다시 업로드하세요")
     return problems
 
 
@@ -157,18 +157,18 @@ def caveats(data) -> list[str]:
     race = data.get("race") if isinstance(data, dict) and isinstance(data.get("race"), dict) else {}
     notes = []
     if dual_boost_auto(data):
-        notes.append("这份指法是开着“自动双喷”跑出来的，AI 榜会关掉自动双喷：直接上传会少掉这些双喷，走偏、撞墙，要先把双喷补成按键")
+        notes.append("이 키 입력은 '자동 더블 부스터'가 켜진 상태로 주행한 기록입니다. AI 랭킹에서는 자동 더블 부스터가 꺼지므로, 그대로 업로드하면 더블 부스터가 누락되어 경로를 이탈하거나 벽에 충돌합니다. 먼저 더블 부스터를 키 입력으로 보정해야 합니다")
     if isinstance(race.get("build"), str) and race["build"]:
-        notes.append(f"这份指法是改装后的车辆跑出来的（改装码 {race['build']}），AI 榜只用原厂车，上榜后走线和成绩会不同")
+        notes.append(f"이 키 입력은 튜닝된 카트로 주행한 기록입니다(튜닝 코드 {race['build']}). AI 랭킹은 순정 카트만 사용하므로 등록 시 주행 라인과 기록이 달라집니다")
     if isinstance(race.get("trainingMap"), str) and race["trainingMap"]:
-        notes.append(f"这份指法在带空气墙的训练图 {race['trainingMap']} 上跑出，游戏里没有这些墙")
+        notes.append(f"이 키 입력은 투명 벽이 있는 연습 맵 {race['trainingMap']}에서 주행한 기록이며, 실제 게임에는 해당 벽이 없습니다")
     return notes
 
 
 def _held(tick, index):
     keys = tick.get("keys")
     if not isinstance(keys, dict) or any(not isinstance(keys.get(key), bool) for key in KEYS):
-        raise ValueError(f"第 {index + 1} 拍既没有按键事件 edges，也没有完整的按住状态 keys，无法升级。")
+        raise ValueError(f"{index + 1}번째 틱에 키 입력 이벤트 edges와 완전한 눌림 상태 keys가 모두 없어 업그레이드할 수 없습니다.")
     return {key: keys[key] for key in KEYS}
 
 
@@ -179,12 +179,12 @@ def upgrade(data) -> dict:
     conversion.sourceConfiguration. A virtual training map becomes its base track, which is the one the game has.
     Everything else in the file stays."""
     if not is_fingering(data):
-        raise ValueError(f"不是指法 JSON（{FORMAT}）。")
+        raise ValueError(f"키 입력 JSON({FORMAT})이 아닙니다.")
     if not standard_problems(data):
         return data
     race = data.get("race")
     if not isinstance(race, dict) or not isinstance(race.get("kart"), dict):
-        raise ValueError("指法缺少比赛信息（race），无法升级。")
+        raise ValueError("키 입력 파일에 경기 정보(race)가 없어 업그레이드할 수 없습니다.")
     result = dict(data)
     race = dict(race)
     virtual = VIRTUAL.fullmatch(str(race.get("trackId", "")))
@@ -194,7 +194,7 @@ def upgrade(data) -> dict:
     result["race"] = race
     ticks = data["ticks"]
     if any(not isinstance(tick, dict) for tick in ticks):
-        raise ValueError("指法的逐拍记录无效，无法升级。")
+        raise ValueError("키 입력의 틱별 기록이 유효하지 않아 업그레이드할 수 없습니다.")
     if not all(isinstance(tick.get("edges"), list) for tick in ticks):
         before, upgraded = dict.fromkeys(KEYS, False), []
         for index, tick in enumerate(ticks):
@@ -216,7 +216,7 @@ def upgrade(data) -> dict:
     result["conversion"] = conversion
     left = standard_problems(result)
     if left:
-        raise ValueError("这份指法无法升级为标准格式：" + "；".join(left))
+        raise ValueError("이 키 입력은 표준 형식으로 업그레이드할 수 없습니다: " + "; ".join(left))
     return result
 
 
@@ -240,7 +240,7 @@ def core(data) -> dict:
 def describe(data, size: int | None = None) -> dict:
     """What the panel and the command line say about a file."""
     if not is_fingering(data):
-        return {"fingering": False, "standard": False, "ranked": False, "problems": [f"不是指法 JSON（{FORMAT}）"], "ranking": [],
+        return {"fingering": False, "standard": False, "ranked": False, "problems": [f"키 입력 JSON({FORMAT})이 아닙니다"], "ranking": [],
                 "dualBoostAuto": False, "caveats": []}
     problems = standard_problems(data)
     ranking = [] if problems else ranking_problems(data, size)
@@ -276,30 +276,30 @@ def main(argv=None):
     try:
         data = json.loads(raw.decode("utf-8-sig"))
     except (UnicodeError, ValueError):
-        raise SystemExit("文件不是有效的 UTF-8 JSON。") from None
+        raise SystemExit("유효한 UTF-8 JSON 파일이 아닙니다.") from None
     if args.command == "check":
         report = describe(data, len(raw))
         if not report["fingering"]:
             raise SystemExit(report["problems"][0])
-        print(f"{report['track']} · 车型 {report['kart']} · {report['laps']} 圈 · {report['ticks']} 拍（每拍 {report['tickMs']} 毫秒，{report['seconds']:.2f} 秒）· {report['events']} 个按键事件")
+        print(f"{report['track']} · 카트 {report['kart']} · {report['laps']}랩 · {report['ticks']}틱(틱당 {report['tickMs']}ms, {report['seconds']:.2f}초) · 키 입력 이벤트 {report['events']}개")
         if report["standard"]:
-            print("符合指法标准。")
+            print("키 입력 표준에 적합합니다.")
             if not report["ranked"]:
-                print("AI 榜目前不收：" + "；".join(report["ranking"]))
+                print("AI 랭킹에 등록할 수 없습니다: " + "; ".join(report["ranking"]))
             elif report["dualBoostAuto"]:
-                print("AI 榜会收下这份文件，但跑出来和这里不一样（见下）。补上双喷按键：python webclone/rl/fingering.py taps <文件>")
+                print("AI 랭킹에서 이 파일을 받을 수는 있지만 실제 주행 결과가 달라집니다(아래 참고). 더블 부스터 키 입력 보정: python webclone/rl/fingering.py taps <파일>")
             else:
-                print("可以直接上传游戏的 AI 榜。")
+                print("게임의 AI 랭킹에 바로 업로드할 수 있습니다.")
             for note in report["caveats"]:
-                print("注意：" + note + "。")
+                print("주의: " + note + ".")
             return 0
-        print("不符合指法标准：" + "；".join(report["problems"]))
+        print("키 입력 표준에 맞지 않습니다: " + "; ".join(report["problems"]))
         if not report["upgradable"]:
-            print("这份文件缺的内容补不出来，不能自动升级。")
+            print("누락된 내용을 복원할 수 없어 자동 업그레이드가 불가능합니다.")
         elif report["dualBoostAuto"]:
-            print("这是标准之前导出的旧指法，并且是开着自动双喷跑出来的。升级并补上双喷按键：python webclone/rl/fingering.py taps <文件>")
+            print("표준 제정 이전에 내보낸 구버전 키 입력이며 자동 더블 부스터가 켜진 상태로 주행했습니다. 업그레이드 및 더블 부스터 키 입력 보정: python webclone/rl/fingering.py taps <파일>")
         else:
-            print("这是标准之前导出的旧指法，可以升级：python webclone/rl/fingering.py upgrade <文件>")
+            print("표준 제정 이전에 내보낸 구버전 키 입력이며 업그레이드할 수 있습니다: python webclone/rl/fingering.py upgrade <파일>")
         return 1
     try:
         if args.command == "taps":
@@ -311,14 +311,14 @@ def main(argv=None):
     except ValueError as error:
         raise SystemExit(str(error)) from None
     if args.command == "upgrade" and dual_boost_auto(result):
-        print("注意：" + caveats(result)[0] + "。")
-    suffix = {"upgrade": "-标准.json", "core": "-精简.json", "taps": "-AI榜.json"}[args.command]
+        print("주의: " + caveats(result)[0] + ".")
+    suffix = {"upgrade": "-표준.json", "core": "-경량.json", "taps": "-AI랭킹.json"}[args.command]
     output = (args.output or args.input.with_name(args.input.stem + suffix)).resolve()
     if output == args.input.resolve() or output.exists():
-        raise SystemExit(f"输出已存在或与输入相同，请用 --output 另选位置（不覆盖文件）：{output}")
+        raise SystemExit(f"출력 파일이 이미 존재하거나 입력 파일과 동일합니다. 덮어쓰지 않도록 --output으로 다른 경로를 지정하세요: {output}")
     with output.open("xb") as stream:
         stream.write(encode(result))
-    print(f"已写出：{output}")
+    print(f"저장 완료: {output}")
     return 0
 
 

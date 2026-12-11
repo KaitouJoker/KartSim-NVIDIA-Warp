@@ -47,7 +47,7 @@ def wall_file(map_id: str) -> Path | None:
     if path is None:
         return None
     if not path.is_file():
-        raise FileNotFoundError(f"找不到虚拟地图 {map_id} 的墙体文件：{path}")
+        raise FileNotFoundError(f"가상 맵 {map_id}의 벽 파일을 찾을 수 없습니다: {path}")
     return path
 
 
@@ -57,10 +57,10 @@ def load(map_id: str) -> dict | None:
         return None
     data = json.loads(path.read_text("utf-8"))
     if data.get("version") != 1:
-        raise ValueError(f"{map_id} 的虚拟墙版本不受支持")
+        raise ValueError(f"{map_id}의 가상 벽 버전은 지원되지 않습니다")
     walls = data.get("walls")
     if data.get("track") != base_track(map_id) or not isinstance(walls, list) or len(walls) > MAX_WALLS:
-        raise ValueError(f"{map_id} 的虚拟墙文件与地图不匹配")
+        raise ValueError(f"{map_id}의 가상 벽 파일이 맵과 일치하지 않습니다")
     return data
 
 

@@ -6,7 +6,7 @@ without requiring `panel.py` or `farm.py` to be running (with optional `--dispat
 submit jobs to a running local `farm.py` hub).
 
 Examples:
-  python kart_train.py catalog pets --search 飞龙
+  python kart_train.py catalog pets --search 드래곤
   python kart_train.py single --track village_R01 --kart 0 --pet 1 --arch mlp_82 --hours 1
   python kart_train.py base --name pro_v1 --arch pro_137 --tracks village_R01,forest_I02 --karts 0 --build-presets stock,full_max --pets 0,1 --hours 4
   python kart_train.py lora --base pro_v1 --name r01_pet1 --track village_R01 --kart 0 --pet 1 --rank 16 --hours 1.5
@@ -61,107 +61,107 @@ LORA_SCOPE_CATALOG: tuple[dict[str, Any], ...] = (
     {
         "id": "foundation_track",
         "compatibleWith": ["foundation_base", "foundation_xl"],
-        "label": "Foundation 赛道冲榜预设",
-        "whenToUse": "目标车型/飞宠与底模已见分布相近，专注单图或少量赛道冲榜时首选（自带前 2 轮 Critic PopArt 独立暖机）。",
-        "modules": "全层 attn.{q,k,v,out}_proj (r=16) + 后半层 SwiGLU FFN (r=16) + actor.action_head (r_eff=13)",
+        "label": "Foundation 트랙 타임어택 프리셋",
+        "whenToUse": "대상 카트/플라잉 펫이 베이스 모델이 학습한 분포와 유사하고 단일 또는 소수 트랙 기록 단축에 집중할 때 기본 추천(초기 2라운드 Critic PopArt 단독 워밍업 포함).",
+        "modules": "전체 레이어 attn.{q,k,v,out}_proj (r=16) + 후반 레이어 SwiGLU FFN (r=16) + actor.action_head (r_eff=13)",
     },
     {
         "id": "foundation_full_adapt",
         "compatibleWith": ["foundation_base", "foundation_xl"],
-        "label": "Foundation 跨世代车/新改装/新飞宠全适配预设",
-        "whenToUse": "换上底模未见过的新世代车型、特殊魔方满改或强力新飞宠，需要校准滑移率/氮气时长/加速度响应时使用。",
-        "modules": "foundation_track 全部层 + 全层物理条件 FiLM (r=8) + actor.physics_encoder.last (r=8)",
+        "label": "Foundation 신규 세대 카트/신규 튜닝/신규 플라잉 펫 전체 적응 프리셋",
+        "whenToUse": "베이스 모델이 보지 못한 신규 세대 카트, 특수 큐브 풀튜닝 또는 신규 고성능 플라잉 펫으로 교체하여 슬립률/부스터 지속 시간/가속 반응을 보정할 때 사용합니다.",
+        "modules": "foundation_track 전체 레이어 + 전체 레이어 물리 조건 FiLM (r=8) + actor.physics_encoder.last (r=8)",
     },
     {
         "id": "actor_only",
         "compatibleWith": ["pro_137", "pro_137_xl", "mlp_82_wide", "mlp_82", "foundation_base", "foundation_xl"],
-        "label": "通用仅策略主干适配",
-        "whenToUse": "Pro / 宽 MLP 底模微调默认推荐，保留底模价值几何，抗遗忘与抗过拟合最稳。",
-        "modules": "策略特征与主干 Linear/Conv1d 层（不含最终动作输出头与价值分支）",
+        "label": "범용 정책 백본 전용 적응",
+        "whenToUse": "Pro / 와이드 MLP 베이스 모델 파인튜닝 기본 추천. 베이스 모델의 가치 구조를 유지해 망각 및 과적합 방지에 가장 안정적입니다.",
+        "modules": "정책 특징 및 백본 Linear/Conv1d 레이어(최종 액션 출력 헤드 및 가치 분기 제외)",
     },
     {
         "id": "actor_and_heads",
         "compatibleWith": ["pro_137", "pro_137_xl", "mlp_82_wide", "mlp_82", "foundation_base", "foundation_xl"],
-        "label": "通用策略 + 动作输出头适配",
-        "whenToUse": "Pro / MLP 底模迁移到操作节奏差异较大的赛道或车型时使用。",
-        "modules": "全部策略分支及最终动作输出头",
+        "label": "범용 정책 + 액션 출력 헤드 적응",
+        "whenToUse": "Pro / MLP 베이스 모델을 조작 리듬 차이가 큰 트랙이나 카트로 전이할 때 사용합니다.",
+        "modules": "전체 정책 분기 및 최종 액션 출력 헤드",
     },
     {
         "id": "all",
         "compatibleWith": ["pro_137", "pro_137_xl", "mlp_82_wide", "mlp_82", "foundation_base", "foundation_xl"],
-        "label": "全网络注入适配",
-        "whenToUse": "Pro / MLP 底模跨度极大（如个人赛底模迁组队赛或全新规则）时使用，表达力最强。",
-        "modules": "Actor + Critic 全部 Linear/Conv1d 层",
+        "label": "전체 네트워크 주입 적응",
+        "whenToUse": "Pro / MLP 베이스 모델에서 도메인 차이가 매우 클 때(예: 개인전 베이스 모델을 팀전이나 새 규칙으로 전이) 사용하며 표현력이 가장 높습니다.",
+        "modules": "Actor + Critic 전체 Linear/Conv1d 레이어",
     },
 )
 
 BACKBONE_ADVICE: dict[str, str] = {
-    "foundation_base": "主力底模首选（8GB 显存友好）：9464维原生双层 BEV + 84维成车/飞宠物理条件 + 32帧历史 + PopArt 双头价值",
-    "foundation_xl": "旗舰大规模底模（建议 ≥16GB 显存）：56.6M 参数，适合 20+ 赛道 × 多世代车 × 多飞宠长时预训练",
-    "pro_137": "高吞吐纯竞速底模：无 BEV 射线开销，采样极快，适合常规平面竞速图快速预训练",
-    "pro_137_xl": "大容量 137 维底模：768/1024 宽残差主干，适合无立交/断桥需求的批量竞速预训练",
-    "mlp_82_wide": "网页离线 AI 司机兼容底模：512×3 Tanh，唯一支持多图预训练且能直接导出 live-policy 实时接管",
-    "mlp_82": "经典单图轻量网络：推理极快，适合零基础单图快练并导出网页离线 AI 司机",
+    "foundation_base": "주력 베이스 모델 추천(8GB VRAM 적합): 9464차원 네이티브 듀얼 레이어 BEV + 84차원 카트/플라잉 펫 물리 조건 + 32프레임 히스토리 + PopArt 듀얼 헤드 가치",
+    "foundation_xl": "플래그십 대규모 베이스 모델(≥16GB VRAM 권장): 56.6M 파라미터, 20개 이상 트랙 × 다세대 카트 × 다수 플라잉 펫 장기 사전학습에 적합",
+    "pro_137": "고처리량 순수 스피드 베이스 모델: BEV 레이캐스트 오버헤드 없이 샘플링이 매우 빠르며 일반 평면 스피드 트랙의 빠른 사전학습에 적합",
+    "pro_137_xl": "대용량 137차원 베이스 모델: 768/1024 와이드 잔차 백본, 입체 교차로/단절 구간이 없는 대량 스피드 사전학습에 적합",
+    "mlp_82_wide": "웹 오프라인 AI 드라이버 호환 베이스 모델: 512×3 Tanh, 다중 트랙 사전학습을 지원하면서 live-policy 실시간 제어로 바로 내보낼 수 있는 유일한 모델",
+    "mlp_82": "클래식 단일 트랙 경량 네트워크: 추론이 매우 빠르며 베이스 모델 없이 단일 트랙을 빠르게 학습해 웹 오프라인 AI 드라이버로 내보내기에 적합",
 }
 
 STRATEGY_GUIDE_DATA: dict[str, Any] = {
     "modes": {
-        "title": "一、三种训练模式怎么选（Single vs Base vs LoRA）",
+        "title": "1. 세 가지 학습 모드 선택 기준 (Single vs Base vs LoRA)",
         "items": [
-            "1. [LoRA 微调 · 日常冲榜首选] 只要手头已有同规则（个人/组队、同速度档位）底模，优先跑 `lora`：继承底模路线前瞻、漂移出弯与双层 BEV 避障先验，0.5–2 小时即可收敛，并同步导出轻量 *_lora.pt 与合并完整 best.pt。",
-            "2. [底模训练 · 一次投入长期复用] 需要跨赛道、跨世代车、跨改装与 126 只飞宠建立通用驾驶底座时跑 `base`（4–24 小时，支持 `--resume auto` 随时断点续训）。",
-            "3. [单图专训 · 零底座或网页实时 AI 司机] 尚无可用底模只想快速练 1 张图，或必须导出 `mlp_82` / `mlp_82_wide` 到网页端“游戏本体 / AI 司机”实时开跑时跑 `single`。",
+            "1. [LoRA 파인튜닝 · 일상 타임어택 기본 추천] 동일 규칙(个人/组队, 동일 속도 등급)의 베이스 모델이 있다면 `lora`를 우선 실행하세요. 베이스 모델의 주행 라인 예측, 드리프트 탈출, 듀얼 레이어 BEV 장애물 회피 사전 지식을 이어받아 0.5~2시간 만에 수렴하며 경량 *_lora.pt와 병합된 전체 best.pt를 함께 내보냅니다.",
+            "2. [베이스 모델 학습 · 한 번 구축해 장기 재사용] 여러 트랙, 다세대 카트, 다양한 튜닝 및 126종 플라잉 펫에 대응하는 범용 주행 기반을 구축할 때 `base`를 실행하세요(4~24시간 소요, `--resume auto`로 언제든 이어서 학습 가능).",
+            "3. [단일 트랙 전용 학습 · 베이스 없음 또는 웹 실시간 AI 드라이버] 사용할 베이스 모델 없이 트랙 1개만 빠르게 학습하거나, 웹 버전 \"게임 본체 / AI 드라이버\"에서 실시간 주행할 `mlp_82` / `mlp_82_wide`를 내보내야 할 때 `single`을 실행하세요.",
         ],
     },
     "base": {
-        "title": "二、底模（Base Model）架构与训练矩阵配比策略",
+        "title": "2. 베이스 모델(Base Model) 아키텍처 및 학습 매트릭스 구성 전략",
         "items": [
-            "1. [骨干架构] 8GB 显存主力推荐 `--arch foundation_base`（18.1M，9464维原生双层 BEV + 84维车宠物理条件）；≥16GB 显存且组合数 ≥50 推荐 `--arch foundation_xl`（56.6M）；追求极致采样速度且无需多层立体感知可选 `pro_137`；需网页实时 AI 司机导出选 `mlp_82_wide`。",
-            "2. [赛道选择：机制互补胜过堆数量] 推荐 6–16 张覆盖四类机制的代表图：常规高速弯（village_R01/R02）+ 分叉近道（forest_I02）+ 多层立交/导轨/路面指令（mine_R01）+ 动态机关（factory_I07）。",
-            "3. [车型与改装：双端点锚定] 车型推荐 `--karts-preset generations`（覆盖练习车与跨代物理包络），改装选 `--build-presets stock,full_max` 两端锚点即可让 84 维物理编码器学会平滑插值（注意：Foundation 底模至少包含 ≥2 种不同车/改/宠物理组合，才能在开训时自动拟合 VehPhysNormalizer）。",
-            "4. [飞宠与槽位轮换] 飞宠选 `0`（无飞宠）+ 3–5 只代表加成飞宠即可，无需全选 126 只导致笛卡尔爆炸；8GB 显存建议 `--max-active-slots 4 --rotate-every 5`，≥16GB 显存可设 6–8 槽位。",
+            "1. [백본 아키텍처] 8GB VRAM 환경에서는 `--arch foundation_base`(18.1M, 9464차원 네이티브 듀얼 레이어 BEV + 84차원 카트/펫 물리 조건)를 주력으로 추천합니다. ≥16GB VRAM에 조합 수가 50개 이상이면 `--arch foundation_xl`(56.6M), 다층 입체 인지 없이 최고 샘플링 속도가 필요하면 `pro_137`, 웹 실시간 AI 드라이버 내보내기가 필요하면 `mlp_82_wide`를 선택하세요.",
+            "2. [트랙 선택: 개수보다 기믹 다양성] 네 가지 기믹을 포괄하는 대표 트랙 6~16개를 권장합니다: 일반 고속 코너(village_R01/R02) + 분기 지름길(forest_I02) + 다층 입체/레일/노면 명령(mine_R01) + 동적 기믹(factory_I07).",
+            "3. [카트 및 튜닝: 양 끝단 앵커링] 카트는 `--karts-preset generations`(연습 카트와 세대별 물리 범위 포함), 튜닝은 `--build-presets stock,full_max` 양 끝단 앵커만 지정해도 84차원 물리 인코더가 부드럽게 보간하도록 학습합니다(주의: Foundation 베이스 모델은 학습 시작 시 VehPhysNormalizer를 자동 피팅하려면 서로 다른 카트/튜닝/펫 물리 조합이 최소 2개 이상 필요합니다).",
+            "4. [플라잉 펫 및 슬롯 순환] 플라잉 펫은 `0`(없음) + 대표 보너스 펫 3~5종이면 충분하며 126종 전체 선택으로 인한 조합 폭발을 피하세요. 8GB VRAM은 `--max-active-slots 4 --rotate-every 5`, ≥16GB VRAM은 6~8 슬롯을 권장합니다.",
         ],
     },
     "lora": {
-        "title": "三、LoRA 微调预设（Scope）与超参选择策略",
+        "title": "3. LoRA 파인튜닝 프리셋(Scope) 및 하이퍼파라미터 선택 전략",
         "items": [
-            "1. [Foundation 底模：单图冲榜] 目标车/宠与底模相近时选 `--scope foundation_track`（默认）：仅训练全层 QKVO + 后半层 SwiGLU + 动作头（r=16, α=32，~1MB FP16），前 2 轮自动冻结 Actor 独立暖机 Critic PopArt 价值尺度，彻底防止新图回报冲垮策略。",
-            "2. [Foundation 底模：新车/新改装/新飞宠迁移] 换用底模未见过的新世代车、特殊魔方改装或强力新飞宠时选 `--scope foundation_full_adapt`：额外放开全层物理条件 FiLM 与车参编码末层（r=8, α=16），专门校准漂移滑移率与加速曲线。",
-            "3. [Pro / 宽 MLP 底模] 默认推荐 `--scope actor_only`（最稳抗遗忘）；操作节奏变化大选 `actor_and_heads`；规则跨度极大选 `all`。",
-            "4. [Rank / 学习率 / 规则对齐] 单目标冲榜用默认 `--rank 16 --alpha 32 --lr 5e-4`（0.5–2h）；极近域精修压细节用 `--rank 8 --lr 3e-4`；小批量多目标微调（3–5 图）用 `--rank 32 --alpha 64 --lr 3e-4`。微调的比赛模式（个人/组队）与速度档位应与底模保持一致。",
+            "1. [Foundation 베이스 모델: 단일 트랙 타임어택] 대상 카트/펫이 베이스 모델과 유사하면 `--scope foundation_track`(기본값)을 선택하세요. 전체 레이어 QKVO + 후반 레이어 SwiGLU + 액션 헤드만 학습하며(r=16, α=32, ~1MB FP16), 초기 2라운드 동안 Actor를 자동 동결하고 Critic PopArt 가치 스케일만 워밍업해 새 트랙 보상으로 정책이 붕괴되는 것을 방지합니다.",
+            "2. [Foundation 베이스 모델: 신규 카트/튜닝/플라잉 펫 전이] 베이스 모델이 학습하지 못한 신규 세대 카트, 특수 큐브 튜닝 또는 고성능 신규 플라잉 펫을 사용할 때는 `--scope foundation_full_adapt`를 선택하세요. 전체 레이어 물리 조건 FiLM과 차량 파라미터 인코더 마지막 레이어(r=8, α=16)를 추가로 열어 드리프트 슬립률과 가속 곡선을 정밀 보정합니다.",
+            "3. [Pro / 와이드 MLP 베이스 모델] 기본 추천은 `--scope actor_only`(망각 방지에 가장 안정적)이며, 조작 리듬 변화가 크면 `actor_and_heads`, 규칙 차이가 매우 크면 `all`을 선택하세요.",
+            "4. [Rank / 학습률 / 규칙 일치] 단일 대상 타임어택은 기본값 `--rank 16 --alpha 32 --lr 5e-4`(0.5~2시간), 근접 도메인 정밀 미세 조정은 `--rank 8 --lr 3e-4`, 소규모 다중 대상 파인튜닝(3~5트랙)은 `--rank 32 --alpha 64 --lr 3e-4`를 권장합니다. 파인튜닝 시 경기 모드(个人/组队)와 속도 등급은 베이스 모델과 일치시켜 주세요.",
         ],
     },
 }
 
-CLI_TOP_EPILOG = """选型速查（详细手册请运行 `python kart_train.py guide`）：
-  • 日常单图冲榜 / 新车飞宠适配 ──> 已有同规则底模时首选 `lora`（0.5–2h，双产出 *_lora.pt + 合并 best.pt）
-  • 跨图跨车飞宠通用底座预训练 ──> 推荐 `base --arch foundation_base`（8GB显存）或 `foundation_xl`（≥16GB显存）
-  • 无底模单图直练 / 网页AI司机 ─> 用 `single --arch mlp_82`（兼容网页实时接管）或 `pro_137`
+CLI_TOP_EPILOG = """선택 요약(상세 가이드는 `python kart_train.py guide` 실행):
+  • 일상 단일 트랙 타임어택 / 신규 카트·펫 적응 ──> 동일 규칙 베이스 모델이 있으면 `lora` 우선 추천(0.5~2시간, *_lora.pt + 병합 best.pt 동시 출력)
+  • 다중 트랙·카트·펫 범용 베이스 사전학습 ──> `base --arch foundation_base`(8GB VRAM) 또는 `foundation_xl`(≥16GB VRAM) 추천
+  • 베이스 모델 없는 단일 트랙 학습 / 웹 AI 드라이버 ─> `single --arch mlp_82`(웹 실시간 제어 호환) 또는 `pro_137`
 """
 
-CLI_BASE_EPILOG = """底模选型与配比建议：
-  • 骨干架构：主力推荐 `--arch foundation_base`（18.1M，9464维双层 BEV + 84维车宠物理条件，8GB 显存友好）；
-              ≥16GB 显存大规模矩阵选 `foundation_xl`（56.6M）；纯平面高吞吐选 `pro_137`；需网页 AI 司机导出选 `mlp_82_wide`。
-  • 赛道配比：选 6–16 张机制互补图（常规弯 village_R01 + 分叉近道 forest_I02 + 立交导轨 mine_R01 + 动态机关 factory_I07）。
-  • 车改飞宠：`--karts-preset generations --build-presets stock,full_max --pets 0,1,12`（用原装+满改双端点锚定物理空间；
-              Foundation 底模请确保 ≥2 种不同车/改/宠组合，以便开训自动拟合 84 维车参归一化器）。
-  • 显存轮换：8GB 显存建议 `--max-active-slots 4 --rotate-every 5`；≥16GB 显存可设 `--max-active-slots 8`。
+CLI_BASE_EPILOG = """베이스 모델 선택 및 구성 권장:
+  • 백본 아키텍처: 주력 추천 `--arch foundation_base`(18.1M, 9464차원 듀얼 레이어 BEV + 84차원 카트/펫 물리 조건, 8GB VRAM 적합),
+              ≥16GB VRAM 대규모 매트릭스는 `foundation_xl`(56.6M), 순수 평면 고처리량은 `pro_137`, 웹 AI 드라이버 내보내기는 `mlp_82_wide`.
+  • 트랙 구성: 기믹이 상호 보완되는 6~16개 트랙 선택(일반 코너 village_R01 + 분기 지름길 forest_I02 + 입체/레일 mine_R01 + 동적 기믹 factory_I07).
+  • 카트/튜닝/펫: `--karts-preset generations --build-presets stock,full_max --pets 0,1,12`(순정+풀튜닝 양 끝단으로 물리 공간 앵커링;
+              Foundation 베이스 모델은 학습 시작 시 84차원 차량 파라미터 정규화기 자동 피팅을 위해 서로 다른 조합을 최소 2개 이상 포함하세요).
+  • VRAM 순환: 8GB VRAM은 `--max-active-slots 4 --rotate-every 5`, ≥16GB VRAM은 `--max-active-slots 8` 권장.
 """
 
-CLI_LORA_EPILOG = """LoRA 微调选型建议：
-  • Foundation 底模 (`foundation_base` / `foundation_xl`)：
-      - `--scope foundation_track`（默认，单图冲榜首选）：车/宠与底模相近时用，自带 2 轮 Critic PopArt 暖机防崩塌。
-      - `--scope foundation_full_adapt`（跨代新车/新改装/新飞宠首选）：额外微调全层物理 FiLM + 车参编码末层 (r=8)。
-  • Pro / 宽 MLP 底模 (`pro_137` / `mlp_82_wide`)：
-      - 默认 `--scope actor_only` 最稳抗过拟合；跨度较大选 `actor_and_heads` 或 `all`。
-  • 秩与学习率：单目标冲榜 `--rank 16 --alpha 32 --lr 5e-4`（0.5–2h）；近域精修 `--rank 8 --lr 3e-4`；多目标 `--rank 32 --lr 3e-4`。
-  • 规则一致性：请保持 `--mode`（个人/组队）与 `--speed-version/--speed-tier` 与底模训练时一致。
+CLI_LORA_EPILOG = """LoRA 파인튜닝 선택 권장:
+  • Foundation 베이스 모델 (`foundation_base` / `foundation_xl`):
+      - `--scope foundation_track`(기본값, 단일 트랙 타임어택 우선): 카트/펫이 베이스 모델과 유사할 때 사용, 붕괴 방지를 위한 Critic PopArt 2라운드 워밍업 포함.
+      - `--scope foundation_full_adapt`(신규 세대 카트/튜닝/펫 우선): 전체 레이어 물리 FiLM + 차량 파라미터 인코더 말단(r=8) 추가 파인튜닝.
+  • Pro / 와이드 MLP 베이스 모델 (`pro_137` / `mlp_82_wide`):
+      - 기본 `--scope actor_only`가 과적합 방지에 가장 안정적이며, 도메인 차이가 크면 `actor_and_heads` 또는 `all` 선택.
+  • Rank 및 학습률: 단일 대상 타임어택 `--rank 16 --alpha 32 --lr 5e-4`(0.5~2시간), 근접 도메인 미세 조정 `--rank 8 --lr 3e-4`, 다중 대상 `--rank 32 --lr 3e-4`.
+  • 규칙 일치: `--mode`(个人/组队)와 `--speed-version/--speed-tier`를 베이스 모델 학습 시와 동일하게 유지하세요.
 """
 
-CLI_SINGLE_EPILOG = """单图专训选型建议：
-  • 若已有同规则底模，改用 `python kart_train.py lora --base <底模名> ...` 通常能快 3–5 倍达到更高成绩。
-  • 若需将模型导入网页端“游戏本体 / AI 司机”实时开跑，请保持 `--arch mlp_82` 或 `--arch mlp_82_wide`。
-  • 若仅需离线刷最快权威 `.ksv` 回放与标准指法 `.json`，可选 `--arch pro_137` 或 `--arch foundation_base`。
+CLI_SINGLE_EPILOG = """단일 트랙 전용 학습 선택 권장:
+  • 동일 규칙의 베이스 모델이 있다면 `python kart_train.py lora --base <베이스 모델명> ...`을 사용하는 편이 보통 3~5배 빠르게 더 좋은 기록에 도달합니다.
+  • 웹 버전 "게임 본체 / AI 드라이버"로 가져와 실시간 주행하려면 `--arch mlp_82` 또는 `--arch mlp_82_wide`를 유지하세요.
+  • 오프라인 최고 기록 공식 `.ksv` 리플레이 및 표준 키입력 `.json` 추출만 필요하다면 `--arch pro_137` 또는 `--arch foundation_base`를 선택할 수 있습니다.
 """
 
 
@@ -169,13 +169,13 @@ def _base_strategy_tips(arch: str, cohort: dict[str, Any]) -> list[str]:
     tips: list[str] = []
     distinct_veh = len({(e["kart"], e.get("build", ""), e.get("pet", 0)) for e in cohort.get("entries", [])})
     if arch == "mlp_82":
-        tips.append("当前底模选择了轻量 mlp_82 (0.18M)，多图泛化容量有限；建议改用 `--arch foundation_base` 或 `--arch mlp_82_wide`。")
+        tips.append("현재 베이스 모델로 경량 mlp_82 (0.18M)가 선택되어 다중 트랙 일반화 용량이 제한적입니다. `--arch foundation_base` 또는 `--arch mlp_82_wide` 사용을 권장합니다.")
     elif arch.startswith("foundation_") and distinct_veh < 2:
-        tips.append("当前 Foundation 底模仅有 1 种车/改/宠物理组合；建议传入 `--build-presets stock,full_max` 或多辆车型（≥2 种物理配置）以激活 84 维车参归一化器自动拟合。")
+        tips.append("현재 Foundation 베이스 모델에 카트/튜닝/펫 물리 조합이 1개뿐입니다. 84차원 차량 파라미터 정규화기 자동 피팅을 활성화하려면 `--build-presets stock,full_max` 또는 2종 이상의 카트(물리 설정 ≥2개)를 지정해 주세요.")
     elif arch.startswith("foundation_"):
-        tips.append(f"已启用 {arch} 原生 9464 维双层 BEV + {distinct_veh} 种车宠物理签名自动归一化。")
+        tips.append(f"{arch} 네이티브 9464차원 듀얼 레이어 BEV + {distinct_veh}종의 카트/펫 물리 시그니처 자동 정규화가 활성화되었습니다.")
     else:
-        tips.append(f"当前使用 {arch}；若赛道含多层立交/断桥或需跨世代新车/飞宠条件泛化，推荐 `--arch foundation_base`。")
+        tips.append(f"현재 {arch}를 사용 중입니다. 트랙에 다층 입체 교차로/단절 구간이 있거나 신규 세대 카트/플라잉 펫 조건 일반화가 필요하면 `--arch foundation_base`를 권장합니다.")
     return tips
 
 
@@ -183,15 +183,15 @@ def _lora_strategy_tips(arch: str, scope: str, rank: int, target_count: int) -> 
     tips: list[str] = []
     if arch.startswith("foundation_"):
         if scope == "foundation_track":
-            tips.append("已选 Foundation 赛道冲榜预设 (foundation_track)：前 2 轮将自动冻结 Actor 暖机校准 PopArt 价值头；若目标使用了底模未见过的新世代车/飞宠，可改用 `--scope foundation_full_adapt`。")
+            tips.append("Foundation 트랙 타임어택 프리셋(foundation_track)이 선택되었습니다. 초기 2라운드 동안 Actor를 자동 동결해 PopArt 가치 헤드를 워밍업·보정하며, 베이스 모델이 보지 못한 신규 세대 카트/플라잉 펫을 사용할 경우 `--scope foundation_full_adapt`를 권장합니다.")
         elif scope == "foundation_full_adapt":
-            tips.append("已选 Foundation 跨车/飞宠全适配预设 (foundation_full_adapt)：同步微调全层物理 FiLM 与车参编码末层 (r=8)，适合新世代车/新改装/新飞宠迁移。")
+            tips.append("Foundation 카트/플라잉 펫 전체 적응 프리셋(foundation_full_adapt)이 선택되었습니다. 전체 레이어 물리 FiLM과 차량 파라미터 인코더 말단(r=8)을 함께 파인튜닝하여 신규 세대 카트/튜닝/플라잉 펫 전이에 적합합니다.")
         else:
-            tips.append(f"当前 Foundation 底模使用了通用 scope={scope}；通常更推荐专属 `--scope foundation_track` 或 `foundation_full_adapt`。")
+            tips.append(f"현재 Foundation 베이스 모델에 범용 scope={scope}가 지정되었습니다. 보통 전용 `--scope foundation_track` 또는 `foundation_full_adapt`를 더 권장합니다.")
     else:
-        tips.append(f"当前 {arch} 底模使用 scope={scope}, r={rank}；请确保比赛模式与速度档位与底模一致。")
+        tips.append(f"현재 {arch} 베이스 모델에 scope={scope}, r={rank}가 적용됩니다. 경기 모드와 속도 등급이 베이스 모델과 일치하는지 확인해 주세요.")
     if target_count > 1 and rank < 16:
-        tips.append(f"当前为多目标 LoRA（{target_count} 组）且 rank={rank} 偏小，建议提升至 `--rank 16` 或 `--rank 32`。")
+        tips.append(f"현재 다중 대상 LoRA({target_count}개 조합) 대비 rank={rank}가 다소 작습니다. `--rank 16` 또는 `--rank 32`로 높이는 것을 권장합니다.")
     return tips
 
 
@@ -213,10 +213,10 @@ def _load_json_config(path_str: str) -> dict[str, Any]:
         return {}
     p = Path(path_str)
     if not p.is_file():
-        raise FileNotFoundError(f"找不到配置文件：{path_str}")
+        raise FileNotFoundError(f"설정 파일을 찾을 수 없습니다: {path_str}")
     data = json.loads(p.read_text("utf-8"))
     if not isinstance(data, dict):
-        raise ValueError(f"配置文件必须是 JSON 对象：{path_str}")
+        raise ValueError(f"설정 파일은 JSON 객체여야 합니다: {path_str}")
     return data
 
 
@@ -265,7 +265,7 @@ def _tracks_for_preset(preset: str, trainable: dict[str, dict]) -> list[str]:
         return speed or sorted(trainable.keys())
     if preset == "all_trainable":
         return sorted(trainable.keys())
-    raise ValueError(f"未知的赛道预设：{preset}")
+    raise ValueError(f"알 수 없는 트랙 프리셋입니다: {preset}")
 
 
 def _karts_for_preset(preset: str, valid_karts: dict[int, dict]) -> list[int]:
@@ -286,14 +286,14 @@ def _karts_for_preset(preset: str, valid_karts: dict[int, dict]) -> list[int]:
                 seen_grades.add(g)
                 chosen.append(kid)
         return chosen
-    raise ValueError(f"未知的车型预设：{preset}")
+    raise ValueError(f"알 수 없는 카트 프리셋입니다: {preset}")
 
 
 def _resolve_model_target(ref: str, which: str = "best", models_dir: str = "") -> tuple[Path, Path, dict]:
     """Resolve a model reference (`<name>`, `<base>/loras/<lora>`, or `.pt` path) -> (ckpt_path, model_dir, manifest)."""
     raw = str(ref or "").strip()
     if not raw:
-        raise ValueError("必须指定 --model 模型名或 .pt 路径。")
+        raise ValueError("--model로 모델 이름 또는 .pt 경로를 지정해야 합니다.")
     p = Path(raw)
     if p.is_file():
         mdir = p.parent
@@ -310,14 +310,14 @@ def _resolve_model_target(ref: str, which: str = "best", models_dir: str = "") -
     if mdir is None:
         mdir = model_store.resolve_model_dir(norm, models_dir=models_dir or None, create=False)
     if not mdir.is_dir():
-        raise FileNotFoundError(f"找不到模型目录：{ref}（搜索根目录：{root}）")
+        raise FileNotFoundError(f"모델 디렉토리를 찾을 수 없습니다: {ref} (검색 루트: {root})")
 
     filenames = [f"{which}.pt", "best.pt", "last.pt"] if which in ("best", "last") else [f"{which}.pt"]
     for fn in filenames:
         cand = mdir / fn
         if cand.is_file():
             return cand, mdir, model_store.read_manifest(mdir)
-    raise FileNotFoundError(f"模型目录 {mdir} 中找不到权重文件（期望 {filenames[0]}）。")
+    raise FileNotFoundError(f"모델 디렉토리 {mdir}에서 가중치 파일을 찾을 수 없습니다(예상 파일: {filenames[0]}).")
 
 
 def _scan_all_models(models_dir: str = "", kind_filter: str = "all") -> list[dict[str, Any]]:
@@ -360,7 +360,7 @@ def _dispatch_to_farm(job_name: str, train_args: list[str], tracks: list[str], m
                 chosen = wname
                 break
     if not chosen:
-        raise RuntimeError("未找到可用的 farm worker，请先启动 farm/worker 或去掉 --dispatch 直接前台运行。")
+        raise RuntimeError("사용 가능한 farm worker를 찾을 수 없습니다. 먼저 farm/worker를 실행하거나 --dispatch 옵션을 빼고 포그라운드에서 직접 실행해 주세요.")
     farm.PACK.mkdir(parents=True, exist_ok=True)
     for rel, raw in (extra_pack_files or {}).items():
         (farm.PACK / rel).write_bytes(raw)
@@ -387,8 +387,8 @@ def _cmd_catalog(args: argparse.Namespace) -> int:
         ]
         if limit > 0:
             rows = rows[:limit]
-        lines = [f"可训练赛道（{len(rows)} 条）："] + [
-            f"  {r['track']:<24} {r['name']:<20} {r['kind']} · {r['laps']}圈" for r in rows
+        lines = [f"학습 가능한 트랙 ({len(rows)}개):"] + [
+            f"  {r['track']:<24} {r['name']:<20} {r['kind']} · {r['laps']}랩" for r in rows
         ]
         _emit({"kind": "tracks", "count": len(rows), "items": rows}, args.json, lines)
         return 0
@@ -402,7 +402,7 @@ def _cmd_catalog(args: argparse.Namespace) -> int:
             able = kart_build.kart_capability(newmap.CLIENT, kid, row.get("grade"), row.get("name", ""))
             rows.append({
                 "id": kid,
-                "name": row.get("name") or f"车型 {kid}",
+                "name": row.get("name") or f"카트 {kid}",
                 "grade": row.get("grade"),
                 "buildable": bool(able),
                 "parts": able.get("parts") if able else None,
@@ -410,7 +410,7 @@ def _cmd_catalog(args: argparse.Namespace) -> int:
             })
         if limit > 0:
             rows = rows[:limit]
-        lines = [f"可用车型（{len(rows)} 辆）："] + [
+        lines = [f"사용 가능한 카트 ({len(rows)}종):"] + [
             f"  #{r['id']:<6} {r['name']:<24} grade={r['grade']} parts={r['parts'] or '-'} cube={'yes' if r['cube'] else 'no'}"
             for r in rows
         ]
@@ -422,13 +422,13 @@ def _cmd_catalog(args: argparse.Namespace) -> int:
             flying_pet.ensure_catalog(newmap.CLIENT, config.BENCH)
         except (OSError, RuntimeError):
             pass
-        rows = [{"id": 0, "name": "无飞宠（默认）", "summary": "不佩戴飞宠，保持原物理", "stats": {}}]
+        rows = [{"id": 0, "name": "플라잉 펫 없음(기본값)", "summary": "플라잉 펫 미착용, 기본 물리 유지", "stats": {}}]
         rows.extend(flying_pet.entries(newmap.CLIENT))
         if kw:
             rows = [r for r in rows if kw in f"{r['id']} {r['name']} {r.get('summary', '')}".lower()]
         if limit > 0:
             rows = rows[:limit]
-        lines = [f"飞宠目录（{len(rows)} 项，含 0=无飞宠）："] + [
+        lines = [f"플라잉 펫 목록 ({len(rows)}개, 0=미착용 포함):"] + [
             f"  #{r['id']:<5} {r['name']:<22} {r.get('summary', '')}" for r in rows
         ]
         _emit({"kind": "pets", "count": len(rows), "items": rows}, args.json, lines)
@@ -441,9 +441,9 @@ def _cmd_catalog(args: argparse.Namespace) -> int:
             if kw and kw not in f"{item['id']} {item['label']} {item['description']} {item['selectionAdvice']}".lower():
                 continue
             rows.append(item)
-        lines = [f"已注册骨干架构（{len(rows)} 种）："] + [
+        lines = [f"등록된 백본 아키텍처 ({len(rows)}종):"] + [
             f"  {r['id']:<16} obs={r['obsDim']:<4} {r['label']} — {r['description']}\n"
-            f"    └─ 选型建议：{r['selectionAdvice']}"
+            f"    └─ 선택 권장: {r['selectionAdvice']}"
             for r in rows
         ]
         _emit({"kind": "backbones", "count": len(rows), "items": rows}, args.json, lines)
@@ -454,10 +454,10 @@ def _cmd_catalog(args: argparse.Namespace) -> int:
             dict(s) for s in LORA_SCOPE_CATALOG
             if not kw or kw in f"{s['id']} {s['label']} {s['whenToUse']} {s['modules']}".lower()
         ]
-        lines = [f"LoRA 注入范围预设（{len(rows)} 种）："] + [
+        lines = [f"LoRA 주입 범위 프리셋 ({len(rows)}종):"] + [
             f"  {r['id']:<23} {r['label']}\n"
-            f"    ├─ 适用时机：{r['whenToUse']}\n"
-            f"    └─ 注入模块：{r['modules']}（兼容：{', '.join(r['compatibleWith'])}）"
+            f"    ├─ 사용 시점: {r['whenToUse']}\n"
+            f"    └─ 주입 모듈: {r['modules']} (호환: {', '.join(r['compatibleWith'])})"
             for r in rows
         ]
         _emit({"kind": "lora-scopes", "count": len(rows), "items": rows}, args.json, lines)
@@ -467,26 +467,26 @@ def _cmd_catalog(args: argparse.Namespace) -> int:
         rows = cohort_builder.list_build_presets()
         if kw:
             rows = [r for r in rows if kw in f"{r['id']} {r['label']} {r['description']}".lower()]
-        lines = [f"车库改装预设（{len(rows)} 种）："] + [
+        lines = [f"차고 튜닝 프리셋 ({len(rows)}종):"] + [
             f"  {r['id']:<16} {r['label']:<10} — {r['description']}" for r in rows
         ]
         _emit({"kind": "presets", "count": len(rows), "items": rows}, args.json, lines)
         return 0
 
-    raise ValueError(f"未知的目录类型：{args.what}")
+    raise ValueError(f"알 수 없는 카탈로그 유형입니다: {args.what}")
 
 
 def _cmd_guide(args: argparse.Namespace) -> int:
     topic = str(getattr(args, "topic", "all") or "all")
     keys = ("modes", "base", "lora") if topic == "all" else (topic,)
     payload = {k: STRATEGY_GUIDE_DATA[k] for k in keys}
-    lines = ["KartSim 底模与 LoRA 训练选型策略指南", "=" * 44]
+    lines = ["KartSim 베이스 모델 및 LoRA 학습 선택 전략 가이드", "=" * 44]
     for k in keys:
         sec = STRATEGY_GUIDE_DATA[k]
         lines.append(f"\n{sec['title']}")
         for item in sec["items"]:
             lines.append(f"  {item}")
-    lines.append("\n提示：运行 `python kart_train.py catalog backbones` 或 `catalog lora-scopes` 可查看架构与 LoRA 档位清单。")
+    lines.append("\n팁: `python kart_train.py catalog backbones` 또는 `catalog lora-scopes`를 실행하면 아키텍처와 LoRA 프리셋 목록을 확인할 수 있습니다.")
     _emit({"topic": topic, "sections": payload}, args.json, lines)
     return 0
 
@@ -494,7 +494,7 @@ def _cmd_guide(args: argparse.Namespace) -> int:
 def _cmd_models(args: argparse.Namespace) -> int:
     if args.models_action == "list":
         rows = _scan_all_models(args.models_dir, kind_filter=args.kind)
-        lines = [f"模型仓库（共 {len(rows)} 个，根目录：{model_store.current_models_root(args.models_dir or None)}）："]
+        lines = [f"모델 저장소 (총 {len(rows)}개, 루트 경로: {model_store.current_models_root(args.models_dir or None)}):"]
         for r in rows:
             ckpts = [
                 lbl for flag, lbl in (
@@ -513,7 +513,7 @@ def _cmd_models(args: argparse.Namespace) -> int:
 
     if args.models_action == "info":
         if not args.name:
-            raise ValueError("请提供模型名（如 `models info my_base` 或 `models info my_base/loras/my_lora`）。")
+            raise ValueError("모델 이름을 입력해 주세요(예: `models info my_base` 또는 `models info my_base/loras/my_lora`).")
         ckpt, mdir, manifest = _resolve_model_target(args.name, which="best", models_dir=args.models_dir)
         out = (mdir / "output") if (mdir / "output").is_dir() else mdir
         summary = model_store._summarize_model_dir(mdir, models_dir=args.models_dir or None) or {}
@@ -528,18 +528,18 @@ def _cmd_models(args: argparse.Namespace) -> int:
             "loras": loras,
         }
         lines = [
-            f"模型：{summary.get('name', mdir.name)}（类型：{summary.get('kind', 'single')}，架构：{ckpt_info.get('arch')}）",
-            f"  模型目录：{model_store.rel_display(mdir)}",
-            f"  产出目录：{model_store.rel_display(out)}",
-            f"  检查点  ：{ckpt.name}（obsDim={ckpt_info.get('obsDim')} heads={ckpt_info.get('heads')}）",
-            f"  产出文件：{', '.join(payload['outputFiles']) or '（空）'}",
+            f"모델: {summary.get('name', mdir.name)} (유형: {summary.get('kind', 'single')}, 아키텍처: {ckpt_info.get('arch')})",
+            f"  모델 경로: {model_store.rel_display(mdir)}",
+            f"  출력 경로: {model_store.rel_display(out)}",
+            f"  체크포인트: {ckpt.name} (obsDim={ckpt_info.get('obsDim')} heads={ckpt_info.get('heads')})",
+            f"  출력 파일: {', '.join(payload['outputFiles']) or '(비어 있음)'}",
         ]
         if loras:
-            lines.append(f"  下挂 LoRA（{len(loras)} 个）：{', '.join(row['name'] for row in loras)}")
+            lines.append(f"  하위 LoRA ({len(loras)}개): {', '.join(row['name'] for row in loras)}")
         _emit(payload, args.json, lines)
         return 0
 
-    raise ValueError(f"未知操作：{args.models_action}")
+    raise ValueError(f"알 수 없는 작업입니다: {args.models_action}")
 
 
 def _build_unified_ns(
@@ -659,14 +659,14 @@ def _cmd_single(args: argparse.Namespace) -> int:
     trainable, valid_karts = train_unified._load_cli_catalogs(newmap.CLIENT)
     track_row = next((r for k, r in trainable.items() if k.lower() == args.track.lower()), None)
     if not track_row:
-        raise ValueError(f"赛道不可训练或不存在：{args.track}")
+        raise ValueError(f"학습할 수 없거나 존재하지 않는 트랙입니다: {args.track}")
     track = track_row["track"]
     kart = int(args.kart)
     if kart not in valid_karts:
-        raise ValueError(f"车型不存在或不可训练：#{kart}")
+        raise ValueError(f"존재하지 않거나 학습할 수 없는 카트입니다: #{kart}")
     model_registry.get_backbone(args.arch)
     if not frequency.valid(args.repeat):
-        raise ValueError(f"不支持的 repeat 值：{args.repeat}")
+        raise ValueError(f"지원하지 않는 repeat 값입니다: {args.repeat}")
 
     build_code = train_unified.resolve_build_or_preset(args.build, kart, newmap.CLIENT, valid_karts.get(kart))
     pet_id = flying_pet.check(args.pet, newmap.CLIENT) if args.pet else 0
@@ -710,7 +710,7 @@ def _cmd_single(args: argparse.Namespace) -> int:
         "kart": kart,
         "build": build_code,
         "pet": pet_id,
-        "petName": flying_pet.short(pet_id, newmap.CLIENT) if pet_id else "无飞宠",
+        "petName": flying_pet.short(pet_id, newmap.CLIENT) if pet_id else "플라잉 펫 없음",
         "race": race_options.fields(race),
         "repeat": args.repeat,
         "hours": args.hours,
@@ -719,25 +719,25 @@ def _cmd_single(args: argparse.Namespace) -> int:
         "modelDir": model_store.rel_display(mdir),
         "outputDir": model_store.rel_display(out_dir),
         "strategyTips": [
-            "已有同规则底模时优先改用 `lora` 微调（收敛快 3–5 倍）；若需导出网页端离线实时 AI 司机请使用 mlp_82 / mlp_82_wide。"
+            "동일 규칙의 베이스 모델이 있다면 `lora` 파인튜닝을 우선 권장합니다(수렴 속도 3~5배 향상). 웹 오프라인 실시간 AI 드라이버로 내보내려면 mlp_82 / mlp_82_wide를 사용하세요."
         ],
         "trainArgv": train_argv,
     }
 
     if args.dry_run:
         lines = [
-            f"[DRY-RUN] 单图专训：{name}（架构 {args.arch}）",
-            f"  目标：{track} · #{kart} · 改装={build_code or '原装'} · 飞宠={plan['petName']}",
-            f"  目录：{plan['modelDir']}（产出：{plan['outputDir']}）",
-            f"  参数：{' '.join(train_argv)}",
-            *(f"  [选型提示] {t}" for t in plan["strategyTips"]),
+            f"[DRY-RUN] 단일 트랙 전용 학습: {name} (아키텍처 {args.arch})",
+            f"  대상: {track} · #{kart} · 튜닝={build_code or '순정'} · 플라잉 펫={plan['petName']}",
+            f"  경로: {plan['modelDir']} (출력: {plan['outputDir']})",
+            f"  인자: {' '.join(train_argv)}",
+            *(f"  [선택 팁] {t}" for t in plan["strategyTips"]),
         ]
         _emit(plan, args.json, lines)
         return 0
 
     if args.dispatch:
         dispatched = _dispatch_to_farm(name, [*train_argv, "--rules", str(newmap.RULES)], [track], machine=args.machine)
-        _emit({**plan, **dispatched}, args.json, [f"已派发单图任务 {name} 到 worker={dispatched['worker']}（目录：{plan['modelDir']}）"])
+        _emit({**plan, **dispatched}, args.json, [f"단일 트랙 작업 {name}을(를) worker={dispatched['worker']}에 배포했습니다 (경로: {plan['modelDir']})"])
         return 0
 
     ns = _build_unified_ns(
@@ -816,13 +816,13 @@ def _cmd_base(args: argparse.Namespace) -> int:
     trainable, valid_karts = train_unified._load_cli_catalogs(newmap.CLIENT)
     model_registry.get_backbone(args.arch)
     if not frequency.valid(args.repeat):
-        raise ValueError(f"不支持的 repeat 值：{args.repeat}")
+        raise ValueError(f"지원하지 않는 repeat 값입니다: {args.repeat}")
 
     if not args.tracks and not args.tracks_preset and not args.add_target:
         args.tracks_preset = "popular_speed"
     cohort = _build_cli_cohort(args, trainable, valid_karts)
     if not cohort["entries"]:
-        raise ValueError("底模训练矩阵为空，请检查赛道、车型、改装预设与飞宠参数。")
+        raise ValueError("베이스 모델 학습 매트릭스가 비어 있습니다. 트랙, 카트, 튜닝 프리셋 및 플라잉 펫 파라미터를 확인해 주세요.")
 
     first = cohort["entries"][0]
     seed = int(args.seed) if args.seed is not None else secrets.randbelow(1_000_000)
@@ -887,18 +887,18 @@ def _cmd_base(args: argparse.Namespace) -> int:
     if args.dry_run:
         cs = plan["cohortSummary"]
         lines = [
-            f"[DRY-RUN] 底模批量训练：{name}（架构 {args.arch}）",
-            f"  矩阵：{cs['tracksCount']} 赛道 × {cs['kartsCount']} 车型 × {cs['buildsCount']} 改装 × {cs['petsCount']} 飞宠 = {cs['totalEntries']} 组",
-            f"  目录：{plan['modelDir']}（产出：{plan['outputDir']}）",
-            *(f"  [选型提示] {t}" for t in plan["strategyTips"]),
+            f"[DRY-RUN] 베이스 모델 배치 학습: {name} (아키텍처 {args.arch})",
+            f"  매트릭스: {cs['tracksCount']} 트랙 × {cs['kartsCount']} 카트 × {cs['buildsCount']} 튜닝 × {cs['petsCount']} 플라잉 펫 = {cs['totalEntries']}개 조합",
+            f"  경로: {plan['modelDir']} (출력: {plan['outputDir']})",
+            *(f"  [선택 팁] {t}" for t in plan["strategyTips"]),
         ]
         if plan["warnings"]:
-            lines.append(f"  提示：{'; '.join(plan['warnings'])}")
+            lines.append(f"  참고: {'; '.join(plan['warnings'])}")
         _emit(plan, args.json, lines)
         return 0
 
     for tip in plan["strategyTips"]:
-        print(f"[选型提示] {tip}", flush=True)
+        print(f"[선택 팁] {tip}", flush=True)
 
     cohort_json = json.dumps(cohort, indent=2, ensure_ascii=False)
     if args.dispatch:
@@ -911,7 +911,7 @@ def _cmd_base(args: argparse.Namespace) -> int:
             machine=args.machine,
             extra_pack_files={cohort_file: cohort_json.encode("utf-8")},
         )
-        _emit({**plan, **dispatched}, args.json, [f"已派发底模任务 {name} 到 worker={dispatched['worker']}（目录：{plan['modelDir']}）"])
+        _emit({**plan, **dispatched}, args.json, [f"베이스 모델 작업 {name}을(를) worker={dispatched['worker']}에 배포했습니다 (경로: {plan['modelDir']})"])
         return 0
 
     out_dir_real = model_store.output_dir(name, meta, models_dir=args.models_dir or None, create=True)
@@ -955,7 +955,7 @@ def _cmd_base(args: argparse.Namespace) -> int:
 def _cmd_lora(args: argparse.Namespace) -> int:
     trainable, valid_karts = train_unified._load_cli_catalogs(newmap.CLIENT)
     if not frequency.valid(args.repeat):
-        raise ValueError(f"不支持的 repeat 值：{args.repeat}")
+        raise ValueError(f"지원하지 않는 repeat 값입니다: {args.repeat}")
 
     base_path, base_name = train_unified._resolve_base_checkpoint(args.base, "", models_dir=args.models_dir)
     base_info = model_registry.inspect_checkpoint(base_path)
@@ -971,10 +971,10 @@ def _cmd_lora(args: argparse.Namespace) -> int:
     else:
         track_row = next((r for k, r in trainable.items() if k.lower() == args.track.lower()), None)
         if not track_row:
-            raise ValueError(f"目标赛道不可训练或不存在：{args.track}")
+            raise ValueError(f"대상 트랙을 학습할 수 없거나 존재하지 않습니다: {args.track}")
         kart = int(args.kart)
         if kart not in valid_karts:
-            raise ValueError(f"车型不存在或不可训练：#{kart}")
+            raise ValueError(f"존재하지 않거나 학습할 수 없는 카트입니다: #{kart}")
         build_code = train_unified.resolve_build_or_preset(args.build, kart, newmap.CLIENT, valid_karts.get(kart))
         pet_id = flying_pet.check(args.pet, newmap.CLIENT) if args.pet else 0
         race = race_options.normalize(args.mode, args.speed_version, args.speed_tier, build_code, pet_id)
@@ -986,12 +986,12 @@ def _cmd_lora(args: argparse.Namespace) -> int:
             laps=int(track_row.get("laps") or 2),
             race=race,
             track_name=track_row.get("name") or track_row["track"],
-            kart_name=valid_karts[kart].get("name") or f"车型 {kart}",
+            kart_name=valid_karts[kart].get("name") or f"카트 {kart}",
             client_dir=newmap.CLIENT,
         )
 
     if not cohort["entries"]:
-        raise ValueError("LoRA 目标组合为空，请检查赛道、车型、改装和飞宠参数。")
+        raise ValueError("LoRA 대상 조합이 비어 있습니다. 트랙, 카트, 튜닝 및 플라잉 펫 파라미터를 확인해 주세요.")
 
     first = cohort["entries"][0]
     seed = int(args.seed) if args.seed is not None else secrets.randbelow(1_000_000)
@@ -1053,17 +1053,17 @@ def _cmd_lora(args: argparse.Namespace) -> int:
 
     if args.dry_run:
         lines = [
-            f"[DRY-RUN] LoRA 微调：{name}（底模 {base_name} · 架构 {arch} · r={args.rank} α={lora_alpha:g} scope={chosen_scope}）",
-            f"  目标：{first['track']} · #{first['kart']} · 改装={first.get('build') or '原装'} · 飞宠={first.get('petName')}（共 {cohort['totalEntries']} 组）",
-            f"  目录：{plan['modelDir']}（产出：{plan['outputDir']}）",
-            f"  双产出：轻量 LoRA (best_lora.pt / last_lora.pt) + 自动合并完整权重 (best.pt / last.pt)",
-            *(f"  [选型提示] {t}" for t in plan["strategyTips"]),
+            f"[DRY-RUN] LoRA 파인튜닝: {name} (베이스 {base_name} · 아키텍처 {arch} · r={args.rank} α={lora_alpha:g} scope={chosen_scope})",
+            f"  대상: {first['track']} · #{first['kart']} · 튜닝={first.get('build') or '순정'} · 플라잉 펫={first.get('petName')} (총 {cohort['totalEntries']}개 조합)",
+            f"  경로: {plan['modelDir']} (출력: {plan['outputDir']})",
+            f"  이중 출력: 경량 LoRA (best_lora.pt / last_lora.pt) + 자동 병합 전체 가중치 (best.pt / last.pt)",
+            *(f"  [선택 팁] {t}" for t in plan["strategyTips"]),
         ]
         _emit(plan, args.json, lines)
         return 0
 
     for tip in plan["strategyTips"]:
-        print(f"[选型提示] {tip}", flush=True)
+        print(f"[선택 팁] {tip}", flush=True)
 
     cohort_json = json.dumps(cohort, indent=2, ensure_ascii=False)
     if args.dispatch:
@@ -1081,7 +1081,7 @@ def _cmd_lora(args: argparse.Namespace) -> int:
                 cohort_file: cohort_json.encode("utf-8"),
             },
         )
-        _emit({**plan, **dispatched}, args.json, [f"已派发 LoRA 任务 {name} 到 worker={dispatched['worker']}（目录：{plan['modelDir']}）"])
+        _emit({**plan, **dispatched}, args.json, [f"LoRA 작업 {name}을(를) worker={dispatched['worker']}에 배포했습니다 (경로: {plan['modelDir']})"])
         return 0
 
     out_dir_real = model_store.output_dir(name, meta, models_dir=args.models_dir or None, create=True)
@@ -1142,13 +1142,13 @@ def _cmd_merge_lora(args: argparse.Namespace) -> int:
         if not cand.is_file():
             cand = lora_dir / ("best_lora.pt" if args.which == "last" else "last_lora.pt")
         if not cand.is_file():
-            raise FileNotFoundError(f"找不到 LoRA 权重文件：{lora_dir / f'{args.which}_lora.pt'}")
+            raise FileNotFoundError(f"LoRA 가중치 파일을 찾을 수 없습니다: {lora_dir / f'{args.which}_lora.pt'}")
         lora_path = cand
 
     base_ckpt = torch.load(base_path, map_location="cpu", weights_only=False)
     lora_ckpt = torch.load(lora_path, map_location="cpu", weights_only=False)
     if "lora_tensors" not in lora_ckpt:
-        raise ValueError(f"{lora_path} 不是轻量 LoRA 适配器文件（缺少 lora_tensors）。")
+        raise ValueError(f"{lora_path}은(는) 경량 LoRA 어댑터 파일이 아닙니다(lora_tensors 누락).")
 
     arch = model_registry.infer_arch(base_ckpt)
     heads = list(checkpoint_heads(base_ckpt))
@@ -1200,7 +1200,7 @@ def _cmd_merge_lora(args: argparse.Namespace) -> int:
         "bytes": out_path.stat().st_size,
     }
     _emit(result, args.json, [
-        f"已合并 LoRA 到完整权重：{out_path}（架构 {arch}，{result['bytes'] / 1024:.1f} KB）"
+        f"LoRA를 전체 가중치로 병합했습니다: {out_path} (아키텍처 {arch}, {result['bytes'] / 1024:.1f} KB)"
     ])
     return 0
 
@@ -1212,7 +1212,7 @@ def _cmd_eval(args: argparse.Namespace) -> int:
     ckpt_path, mdir, manifest = _resolve_model_target(args.model, which=args.which, models_dir=args.models_dir)
     ckpt = torch.load(ckpt_path, map_location="cpu", weights_only=False)
     if "lora_tensors" in ckpt:
-        raise ValueError(f"{ckpt_path} 是纯 LoRA 适配器，请改用同目录下的 best.pt / last.pt 或先运行 `merge-lora`。")
+        raise ValueError(f"{ckpt_path}은(는) 순수 LoRA 어댑터입니다. 같은 디렉토리의 best.pt / last.pt를 사용하거나 먼저 `merge-lora`를 실행해 주세요.")
 
     ckpt_args = ckpt.get("args") if isinstance(ckpt.get("args"), dict) else {}
     arch = model_registry.infer_arch(ckpt)
@@ -1346,26 +1346,26 @@ def _add_common_train_flags(sub: argparse.ArgumentParser, default_hours: float, 
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(
         prog="kart_train.py",
-        description="KartSim 命令行训练与模型管理后端接口（支持单图专训 / 底模批量训练 / 嵌套 LoRA 微调）",
+        description="KartSim CLI 학습 및 모델 관리 백엔드 인터페이스(단일 트랙 전용 학습 / 베이스 모델 배치 학습 / 중첩 LoRA 파인튜닝 지원)",
         epilog=CLI_TOP_EPILOG,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     subs = ap.add_subparsers(dest="command", required=True)
 
     # 0. guide
-    p_guide = subs.add_parser("guide", help="查看底模架构、组合矩阵配比与 LoRA 预设选型策略指南")
+    p_guide = subs.add_parser("guide", help="베이스 모델 아키텍처, 조합 매트릭스 구성 및 LoRA 프리셋 선택 전략 가이드 보기")
     p_guide.add_argument("topic", nargs="?", choices=("all", "modes", "base", "lora"), default="all")
     p_guide.add_argument("--json", action="store_true")
 
     # 1. catalog
-    p_cat = subs.add_parser("catalog", help="查询可训练赛道、车型、126 只飞宠、骨干架构、改装预设与 LoRA 档位")
+    p_cat = subs.add_parser("catalog", help="학습 가능한 트랙, 카트, 126종 플라잉 펫, 백본 아키텍처, 튜닝 프리셋 및 LoRA 프리셋 조회")
     p_cat.add_argument("what", choices=("tracks", "karts", "pets", "backbones", "presets", "lora-scopes"))
     p_cat.add_argument("--search", default="", help="Keyword filter")
     p_cat.add_argument("--limit", type=int, default=0, help="Max items to display (0 = all)")
     p_cat.add_argument("--json", action="store_true")
 
     # 2. models
-    p_mod = subs.add_parser("models", help="查看 models/ 目录及嵌套 LoRA 与 output/ 产出")
+    p_mod = subs.add_parser("models", help="models/ 디렉토리 및 중첩 LoRA와 output/ 출력 파일 조회")
     p_mod.add_argument("models_action", choices=("list", "info"))
     p_mod.add_argument("name", nargs="?", default="", help="Model name or <base>/loras/<lora> for info")
     p_mod.add_argument("--kind", choices=("all", "single", "base", "lora"), default="all")
@@ -1375,7 +1375,7 @@ def build_parser() -> argparse.ArgumentParser:
     # 3. single
     p_single = subs.add_parser(
         "single",
-        help="模式 1：单图 + 指定车型 / 改装 / 飞宠专训",
+        help="모드 1: 단일 트랙 + 지정 카트 / 튜닝 / 플라잉 펫 전용 학습",
         epilog=CLI_SINGLE_EPILOG,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -1390,7 +1390,7 @@ def build_parser() -> argparse.ArgumentParser:
     # 4. base
     p_base = subs.add_parser(
         "base",
-        help="模式 2：底模训练（批量多图 / 多车 / 多改装预设 / 多飞宠 + 自定义微调）",
+        help="모드 2: 베이스 모델 학습(다중 트랙 / 다중 카트 / 다중 튜닝 프리셋 / 다중 플라잉 펫 + 커스텀 설정)",
         epilog=CLI_BASE_EPILOG,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -1413,7 +1413,7 @@ def build_parser() -> argparse.ArgumentParser:
     # 5. lora
     p_lora = subs.add_parser(
         "lora",
-        help="模式 3：基于底模的 LoRA 微调（嵌套保存至 models/<base>/loras/<lora>/）",
+        help="모드 3: 베이스 모델 기반 LoRA 파인튜닝(models/<base>/loras/<lora>/에 중첩 저장)",
         epilog=CLI_LORA_EPILOG,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -1437,7 +1437,7 @@ def build_parser() -> argparse.ArgumentParser:
     _add_common_train_flags(p_lora, default_hours=1.5, default_lr=5e-4)
 
     # 6. merge-lora
-    p_merge = subs.add_parser("merge-lora", help="将轻量 *_lora.pt 适配器与底模合并为独立完整 .pt 权重")
+    p_merge = subs.add_parser("merge-lora", help="경량 *_lora.pt 어댑터를 베이스 모델과 병합해 독립 전체 .pt 가중치로 생성")
     p_merge.add_argument("--base", required=True, help="Base model name or .pt path")
     p_merge.add_argument("--lora", required=True, help="LoRA name under models/<base>/loras/ or *_lora.pt path")
     p_merge.add_argument("--which", choices=("best", "last"), default="best")
@@ -1446,7 +1446,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_merge.add_argument("--json", action="store_true")
 
     # 7. eval
-    p_eval = subs.add_parser("eval", help="用权威 Node V8 引擎评估模型并可选导出 KSV 与标准指法 JSON")
+    p_eval = subs.add_parser("eval", help="공식 Node V8 엔진으로 모델 평가 및 선택적 KSV·표준 키입력 JSON 내보내기")
     p_eval.add_argument("--model", required=True, help="Model name, <base>/loras/<lora>, or .pt path")
     p_eval.add_argument("--which", choices=("best", "last"), default="best")
     p_eval.add_argument("--track", default="")

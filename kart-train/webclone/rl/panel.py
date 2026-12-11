@@ -262,20 +262,20 @@ def live_export_filename(data):
 def model_export(name, which):
     """Download a checkpoint already synced to the hub, without changing the training job."""
     if which not in ("best", "last", "best_lora", "last_lora"):
-        raise ValueError("请选择最快模型、最后模型或 LoRA 适配器权重。")
+        raise ValueError("최고 기록 모델, 마지막 모델 또는 LoRA 어댑터 가중치를 선택해 주세요.")
     jobs = hub_data()["jobs"]
     if not farm.NAME.fullmatch(name) or name in (".", "..") or name not in jobs:
-        raise FileNotFoundError("没有这个训练任务，请刷新面板后再试。")
+        raise FileNotFoundError("해당 학습 작업을 찾을 수 없습니다. 패널을 새로고침한 뒤 다시 시도해 주세요.")
     job = jobs[name]
     path = model_store.weight_path(name, f"{which}.pt", job=job, runs_dir=farm.RUNS)
     resolved_path = path.resolve()
     allowed_roots = [farm.RUNS.resolve(), model_store.current_models_root().resolve()]
     if not any(resolved_path.is_relative_to(root) for root in allowed_roots):
-        raise FileNotFoundError("没有这个任务的模型。")
+        raise FileNotFoundError("이 작업의 모델이 없습니다.")
     try:
         data = path.read_bytes()
     except FileNotFoundError:
-        raise FileNotFoundError("这个模型尚未保存或同步到控制端，请稍后再试。") from None
+        raise FileNotFoundError("이 모델은 아직 저장되지 않았거나 제어 노드로 동기화되지 않았습니다. 잠시 후 다시 시도해 주세요.") from None
     meta = model_store.parse_job_meta(job)
     imported = job.get("imported", {})
     track = re.sub(r"[^A-Za-z0-9_-]", "_", newmap.option(job, "--map", "village_R01"))
@@ -316,13 +316,13 @@ def keys_export(name):
     driving page exports and replays; the training job and its checkpoints are only read.
     """
     if not isinstance(name, str):
-        raise ValueError("请选择训练任务。")
+        raise ValueError("학습 작업을 선택해 주세요.")
     model, _ = model_export(name, "best")
     row = next((candidate for candidate in jobs(hub_data()) if candidate["name"] == name), None)
     if row is None:
-        raise FileNotFoundError("没有这个训练任务，请刷新面板后再试。")
+        raise FileNotFoundError("해당 학습 작업을 찾을 수 없습니다. 패널을 새로고침한 뒤 다시 시도해 주세요.")
     if not KEYS_LOCK.acquire(blocking=False):
-        raise KeysExportBusy("另一份指法正在生成，请等它完成后再试。")
+        raise KeysExportBusy("다른 키 입력 파일이 생성 중입니다. 완료된 후 다시 시도해 주세요.")
     try:
         seconds = job_best_seconds(row)
         raw_job = hub_data()["jobs"].get(name)
@@ -361,7 +361,7 @@ def keys_export(name):
                     ], cwd=config.BENCH, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600)
                 if done.returncode != 0 or not output.is_file():
                     detail = (done.stdout + done.stderr).strip()[-1200:]
-                    raise RuntimeError("指法没有生成成功。" + (f"\n{detail}" if detail else ""))
+                    raise RuntimeError("키 입력 파일 생성에 실패했습니다." + (f"\n{detail}" if detail else ""))
                 data = json.loads(output.read_text("utf-8"))
     finally:
         KEYS_LOCK.release()
@@ -369,12 +369,12 @@ def keys_export(name):
     # The file names the game's track: a virtual training map (air walls) is exported as the track it is built on.
     if not isinstance(race, dict) or not fingering.is_fingering(data) \
             or str(race.get("trackId", "")).lower() != newmap.virtual_walls.base_track(row["map"]).lower():
-        raise RuntimeError("生成的指法文件格式不对，没有导出。")
+        raise RuntimeError("생성된 키 입력 파일 형식이 올바르지 않아 내보내지 않았습니다.")
     problems = fingering.standard_problems(data)
     if problems:  # never hand out a file the game's AI 榜 or another tool of this repository would refuse
-        raise RuntimeError("生成的指法不符合指法标准，没有导出：" + "；".join(problems))
+        raise RuntimeError("생성된 키 입력이 표준 규격에 맞지 않아 내보내지 않았습니다: " + "; ".join(problems))
     if race.get("state") != "finished":
-        raise ValueError("最好模型这一场没有跑完，没有导出指法。可先在“成绩分析”里生成回放查看原因。")
+        raise ValueError("최고 기록 모델이 이번 주행을 완주하지 못해 키 입력을 내보내지 않았습니다. 먼저 '성적 분석'에서 리플레이를 생성해 원인을 확인해 보세요.")
     data["model"] = {**(data.get("model") if isinstance(data.get("model"), dict) else {}),
                      "job": name, "checkpoint": "best.pt", "checkpointSha256": hashlib.sha256(model).hexdigest(),
                      "trainingSeconds": seconds}
@@ -389,11 +389,11 @@ def fingering_file(payload, mode):
 
     Returns (JSON-able report, None, None) for check, else (file bytes, download name, what was done to the file)."""
     if not payload or len(payload) > 32 * 1024 * 1024:
-        raise ValueError("指法文件为空或超过 32 MB。")
+        raise ValueError("키 입력 파일이 비어 있거나 32MB를 초과합니다.")
     try:
         source = json.loads(payload.decode("utf-8-sig"))
     except (UnicodeError, ValueError):
-        raise ValueError("文件不是有效的 UTF-8 JSON。") from None
+        raise ValueError("유효한 UTF-8 JSON 파일이 아닙니다.") from None
     if mode == "check":
         report = fingering.describe(source, len(payload))
         if report.get("standard"):
@@ -402,7 +402,7 @@ def fingering_file(payload, mode):
             report["coreBytes"] = len(fingering.encode(fingering.core(sized)))
         return report, None, None
     if not fingering.is_fingering(source):
-        raise ValueError("请选择指法 JSON（kart-ai-live-trajectory-v1）。")
+        raise ValueError("키 입력 JSON(kart-ai-live-trajectory-v1) 파일을 선택해 주세요.")
     standard, note = fingering.upgrade(source), ""
     if fingering.dual_boost_auto(standard):
         try:
@@ -412,7 +412,7 @@ def fingering_file(payload, mode):
         note = fingering_sim.taps_text(summary)
     stem = Path(live_export_filename(standard)).stem  # named like the export it came from (track, kart, time)
     result = standard if mode == "standard" else fingering.core(standard)
-    return fingering.encode(result), f"{stem}-{'标准' if mode == 'standard' else '精简'}.json", note
+    return fingering.encode(result), f"{stem}-{'표준' if mode == 'standard' else '경량'}.json", note
 
 
 def ksv_node():
@@ -422,21 +422,21 @@ def ksv_node():
 
 def ksv_host(track, folder, kart=None):
     if not isinstance(track, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", track):
-        raise ValueError("指法里的赛道编号无效。")
+        raise ValueError("키 입력 파일의 트랙 번호가 올바르지 않습니다.")
     hosts = sorted(path for path in Path(folder).glob(f"{track}_*.ksv")
                    if re.fullmatch(re.escape(track) + r"_\d+\.ksv", path.name))
     if not hosts:
-        raise FileNotFoundError(f"游戏里还没有《{track}》的计时赛记录。请先在游戏里跑完一次这张图，再回来转换。")
+        raise FileNotFoundError(f"게임 내에 '{track}' 트랙의 타임어택 기록이 아직 없습니다. 먼저 게임에서 이 트랙을 한 번 완주한 뒤 다시 변환해 주세요.")
     if kart is not None:
         node = ksv_node()
         if not node:
-            raise RuntimeError("找不到 Node.js，请重新运行项目安装程序。")
+            raise RuntimeError("Node.js를 찾을 수 없습니다. 프로젝트 설치 프로그램을 다시 실행해 주세요.")
         for host in hosts:
             info = subprocess.run([node, "ksv-info.mjs", str(host), track], cwd=newmap.CLIENT, capture_output=True,
                                   text=True, encoding="utf-8", errors="replace", timeout=30)
             if not info.returncode and ksv_equipment_kart(info.stdout) == kart:
                 return host
-        raise ValueError("这张图没有同车型的官服录像。请先在游戏里用这辆车跑完一次该赛道的计时赛。")
+        raise ValueError("이 트랙에 같은 카트의 공식 리플레이가 없습니다. 먼저 게임에서 이 카트로 해당 트랙 타임어택을 한 번 완주해 주세요.")
     return hosts[0]
 
 
@@ -448,15 +448,15 @@ def install_ksv(data, target):
     if not backup.exists():
         shutil.copyfile(target, backup)
     if newmap.digest(backup) != newmap.digest(target):
-        raise RuntimeError("原录像留底核对失败，玩家资料没有改动。")
+        raise RuntimeError("원본 리플레이 백업 검증에 실패해 플레이어 데이터를 변경하지 않았습니다.")
     temporary = target.with_name(target.name + ".tmp")
     try:
         temporary.write_bytes(data)
         if hashlib.sha256(temporary.read_bytes()).hexdigest() != hashlib.sha256(data).hexdigest():
-            raise RuntimeError("新录像写入核对失败，玩家资料没有改动。")
+            raise RuntimeError("새 리플레이 쓰기 검증에 실패해 플레이어 데이터를 변경하지 않았습니다.")
         temporary.replace(target)
         if newmap.digest(target) != hashlib.sha256(data).hexdigest():
-            raise RuntimeError("安装后核对失败，请用同目录的 .backup 文件还原原录像。")
+            raise RuntimeError("설치 후 검증에 실패했습니다. 같은 폴더의 .backup 파일로 원본 리플레이를 복원해 주세요.")
     finally:
         temporary.unlink(missing_ok=True)
     return backup
@@ -477,26 +477,26 @@ def ksv_equipment_kart(output):
 def ksv_graft(drive, host, output, track, kart):
     node = ksv_node()
     if not node:
-        raise RuntimeError("找不到 Node.js，请重新运行项目安装程序。")
+        raise RuntimeError("Node.js를 찾을 수 없습니다. 프로젝트 설치 프로그램을 다시 실행해 주세요.")
     info = subprocess.run([node, "ksv-info.mjs", str(host), track], cwd=newmap.CLIENT, capture_output=True,
                           text=True, encoding="utf-8", errors="replace", timeout=30)
     if info.returncode or ksv_equipment_kart(info.stdout) != kart:
-        raise ValueError("这张图的官服录像不是同一车型。请先在游戏里用这辆车跑完一次该赛道的计时赛。")
+        raise ValueError("이 트랙의 공식 리플레이가 같은 카트가 아닙니다. 먼저 게임에서 이 카트로 해당 트랙 타임어택을 한 번 완주해 주세요.")
     graft = subprocess.run([node, "ksv-graft.mjs", str(drive), str(host), str(output), track], cwd=newmap.CLIENT,
                            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
     if graft.returncode or not output.is_file() or "drive kept: true" not in graft.stdout:
-        raise RuntimeError("录像完整性核对没有通过，未生成 KSV。")
+        raise RuntimeError("리플레이 무결성 검증을 통과하지 못해 KSV를 생성하지 않았습니다.")
     info = subprocess.run([node, "ksv-info.mjs", str(output), track], cwd=newmap.CLIENT, capture_output=True,
                           text=True, encoding="utf-8", errors="replace", timeout=30)
     seconds = re.search(r"\btime=([\d.]+) s", info.stdout)
     if info.returncode or not seconds or ksv_equipment_kart(info.stdout) != kart:
-        raise RuntimeError("生成的 KSV 无法重新读取，未安装文件。")
-    return output.read_bytes(), host.name, f"赛道 {track}，车型 {kart}，录像用时 {seconds[1]} 秒。"
+        raise RuntimeError("생성된 KSV를 다시 읽을 수 없어 파일을 설치하지 않았습니다.")
+    return output.read_bytes(), host.name, f"트랙 {track}, 카트 {kart}, 리플레이 기록 {seconds[1]}초."
 
 
 def best_ksv_source(name):
     if not isinstance(name, str):
-        raise ValueError("请选择训练任务。")
+        raise ValueError("학습 작업을 선택해 주세요.")
     model, filename = model_export(name, "best")
     job = hub_data()["jobs"][name]
     track, kart = newmap.option(job, "--map", "village_R01"), newmap.kart_of(job)
@@ -506,7 +506,7 @@ def best_ksv_source(name):
 
 def best_ksv_export(task, name, source):
     if not KSV_LOCK.acquire(blocking=False):
-        return {"ok": False, "text": "另一个 KSV 正在制作，请等它完成后再试。"}
+        return {"ok": False, "text": "다른 KSV가 제작 중입니다. 완료된 후 다시 시도해 주세요."}
     try:
         model, _, job, track, kart, host = source
         with tempfile.TemporaryDirectory(prefix="kart-best-ksv-") as scratch_name:
@@ -540,22 +540,22 @@ def best_ksv_export(task, name, source):
                         command.append(flag)
                 node = ksv_node()
                 if not node:
-                    raise RuntimeError("找不到 Node.js，请重新运行项目安装程序。")
+                    raise RuntimeError("Node.js를 찾을 수 없습니다. 프로젝트 설치 프로그램을 다시 실행해 주세요.")
                 env = {**os.environ, "PATH": str(Path(node).parent) + os.pathsep + os.environ.get("PATH", ""),
                        "PYTHONIOENCODING": "utf-8", "KART_EVAL_SECONDS": "300", "KART_KSV_PARTIAL": "0"}
                 result = subprocess.run(command, cwd=HERE, capture_output=True, text=True, encoding="utf-8",
                                         errors="replace", timeout=600, env=env)
                 if result.returncode or "deterministic: outcome=finished" not in result.stdout or not drive.is_file():
-                    raise RuntimeError("最佳模型本次未能完整生成录像，未改动玩家资料。可先用任务行的“回放 · 最好模型”查看原因。")
+                    raise RuntimeError("최고 기록 모델이 이번에 리플레이를 끝까지 생성하지 못해 플레이어 데이터를 변경하지 않았습니다. 먼저 작업 행의 '리플레이 · 최고 모델'에서 원인을 확인해 보세요.")
             data, filename, details = ksv_graft(drive, host, scratch / "game.ksv", track, kart)
         with LOCK:
             KSV_RESULTS[task["id"]] = (data, filename)
             for old in list(KSV_RESULTS)[:-6]:
                 del KSV_RESULTS[old]
             task["download"] = "/api/ksv-best-download?id=" + task["id"]
-        return {"ok": True, "text": f"{name}：最佳模型 KSV 已准备好。{details}文件用时以录像为准，可能与训练时显示的成绩略有不同。"}
+        return {"ok": True, "text": f"{name}: 최고 기록 모델 KSV가 준비되었습니다. {details}파일 기록은 리플레이 기준이며 학습 중 표시된 기록과 약간 다를 수 있습니다."}
     except subprocess.TimeoutExpired:
-        return {"ok": False, "text": "最佳模型制作录像超时，未改动玩家资料。请稍后重试。"}
+        return {"ok": False, "text": "최고 기록 모델 리플레이 제작 시간이 초과되어 플레이어 데이터를 변경하지 않았습니다. 잠시 후 다시 시도해 주세요."}
     finally:
         KSV_LOCK.release()
 
@@ -563,23 +563,23 @@ def best_ksv_export(task, name, source):
 def ksv_convert(payload, install=False):
     """Convert one public trajectory JSON and optionally install it beside the game's recording."""
     if not payload or len(payload) > 32 * 1024 * 1024:
-        raise ValueError("指法文件为空或超过 32 MB。")
+        raise ValueError("키 입력 파일이 비어 있거나 32MB를 초과합니다.")
     try:
         source = json.loads(payload.decode("utf-8-sig"))
     except (UnicodeError, ValueError):
-        raise ValueError("文件不是有效的 UTF-8 JSON。") from None
+        raise ValueError("유효한 UTF-8 JSON 파일이 아닙니다.") from None
     if not isinstance(source, dict) or source.get("format") != "kart-ai-live-trajectory-v1":
-        raise ValueError("请选择 AI 指法或自己跑过的本地重放 JSON。")
+        raise ValueError("AI 키 입력 또는 직접 주행한 로컬 리플레이 JSON 파일을 선택해 주세요.")
     race = source.get("race") if isinstance(source.get("race"), dict) else {}
     track = race.get("trackId", "")
     kart = race.get("kart", {}).get("itemId") if isinstance(race.get("kart"), dict) else None
     if isinstance(kart, bool) or not isinstance(kart, int) or kart < 0:
-        raise ValueError("指法里的车型编号无效。")
+        raise ValueError("키 입력 파일의 카트 번호가 올바르지 않습니다.")
     folder = newmap.player_folder()
     host = ksv_host(track, folder, kart)
     node = ksv_node()
     if not node:
-        raise RuntimeError("找不到 Node.js。请重新运行项目安装程序后再试。")
+        raise RuntimeError("Node.js를 찾을 수 없습니다. 프로젝트 설치 프로그램을 다시 실행한 뒤 시도해 주세요.")
     client, bench = newmap.CLIENT, config.BENCH
     with tempfile.TemporaryDirectory(prefix="kart-ksv-") as scratch_name:
             scratch = Path(scratch_name)
@@ -591,7 +591,7 @@ def ksv_convert(payload, install=False):
             for name in sources:
                 source_file, target_file = bench / name, client / name
                 if not source_file.is_file():
-                    raise FileNotFoundError(f"转换程序缺少文件：{source_file.name}")
+                    raise FileNotFoundError(f"변환 프로그램에 필요한 파일이 누락되었습니다: {source_file.name}")
                 if not target_file.exists() or target_file.read_bytes() != source_file.read_bytes():
                     shutil.copyfile(source_file, target_file)
             trajectory_source, trajectory_target = config.LIVE / "live-trajectory.ts", client / "live-trajectory.ts"
@@ -600,11 +600,11 @@ def ksv_convert(payload, install=False):
             build = subprocess.run([node, "esbuild-bench.mjs", "trajectory-to-ksv.ts", "trajectory-to-ksv.mjs"], cwd=client,
                                    capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
             if build.returncode:
-                raise RuntimeError("准备 KSV 转换程序失败，请重新运行安装程序后再试。")
+                raise RuntimeError("KSV 변환 프로그램 준비에 실패했습니다. 설치 프로그램을 다시 실행한 뒤 시도해 주세요.")
             convert = subprocess.run([node, "trajectory-to-ksv.mjs", str(source_path), str(host), f"{track}-track.1s", str(drive_path)],
                                      cwd=client, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
             if convert.returncode or not drive_path.is_file():
-                raise ValueError((convert.stderr or convert.stdout).strip()[-600:] or "指法无法完成这张地图，未生成 KSV。")
+                raise ValueError((convert.stderr or convert.stdout).strip()[-600:] or "키 입력으로 이 트랙을 완주하지 못해 KSV를 생성하지 않았습니다.")
             data, filename, details = ksv_graft(drive_path, host, output_path, track, kart)
             if install:
                 install_ksv(data, folder / filename)
@@ -729,8 +729,8 @@ def stop_live():
     targets = [pid for pid in targets if pid > 4 and pid != os.getpid()]
     if not targets:
         if not listening(LIVE_PORT):
-            return {"ok": True, "text": "离线驾驶没有在运行。"}
-        return {"ok": False, "text": "离线驾驶端口被其他程序占用，无法确认是本项目的服务，未执行关闭。"}
+            return {"ok": True, "text": "오프라인 주행이 실행 중이 아닙니다."}
+        return {"ok": False, "text": "오프라인 주행 포트가 다른 프로그램에서 사용 중이며 본 프로젝트 서비스인지 확인할 수 없어 종료하지 않았습니다."}
     for pid in targets:
         try:
             if os.name == "nt":
@@ -741,9 +741,9 @@ def stop_live():
             pass
     for _ in range(40):
         if not listening(LIVE_PORT):
-            return {"ok": True, "text": "离线驾驶已关闭。"}
+            return {"ok": True, "text": "오프라인 주행이 종료되었습니다."}
         time.sleep(0.25)
-    return {"ok": False, "text": "离线驾驶没有在 10 秒内退出，请稍后重试。"}
+    return {"ok": False, "text": "오프라인 주행이 10초 내에 종료되지 않았습니다. 잠시 후 다시 시도해 주세요."}
 
 
 def live_control(action):
@@ -754,7 +754,7 @@ def live_control(action):
         return stopped
     result = launch("live")
     if result.get("ok"):
-        result["text"] = "离线驾驶已重新启动，会重新读取最新 AI 司机。" + result["text"]
+        result["text"] = "오프라인 주행을 다시 시작했습니다. 최신 AI 드라이버를 새로 불러옵니다. " + result["text"]
     return result
 
 
@@ -796,9 +796,9 @@ def _environment_service_probe(port):
         with urllib.request.urlopen(f"http://127.0.0.1:{port}{path}", timeout=1) as response:
             body = response.read(4096).decode("utf-8", "replace")
             if port == worker_port and response.status == 200 and body.strip() == "ok":
-                return "本机 worker 状态页正在使用"
+                return "로컬 워커 상태 페이지가 사용 중"
             if port == LIVE_PORT and response.status == 200 and '"server"' in body and "kart-ai-live" in body:
-                return "本项目离线驾驶正在使用"
+                return "본 프로젝트 오프라인 주행이 사용 중"
     except (OSError, ValueError, urllib.error.URLError):
         pass
     return ""
@@ -810,7 +810,7 @@ def _environment_setup_output():
                                 capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
         return (result.stdout + result.stderr).strip()
     except (OSError, subprocess.SubprocessError) as error:
-        return f"无法读取：{error}"
+        return f"읽을 수 없음: {error}"
 
 
 def _run_environment_check():
@@ -824,8 +824,8 @@ def _run_environment_check():
             ENVIRONMENT_STATUS.update(state="ready", items=result["items"], setup=result["setup"], updated=result["updated"])
     except Exception as error:
         with ENVIRONMENT_LOCK:
-            ENVIRONMENT_STATUS.update(state="ready", items=[{"name": "环境检查", "status": "warn",
-                "detail": f"无法读取：{error}", "fix": False}], setup="", updated=time.time())
+            ENVIRONMENT_STATUS.update(state="ready", items=[{"name": "환경 점검", "status": "warn",
+                "detail": f"읽을 수 없음: {error}", "fix": False}], setup="", updated=time.time())
     finally:
         ENVIRONMENT_STARTED = time.time()
 
@@ -987,8 +987,8 @@ def tracks():
 
 def section_read_error(result):
     lines = (result.stderr or result.stdout).strip().splitlines()
-    reason = next((line.strip() for line in lines if line.lstrip().startswith("Error:")), "未知错误")
-    return RuntimeError(f"赛道位置读取失败，请重试（{reason}）")
+    reason = next((line.strip() for line in lines if line.lstrip().startswith("Error:")), "알 수 없는 오류")
+    return RuntimeError(f"트랙 위치 정보를 불러오지 못했습니다. 다시 시도해 주세요({reason})")
 
 
 def track_sections(track):
@@ -1021,13 +1021,13 @@ def track_sections(track):
                 result = subprocess.run(["node", "esbuild-bench.mjs", f"{entry}.ts", f"{entry}.mjs"], cwd=client,
                                         capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
                 if result.returncode:
-                    raise RuntimeError("赛道位置图准备失败，请重试")
+                    raise RuntimeError("트랙 위치 지도 준비에 실패했습니다. 다시 시도해 주세요.")
             base_track = newmap.virtual_walls.base_track(track)
             if not track_file.exists():
                 result = subprocess.run(["node", "rho-extract.mjs", base_track, "track.1s", track_file.name], cwd=client,
                                         capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
                 if result.returncode:
-                    raise RuntimeError("赛道文件读取失败，请重试")
+                    raise RuntimeError("트랙 파일을 읽지 못했습니다. 다시 시도해 주세요.")
             result = subprocess.run(["node", "track-sections.mjs", base_track, track_file.name, "practiceV1-param.xml"], cwd=client,
                                     capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
             if result.returncode:
@@ -1047,13 +1047,13 @@ def section_problem(track, settings):
     by_id = {row["id"]: row for row in course["sections"]}
     for value in (start, low, high):
         if value != -1 and value not in by_id:
-            return "选中的赛道位置不存在，请在赛道图上重新选择。"
+            return "선택한 트랙 위치가 존재하지 않습니다. 트랙 지도에서 다시 선택해 주세요."
     if start != -1 and by_id[start]["start"] is None:
-        return "这个位置不能安全地中途起步，请在赛道图上换一个位置。"
+        return "이 위치에서는 안전하게 중간 출발할 수 없습니다. 트랙 지도에서 다른 위치를 선택해 주세요."
     if low != -1 and high != -1 and low > high:
-        return "加罚范围的起始编号大于结束编号，请查看高亮范围后重新选择。"
+        return "페널티 구간의 시작 번호가 종료 번호보다 큽니다. 강조 표시된 구간을 확인한 뒤 다시 선택해 주세요."
     if penalty > 0 and (low == -1 or high == -1):
-        return "请在赛道图上选齐加罚范围的起点和终点。"
+        return "트랙 지도에서 페널티 구간의 시작점과 종료점을 모두 선택해 주세요."
     return None
 
 
@@ -1094,7 +1094,7 @@ def flying_pets():
     catalog_path = config.API / "api_shop_catalog.json"
 
     def read():
-        rows = [{"id": 0, "name": "无飞宠（默认）", "summary": "不佩戴飞宠，保持车辆与改装原物理", "stats": {}}]
+        rows = [{"id": 0, "name": "플라잉 펫 없음(기본)", "summary": "플라잉 펫 미착용, 카트 및 튜닝 기본 물리 유지", "stats": {}}]
         rows.extend(flying_pet.entries(newmap.CLIENT))
         return rows
     return cached("flying-pets", (stamp(fp_file) if fp_file else None, stamp(catalog_path)), read)
@@ -1137,14 +1137,14 @@ def karts():
                     if len(cols) >= 2 and cols[1] in ("4", "7"):
                         physics.add(cols[0])
         rarity = kart_rarity()
-        rows = [{"id": 0, "name": "练习用卡丁车 V1", "grade": profile_data.get("0", {}).get("engineGrade"),
+        rows = [{"id": 0, "name": "연습 카트 V1", "grade": profile_data.get("0", {}).get("engineGrade"),
                  "rarity": rarity.get("0")}]
         try:
             shop = json.loads(catalog.read_text("utf-8"))
             for item in shop.get("items", []):
                 if item.get("kind") == "kart" and str(item.get("itemId")) in physics \
                         and (ready is None or str(item.get("itemId")) in ready):
-                    row = {"id": item["itemId"], "name": item.get("name", f"车型 {item['itemId']}"),
+                    row = {"id": item["itemId"], "name": item.get("name", f"카트 {item['itemId']}"),
                            "grade": item.get("engineGrade"), "type": item.get("kartType"),
                            "rarity": rarity.get(str(item["itemId"]))}
                     able = kart_build.kart_capability(newmap.CLIENT, row["id"], row["grade"], row["name"])
@@ -1266,17 +1266,17 @@ def jobs(data):
         extras = ([f"{KNOB_NAMES[flag]} {value:g}" for flag, value in settings.items() if flag != "--seed"]
                   + [label for flag, label, *_ in newmap.SWITCHES if flag in switches])
         if repeat != frequency.DEFAULT_REPEAT:
-            extras.append(f"操作频率 {frequency.label(repeat)}")
+            extras.append(f"조작 빈도 {frequency.label(repeat)}")
         if race[:3] != race_options.DEFAULT:
-            extras.append(f"比赛设置 {race_options.label(*race[:3])}")
+            extras.append(f"경기 설정 {race_options.label(*race[:3])}")
         if race_options.build_of(race):
-            extras.append(f"改装 {kart_build.label(race_options.build_of(race))}")
+            extras.append(f"튜닝 {kart_build.label(race_options.build_of(race))}")
         if pet_id:
-            extras.append(f"飞宠 {pet_label}")
+            extras.append(f"플라잉 펫 {pet_label}")
         if meta["arch"] and meta["arch"] != "mlp_82":
-            extras.append(f"架构 {meta['arch']}")
+            extras.append(f"아키텍처 {meta['arch']}")
         if meta["train_mode"] == "lora" and meta["base_model"]:
-            extras.append(f"LoRA r={meta.get('lora_rank') or 16} · 底模 {meta['base_model']}")
+            extras.append(f"LoRA r={meta.get('lora_rank') or 16} · 베이스 모델 {meta['base_model']}")
         # The level a job drives at now: one race is a draw, and its best race is the luckiest of all its draws.
         recent = [seconds for _, outcome, seconds in races[-RECENT:] if outcome == "finished"]
         status = newmap.status_of(job)
@@ -1306,7 +1306,7 @@ def jobs(data):
                      "hasLoraLast": stamp(last_lora_pt) is not None,
                      "speed": race_options.label(*race[:3]),
                      "stage": 2 if newmap.option(job, "--init") else 1,
-                     "machine": job["worker"], "status": status, "statusText": "已导入" if job.get("imported") else newmap.status_text(job),
+                     "machine": job["worker"], "status": status, "statusText": "가져옴" if job.get("imported") else newmap.status_text(job),
                      "error": job.get("error"),
                      "imported": job.get("imported"),
                      "started": job.get("started"), "ended": job.get("ended"),
@@ -1335,7 +1335,7 @@ def overview_job(row, kart_names, map_names):
         "trainMode", "arch", "baseModel", "loraRank", "cohortSummary", "modelDir", "outputDir",
         "hasLoraBest", "hasLoraLast")}
     result.update({
-        "kartName": kart_names.get(row["kart"], f"车型 {row['kart']}"),
+        "kartName": kart_names.get(row["kart"], f"카트 {row['kart']}"),
         "mapName": map_names.get(row["map"].lower(), row["map"]),
         "recentTimes": [seconds for _, outcome, seconds in (row.get("races") or [])
                         if outcome == "finished"][-RECENT:],
@@ -1391,7 +1391,7 @@ def job_best_seconds(row):
     return min((race[2] for race in (row.get("races") or []) if race[1] == "finished"), default=None)
 
 
-REPLAY_LABELS = {"best": "最好成绩", "last": "最后一次", "farthest": "最远一次"}
+REPLAY_LABELS = {"best": "최고 기록", "last": "마지막", "farthest": "최장 거리"}
 REPLAY_MODELS = {"best": "best.pt", "last": "last.pt", "farthest": "farthest.pt"}
 EVAL_SNAPSHOT = "eval.pt"
 JOB_REPLAY_SECONDS = 300.0
@@ -1580,13 +1580,13 @@ def export_task_driver(model, out, track, name, laps, kart, source, seconds, rac
 
 def build_job_replay(task, row, model, seconds, force=False, source="best", model_note=""):
     """Race one task's best model and publish the result into the replay library."""
-    label = REPLAY_LABELS.get(source, "比赛")
+    label = REPLAY_LABELS.get(source, "경기")
     cached = cached_job_replay(row, model, seconds, source)
     if cached and not force and not replay_lacks_keys(cached):
         task["replay"] = cached
-        return {"ok": True, "text": f"{row['name']}：已有{label}回放，直接打开历史缓存。"}
+        return {"ok": True, "text": f"{row['name']}: 기존 {label} 리플레이가 있어 캐시된 기록을 바로 엽니다."}
     if source == "best" and seconds is None:
-        raise ValueError("这个任务还没有完赛成绩，不能生成最好成绩回放。")
+        raise ValueError("이 작업에는 아직 완주 기록이 없어 최고 기록 리플레이를 생성할 수 없습니다.")
     map_row = newmap.find_map(row["map"], trainable=False)
     laps = int(map_row.get("laps") or 2)
     track_name = next((item.get("name", row["map"]) for item in newmap.maps()
@@ -1603,11 +1603,11 @@ def build_job_replay(task, row, model, seconds, force=False, source="best", mode
             replay = {"id": hashlib.sha256(final.name.encode()).hexdigest()[:20],
                       "name": final.stem, "cached": True, "source": source, "keys": True}
             task["replay"] = replay
-            return {"ok": True, "text": f"{row['name']}：已有{label}回放，直接打开历史缓存。"}
-        task["text"] = f"正在把{label}模型导出为比赛司机…"
+            return {"ok": True, "text": f"{row['name']}: 기존 {label} 리플레이가 있어 캐시된 기록을 바로 엽니다."}
+        task["text"] = f"{label} 모델을 경기용 AI 드라이버로 내보내는 중..."
         export_task_driver(snapshot, driver, row["map"], track_name, laps,
                            row["kart"], row["name"], seconds if seconds is not None else 0.0, row_race(row))
-        task["text"] = "正在生成单车计时回放，通常需要十几秒…"
+        task["text"] = "솔로 타임어택 리플레이를 생성하는 중입니다. 보통 10여 초 정도 걸립니다..."
         done = subprocess.run([
             sys.executable, "-X", "utf8", "-u", str(config.BENCH / "race_probe.py"),
             "--driver", str(driver), "--out", str(output), "--seconds", f"{JOB_REPLAY_SECONDS:g}", "--racers", "1",
@@ -1615,13 +1615,13 @@ def build_job_replay(task, row, model, seconds, force=False, source="best", mode
         ], cwd=config.BENCH, capture_output=True, text=True, encoding="utf-8", errors="replace")
         if done.returncode != 0 or not output.is_file():
             detail = (done.stdout + done.stderr).strip()[-2200:]
-            raise RuntimeError("比赛回放没有生成成功。" + (f"\n{detail}" if detail else ""))
+            raise RuntimeError("경기 리플레이 생성에 실패했습니다." + (f"\n{detail}" if detail else ""))
         race = json.loads(output.read_text("utf-8"))
         metadata = race.get("metadata") or {}
         race_track = (metadata.get("track") or {}).get("id", "")
         if race.get("format") != "kart-race" or race_track.lower() != row["map"].lower() or \
                 len(race.get("participants") or []) != 1 or not race.get("frames"):
-            raise ValueError("比赛回放文件格式不对，没有放进回放列表。")
+            raise ValueError("경기 리플레이 파일 형식이 올바르지 않아 리플레이 목록에 추가하지 않았습니다.")
         standings = race.get("standings") or [{}]
         finished = standings[0].get("outcome") == "finished"
         race.setdefault("metadata", {})["replay"] = {
@@ -1640,12 +1640,12 @@ def build_job_replay(task, row, model, seconds, force=False, source="best", mode
               "lap": standings[0].get("lap")}
     task["replay"] = replay
     if source == "best":
-        text = f"{row['name']}：单车计时回放已生成（{race_seconds:.2f} 秒），正在打开。"
+        text = f"{row['name']}: 솔로 타임어택 리플레이가 생성되었습니다({race_seconds:.2f}초). 여는 중입니다."
     elif finished:
-        text = f"{row['name']}：{label}回放已生成（完赛 {float(seconds or race_seconds):.2f} 秒），正在打开。"
+        text = f"{row['name']}: {label} 리플레이가 생성되었습니다(완주 {float(seconds or race_seconds):.2f}초). 여는 중입니다."
     else:
-        detail = f"，最远 {float(distance):.0f} 米" if isinstance(distance, (int, float)) else ""
-        text = f"{row['name']}：{label}回放已生成（未完赛，录制 {race_seconds:.2f} 秒{detail}），正在打开。"
+        detail = f", 최장 {float(distance):.0f}m" if isinstance(distance, (int, float)) else ""
+        text = f"{row['name']}: {label} 리플레이가 생성되었습니다(미완주, 녹화 {race_seconds:.2f}초{detail}). 여는 중입니다."
     return {"ok": True, "text": text + (f" {model_note}" if model_note else "")}
 
 
@@ -1653,37 +1653,37 @@ def start_job_replay(name, data=None, force=False, source="best"):
     data = hub_data() if data is None else data
     row = next((candidate for candidate in jobs(data) if candidate["name"] == name), None)
     if row is None:
-        return {"ok": False, "text": "面板不认识这个任务，刷新网页后再试一次。"}
+        return {"ok": False, "text": "패널에서 이 작업을 찾을 수 없습니다. 페이지를 새로고침한 뒤 다시 시도해 주세요."}
     if source not in REPLAY_LABELS:
-        return {"ok": False, "text": "面板不认识这种回放来源，刷新网页后再试一次。"}
+        return {"ok": False, "text": "알 수 없는 리플레이 소스입니다. 페이지를 새로고침한 뒤 다시 시도해 주세요."}
     model, fallback = job_replay_model(name, source)
     if model is None:
         if source == "farthest":
-            return {"ok": False, "text": "这个任务训练时还没有保存最远进度快照；重新训练一次后可生成。"}
-        return {"ok": False, "text": "这个任务还没有保存最后一次模型，等训练跑一会儿再生成回放。"}
+            return {"ok": False, "text": "이 작업은 학습 중 최장 진행 스냅샷이 저장되지 않았습니다. 한 번 더 학습한 뒤 생성할 수 있습니다."}
+        return {"ok": False, "text": "이 작업은 아직 마지막 모델이 저장되지 않았습니다. 학습이 조금 더 진행된 뒤 리플레이를 생성해 주세요."}
     seconds = job_best_seconds(row) if source == "best" else None
     if source == "best" and seconds is None:
-        return {"ok": False, "text": "这个任务还没有完赛成绩，不能生成最好成绩回放。"}
+        return {"ok": False, "text": "이 작업에는 아직 완주 기록이 없어 최고 기록 리플레이를 생성할 수 없습니다."}
     label = REPLAY_LABELS[source]
     cached = cached_job_replay(row, model, seconds, source)
     if cached and not force and not replay_lacks_keys(cached):
         if source == "best":
-            text = (f"{name}：已有回放（{cached['seconds']:.2f} 秒），直接打开。"
-                    f"最好成绩已更新为 {seconds:.2f} 秒，可点“重新生成”。" if cached["stale"]
-                    else f"{name}：已有最好成绩比赛回放，直接打开历史缓存。")
+            text = (f"{name}: 기존 리플레이({cached['seconds']:.2f}초)를 바로 엽니다. "
+                    f"최고 기록이 {seconds:.2f}초로 갱신되었으니 필요하면 '다시 생성'을 눌러 주세요." if cached["stale"]
+                    else f"{name}: 기존 최고 기록 경기 리플레이가 있어 캐시된 기록을 바로 엽니다.")
         else:
-            text = (f"{name}：模型快照已更新；旧的{label}回放仍可观看，需要时重新生成。"
-                    if cached["stale"] else f"{name}：已有{label}回放，直接打开历史缓存。")
+            text = (f"{name}: 모델 스냅샷이 갱신되었습니다. 이전 {label} 리플레이도 계속 볼 수 있으며 필요할 때 다시 생성할 수 있습니다."
+                    if cached["stale"] else f"{name}: 기존 {label} 리플레이가 있어 캐시된 기록을 바로 엽니다.")
         return {"ok": True, "text": text, "replay": cached}
-    note = ("旧任务训练时没有单独保存最远快照；最后一次恰好就是最远进度，因此使用最后一次的模型。"
+    note = ("이전 작업에서는 최장 진행 스냅샷을 별도로 저장하지 않았으며, 마지막 모델이 마침 최장 진행 기록이므로 마지막 모델을 사용합니다."
             if fallback else "")
     if source == "last" and model.name != EVAL_SNAPSHOT:
-        note = ("旧任务训练时没有保存评测快照，这次回放使用当前的 last.pt，"
-                "可能与“最近”成绩不完全一致。")
+        note = ("이전 작업에서는 평가 스냅샷을 저장하지 않아 이번 리플레이는 현재 last.pt를 사용하며, "
+                "'최근' 기록과 완전히 일치하지 않을 수 있습니다.")
     if replay_lacks_keys(cached) and not force:
-        note = ("原来的回放没有按键记录，已用同一个模型重新生成，播放器里可以看到指法。" + note)
+        note = ("기존 리플레이에 키 입력 기록이 없어 같은 모델로 다시 생성했습니다. 플레이어에서 키 입력을 확인할 수 있습니다. " + note)
     key = ("job-replay", name) if source == "best" else ("job-replay", name, source)
-    return background(key, f"生成{label}回放（{name}）", exclusive=True,
+    return background(key, f"{label} 리플레이 생성({name})", exclusive=True,
                       work_fn=lambda task: build_job_replay(
                           task, row, model, seconds, force, source=source, model_note=note))
 
@@ -1816,7 +1816,7 @@ def driver_statuses(inventory, tasks):
                          and item.get("trained") == row.get("trained")), None)
             if row["state"] != "current" and item:
                 if item["state"] == "failed" or latest["state"] == "running" and item["state"] in ("waiting", "updating"):
-                    row.update(state=item["state"], reason=item.get("reason", "正在逐个制作司机"))
+                    row.update(state=item["state"], reason=item.get("reason", "AI 드라이버를 순차적으로 제작 중"))
     return result
 
 
@@ -1853,7 +1853,7 @@ def overview(kart=0, global_only=False, race=race_options.DEFAULT):
                          "mode": "parallel",
                          "adaptive": machine.get("info", {}).get("worker_version", 0) >= 6,
                          "loadBalance": ((machine["load_balance"].get("reason", "")
-                                          + f" · 每任务 {machine['load_balance']['workers']}×{192 // machine['load_balance']['workers']}")
+                                          + f" · 작업당 {machine['load_balance']['workers']}×{192 // machine['load_balance']['workers']}")
                                          if machine.get("load_balance", {}).get("workers") else ""),
                          "resourceWait": machine.get("resource_wait", ""),
                          "runtime": machine.get("python_runtime", {}),
@@ -1893,7 +1893,7 @@ def overview(kart=0, global_only=False, race=race_options.DEFAULT):
     kart_names = {entry["id"]: entry["name"] for entry in karts()}
     map_names = {row["track"].lower(): row.get("name", "") for row in newmap.maps()}
     for job in active_jobs:
-        job["kartName"] = kart_names.get(job["kart"], f"车型 {job['kart']}")
+        job["kartName"] = kart_names.get(job["kart"], f"카트 {job['kart']}")
         job["mapName"] = map_names.get(job["map"].lower(), job["map"])
     with LOCK:
         tasks = sorted((json.loads(json.dumps(task)) for task in TASKS.values()), key=lambda task: -task["started"])
@@ -1912,7 +1912,7 @@ def overview(kart=0, global_only=False, race=race_options.DEFAULT):
                               and (row.get("repeat") or frequency.DEFAULT_REPEAT)
                               == (job.get("repeat") or frequency.DEFAULT_REPEAT)
                               and row_race(row) == row_race(job)),
-                             {"state": "untrained", "reason": "尚无可用的完赛模型"})
+                             {"state": "untrained", "reason": "사용 가능한 완주 모델이 아직 없음"})
     active_jobs.sort(key=lambda job: job["name"])
     base_models = model_store.list_base_models(hub_jobs=data["jobs"])
     if global_only:
@@ -1956,7 +1956,7 @@ def overview(kart=0, global_only=False, race=race_options.DEFAULT):
             result.update({"laps": row.get("laps"),
                            "kind": newmap.KINDS.get(row.get("gameType"), row.get("gameType", "")),
                            "trainable": bool(row.get("trainable")),
-                           "why": "" if row.get("trainable") else newmap.why_not(row) if row else "训练环境的资源里没有这张图（那份资源比你装的游戏旧）"})
+                           "why": "" if row.get("trainable") else newmap.why_not(row) if row else "학습 환경 리소스에 이 트랙이 없습니다(설치된 게임보다 리소스 버전이 낮음)"})
         return result
     listed = {row["track"].lower() for row in races}
     maps = [card(row["track"], row) for row in races] + [card(track, known.get(key, {})) for key, (track, _) in own.items() if key not in listed]
@@ -2036,7 +2036,7 @@ def borrowable(track, kart, repeat=frequency.DEFAULT_REPEAT, race=race_options.D
         other = job["kart"]
         by_kart[other] = min(by_kart.get(other, math.inf), job["best"])
     names = {entry["id"]: entry["name"] for entry in karts()}
-    return [{"id": k, "name": names.get(k, f"车型 {k}") + ("（本车原装）" if k == kart else ""), "seconds": s}
+    return [{"id": k, "name": names.get(k, f"카트 {k}") + ("(현재 카트 순정)" if k == kart else ""), "seconds": s}
             for k, s in sorted(by_kart.items(), key=lambda item: (item[0] != kart, item[1]))]
 
 
@@ -2067,7 +2067,7 @@ def detail(track, kart=0, repeat=frequency.DEFAULT_REPEAT, race=race_options.DEF
         candidates = [value for value in (min((job["best"] for job in grouped if job["best"] is not None), default=None), replay_best) if value is not None]
         if candidates:
             map_best = min(map_best, *candidates) if map_best is not None else min(candidates)
-        all_karts.append({"id": kart_id, "name": kart_names.get(kart_id, f"车型 {kart_id}"),
+        all_karts.append({"id": kart_id, "name": kart_names.get(kart_id, f"카트 {kart_id}"),
                           "active": sum(job["active"] for job in grouped),
                           "jobs": [{"name": job["name"], "active": job["active"], "statusText": job["statusText"],
                                     "best": job["best"], "hours": job["hours"], "planned": job["planned"],
@@ -2142,13 +2142,13 @@ def import_ksv_reference(track, filename, payload):
     """Parse an uploaded .ksv replay into a compact reference JSON stored under farm.STATE/ksv-references/."""
     row = next((r for r in tracks() if r["track"] == track), None)
     if not row:
-        raise ValueError("赛道不存在，请刷新面板后重试。")
+        raise ValueError("트랙이 존재하지 않습니다. 패널을 새로고침한 뒤 다시 시도해 주세요.")
     if not payload or len(payload) > 16 * 1024 * 1024:
-        raise ValueError("KSV 录像为空或超过 16 MB 限制。")
+        raise ValueError("KSV 리플레이가 비어 있거나 16MB 제한을 초과합니다.")
     base_track = newmap.virtual_walls.base_track(track)
     node = ksv_node()
     if not node:
-        raise RuntimeError("找不到 Node.js，请重新运行项目安装程序。")
+        raise RuntimeError("Node.js를 찾을 수 없습니다. 프로젝트 설치 프로그램을 다시 실행해 주세요.")
     sections = track_sections(track)["sections"]
     source_name = Path(filename or f"{base_track}.ksv").name
     with tempfile.TemporaryDirectory() as scratch:
@@ -2167,8 +2167,8 @@ def import_ksv_reference(track, filename, payload):
         found = re.search(r"time=([\d.]+) s", proc.stdout)
         if proc.returncode != 0 or not found or not stamps_path.exists():
             detail = (proc.stderr or proc.stdout or "").strip().splitlines()
-            reason = f"（{detail[-1][:120]}）" if detail else ""
-            raise ValueError(f"这个 KSV 录像无法解析，请确认是完整且属于当前赛道的计时赛录像{reason}。")
+            reason = f" ({detail[-1][:120]})" if detail else ""
+            raise ValueError(f"이 KSV 리플레이를 해석할 수 없습니다. 현재 트랙의 완전한 타임어택 리플레이인지 확인해 주세요{reason}.")
         best_ms = int(round(float(found[1]) * 1000))
         stamps = json.loads(stamps_path.read_text("utf-8"))
     ref = ksv_reference.build(base_track, source_name, best_ms, stamps, sections)
@@ -2209,7 +2209,7 @@ def trace(track, which, kart=0):
                                  encoding="utf-8", errors="replace")
             found = re.search(r"time=([\d.]+) s", run.stdout)
             if run.returncode != 0 or not found or not out.exists():
-                raise RuntimeError("这个录像读不出来")
+                raise RuntimeError("이 리플레이를 읽을 수 없습니다.")
             return summarise(json.loads(out.read_text("utf-8")), float(found[1]), int(row["laps"]))
     return cached(("trace", str(path)), stamp(path), read)
 
@@ -2226,7 +2226,7 @@ def background(key, title, *args, script=None, success_text=None, failure_text=N
         for pending in TASKS.values():
             same_group = pending["key"][0].startswith("driver-update") and key[0].startswith("driver-update")
             if pending["state"] == "running" and (pending["key"] == key or exclusive and (pending["key"][0] == key[0] or same_group)):
-                return {"ok": False, "text": f"{pending['title']}：已经在做了，等它做完。"}
+                return {"ok": False, "text": f"{pending['title']}: 이미 진행 중입니다. 완료될 때까지 기다려 주세요."}
         task = {"id": str(time.time_ns()), "key": key, "title": title, "state": "running", "text": "", "started": time.time()}
         TASKS[task["id"]] = task
 
@@ -2240,7 +2240,7 @@ def background(key, title, *args, script=None, success_text=None, failure_text=N
         with LOCK:
             task.update(state="done" if result["ok"] else "failed", text=text, ended=time.time())
     threading.Thread(target=work, daemon=True).start()
-    return {"ok": True, "text": f"{title}：已开始，正在后台逐个准备，完成后会在这里提示。", "task": task["id"]}
+    return {"ok": True, "text": f"{title}: 시작했습니다. 백그라운드에서 순차적으로 준비 중이며 완료되면 여기에 알려 드립니다.", "task": task["id"]}
 
 
 def update_all_drivers(task, candidates):
@@ -2254,7 +2254,7 @@ def update_all_drivers(task, candidates):
         settings = "" if race == race_options.DEFAULT else f" · {race_options.label(*race)}"
         with LOCK:
             task["items"][index]["state"] = "updating"
-            task["title"] = f"更新司机 {index + 1}/{len(candidates)} · {row['track']} · {live_tools.kart_name(row['kart'])}{settings}{rhythm}"
+            task["title"] = f"드라이버 업데이트 {index + 1}/{len(candidates)} · {row['track']} · {live_tools.kart_name(row['kart'])}{settings}{rhythm}"
         try:
             args = ["driver", row["track"], "--kart", str(row["kart"]), *race_options.cli_args(*race)]
             if repeat != frequency.DEFAULT_REPEAT:
@@ -2266,10 +2266,10 @@ def update_all_drivers(task, candidates):
             task["items"][index].update(state="done" if result["ok"] else "failed", reason=result["text"])
             task["completed"] = index + 1
         if not result["ok"]:
-            failures.append(f"{row['track']} · {live_tools.kart_name(row['kart'])}{settings}{rhythm}：{result['text'][-600:]}")
-    text = f"司机更新完成：成功 {len(candidates) - len(failures)}，失败 {len(failures)}。刷新游戏页面后使用已更新的跑法，无需重启离线驾驶。"
+            failures.append(f"{row['track']} · {live_tools.kart_name(row['kart'])}{settings}{rhythm}: {result['text'][-600:]}")
+    text = f"AI 드라이버 업데이트 완료: 성공 {len(candidates) - len(failures)}건, 실패 {len(failures)}건. 오프라인 주행을 재시작할 필요 없이 게임 페이지를 새로고침하면 새 주행이 적용됩니다."
     if failures:
-        text += "\n失败组合的原有司机保留，可再次点击重试。\n" + "\n".join(failures)
+        text += "\n실패한 조합은 기존 드라이버가 유지되며 다시 클릭해 재시도할 수 있습니다.\n" + "\n".join(failures)
     return {"ok": not failures, "text": text}
 
 
@@ -2319,7 +2319,7 @@ def coach_gather(name):
     data = hub_data()
     job = data["jobs"].get(name)
     if not job:
-        raise coach_ai.CoachError("面板不认识这个任务，刷新网页后再试一次。")
+        raise coach_ai.CoachError("패널에서 이 작업을 찾을 수 없습니다. 페이지를 새로고침한 뒤 다시 시도해 주세요.")
     rows = {row["name"]: row for row in jobs(data)}
     row = rows[name]
     log_lines = _run_lines(name, "log.txt")
@@ -2332,9 +2332,9 @@ def coach_gather(name):
         origin = {"job": start[0], "network": start[1], "bestS": rows[start[0]]["best"]}
     task = {"job": name, "map": row["map"], "mapName": known.get("name") or row["map"], "laps": known.get("laps"),
             "lapLengthM": int(lap[1]) if lap else None,
-            "kart": kart_names.get(row["kart"], f"车型 {row['kart']}"), "race": row["speed"],
+            "kart": kart_names.get(row["kart"], f"카트 {row['kart']}"), "race": row["speed"],
             "decisionsPerSecond": row["frequency"],
-            "stage": "从零开始（第一步）" if row["stage"] == 1 else "从已有模型接着练",
+            "stage": "처음부터 시작(1단계)" if row["stage"] == 1 else "기존 모델에서 이어서 학습",
             "startedFrom": origin, "status": row["statusText"],
             "trainedHours": row["hours"], "plannedHours": row["planned"]}
     settings, switches = coach_job_settings(job)
@@ -2349,7 +2349,7 @@ def coach_gather(name):
     history = []
     for other in earlier:
         own_settings, own_switches = coach_job_settings(data["jobs"][other["name"]])
-        history.append({"job": other["name"], "stage": "第一步" if other["stage"] == 1 else "接着练",
+        history.append({"job": other["name"], "stage": "1단계" if other["stage"] == 1 else "이어서 학습",
                         "startedFrom": other["start"][0] if other.get("start") else None,
                         "hours": other["hours"], "bestS": other["best"],
                         "recentMedianS": (other.get("recent") or {}).get("median"),
@@ -2396,9 +2396,9 @@ def coach_action(body):
             return {"ok": False, "text": str(error), "models": []}
     name = str(body.get("job") or "")
     if name not in hub_data()["jobs"]:
-        return {"ok": False, "text": "面板不认识这个任务，刷新网页后再试一次。"}
+        return {"ok": False, "text": "패널에서 이 작업을 찾을 수 없습니다. 페이지를 새로고침한 뒤 다시 시도해 주세요."}
     if not coach().configured():
-        return {"ok": False, "text": "还没有设置 AI 教练：点右上角“AI 教练”，填好 API Key。"}
+        return {"ok": False, "text": "AI 코치가 아직 설정되지 않았습니다. 오른쪽 상단 'AI 코치'에서 API 키를 입력해 주세요."}
     try:
         return coach().request(name, lambda: coach_gather(name), force=bool(body.get("force")))
     except coach_ai.CoachError as error:
@@ -2413,9 +2413,9 @@ def autopilot_machine(data):
     if online:
         return online[0], ""
     if SERVICE_STARTUP.get("state") == "starting":
-        return None, "这台电脑的训练程序正在启动，等十几秒再点一次。"
-    return None, ("这台电脑的训练程序没有在运行：打开右上角“服务诊断”点“启动后台服务”，"
-                  "或者关掉启动窗口后重新双击 start。")
+        return None, "이 PC의 학습 프로그램이 시작 중입니다. 10여 초 뒤에 다시 눌러 주세요."
+    return None, ("이 PC의 학습 프로그램이 실행 중이 아닙니다. 오른쪽 상단 '서비스 진단'에서 '백그라운드 서비스 시작'을 누르거나 "
+                  "실행 창을 닫고 start를 다시 더블클릭해 주세요.")
 
 
 def autopilot_has_model(track, kart, repeat, race, data):
@@ -2472,53 +2472,53 @@ def autopilot_action(body):
     track = body.get("track")
     row = next((row for row in tracks() if row["track"] == track), None)
     if not row:
-        return {"ok": False, "text": "这张图现在不能训练，请换一张图。"}
+        return {"ok": False, "text": "이 트랙은 현재 학습할 수 없습니다. 다른 트랙을 선택해 주세요."}
     kart = body.get("kart", 0)
     kart_row = next((entry for entry in karts() if entry["id"] == kart), None)
     if isinstance(kart, bool) or not isinstance(kart, int) or not kart_row:
-        return {"ok": False, "text": "车型不认识，刷新网页再选一次。"}
+        return {"ok": False, "text": "알 수 없는 카트입니다. 페이지를 새로고침한 뒤 다시 선택해 주세요."}
     try:
         repeat = int(body.get("repeat") or frequency.DEFAULT_REPEAT)
     except (TypeError, ValueError):
         repeat = 0
     if not frequency.valid(repeat):
-        return {"ok": False, "text": "操作频率不认识，刷新网页后再试。"}
+        return {"ok": False, "text": "알 수 없는 조작 빈도입니다. 페이지를 새로고침한 뒤 다시 시도해 주세요."}
     try:
         race = request_race(body)
     except ValueError as error:
-        return {"ok": False, "text": f"{error} 刷新网页后再试。"}
+        return {"ok": False, "text": f"{error} 페이지를 새로고침한 뒤 다시 시도해 주세요."}
     return autopilot().start(track, kart, str(body.get("preset") or autopilot_plans.DEFAULT_PRESET), repeat, race,
                              names={"track": row.get("name") or track, "kart": kart_row.get("name") or ""},
                              coach=body.get("coach") is True)
 
 
 def launch(what):
-    port, command, folder, name = {"hub": (farm.PORT, ["farm.py", "serve"], farm.HERE, "派活程序"),
-                                   "web": (LIVE_PORT, ["live.py", "page", "--no-open", "--port", str(LIVE_PORT)], config.LIVE, "离线驾驶"),
+    port, command, folder, name = {"hub": (farm.PORT, ["farm.py", "serve"], farm.HERE, "작업 분배 서버"),
+                                   "web": (LIVE_PORT, ["live.py", "page", "--no-open", "--port", str(LIVE_PORT)], config.LIVE, "오프라인 주행"),
                                    # (--no-open: the panel's own button opens the page once it is up)
                                    "live": (LIVE_PORT, ["live.py", "page", "--no-open", "--port", str(LIVE_PORT)], config.LIVE,
-                                            "离线驾驶")}[what]
+                                            "오프라인 주행")}[what]
     if listening(port):
-        return {"ok": True, "text": f"{name}已经在运行。"}
+        return {"ok": True, "text": f"{name}이(가) 이미 실행 중입니다."}
     if os.name == "nt":
         subprocess.Popen([sys.executable, *command], cwd=folder, creationflags=subprocess.CREATE_NEW_CONSOLE)
-        output, keep = "新弹出的黑窗口", "它开在一个新的黑窗口里，那个窗口不要关。"
+        output, keep = "새로 열린 콘솔 창", "새 콘솔 창에서 실행 중이니 해당 창을 닫지 마세요."
     else:
         # macOS and Linux have no console window to open: it runs in the background and writes to a log file.
         log = config.LOGS / f"{what}.log"
         log.parent.mkdir(exist_ok=True)
         subprocess.Popen([sys.executable, *command], cwd=folder, stdout=open(log, "ab"), stderr=subprocess.STDOUT, start_new_session=True)
-        output, keep = f"日志文件 logs/{log.name} ", f"它在后台运行（关掉面板它还在），输出记在 logs/{log.name}。"
+        output, keep = f"로그 파일 logs/{log.name}", f"백그라운드에서 실행 중(패널을 닫아도 유지됨)이며 출력은 logs/{log.name}에 기록됩니다."
     for _ in range(40):
         if listening(port):
-            return {"ok": True, "text": f"{name}已启动。{keep}"}
+            return {"ok": True, "text": f"{name}이(가) 시작되었습니다. {keep}"}
         time.sleep(0.25)
     if what in ("web", "live"):
         # before it serves, live.py bundles the page and makes the AI drivers that are missing or outdated
-        progress = "新弹出的黑窗口里有进度，那个窗口不要关" if os.name == "nt" else f"进度记在 logs/{what}.log"
-        return {"ok": True, "text": f"离线驾驶正在准备：先打包页面、给练出成绩的图做 AI 司机，可能要一两分钟（{progress}）。"
-                                   "好了以后顶部“离线驾驶”会显示“运行中”，可选择自己开、AI 开或指法重放。"}
-    return {"ok": False, "text": f"{name}没有启动起来，看看{output}里写了什么。"}
+        progress = "새로 열린 콘솔 창에서 진행 상황을 볼 수 있으니 창을 닫지 마세요" if os.name == "nt" else f"진행 상황은 logs/{what}.log에 기록됩니다"
+        return {"ok": True, "text": f"오프라인 주행을 준비 중입니다. 페이지를 번들링하고 기록이 있는 트랙의 AI 드라이버를 생성하며 1~2분 정도 걸릴 수 있습니다({progress}). "
+                                   "준비가 끝나면 상단 '오프라인 주행'이 '실행 중'으로 표시되며 직접 주행, AI 주행, 키 입력 리플레이를 선택할 수 있습니다."}
+    return {"ok": False, "text": f"{name}이(가) 시작되지 않았습니다. {output}의 내용을 확인해 주세요."}
 
 
 def cohort_preview(body):
@@ -2545,11 +2545,11 @@ def _pick_submit_machine(body, data):
         record = data["workers"].get(wanted)
         if record is not None and (not farm.LOCAL_ONLY or farm.is_local_worker(wanted, record)) and record.get("approved"):
             return wanted, None
-        return None, "外部训练电脑已停用或本机 worker 未批准，请先确认本机 worker 在线。"
+        return None, "외부 학습 PC가 비활성화되었거나 로컬 워커가 승인되지 않았습니다. 먼저 로컬 워커가 온라인 상태인지 확인해 주세요."
     for name, record in data["workers"].items():
         if record.get("approved") and not record.get("retired") and (not farm.LOCAL_ONLY or farm.is_local_worker(name, record)):
             return name, None
-    return None, "本机 worker 不可用，请先在右上角“服务诊断”中启动后台服务。"
+    return None, "로컬 워커를 사용할 수 없습니다. 먼저 오른쪽 상단 '서비스 진단'에서 백그라운드 서비스를 시작해 주세요."
 
 
 def submit_base_job(body, data):
@@ -2565,21 +2565,21 @@ def submit_base_job(body, data):
     try:
         hours = float(body.get("hours") or 4.0)
     except (TypeError, ValueError):
-        return {"ok": False, "text": "训练时长必须是数字。"}
+        return {"ok": False, "text": "학습 시간은 숫자여야 합니다."}
     if not 0.05 <= hours <= 72:
-        return {"ok": False, "text": "底模训练时长要在 0.05 到 72 小时之间。"}
+        return {"ok": False, "text": "베이스 모델 학습 시간은 0.05~72시간 사이여야 합니다."}
     try:
         repeat = int(body.get("repeat") or frequency.DEFAULT_REPEAT)
     except (TypeError, ValueError):
-        return {"ok": False, "text": "操作频率不认识，刷新网页后再试。"}
+        return {"ok": False, "text": "알 수 없는 조작 빈도입니다. 페이지를 새로고침한 뒤 다시 시도해 주세요."}
     if not frequency.valid(repeat):
-        return {"ok": False, "text": "操作频率超出范围，刷新网页后再试。"}
+        return {"ok": False, "text": "조작 빈도가 허용 범위를 벗어났습니다. 페이지를 새로고침한 뒤 다시 시도해 주세요."}
     try:
         cohort = cohort_preview(body)["cohort"]
     except ValueError as error:
         return {"ok": False, "text": str(error)}
     if not cohort["entries"]:
-        return {"ok": False, "text": "底模训练矩阵至少需要 1 个有效组合，请先选择赛道与车型。"}
+        return {"ok": False, "text": "베이스 모델 학습 매트릭스에는 최소 1개의 유효한 조합이 필요합니다. 먼저 트랙과 카트를 선택해 주세요."}
 
     raw_name = str(body.get("name") or "").strip()
     default_slug = f"base-{arch}-{cohort['tracksCount']}m-{cohort['kartsCount']}k"
@@ -2630,9 +2630,9 @@ def submit_base_job(body, data):
         "job": job_name,
         "modelDir": model_store.rel_display(mdir),
         "outputDir": model_store.rel_display(out_dir),
-        "text": (f"已派发底模训练任务 {job_name}（架构 {arch}，覆盖 {cohort['tracksCount']} 图 × "
-                 f"{cohort['kartsCount']} 车，共 {cohort['totalEntries']} 组，计划 {hours:g} 小时）。\n"
-                 f"存储目录：{model_store.rel_display(mdir)}（产出：{model_store.rel_display(out_dir)}）"),
+        "text": (f"베이스 모델 학습 작업 {job_name}을(를) 시작했습니다(아키텍처 {arch}, {cohort['tracksCount']}개 트랙 × "
+                 f"{cohort['kartsCount']}대 카트, 총 {cohort['totalEntries']}개 조합, 예정 {hours:g}시간).\n"
+                 f"저장 경로: {model_store.rel_display(mdir)} (출력: {model_store.rel_display(out_dir)})"),
     }
 
 
@@ -2643,26 +2643,26 @@ def submit_lora_job(body, data):
         return {"ok": False, "text": err}
     base_name = model_store._normalize_base_name(str(body.get("baseModel") or ""))
     if not base_name:
-        return {"ok": False, "text": "请先选择一个可用的底模（Base Model）。"}
+        return {"ok": False, "text": "먼저 사용 가능한 베이스 모델(Base Model)을 선택해 주세요."}
     base_job = data["jobs"].get(base_name)
     base_pt = model_store.weight_path(base_name, "best.pt", job=base_job, runs_dir=farm.RUNS)
     if not base_pt.is_file():
         base_pt = model_store.weight_path(base_name, "last.pt", job=base_job, runs_dir=farm.RUNS)
     if not base_pt.is_file():
-        return {"ok": False, "text": f"底模 {base_name} 还没有已保存的权重文件（best.pt / last.pt）。"}
+        return {"ok": False, "text": f"베이스 모델 {base_name}에 아직 저장된 가중치 파일(best.pt / last.pt)이 없습니다."}
     try:
         info = model_registry.inspect_checkpoint(base_pt)
         arch = info["arch"]
     except Exception as error:
-        return {"ok": False, "text": f"无法读取底模 {base_name} 的架构信息：{error}"}
+        return {"ok": False, "text": f"베이스 모델 {base_name}의 아키텍처 정보를 읽을 수 없습니다: {error}"}
 
     try:
         hours = float(body.get("hours") or 1.5)
         if not 0.05 <= hours <= 24:
-            return {"ok": False, "text": "LoRA 微调时长要在 0.05 到 24 小时之间。"}
+            return {"ok": False, "text": "LoRA 파인튜닝 시간은 0.05~24시간 사이여야 합니다."}
         repeat = int(body.get("repeat") or frequency.DEFAULT_REPEAT)
         if not frequency.valid(repeat):
-            return {"ok": False, "text": "操作频率超出范围，刷新网页后再试。"}
+            return {"ok": False, "text": "조작 빈도가 허용 범위를 벗어났습니다. 페이지를 새로고침한 뒤 다시 시도해 주세요."}
         lora_rank = int(body.get("loraRank") or 16)
         lora_alpha = float(body.get("loraAlpha") or (lora_rank * 2))
         lora_scope = str(body.get("loraScope") or ("foundation_track" if arch.startswith("foundation_") else "actor_only"))
@@ -2683,11 +2683,11 @@ def submit_lora_job(body, data):
         track = str(body.get("track") or "")
         track_row = next((r for r in tracks() if r["track"].lower() == track.lower()), None)
         if not track_row:
-            return {"ok": False, "text": "请选择一张可训练的目标赛道。"}
+            return {"ok": False, "text": "학습 가능한 대상 트랙을 선택해 주세요."}
         kart = int(body.get("kart") or 0)
         kart_entry = next((entry for entry in karts() if entry["id"] == kart), None)
         if not kart_entry:
-            return {"ok": False, "text": "车型不认识，刷新网页再选一次。"}
+            return {"ok": False, "text": "알 수 없는 카트입니다. 페이지를 새로고침한 뒤 다시 선택해 주세요."}
         try:
             race = request_race(body)
         except ValueError as error:
@@ -2697,11 +2697,11 @@ def submit_lora_job(body, data):
             build=race_options.build_of(race), pet=race_options.pet_of(race),
             laps=int(track_row.get("laps") or 2), race=race,
             track_name=track_row.get("name") or track_row["track"],
-            kart_name=kart_entry.get("name") or f"车型 {kart}",
+            kart_name=kart_entry.get("name") or f"카트 {kart}",
             client_dir=newmap.CLIENT,
         )
     if not cohort["entries"]:
-        return {"ok": False, "text": "LoRA 目标组合为空，请先选择赛道与车型。"}
+        return {"ok": False, "text": "LoRA 대상 조합이 비어 있습니다. 먼저 트랙과 카트를 선택해 주세요."}
 
     first = cohort["entries"][0]
     raw_name = str(body.get("name") or "").strip()
@@ -2758,8 +2758,8 @@ def submit_lora_job(body, data):
         "baseModel": base_name,
         "modelDir": model_store.rel_display(mdir),
         "outputDir": model_store.rel_display(out_dir),
-        "text": (f"已派发 LoRA 微调任务 {job_name}（基于底模 {base_name} · 架构 {arch} · r={lora_rank} · {hours:g} 小时）。\n"
-                 f"存储目录：{model_store.rel_display(mdir)}（产出：{model_store.rel_display(out_dir)}）"),
+        "text": (f"LoRA 파인튜닝 작업 {job_name}을(를) 시작했습니다(베이스 모델 {base_name} · 아키텍처 {arch} · r={lora_rank} · {hours:g}시간).\n"
+                 f"저장 경로: {model_store.rel_display(mdir)} (출력: {model_store.rel_display(out_dir)})"),
     }
 
 
@@ -2767,17 +2767,17 @@ def act(body):
     action = body.get("action")
     if action in ("live-stop", "live-restart"):
         if not LIVE_LOCK.acquire(blocking=False):
-            return {"ok": False, "text": "离线驾驶正在处理，请稍候。"}
+            return {"ok": False, "text": "오프라인 주행 작업을 처리 중입니다. 잠시만 기다려 주세요."}
         try:
             return live_control(action)
         finally:
             LIVE_LOCK.release()
     if body.get("action") in ("services-stop", "services-start"):
         if not SERVICE_LOCK.acquire(blocking=False):
-            return {"ok": False, "text": "后台服务正在处理，请稍候。"}
+            return {"ok": False, "text": "백그라운드 서비스 작업을 처리 중입니다. 잠시만 기다려 주세요."}
         stopping = body["action"] == "services-stop"
         SERVICE_STARTUP.update(state="stopping" if stopping else "starting",
-                               text="正在保存训练结果并停止后台服务…" if stopping else "正在启动后台服务…")
+                               text="학습 결과를 저장하고 백그라운드 서비스를 중지하는 중..." if stopping else "백그라운드 서비스를 시작하는 중...")
         def control():
             try:
                 if stopping:
@@ -2808,7 +2808,7 @@ def act(body):
             source = best_ksv_source(name)
         except (ValueError, FileNotFoundError) as error:
             return {"ok": False, "text": str(error)}
-        return background((action, name), f"最佳模型转 KSV（{name}）", exclusive=True,
+        return background((action, name), f"최고 모델 KSV 변환({name})", exclusive=True,
                           work_fn=lambda task: best_ksv_export(task, name, source))
     if action == "train-base":
         return submit_base_job(body, data)
@@ -2819,19 +2819,19 @@ def act(body):
         name = str(body.get("job") or "")
         job = data["jobs"].get(name)
         if not job:
-            return {"ok": False, "text": "面板不认识这个任务，刷新网页后再试一次。"}
+            return {"ok": False, "text": "패널에서 이 작업을 찾을 수 없습니다. 페이지를 새로고침한 뒤 다시 시도해 주세요."}
         job_track = newmap.option(job, "--map", "village_R01")
         kart = newmap.kart_of(job)
         hours = float(body.get("hours") or newmap.option(job, "--hours", "2"))
         if not 0.05 <= hours <= 24:
-            return {"ok": False, "text": "训练时长要在 0.05 到 24 小时之间。"}
+            return {"ok": False, "text": "학습 시간은 0.05~24시간 사이여야 합니다."}
         repeat = job_repeat(job)
         race = job_race(job)
         # Continue from the best saved model, or the last one when the job never finished a timed race; the page may
         # ask for either one ("from"), and 教练带练 names the model itself, which may be another round's ("model").
         wanted = str(body.get("from") or "")
         if wanted not in ("", "best", "last"):
-            return {"ok": False, "text": "起点只能选“最好成绩”或“最后的状态”，刷新网页再选一次。"}
+            return {"ok": False, "text": "시작점은 '최고 기록' 또는 '마지막 상태'만 선택할 수 있습니다. 페이지를 새로고침한 뒤 다시 선택해 주세요."}
         candidates = {"best": (name,), "last": (f"{name}:last",)}.get(wanted, (name, f"{name}:last"))
         if body.get("model"):
             candidates = (str(body["model"]),)
@@ -2844,15 +2844,15 @@ def act(body):
             except SystemExit:
                 continue
         if not start:
-            return {"ok": False, "text": ("这个任务没有跑完过整场比赛，没有“最好成绩”的模型可用：改选“最后的状态”。" if wanted == "best" else
-                                          "这个任务没有存下最后的模型：改选“最好成绩”。" if wanted == "last" else
-                                          "这个任务还没有存下可用的模型，等它练出成绩后再接着练。")}
+            return {"ok": False, "text": ("이 작업은 완주 기록이 없어 '최고 기록' 모델을 사용할 수 없습니다. '마지막 상태'를 선택해 주세요." if wanted == "best" else
+                                          "이 작업은 마지막 모델이 저장되지 않았습니다. '최고 기록'을 선택해 주세요." if wanted == "last" else
+                                          "이 작업에는 아직 사용할 수 있는 모델이 저장되지 않았습니다. 기록이 나온 뒤 이어서 학습해 주세요.")}
         machine = str(body.get("machine") or job.get("worker") or "")
         if machine not in data["workers"] or (farm.LOCAL_ONLY and not farm.is_local_worker(machine, data["workers"][machine])):
             machine = next((name for name, record in data["workers"].items()
                             if farm.is_local_worker(name, record) and record.get("approved")), "")
         if not machine:
-            return {"ok": False, "text": "本机 worker 不可用，训练任务无法派发。"}
+            return {"ok": False, "text": "로컬 워커를 사용할 수 없어 학습 작업을 시작할 수 없습니다."}
         # Keep every explicit training option of the old job, including its seed; only the hours change.
         settings = {}
         for flag, _, kind, default, *_ in newmap.KNOBS:
@@ -2873,7 +2873,7 @@ def act(body):
             # The coach's advice for this job, as coach.py checked it: only allowed settings inside their ranges.
             advised = coach().record(name)
             if not advised:
-                return {"ok": False, "text": "没有找到 AI 教练对这次训练的建议：先点“让教练分析”。"}
+                return {"ok": False, "text": "이 학습에 대한 AI 코치의 조언을 찾을 수 없습니다. 먼저 '코치 분석 요청'을 눌러 주세요."}
             settings, switches = coach_ai.apply(advised["advice"], settings, switches)
         result = act({"action": "custom", "track": job_track, "machine": machine, "hours": hours, "kart": kart,
                       "start": start, "settings": settings, "switches": switches, "repeat": repeat,
@@ -2887,25 +2887,25 @@ def act(body):
     if action == "driver-update-all":
         candidates = [row for row in driver_inventory(data) if row["state"] in ("missing", "outdated", "failed")]
         if not candidates:
-            return {"ok": True, "text": "当前没有待更新的司机。尚未完赛或车型资源不可用的组合暂时无法制作。"}
-        return background((action,), f"更新 {len(candidates)} 个司机", exclusive=True,
+            return {"ok": True, "text": "현재 업데이트할 AI 드라이버가 없습니다. 아직 완주하지 못했거나 카트 리소스를 사용할 수 없는 조합은 제작할 수 없습니다."}
+        return background((action,), f"드라이버 {len(candidates)}개 업데이트", exclusive=True,
                           work_fn=lambda task: update_all_drivers(task, candidates))
     if action == "driver-update":
         if not row:
-            return {"ok": False, "text": "没有这张可训练的地图，请刷新面板后再选一次。"}
+            return {"ok": False, "text": "학습 가능한 해당 트랙이 없습니다. 패널을 새로고침한 뒤 다시 선택해 주세요."}
         kart = body.get("kart", 0)
         if isinstance(kart, bool) or not isinstance(kart, int) or kart not in {entry["id"] for entry in karts()}:
-            return {"ok": False, "text": "车型不认识，刷新网页再选一次。"}
+            return {"ok": False, "text": "알 수 없는 카트입니다. 페이지를 새로고침한 뒤 다시 선택해 주세요."}
         try:
             repeat = int(body.get("repeat") or frequency.DEFAULT_REPEAT)
         except (TypeError, ValueError):
-            return {"ok": False, "text": "操作频率不认识，刷新网页后再试。"}
+            return {"ok": False, "text": "알 수 없는 조작 빈도입니다. 페이지를 새로고침한 뒤 다시 시도해 주세요."}
         if not frequency.valid(repeat):
-            return {"ok": False, "text": "操作频率超出范围，刷新网页后再试。"}
+            return {"ok": False, "text": "조작 빈도가 허용 범위를 벗어났습니다. 페이지를 새로고침한 뒤 다시 시도해 주세요."}
         try:
             race = request_race(body)
         except ValueError as error:
-            return {"ok": False, "text": f"{error} 刷新网页后再试。"}
+            return {"ok": False, "text": f"{error} 페이지를 새로고침한 뒤 다시 시도해 주세요."}
         kart_name = next(entry["name"] for entry in karts() if entry["id"] == kart)
         rhythm = "" if repeat == frequency.DEFAULT_REPEAT else f" · {frequency.label(repeat)}"
         settings = "" if race == race_options.DEFAULT else f" · {race_options.label(*race)}"
@@ -2913,32 +2913,32 @@ def act(body):
         args = ["driver", track, "--kart", str(kart), *race_options.cli_args(*race)]
         if repeat != frequency.DEFAULT_REPEAT:
             args += ["--repeat", str(repeat)]
-        return background((action, track, kart, repeat, *race), f"更新最新跑法（{target}）",
+        return background((action, track, kart, repeat, *race), f"최신 주행 업데이트({target})",
                           *args, script=config.LIVE / "live.py",
-                          success_text=f"{target}：新跑法已准备好，刷新游戏页面后生效。无需关闭离线驾驶窗口。",
-                          failure_text=f"{target}：更新失败，原有司机保留。", exclusive=True)
+                          success_text=f"{target}: 새 주행이 준비되었습니다. 오프라인 주행 창을 닫을 필요 없이 게임 페이지를 새로고침하면 적용됩니다.",
+                          failure_text=f"{target}: 업데이트에 실패해 기존 드라이버가 유지됩니다.", exclusive=True)
     machine = data["workers"].get(body.get("machine"))
     machine_ok = machine is not None and (
         not farm.LOCAL_ONLY or farm.is_local_worker(body["machine"], machine))
     if action in ("start", "next", "custom") and body.get("machine") and not machine_ok:
-        return {"ok": False, "text": "外部训练电脑已停用，只能派给本机 worker。"}
+        return {"ok": False, "text": "외부 학습 PC가 비활성화되어 로컬 워커에만 작업을 배정할 수 있습니다."}
     if action in ("start", "next") and row and machine_ok:
         hours = float(body.get("hours") or newmap.HOURS[action])
         if not 0.05 <= hours <= 24:
-            return {"ok": False, "text": "训练时长要在 0.05 到 24 小时之间。"}
+            return {"ok": False, "text": "학습 시간은 0.05~24시간 사이여야 합니다."}
         try:
             repeat = int(body.get("repeat") or frequency.DEFAULT_REPEAT)
         except (TypeError, ValueError):
-            return {"ok": False, "text": "操作频率不认识，刷新网页后再试。"}
+            return {"ok": False, "text": "알 수 없는 조작 빈도입니다. 페이지를 새로고침한 뒤 다시 시도해 주세요."}
         if not frequency.valid(repeat):
-            return {"ok": False, "text": "操作频率超出范围，刷新网页后再试。"}
+            return {"ok": False, "text": "조작 빈도가 허용 범위를 벗어났습니다. 페이지를 새로고침한 뒤 다시 시도해 주세요."}
         try:
             race = request_race(body)
         except ValueError as error:
-            return {"ok": False, "text": f"{error} 刷新网页后再试。"}
+            return {"ok": False, "text": f"{error} 페이지를 새로고침한 뒤 다시 시도해 주세요."}
         kart = int(body.get("kart") or 0)
         if kart not in {entry["id"] for entry in karts()}:
-            return {"ok": False, "text": "车型不认识，刷新网页再选一次。"}
+            return {"ok": False, "text": "알 수 없는 카트입니다. 페이지를 새로고침한 뒤 다시 선택해 주세요."}
         args = [action, track, body["machine"], f"{hours:g}"]
         args += race_options.cli_args(*race)
         if repeat != frequency.DEFAULT_REPEAT:
@@ -2968,24 +2968,24 @@ def act(body):
             farm.ask({"cmd": "submit", "worker": body["machine"], "job": job_slug, "args": direct_args})
             mdir = model_store.resolve_model_dir(job_slug, {"train_mode": "single", "arch": arch}, runs_dir=farm.RUNS, create=True)
             return {"ok": True, "job": job_slug,
-                    "text": f"已派发单图任务 {job_slug}（架构 {arch}，{hours:g} 小时），目录：{model_store.rel_display(mdir)}。"}
+                    "text": f"단일 트랙 작업 {job_slug}을(를) 시작했습니다(아키텍처 {arch}, {hours:g}시간). 경로: {model_store.rel_display(mdir)}."}
         if body.get("fromFirst") is not None:
             first = newmap.latest_first_job(track, kart, data, repeat=repeat, race=race)
             if action != "next" or body.get("borrow") is not None or not first or body["fromFirst"] != first:
-                return {"ok": False, "text": "只能使用本车在这张图最近一次第一步的可用存档，请刷新后再选。"}
+                return {"ok": False, "text": "이 트랙에서 현재 카트의 가장 최근 1단계 저장 모델만 사용할 수 있습니다. 새로고침한 뒤 다시 선택해 주세요."}
             args += ["--from-first", first]
         if action == "next" and body.get("borrow") is not None:
             borrow = int(body["borrow"])
             # Only an explicit pick of a kart that actually has a finished model on this map is accepted.
             # borrowable() leaves the kart itself out unless a build is selected (then its stock model qualifies).
             if borrow not in {entry["id"] for entry in borrowable(track, kart, repeat, race)}:
-                return {"ok": False, "text": "只能借这张图已经跑出成绩的其他车型（带改装时也可以借本车原装的模型）。刷新网页再选。"}
+                return {"ok": False, "text": "이 트랙에서 이미 기록을 낸 다른 카트(튜닝 적용 시 현재 카트 순정 모델 포함)만 빌려올 수 있습니다. 페이지를 새로고침한 뒤 다시 선택해 주세요."}
             args += ["--borrow-kart", str(borrow)]
         seed = body.get("seed")
         if seed is None:
             seed = secrets.randbelow(1_000_000)
         if isinstance(seed, bool) or not isinstance(seed, int) or not 0 <= seed <= 999_999:
-            return {"ok": False, "text": "随机种子要在 0 到 999999 之间。"}
+            return {"ok": False, "text": "랜덤 시드는 0에서 999999 사이여야 합니다."}
         args += ["--seed", str(seed)]
         return run(*args)
     if action == "custom" and row and machine_ok:
@@ -2993,19 +2993,19 @@ def act(body):
         try:
             repeat = int(body.get("repeat") or frequency.DEFAULT_REPEAT)
         except (TypeError, ValueError):
-            return {"ok": False, "text": "操作频率不认识，刷新网页后再试。"}
+            return {"ok": False, "text": "알 수 없는 조작 빈도입니다. 페이지를 새로고침한 뒤 다시 시도해 주세요."}
         if not frequency.valid(repeat):
-            return {"ok": False, "text": "操作频率超出范围，刷新网页后再试。"}
+            return {"ok": False, "text": "조작 빈도가 허용 범위를 벗어났습니다. 페이지를 새로고침한 뒤 다시 시도해 주세요."}
         try:
             race = request_race(body)
         except ValueError as error:
-            return {"ok": False, "text": f"{error} 刷新网页后再试。"}
+            return {"ok": False, "text": f"{error} 페이지를 새로고침한 뒤 다시 시도해 주세요."}
         kart = int(body.get("kart") or 0)
         if kart not in {entry["id"] for entry in karts()}:
-            return {"ok": False, "text": "车型不认识，刷新网页再选一次。"}
+            return {"ok": False, "text": "알 수 없는 카트입니다. 페이지를 새로고침한 뒤 다시 선택해 주세요."}
         hours = float(body.get("hours") or 1)
         if not 0.05 <= hours <= 24:
-            return {"ok": False, "text": "训练时长要在 0.05 到 24 小时之间。"}
+            return {"ok": False, "text": "학습 시간은 0.05~24시간 사이여야 합니다."}
         args = ["custom", track, body["machine"], f"{hours:g}"]
         args += race_options.cli_args(*race)
         if repeat != frequency.DEFAULT_REPEAT:
@@ -3015,41 +3015,41 @@ def act(body):
         if body.get("start"):
             name, _, which = str(body["start"]).partition(":")
             if name not in data["jobs"] or which not in ("", "last"):
-                return {"ok": False, "text": "起点任务面板不认识，刷新网页再选一次。"}
+                return {"ok": False, "text": "패널에서 시작점 작업을 찾을 수 없습니다. 페이지를 새로고침한 뒤 다시 선택해 주세요."}
             args += ["--from", str(body["start"])]
         kinds = {flag: kind for flag, _, kind, *_ in newmap.KNOBS}
         settings = dict(body.get("settings") or {})
         if any(not visible_setting(flag) for flag in settings):
-            return {"ok": False, "text": "有一项设置已暂时隐藏，刷新网页后再试。"}
+            return {"ok": False, "text": "일부 설정이 일시적으로 숨겨졌습니다. 페이지를 새로고침한 뒤 다시 시도해 주세요."}
         if "--seed" not in settings:
             settings["--seed"] = secrets.randbelow(1_000_000)
         for flag, value in settings.items():
             if (flag not in kinds or isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value)
                     or (kinds[flag] is int and value != int(value))):
-                return {"ok": False, "text": "有一项设置面板不认识，或者填的不是数，刷新网页再填一次。"}
+                return {"ok": False, "text": "패널에서 인식할 수 없는 설정이 있거나 숫자가 아닌 값이 입력되었습니다. 페이지를 새로고침한 뒤 다시 입력해 주세요."}
             args += [flag, str(int(value)) if kinds[flag] is int else repr(float(value))]
         ksv_ref = str(body.get("ksvReference") or "").strip()
         ksv_weights = float(settings.get("--ksv-time-reward") or 0) + float(settings.get("--ksv-route-reward") or 0)
         if ksv_weights > 0 and not ksv_ref:
-            return {"ok": False, "text": "已填写 KSV 速度/路线奖励，请先上传一份当前赛道的参考 KSV 录像。"}
+            return {"ok": False, "text": "KSV 속도/라인 보상이 입력되어 있습니다. 먼저 현재 트랙의 참고용 KSV 리플레이를 업로드해 주세요."}
         if ksv_ref and ksv_weights <= 0:
-            return {"ok": False, "text": "已上传参考 KSV，请将 KSV 速度奖励或 KSV 路线奖励至少一项设为大于 0。"}
+            return {"ok": False, "text": "참고용 KSV가 업로드되어 있습니다. KSV 속도 보상 또는 KSV 라인 보상 중 최소 한 항목을 0보다 크게 설정해 주세요."}
         if ksv_ref:
             if not re.fullmatch(r"[0-9a-f]{12}", ksv_ref):
-                return {"ok": False, "text": "参考 KSV 编号无效，请重新上传。"}
+                return {"ok": False, "text": "참고용 KSV ID가 올바르지 않습니다. 다시 업로드해 주세요."}
             if not (farm.STATE / "ksv-references" / f"{ksv_ref}.json").is_file():
-                return {"ok": False, "text": "参考 KSV 文件已不存在，请重新上传。"}
+                return {"ok": False, "text": "참고용 KSV 파일이 더 이상 존재하지 않습니다. 다시 업로드해 주세요."}
             args += ["--ksv-reference", ksv_ref]
         for flag in body.get("switches") or []:
             if flag not in {name for name, *_ in newmap.SWITCHES} or not visible_setting(flag):
-                return {"ok": False, "text": "有一个开关面板不认识，刷新网页再选一次。"}
+                return {"ok": False, "text": "패널에서 인식할 수 없는 옵션 스위치가 있습니다. 페이지를 새로고침한 뒤 다시 선택해 주세요."}
             args.append(flag)
         problem = section_problem(track, body.get("settings") or {})
         if problem:
             return {"ok": False, "text": problem}
         tag = str(body.get("tag") or "")
         if tag and not newmap.TAG.fullmatch(tag):
-            return {"ok": False, "text": "备注只能用字母和数字，字母开头，最多 16 个字符。"}
+            return {"ok": False, "text": "메모는 영문자로 시작하는 영문·숫자만 사용할 수 있으며 최대 16자입니다."}
         if tag:
             args += ["--tag", tag]
         if body.get("queue"):
@@ -3074,17 +3074,17 @@ def act(body):
     if action in ("game", "install", "replay", "probe", "probe-delete") and row:
         kart = int(body.get("kart") or 0)
         if kart not in {entry["id"] for entry in karts()}:
-            return {"ok": False, "text": "车型不认识，刷新网页再选一次。"}
+            return {"ok": False, "text": "알 수 없는 카트입니다. 페이지를 새로고침한 뒤 다시 선택해 주세요."}
         try:
             repeat = int(body.get("repeat") or frequency.DEFAULT_REPEAT)
         except (TypeError, ValueError):
-            return {"ok": False, "text": "操作频率不认识，刷新页面再试。"}
+            return {"ok": False, "text": "알 수 없는 조작 빈도입니다. 페이지를 새로고침한 뒤 다시 시도해 주세요."}
         if not frequency.valid(repeat):
-            return {"ok": False, "text": "操作频率超出范围，刷新页面再试。"}
+            return {"ok": False, "text": "조작 빈도가 허용 범위를 벗어났습니다. 페이지를 새로고침한 뒤 다시 시도해 주세요."}
         try:
             race = request_race(body)
         except ValueError as error:
-            return {"ok": False, "text": f"{error} 刷新页面再试。"}
+            return {"ok": False, "text": f"{error} 페이지를 새로고침한 뒤 다시 시도해 주세요."}
         args = [action, track, *race_options.cli_args(*race)]
         if kart:
             args += ["--kart", str(kart)]
@@ -3092,32 +3092,32 @@ def act(body):
             args += ["--repeat", str(repeat)]
         if action == "probe-delete":
             if not list(newmap.probe_replays(kart, track, repeat=repeat, race=race)):
-                return {"ok": True, "text": "这张图没有诊断回放，不需要删除。"}
+                return {"ok": True, "text": "이 트랙에는 삭제할 진단 리플레이가 없습니다."}
             return run(*args)
         if action not in ("replay", "probe"):
             return run(*args)
-        label = f"{'生成诊断回放' if action == 'probe' else '导出回放'}（{row['name']}" + (f"，车型 {kart}" if kart else "") + "）"
+        label = f"{'진단 리플레이 생성' if action == 'probe' else '리플레이 내보내기'}({row['name']}" + (f", 카트 {kart}" if kart else "") + ")"
         if action == "replay" and body.get("job"):  # one job's model instead of the map's fastest
             name, _, which = str(body["job"]).partition(":")
             if name not in data["jobs"] or which not in ("", "last"):
-                return {"ok": False, "text": "面板不认识这个任务，刷新网页再试一次。"}
+                return {"ok": False, "text": "패널에서 이 작업을 찾을 수 없습니다. 페이지를 새로고침한 뒤 다시 시도해 주세요."}
             args += ["--job", str(body["job"])]
-            label = label[:-1] + f"，{name} {'最后的网络' if which else '最好那场'}）"
+            label = label[:-1] + f", {name} {'마지막 네트워크' if which else '최고 기록'})"
         if action == "probe":
             try:
                 repeat = int(body.get("repeat") or frequency.DEFAULT_REPEAT)
             except (TypeError, ValueError):
-                return {"ok": False, "text": "操作频率不认识，刷新网页后再试。"}
+                return {"ok": False, "text": "알 수 없는 조작 빈도입니다. 페이지를 새로고침한 뒤 다시 시도해 주세요."}
             if not frequency.valid(repeat):
-                return {"ok": False, "text": "操作频率超出范围，刷新网页后再试。"}
+                return {"ok": False, "text": "조작 빈도가 허용 범위를 벗어났습니다. 페이지를 새로고침한 뒤 다시 시도해 주세요."}
             if repeat != frequency.DEFAULT_REPEAT:
                 args += ["--repeat", str(repeat)]
             if not newmap.latest_first_checkpoint(track, kart, data, repeat=repeat, race=race):
-                return {"ok": False, "text": "仅支持已结束并保存检查点的第一步训练；当前没有可用存档。"}
+                return {"ok": False, "text": "종료되어 체크포인트가 저장된 1단계 학습만 지원합니다. 현재 사용 가능한 저장본이 없습니다."}
         return background((action, track, kart, repeat, *race), label, *args)
     if action == "launch" and body.get("what") in ("hub", "web", "live"):
         return launch(body["what"])
-    return {"ok": False, "text": "面板不认识这个操作，刷新网页再试一次。"}
+    return {"ok": False, "text": "패널에서 인식할 수 없는 작업입니다. 페이지를 새로고침한 뒤 다시 시도해 주세요."}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -3147,10 +3147,10 @@ class Handler(BaseHTTPRequestHandler):
         try:
             answer()
         except StopIteration:
-            self.reply(404, {"error": "没有这张图"})
+            self.reply(404, {"error": "해당 트랙을 찾을 수 없습니다."})
         except Exception as error:  # the page shows it; folders are cut out because they name the Windows user
             message = re.sub(r"[A-Za-z]:\\[^\s'\"]*", "…", f"{type(error).__name__}: {error}")
-            print(f"请求 {self.path} 失败：{message}", flush=True)
+            print(f"요청 {self.path} 실패: {message}", flush=True)
             self.reply(500, {"error": message})
 
     def do_GET(self):
@@ -3234,7 +3234,7 @@ class Handler(BaseHTTPRequestHandler):
                 except ValueError as error:
                     return self.reply(400, {"error": str(error)})
                 except subprocess.TimeoutExpired:
-                    return self.reply(504, {"error": "生成指法超时，请稍后重试。"})
+                    return self.reply(504, {"error": "키 입력 생성 시간이 초과되었습니다. 잠시 후 다시 시도해 주세요."})
                 except (OSError, RuntimeError) as error:
                     return self.reply(500, {"error": str(error)})
                 self.send_response(200)
@@ -3248,7 +3248,7 @@ class Handler(BaseHTTPRequestHandler):
                 with LOCK:
                     result = KSV_RESULTS.get(query.get("id", ""))
                 if result is None:
-                    return self.reply(404, {"error": "这个 KSV 已过期或面板已重启，请重新生成。"})
+                    return self.reply(404, {"error": "이 KSV가 만료되었거나 패널이 재시작되었습니다. 다시 생성해 주세요."})
                 data, filename = result
                 self.send_response(200)
                 self.send_header("Content-Type", "application/octet-stream")
@@ -3262,7 +3262,7 @@ class Handler(BaseHTTPRequestHandler):
                     path, filename = spectate.download(query.get("id", ""))
                     data = path.read_bytes()
                 except (KeyError, OSError):
-                    return self.reply(404, {"error": "这个合并 KSV 不存在或已被移动。"})
+                    return self.reply(404, {"error": "병합된 KSV가 존재하지 않거나 이동되었습니다."})
                 self.send_response(200)
                 self.send_header("Content-Type", "application/octet-stream")
                 self.send_header("Content-Disposition", f'attachment; filename="{quote(filename, safe="._-")}"')
@@ -3273,7 +3273,7 @@ class Handler(BaseHTTPRequestHandler):
             elif url.path == "/api/ai-export":
                 found = live_export()
                 if not found:
-                    return self.reply(404, {"error": "AI 现场还没有完成并提交一场比赛"})
+                    return self.reply(404, {"error": "AI 라이브 세션에서 아직 완료되어 제출된 경기가 없습니다."})
                 data = json.dumps(found, ensure_ascii=False).encode("utf-8")
                 filename = quote(live_export_filename(found), safe="._-")
                 self.send_response(200)
@@ -3291,9 +3291,9 @@ class Handler(BaseHTTPRequestHandler):
                 try:
                     raw = library.read(ident)
                 except KeyError:
-                    return self.reply(404, {"error": "回放不存在"})
+                    return self.reply(404, {"error": "리플레이가 존재하지 않습니다."})
                 except (ValueError, OSError) as error:
-                    return self.reply(422, {"error": f"回放文件无法播放：{error}"[:240]})
+                    return self.reply(422, {"error": f"리플레이 파일을 재생할 수 없습니다: {error}"[:240]})
                 zipped = "gzip" in self.headers.get("Accept-Encoding", "")
                 data = gzip.compress(raw, compresslevel=3) if zipped else raw
                 self.send_response(200)
@@ -3317,7 +3317,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.reply(200, RACE_STYLE.read_bytes(), "text/css; charset=utf-8")
             elif url.path == "/race/viewer.js":
                 if not RACE_BUNDLE.is_file():
-                    return self.reply(503, "比赛播放器资源尚未准备好，请稍后重试。", "text/plain; charset=utf-8")
+                    return self.reply(503, "경기 플레이어 리소스가 아직 준비되지 않았습니다. 잠시 후 다시 시도해 주세요.", "text/plain; charset=utf-8")
                 self.reply(200, RACE_BUNDLE.read_bytes(), "text/javascript; charset=utf-8")
             elif url.path == "/api/diagnostics":
                 data, filename = diagnostics.create_archive()
@@ -3338,7 +3338,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.reply(200, detail(query.get("track", ""), kart, repeat, query_race(query)))
             elif url.path == "/api/trace":
                 found = trace(query.get("track", ""), query.get("file", ""), kart)
-                self.reply(200 if found else 404, found or {"error": "没有这个录像"})
+                self.reply(200 if found else 404, found or {"error": "해당 리플레이가 없습니다."})
             elif url.path == "/api/sections":
                 self.reply(200, track_sections(query.get("track", "")))
             elif url.path == "/api/coach":
@@ -3346,14 +3346,14 @@ class Handler(BaseHTTPRequestHandler):
             elif url.path == "/api/coach-advice":
                 name = query.get("job", "")
                 if name not in hub_data()["jobs"]:
-                    return self.reply(404, {"error": "没有这个任务"})
+                    return self.reply(404, {"error": "해당 작업이 없습니다."})
                 self.reply(200, coach_status(name))
             elif url.path == "/api/lineage":
                 found = lineage(query.get("job", ""))
-                self.reply(200 if found else 404, found or {"error": "没有这个任务的继承记录"})
+                self.reply(200 if found else 404, found or {"error": "해당 작업의 계보 기록이 없습니다."})
             elif url.path == "/api/job":
                 found = job_detail(query.get("name", ""))
-                self.reply(200 if found else 404, found or {"error": "没有这个任务"})
+                self.reply(200 if found else 404, found or {"error": "해당 작업이 없습니다."})
             elif url.path == "/api/evolution":
                 # The newest record-breaking races of a training chain: what "进化赛" can put in one race.
                 try:
@@ -3364,7 +3364,7 @@ class Handler(BaseHTTPRequestHandler):
                 with LOCK:
                     found = TASKS.get(query.get("id", ""))
                     found = json.loads(json.dumps(found)) if found else None
-                self.reply(200 if found else 404, found or {"error": "没有这个后台任务"})
+                self.reply(200 if found else 404, found or {"error": "해당 백그라운드 작업이 없습니다."})
             elif url.path == "/maps":
                 location = "/maps/" + (f"?{url.query}" if url.query else "")
                 self.send_response(302)
@@ -3419,11 +3419,11 @@ class Handler(BaseHTTPRequestHandler):
                 allowed_origins = {f"http://127.0.0.1:{self.server.server_port}",
                                    f"http://localhost:{self.server.server_port}"}
                 if (origin and origin not in allowed_origins) or self.headers.get_content_type() != "application/json":
-                    return self.reply(403, {"error": "请求来源不正确。"})
+                    return self.reply(403, {"error": "요청 출처가 올바르지 않습니다."})
                 try:
                     size = int(self.headers.get("Content-Length", 0))
                     if not 0 < size <= 4096:
-                        raise ValueError("设置内容无效。")
+                        raise ValueError("설정 내용이 올바르지 않습니다.")
                     settings = panel_updates.save_settings(json.loads(self.rfile.read(size)))
                 except (ValueError, UnicodeError) as error:
                     return self.reply(400, {"error": str(error)})
@@ -3435,7 +3435,7 @@ class Handler(BaseHTTPRequestHandler):
                 try:
                     size = int(self.headers.get("Content-Length", 0))
                     if not 0 < size <= 4096:
-                        raise ValueError("设置内容无效。")
+                        raise ValueError("설정 내용이 올바르지 않습니다.")
                     settings = coach().save(json.loads(self.rfile.read(size)))
                 except (ValueError, UnicodeError) as error:
                     return self.reply(400, {"error": str(error)})
@@ -3446,7 +3446,7 @@ class Handler(BaseHTTPRequestHandler):
                 try:
                     size = int(self.headers.get("Content-Length", 0))
                     if not 0 < size <= 2048:
-                        raise ValueError("外观设置请求大小无效。")
+                        raise ValueError("외관 설정 요청 크기가 올바르지 않습니다.")
                     settings = appearance.save(json.loads(self.rfile.read(size)))
                 except (ValueError, UnicodeError) as error:
                     return self.reply(400, {"error": str(error)})
@@ -3456,16 +3456,16 @@ class Handler(BaseHTTPRequestHandler):
                 allowed_origins = {f"http://127.0.0.1:{self.server.server_port}",
                                    f"http://localhost:{self.server.server_port}"}
                 if origin and origin not in allowed_origins:
-                    return self.reply(403, {"error": "请求来源不正确，请从本机面板重试。"})
+                    return self.reply(403, {"error": "요청 출처가 올바르지 않습니다. 로컬 패널에서 다시 시도해 주세요."})
                 if os.name != "nt":
-                    return self.reply(400, {"error": "自动修复只支持 Windows，请在项目目录运行 setup.command。"})
+                    return self.reply(400, {"error": "자동 복구는 Windows에서만 지원됩니다. 프로젝트 폴더에서 setup.command를 실행해 주세요."})
                 root = config.ROOT
                 setup = root / "setup.bat"
                 if not setup.is_file():
-                    return self.reply(404, {"error": "找不到 setup.bat，请重新解压项目文件。"})
+                    return self.reply(404, {"error": "setup.bat을 찾을 수 없습니다. 프로젝트 압축을 다시 풀어 주세요."})
                 subprocess.Popen(["cmd.exe", "/c", "start", "", str(setup)], cwd=root,
                                  creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-                self.reply(200, {"ok": True, "text": "已打开修复窗口；完成后回到面板刷新检查。"})
+                self.reply(200, {"ok": True, "text": "복구 창을 열었습니다. 완료된 후 패널로 돌아와 새로고침해 확인해 주세요."})
                 return
             if self.path == "/api/cohort-preview":
                 if origin and origin not in OWN_ORIGINS:
@@ -3473,7 +3473,7 @@ class Handler(BaseHTTPRequestHandler):
                 try:
                     size = int(self.headers.get("Content-Length", 0))
                     if not 0 < size <= 512 * 1024:
-                        raise ValueError("矩阵预览请求过大或为空。")
+                        raise ValueError("매트릭스 미리보기 요청이 너무 크거나 비어 있습니다.")
                     body = json.loads(self.rfile.read(size))
                     return self.reply(200, cohort_preview(body))
                 except (ValueError, UnicodeError) as error:
@@ -3486,12 +3486,12 @@ class Handler(BaseHTTPRequestHandler):
                     limit = model_import.BASE_MAX_BYTES if kind == "base" else model_import.MAX_BYTES
                     size = int(self.headers.get("Content-Length", 0))
                     if size <= 0 or size > limit:
-                        return self.reply(413, {"error": f"PT 文件为空或超过 {limit // (1024 * 1024)} MB。"})
+                        return self.reply(413, {"error": f"PT 파일이 비어 있거나 {limit // (1024 * 1024)}MB를 초과합니다."})
                     if self.headers.get("Content-Type", "").split(";")[0] != "application/octet-stream":
-                        return self.reply(400, {"error": "请上传 PT 文件。"})
+                        return self.reply(400, {"error": "PT 파일을 업로드해 주세요."})
                     payload = self.rfile.read(size)
                     if len(payload) != size:
-                        return self.reply(400, {"error": "上传内容不完整，请重试。"})
+                        return self.reply(400, {"error": "업로드된 내용이 불완전합니다. 다시 시도해 주세요."})
                     filename = unquote(self.headers.get("X-Model-Filename", ""))
                     if kind == "base":
                         result = model_import.import_base_model(
@@ -3506,11 +3506,11 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, result)
             if self.path == "/api/ksv-reference":
                 if origin and origin not in OWN_ORIGINS:
-                    return self.reply(403, {"error": "请求来源不正确，请从本机面板重试。"})
+                    return self.reply(403, {"error": "요청 출처가 올바르지 않습니다. 로컬 패널에서 다시 시도해 주세요."})
                 try:
                     size = int(self.headers.get("Content-Length", 0))
                     if not 0 < size <= 16 * 1024 * 1024:
-                        raise ValueError("KSV 录像为空或超过 16 MB 限制。")
+                        raise ValueError("KSV 리플레이가 비어 있거나 16MB 제한을 초과합니다.")
                     payload = self.rfile.read(size)
                     track = unquote(self.headers.get("X-KSV-Track", "")).strip()
                     filename = unquote(self.headers.get("X-KSV-Filename", "")).strip()
@@ -3518,27 +3518,27 @@ class Handler(BaseHTTPRequestHandler):
                 except ValueError as error:
                     return self.reply(400, {"error": str(error)})
                 except subprocess.TimeoutExpired:
-                    return self.reply(504, {"error": "解析 KSV 录像超时，请重试。"})
+                    return self.reply(504, {"error": "KSV 리플레이 분석 시간이 초과되었습니다. 다시 시도해 주세요."})
                 except (OSError, RuntimeError) as error:
                     return self.reply(500, {"error": str(error)})
                 return self.reply(200, result)
             if self.path == "/api/replay-delete":
                 if origin and origin not in OWN_ORIGINS:
-                    return self.reply(403, {"error": "请求来源不正确，请从本机面板重试。"})
+                    return self.reply(403, {"error": "요청 출처가 올바르지 않습니다. 로컬 패널에서 다시 시도해 주세요."})
                 if self.headers.get("Content-Type", "").split(";")[0] != "application/json":
-                    return self.reply(400, {"error": "删除录像的请求格式不正确。"})
+                    return self.reply(400, {"error": "리플레이 삭제 요청 형식이 올바르지 않습니다."})
                 try:
                     size = int(self.headers.get("Content-Length", 0))
                     if not 0 < size <= 4096:
-                        raise ValueError("删除录像的请求内容无效。")
+                        raise ValueError("리플레이 삭제 요청 내용이 올바르지 않습니다.")
                     body = json.loads(self.rfile.read(size))
                     ident = body.get("id") if isinstance(body, dict) else None
                     if not isinstance(ident, str) or not ident:
-                        raise ValueError("缺少要删除的录像。")
+                        raise ValueError("삭제할 리플레이가 지정되지 않았습니다.")
                     library = replay_library()
                     path = library.files().get(ident)
                     if path is None:
-                        return self.reply(404, {"error": "录像不存在或已经被删除。"})
+                        return self.reply(404, {"error": "리플레이가 존재하지 않거나 이미 삭제되었습니다."})
                     merged = None
                     try:
                         replay = json.loads(path.read_text("utf-8"))
@@ -3547,11 +3547,11 @@ class Handler(BaseHTTPRequestHandler):
                         pass
                     library.delete(ident)
                 except KeyError:
-                    return self.reply(404, {"error": "录像不存在或已经被删除。"})
+                    return self.reply(404, {"error": "리플레이가 존재하지 않거나 이미 삭제되었습니다."})
                 except ValueError as error:
                     return self.reply(400, {"error": str(error)})
                 except OSError as error:
-                    return self.reply(500, {"error": f"删除录像失败：{error}"})
+                    return self.reply(500, {"error": f"리플레이 삭제 실패: {error}"})
                 try:
                     merged_deleted = spectate.delete_merged(merged) if isinstance(merged, str) else False
                 except OSError:
@@ -3560,18 +3560,18 @@ class Handler(BaseHTTPRequestHandler):
                                         "mergedKsvDeleted": merged_deleted})
             if self.path == "/api/evolution-merge":
                 if origin and origin not in OWN_ORIGINS:
-                    return self.reply(403, {"error": "请求来源不正确，请从本机面板重试。"})
+                    return self.reply(403, {"error": "요청 출처가 올바르지 않습니다. 로컬 패널에서 다시 시도해 주세요."})
                 try:
                     size = int(self.headers.get("Content-Length", 0))
                     if not 0 < size <= 4096:
-                        raise ValueError("训练任务请求无效。")
+                        raise ValueError("학습 작업 요청이 올바르지 않습니다.")
                     if self.headers.get("Content-Type", "").split(";")[0] != "application/json":
-                        return self.reply(400, {"error": "请选择训练任务。"})
+                        return self.reply(400, {"error": "학습 작업을 선택해 주세요."})
                     payload = json.loads(self.rfile.read(size))
                     if not isinstance(payload, dict):
-                        raise ValueError("训练任务请求无效。")
+                        raise ValueError("학습 작업 요청이 올바르지 않습니다.")
                     if not SPECTATE_LOCK.acquire(blocking=False):
-                        return self.reply(409, {"error": "另一场 KSV 赛事正在合并，请等它完成后再试。"})
+                        return self.reply(409, {"error": "다른 KSV 경기를 병합하는 중입니다. 완료된 후 다시 시도해 주세요."})
                     try:
                         # count: how many of the newest records share the race, 1 to spectate.EVOLUTION_LIMIT.
                         result = spectate.merge_evolution(payload.get("job", ""), hub_data(),
@@ -3583,21 +3583,21 @@ class Handler(BaseHTTPRequestHandler):
                 except FileNotFoundError as error:
                     return self.reply(400, {"error": str(error)})
                 except subprocess.TimeoutExpired:
-                    return self.reply(504, {"error": "合并超时，请稍后重试。"})
+                    return self.reply(504, {"error": "병합 시간이 초과되었습니다. 잠시 후 다시 시도해 주세요."})
                 except (OSError, RuntimeError) as error:
                     return self.reply(500, {"error": str(error)})
                 return self.reply(200, result)
             if self.path == "/api/ksv-library-upload":
                 if origin and origin not in OWN_ORIGINS:
-                    return self.reply(403, {"error": "请求来源不正确，请从本机面板重试。"})
+                    return self.reply(403, {"error": "요청 출처가 올바르지 않습니다. 로컬 패널에서 다시 시도해 주세요."})
                 try:
                     size = int(self.headers.get("Content-Length", 0))
                     if not 0 < size <= 160 * 1024 * 1024:
-                        raise ValueError("KSV 导入内容为空或过大。")
+                        raise ValueError("KSV 가져오기 내용이 비어 있거나 너무 큽니다.")
                     if self.headers.get("Content-Type", "").split(";")[0] != "application/json":
-                        return self.reply(400, {"error": "请选择 KSV 文件。"})
+                        return self.reply(400, {"error": "KSV 파일을 선택해 주세요."})
                     if not SPECTATE_LOCK.acquire(blocking=False):
-                        return self.reply(409, {"error": "另一个 KSV 任务正在处理，请稍后再试。"})
+                        return self.reply(409, {"error": "다른 KSV 작업이 처리 중입니다. 잠시 후 다시 시도해 주세요."})
                     try:
                         result = ksv_library.upload_many(json.loads(self.rfile.read(size)))
                     finally:
@@ -3609,18 +3609,18 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, result)
             if self.path == "/api/ksv-library-delete":
                 if origin and origin not in OWN_ORIGINS:
-                    return self.reply(403, {"error": "请求来源不正确，请从本机面板重试。"})
+                    return self.reply(403, {"error": "요청 출처가 올바르지 않습니다. 로컬 패널에서 다시 시도해 주세요."})
                 if self.headers.get("Content-Type", "").split(";")[0] != "application/json":
-                    return self.reply(400, {"error": "删除请求格式不正确。"})
+                    return self.reply(400, {"error": "삭제 요청 형식이 올바르지 않습니다."})
                 try:
                     size = int(self.headers.get("Content-Length", 0))
                     if not 0 < size <= 4096:
-                        raise ValueError("删除请求内容无效。")
+                        raise ValueError("삭제 요청 내용이 올바르지 않습니다.")
                     body = json.loads(self.rfile.read(size))
                     if not isinstance(body, dict):
-                        raise ValueError("删除请求内容无效。")
+                        raise ValueError("삭제 요청 내용이 올바르지 않습니다.")
                     if not SPECTATE_LOCK.acquire(blocking=False):
-                        return self.reply(409, {"error": "另一个 KSV 任务正在处理，请稍后再试。"})
+                        return self.reply(409, {"error": "다른 KSV 작업이 처리 중입니다. 잠시 후 다시 시도해 주세요."})
                     try:
                         result = ksv_library.delete(body.get("path", ""))
                     finally:
@@ -3632,9 +3632,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, result)
             if self.path == "/api/ksv-library-dedupe":
                 if origin and origin not in OWN_ORIGINS:
-                    return self.reply(403, {"error": "请求来源不正确，请从本机面板重试。"})
+                    return self.reply(403, {"error": "요청 출처가 올바르지 않습니다. 로컬 패널에서 다시 시도해 주세요."})
                 if not SPECTATE_LOCK.acquire(blocking=False):
-                    return self.reply(409, {"error": "另一个 KSV 任务正在处理，请稍后再试。"})
+                    return self.reply(409, {"error": "다른 KSV 작업이 처리 중입니다. 잠시 후 다시 시도해 주세요."})
                 try:
                     result = ksv_library.dedupe()
                 except (OSError, RuntimeError) as error:
@@ -3644,25 +3644,25 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, result)
             if self.path == "/api/ksv-library-open":
                 if origin and origin not in OWN_ORIGINS:
-                    return self.reply(403, {"error": "请求来源不正确，请从本机面板重试。"})
+                    return self.reply(403, {"error": "요청 출처가 올바르지 않습니다. 로컬 패널에서 다시 시도해 주세요."})
                 try:
                     return self.reply(200, {"ok": True, "folder": ksv_library.open_folder()})
                 except OSError as error:
                     return self.reply(500, {"error": str(error)})
             if self.path == "/api/ksv-library-merge":
                 if origin and origin not in OWN_ORIGINS:
-                    return self.reply(403, {"error": "请求来源不正确，请从本机面板重试。"})
+                    return self.reply(403, {"error": "요청 출처가 올바르지 않습니다. 로컬 패널에서 다시 시도해 주세요."})
                 try:
                     size = int(self.headers.get("Content-Length", 0))
                     if not 0 < size <= 64 * 1024:
-                        raise ValueError("KSV 合并请求无效。")
+                        raise ValueError("KSV 병합 요청이 올바르지 않습니다.")
                     if self.headers.get("Content-Type", "").split(";")[0] != "application/json":
-                        return self.reply(400, {"error": "请选择要合并的 KSV。"})
+                        return self.reply(400, {"error": "병합할 KSV를 선택해 주세요."})
                     payload = json.loads(self.rfile.read(size))
                     if not isinstance(payload, dict):
-                        raise ValueError("KSV 合并请求无效。")
+                        raise ValueError("KSV 병합 요청이 올바르지 않습니다.")
                     if not SPECTATE_LOCK.acquire(blocking=False):
-                        return self.reply(409, {"error": "另一场 KSV 赛事正在合并，请等它完成后再试。"})
+                        return self.reply(409, {"error": "다른 KSV 경기를 병합하는 중입니다. 완료된 후 다시 시도해 주세요."})
                     try:
                         result = ksv_library.merge(paths=payload.get("paths"), track=payload.get("track"))
                     finally:
@@ -3670,24 +3670,24 @@ class Handler(BaseHTTPRequestHandler):
                 except ValueError as error:
                     return self.reply(400, {"error": str(error)})
                 except subprocess.TimeoutExpired:
-                    return self.reply(504, {"error": "合并超时，请稍后重试。"})
+                    return self.reply(504, {"error": "병합 시간이 초과되었습니다. 잠시 후 다시 시도해 주세요."})
                 except (OSError, RuntimeError) as error:
                     return self.reply(500, {"error": str(error)})
                 return self.reply(200, result)
             if self.path == "/api/ksv-merge":
                 if origin and origin not in OWN_ORIGINS:
-                    return self.reply(403, {"error": "请求来源不正确，请从本机面板重试。"})
+                    return self.reply(403, {"error": "요청 출처가 올바르지 않습니다. 로컬 패널에서 다시 시도해 주세요."})
                 try:
                     size = int(self.headers.get("Content-Length", 0))
                     if size <= 0 or size > 96 * 1024 * 1024:
-                        return self.reply(413, {"error": "KSV 合计内容为空或过大。"})
+                        return self.reply(413, {"error": "KSV 전체 크기가 비어 있거나 너무 큽니다."})
                     if self.headers.get("Content-Type", "").split(";")[0] != "application/json":
-                        return self.reply(400, {"error": "请上传 KSV 文件。"})
+                        return self.reply(400, {"error": "KSV 파일을 업로드해 주세요."})
                     payload = self.rfile.read(size)
                     if len(payload) != size:
-                        return self.reply(400, {"error": "上传内容不完整，请重试。"})
+                        return self.reply(400, {"error": "업로드된 내용이 불완전합니다. 다시 시도해 주세요."})
                     if not SPECTATE_LOCK.acquire(blocking=False):
-                        return self.reply(409, {"error": "另一场 KSV 赛事正在合并，请等它完成后再试。"})
+                        return self.reply(409, {"error": "다른 KSV 경기를 병합하는 중입니다. 완료된 후 다시 시도해 주세요."})
                     try:
                         result = spectate.merge_payload(json.loads(payload))
                     finally:
@@ -3697,23 +3697,23 @@ class Handler(BaseHTTPRequestHandler):
                 except FileNotFoundError as error:
                     return self.reply(400, {"error": str(error)})
                 except subprocess.TimeoutExpired:
-                    return self.reply(504, {"error": "合并超时，请稍后重试。"})
+                    return self.reply(504, {"error": "병합 시간이 초과되었습니다. 잠시 후 다시 시도해 주세요."})
                 except (OSError, RuntimeError) as error:
                     return self.reply(500, {"error": str(error)})
                 return self.reply(200, result)
             if self.path == "/api/fingering":
                 if origin and origin not in OWN_ORIGINS:
-                    return self.reply(403, {"error": "请求来源不正确，请从本机面板重试。"})
+                    return self.reply(403, {"error": "요청 출처가 올바르지 않습니다. 로컬 패널에서 다시 시도해 주세요."})
                 try:
                     size = int(self.headers.get("Content-Length", 0))
                     if size <= 0 or size > 32 * 1024 * 1024:
-                        return self.reply(413, {"error": "指法文件为空或超过 32 MB。"})
+                        return self.reply(413, {"error": "키 입력 파일이 비어 있거나 32MB를 초과합니다."})
                     payload = self.rfile.read(size)
                     if len(payload) != size:
-                        return self.reply(400, {"error": "上传内容不完整，请重试。"})
+                        return self.reply(400, {"error": "업로드된 내용이 불완전합니다. 다시 시도해 주세요."})
                     mode = self.headers.get("X-Fingering-Mode", "check")
                     if mode not in ("check", "standard", "core"):
-                        return self.reply(400, {"error": "操作类型无效，请刷新面板后重试。"})
+                        return self.reply(400, {"error": "작업 유형이 올바르지 않습니다. 패널을 새로고침한 뒤 다시 시도해 주세요."})
                     result, filename, note = fingering_file(payload, mode)
                 except ValueError as error:
                     return self.reply(400, {"error": str(error)})
@@ -3731,21 +3731,21 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if self.path == "/api/ksv-convert":
                 if origin and origin not in OWN_ORIGINS:
-                    return self.reply(403, {"error": "请求来源不正确，请从本机面板重试。"})
+                    return self.reply(403, {"error": "요청 출처가 올바르지 않습니다. 로컬 패널에서 다시 시도해 주세요."})
                 try:
                     size = int(self.headers.get("Content-Length", 0))
                     if size <= 0 or size > 32 * 1024 * 1024:
-                        return self.reply(413, {"error": "指法文件为空或超过 32 MB。"})
+                        return self.reply(413, {"error": "키 입력 파일이 비어 있거나 32MB를 초과합니다."})
                     if self.headers.get("Content-Type", "").split(";")[0] != "application/json":
-                        return self.reply(400, {"error": "请选择 AI 指法 JSON 文件。"})
+                        return self.reply(400, {"error": "AI 키 입력 JSON 파일을 선택해 주세요."})
                     payload = self.rfile.read(size)
                     if len(payload) != size:
-                        return self.reply(400, {"error": "上传内容不完整，请重试。"})
+                        return self.reply(400, {"error": "업로드된 내용이 불완전합니다. 다시 시도해 주세요."})
                     mode = self.headers.get("X-KSV-Mode", "download")
                     if mode not in ("download", "install"):
-                        return self.reply(400, {"error": "操作类型无效，请刷新面板后重试。"})
+                        return self.reply(400, {"error": "작업 유형이 올바르지 않습니다. 패널을 새로고침한 뒤 다시 시도해 주세요."})
                     if not KSV_LOCK.acquire(blocking=False):
-                        return self.reply(409, {"error": "另一个 KSV 正在制作，请等它完成后再试。"})
+                        return self.reply(409, {"error": "다른 KSV가 제작 중입니다. 완료된 후 다시 시도해 주세요."})
                     try:
                         data, filename, details = ksv_convert(payload, install=mode == "install")
                     finally:
@@ -3753,9 +3753,9 @@ class Handler(BaseHTTPRequestHandler):
                 except (ValueError, FileNotFoundError) as error:
                     return self.reply(400, {"error": str(error)})
                 except subprocess.TimeoutExpired:
-                    return self.reply(504, {"error": "转换超过 30 秒，未改动玩家资料。请稍后再试。"})
+                    return self.reply(504, {"error": "변환 시간이 30초를 초과해 플레이어 데이터를 변경하지 않았습니다. 잠시 후 다시 시도해 주세요."})
                 except OSError as error:
-                    return self.reply(500, {"error": f"读取或写入文件失败：{error}"})
+                    return self.reply(500, {"error": f"파일 읽기 또는 쓰기 실패: {error}"})
                 self.send_response(200)
                 self.send_header("Content-Type", "application/octet-stream")
                 self.send_header("Content-Disposition", f'attachment; filename="{quote(filename, safe="._-")}"')

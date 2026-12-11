@@ -5,14 +5,14 @@ Covers the complete Cartesian universe without static `max_entries` truncation:
   1. All trainable Speed tracks (`gameType == "speed"`, 130 canonical speed tracks; excludes item & `_I*_rvs` tracks)
   2. All Xun-series speed karts (`engineGrade == 9`, `kartType == 2`, 78 karts)
   3. All Xun garage-tuning dimensions — explicitly balancing BOTH:
-       - WITHOUT tuning (`build == ""` / 原装车)
+       - WITHOUT tuning (`build == ""` / 순정 카트)
        - WITH tuning (full_max, charge/corner, boost/transform, all 10 Xun `exceed` types `x1..x10`,
          parts-only, skills-only, cube-only, mid-tier, and randomized legal garage loadouts)
   4. All 126 real-physics flying pets + WITHOUT flying pet (`pet == 0`) — explicitly stratified across all 4 quadrants:
-       - Q00: 无改装 + 无飞宠 (`build == ""`, `pet == 0`)
-       - Q01: 无改装 + 有飞宠 (`build == ""`, `pet > 0`)
-       - Q10: 有改装 + 无飞宠 (`build != ""`, `pet == 0`)
-       - Q11: 有改装 + 有飞宠 (`build != ""`, `pet > 0`)
+       - Q00: 무튜닝 + 플라잉 펫 없음 (`build == ""`, `pet == 0`)
+       - Q01: 무튜닝 + 플라잉 펫 있음 (`build == ""`, `pet > 0`)
+       - Q10: 튜닝 있음 + 플라잉 펫 없음 (`build != ""`, `pet == 0`)
+       - Q11: 튜닝 있음 + 플라잉 펫 있음 (`build != ""`, `pet > 0`)
 
 Engineered for >=80GB VRAM GPUs (NVIDIA H100 80GB / A100 80GB):
   - `foundation_xl` (56.64M params) + native 9464-dim `foundation_obs_v1` dual-layer 24x13 BEV + 84-dim `VehicleTuning`
@@ -128,7 +128,7 @@ def discover_xun_speed_universe(client_dir: Path | None = None) -> dict[str, Any
         key=lambda r: r["track"],
     )
     if not speed_tracks:
-        raise RuntimeError("未找到任何可训练竞速赛道（gameType=='speed'）。")
+        raise RuntimeError("학습 가능한 스피드 트랙(gameType=='speed')을 찾을 수 없습니다.")
 
     _, valid_karts = train_unified._load_cli_catalogs(cdir)
     # Cross-check shop catalog + vehicle-details for authoritative kartType==2 & engineGrade==9
@@ -163,7 +163,7 @@ def discover_xun_speed_universe(client_dir: Path | None = None) -> dict[str, Any
         grade = s_grade if s_grade is not None else krow.get("grade")
         ktype = s_type if s_type is not None else krow.get("type")
         if grade == 9 and ktype == 2:
-            name = str(krow.get("name") or s_name or f"迅跑车 #{kid}")
+            name = str(krow.get("name") or s_name or f"Xun 스피드 카트 #{kid}")
             able = kart_build.kart_capability(cdir, kid, grade, name)
             xun_speed_karts.append({
                 "id": kid,
@@ -174,7 +174,7 @@ def discover_xun_speed_universe(client_dir: Path | None = None) -> dict[str, Any
             })
 
     if not xun_speed_karts:
-        raise RuntimeError("未找到任何迅系列竞速跑车（engineGrade==9 & kartType==2）。")
+        raise RuntimeError("Xun 시리즈 스피드 카트(engineGrade==9 & kartType==2)를 찾을 수 없습니다.")
 
     pet_rows = flying_pet.entries(cdir)
     sig_groups: dict[tuple[float, ...], list[dict[str, Any]]] = {}
@@ -215,28 +215,28 @@ def generate_xun_tuned_build(kart_row: dict[str, Any], rng: random.Random, arche
                     build["parts"][slot] = int(level_val)
 
     if choice == 0:
-        # 满改毕业竞速套 (full_max: lv30 parts + 15pt speed/accel/drift + speed cube)
+        # 풀튜닝 스피드 종결 세팅 (full_max: lv30 파츠 + 15pt 스피드/가속/드리프트 + 스피드 큐브)
         _set_parts(30)
         if can_xun_skills:
             build["skills"] = [(1, 5), (3, 5), (8, 5)]
         if can_cube:
             build["cube"] = [(1, 3), (2, 3), (9, 3)]
     elif choice == 1:
-        # 满改弯道集气套 (lv30 parts + 15pt corner/speed/charge + charge/boost cube)
+        # 풀튜닝 코너 게이지 세팅 (lv30 파츠 + 15pt 코너/스피드/게이지 + 게이지/부스터 큐브)
         _set_parts(30)
         if can_xun_skills:
             build["skills"] = [(2, 5), (3, 5), (9, 5)]
         if can_cube:
             build["cube"] = [(1, 3), (5, 3), (8, 3)]
     elif choice == 2:
-        # 满改氮气时长变形套 (lv30 parts + 15pt speed/boost_time/transform + corner/transform cube)
+        # 풀튜닝 부스터 지속/변신 세팅 (lv30 파츠 + 15pt 스피드/부스터 시간/변신 + 코너/변신 큐브)
         _set_parts(30)
         if can_xun_skills:
             build["skills"] = [(3, 5), (4, 5), (7, 5)]
         if can_cube:
             build["cube"] = [(1, 3), (3, 3), (7, 3)]
     elif choice == 3:
-        # 迅专属超负荷类型切换套 (exceed x1..x10 + full or mid parts/skills/cube)
+        # Xun 전용 익시드 타입 전환 세팅 (exceed x1..x10 + 풀/중급 파츠/스킬/큐브)
         _set_parts(30 if rng.random() < 0.7 else 20)
         if able.get("parts") == "xun":
             build["exceed"] = rng.randint(1, 10)
@@ -245,10 +245,10 @@ def generate_xun_tuned_build(kart_row: dict[str, Any], rng: random.Random, arche
         if can_cube and rng.random() < 0.8:
             build["cube"] = [(1, 3), (2, 3), (9, 3)]
     elif choice == 4:
-        # 仅满级部件（无强化、无魔方）
+        # 풀레벨 파츠 전용(강화 없음, 큐브 없음)
         _set_parts(30)
     elif choice == 5:
-        # 仅满级迅强化（原装部件、无魔方）
+        # 풀레벨 Xun 강화 전용(순정 파츠, 큐브 없음)
         if can_xun_skills:
             skill_sets = (
                 [(1, 5), (3, 5), (8, 5)],
@@ -257,7 +257,7 @@ def generate_xun_tuned_build(kart_row: dict[str, Any], rng: random.Random, arche
             )
             build["skills"] = list(skill_sets[rng.randrange(len(skill_sets))])
     elif choice == 6:
-        # 仅改装魔方（原装部件、无强化）
+        # 큐브 튜닝 전용(순정 파츠, 강화 없음)
         if can_cube:
             cube_sets = (
                 [(1, 3), (2, 3), (9, 3)],
@@ -266,14 +266,14 @@ def generate_xun_tuned_build(kart_row: dict[str, Any], rng: random.Random, arche
             )
             build["cube"] = list(cube_sets[rng.randrange(len(cube_sets))])
     elif choice == 7:
-        # 半改/过渡进阶套（部件 lv10~20 + 6~10 点强化 + 2级魔方）
+        # 중간/과도기 튜닝 세팅(파츠 lv10~20 + 강화 6~10pt + 2레벨 큐브)
         _set_parts(rng.choice((10, 15, 20)))
         if can_xun_skills:
             build["skills"] = [(1, 3), (3, 4), (8, 3)]
         if can_cube:
             build["cube"] = [(1, 2), (2, 2), (9, 2)]
     else:
-        # 随机合法自由改装（覆盖任意玩家自定义车库组合）
+        # 랜덤 유효 자유 튜닝(임의의 유저 차고 조합 커버)
         if can_parts:
             for idx, slot in enumerate(kart_build.SLOTS):
                 if not locks[idx] and rng.random() < 0.85:
@@ -347,7 +347,7 @@ class XunSpeedFoundationSampler:
 
     def _next_equipped_pet(self) -> dict[str, Any]:
         if not self.pet_sig_groups:
-            return {"id": 0, "name": "无飞宠"}
+            return {"id": 0, "name": "플라잉 펫 없음"}
         if not self._sig_deck:
             self._sig_deck = list(range(len(self.pet_sig_groups)))
             self.rng.shuffle(self._sig_deck)
@@ -358,13 +358,13 @@ class XunSpeedFoundationSampler:
         return group[cur]
 
     def sample_batch(self, num_slots: int) -> list[dict[str, Any]]:
-        """Sample `num_slots` distinct-track entries stratified across all 4 `(改装有无) x (飞宠有无)` quadrants."""
+        """Sample `num_slots` distinct-track entries stratified across all 4 `(튜닝 유무) x (플라잉 펫 유무)` quadrants."""
         m = max(1, int(num_slots))
         if m >= 4:
-            q00 = max(1, round(m * 0.1667))  # 无改装 + 无飞宠 (~16.7%)
-            q01 = max(1, round(m * 0.1667))  # 无改装 + 有飞宠 (~16.7%)
-            q10 = max(1, round(m * 0.1667))  # 有改装 + 无飞宠 (~16.7%)
-            q11 = max(1, m - q00 - q01 - q10)  # 有改装 + 有飞宠 (~50.0%)
+            q00 = max(1, round(m * 0.1667))  # 무튜닝 + 플라잉 펫 없음 (~16.7%)
+            q01 = max(1, round(m * 0.1667))  # 무튜닝 + 플라잉 펫 있음 (~16.7%)
+            q10 = max(1, round(m * 0.1667))  # 튜닝 있음 + 플라잉 펫 없음 (~16.7%)
+            q11 = max(1, m - q00 - q01 - q10)  # 튜닝 있음 + 플라잉 펫 있음 (~50.0%)
             quads = (
                 ["Q00_stock_nopet"] * q00
                 + ["Q01_stock_pet"] * q01
@@ -401,10 +401,10 @@ class XunSpeedFoundationSampler:
             if has_pet:
                 prow = self._next_equipped_pet()
                 pet_id = int(prow["id"])
-                pet_name = str(prow.get("name") or f"飞宠 #{pet_id}")
+                pet_name = str(prow.get("name") or f"플라잉 펫 #{pet_id}")
             else:
                 pet_id = 0
-                pet_name = "无飞宠"
+                pet_name = "플라잉 펫 없음"
 
             self.quadrant_counts[quad] += 1
             tid = t_row["track"]
@@ -417,9 +417,9 @@ class XunSpeedFoundationSampler:
                 "trackName": str(t_row.get("name") or tid),
                 "laps": int(t_row.get("laps") or 2),
                 "kart": kid,
-                "kartName": str(k_row.get("name") or f"车型 {kid}"),
+                "kartName": str(k_row.get("name") or f"카트 {kid}"),
                 "build": build_code,
-                "buildLabel": kart_build.short(build_code) if build_code else "原装",
+                "buildLabel": kart_build.short(build_code) if build_code else "순정",
                 "pet": pet_id,
                 "petName": pet_name,
                 "mode": self.mode,
@@ -444,7 +444,7 @@ def build_fixed_validation_suite(universe: dict[str, Any]) -> list[dict[str, Any
             chosen_tracks.append(r)
 
     karts_by_id = {int(k["id"]): k for k in universe["xun_speed_karts"]}
-    # Representative iconic Xun speed karts (#1587 疾影 迅, #1518 棉花糖 迅, #1574 黑骑士 迅, #1616 等离子 迅)
+    # Representative iconic Xun speed karts (#1587 섀도우 Xun, #1518 코튼 Xun, #1574 흑기사 Xun, #1616 플라즈마 Xun)
     preferred_kids = [1587, 1518, 1574, 1616]
     chosen_karts = [karts_by_id[k] for k in preferred_kids if k in karts_by_id]
     for k in universe["xun_speed_karts"]:
@@ -460,7 +460,7 @@ def build_fixed_validation_suite(universe: dict[str, Any]) -> list[dict[str, Any
         if len(rep_pets) >= 2:
             break
     if not rep_pets:
-        rep_pets = [{"id": 0, "name": "无飞宠"}]
+        rep_pets = [{"id": 0, "name": "플라잉 펫 없음"}]
 
     rng = random.Random(20261207)
     specs = [
@@ -478,7 +478,7 @@ def build_fixed_validation_suite(universe: dict[str, Any]) -> list[dict[str, Any
     for idx, (t_row, k_row, tuned, prow, qname) in enumerate(specs):
         bcode = generate_xun_tuned_build(k_row, rng, archetype_idx=(idx % 3)) if tuned else ""
         pid = int(prow["id"]) if prow else 0
-        pname = str(prow.get("name") or f"飞宠 #{pid}") if pid else "无飞宠"
+        pname = str(prow.get("name") or f"플라잉 펫 #{pid}") if pid else "플라잉 펫 없음"
         suite.append({
             "key": cohort_builder.entry_key(
                 t_row["track"], int(k_row["id"]), bcode, pid,
@@ -491,7 +491,7 @@ def build_fixed_validation_suite(universe: dict[str, Any]) -> list[dict[str, Any
             "kart": int(k_row["id"]),
             "kartName": str(k_row.get("name") or k_row["id"]),
             "build": bcode,
-            "buildLabel": kart_build.short(bcode) if bcode else "原装",
+            "buildLabel": kart_build.short(bcode) if bcode else "순정",
             "pet": pid,
             "petName": pname,
             "mode": race_options.DEFAULT_MODE,
@@ -1363,14 +1363,14 @@ def verify_gpu_vram_requirement(device: torch.device, min_vram_gb: float, smoke_
 
     if device.type != "cuda" or not torch.cuda.is_available():
         raise SystemExit(
-            f"[FATAL] 当前未检测到 CUDA GPU（要求 >= 80GB 显存显卡，min_vram_gib={min_vram_gb}）。严格遵守规则：未抢到 >=80G 显卡绝不开始训练！"
+            f"[FATAL] 현재 CUDA GPU가 감지되지 않았습니다(VRAM >= 80GB GPU 필요, min_vram_gib={min_vram_gb}). 규칙에 따라 80GB 이상 GPU가 확보되지 않으면 학습을 시작하지 않습니다."
         )
     props = torch.cuda.get_device_properties(device)
     total_gib = props.total_memory / (1024 ** 3)
     total_gb_dec = props.total_memory / 1e9
     if total_gib < float(min_vram_gb):
         raise SystemExit(
-            f"[FATAL] 当前显卡 {props.name} 显存仅为 {total_gib:.2f} GiB ({total_gb_dec:.1f} GB)，低于 >=80GB 规格门槛（{min_vram_gb:.1f} GiB）！拒绝降级训练！"
+            f"[FATAL] 현재 GPU({props.name})의 VRAM이 {total_gib:.2f} GiB ({total_gb_dec:.1f} GB)로 최소 기준({min_vram_gb:.1f} GiB, >=80GB) 미만입니다. 사양 하향 학습을 중단합니다."
         )
     return {"gpu_name": props.name, "total_gib": round(total_gib, 2), "total_gb_decimal": round(total_gb_dec, 2)}
 
@@ -1477,7 +1477,7 @@ def main(argv: list[str] | None = None) -> int:
                     "track": e["track"],
                     "kart": e["kart"],
                     "kartName": e["kartName"],
-                    "build": e["build"] or "(stock/无改装)",
+                    "build": e["build"] or "(stock/무튜닝)",
                     "pet": e["pet"],
                     "petName": e["petName"],
                 }
@@ -1488,7 +1488,7 @@ def main(argv: list[str] | None = None) -> int:
                     "quadrant": e["quadrant"],
                     "track": e["track"],
                     "kart": e["kart"],
-                    "build": e["build"] or "(stock/无改装)",
+                    "build": e["build"] or "(stock/무튜닝)",
                     "pet": e["pet"],
                 }
                 for e in val_suite
@@ -1532,7 +1532,7 @@ def main(argv: list[str] | None = None) -> int:
         else:
             p = Path(args.resume)
             if not p.is_file():
-                raise FileNotFoundError(f"找不到续训检查点：{p}")
+                raise FileNotFoundError(f"이어서 학습할 체크포인트를 찾을 수 없습니다: {p}")
             resume_path = p
 
     resumed_state: dict[str, Any] | None = None

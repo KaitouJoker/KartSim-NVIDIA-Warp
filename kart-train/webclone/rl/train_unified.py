@@ -67,7 +67,7 @@ def _resolve_cohort_file(raw_path: str) -> Path:
     for cand in candidates:
         if cand.is_file():
             return cand
-    raise FileNotFoundError(f"找不到训练矩阵文件：{raw_path}")
+    raise FileNotFoundError(f"학습 매트릭스 파일을 찾을 수 없습니다: {raw_path}")
 
 
 def _resolve_base_checkpoint(base_model: str, init_arg: str, models_dir: str = "") -> tuple[Path, str]:
@@ -96,7 +96,7 @@ def _resolve_base_checkpoint(base_model: str, init_arg: str, models_dir: str = "
         raw_p = Path(base_model)
         if raw_p.is_file():
             return raw_p, model_store._normalize_base_name(str(raw_p)) or "base"
-    raise FileNotFoundError(f"找不到底模权重文件（base_model={base_model!r}, init={init_arg!r}）")
+    raise FileNotFoundError(f"베이스 모델 가중치 파일을 찾을 수 없습니다 (base_model={base_model!r}, init={init_arg!r})")
 
 
 class _TeeStream:
@@ -161,7 +161,7 @@ def _load_cli_catalogs(client_dir: Path) -> tuple[dict[str, dict], dict[int, dic
             pass
 
     valid_karts: dict[int, dict] = {
-        0: {"id": 0, "name": "练习用卡丁车 V1", "grade": 8, "type": 2},
+        0: {"id": 0, "name": "연습용 카트 V1", "grade": 8, "type": 2},
     }
     profiles_path = client_dir / "kart-profiles.json"
     if profiles_path.is_file():
@@ -175,7 +175,7 @@ def _load_cli_catalogs(client_dir: Path) -> tuple[dict[str, dict], dict[int, dic
                 shop = shop_names.get(kid, {})
                 valid_karts[kid] = {
                     "id": kid,
-                    "name": str(shop.get("name") or (prof.get("name") if isinstance(prof, dict) else "") or f"车型 {kid}"),
+                    "name": str(shop.get("name") or (prof.get("name") if isinstance(prof, dict) else "") or f"카트 {kid}"),
                     "grade": shop.get("engineGrade") if shop.get("engineGrade") is not None else (
                         prof.get("engineGrade") if isinstance(prof, dict) else None
                     ),
@@ -187,7 +187,7 @@ def _load_cli_catalogs(client_dir: Path) -> tuple[dict[str, dict], dict[int, dic
         if kid not in valid_karts:
             valid_karts[kid] = {
                 "id": kid,
-                "name": str(shop.get("name") or f"车型 {kid}"),
+                "name": str(shop.get("name") or f"카트 {kid}"),
                 "grade": shop.get("engineGrade"),
                 "type": shop.get("kartType") if shop.get("kartType") is not None else 2,
             }
@@ -230,11 +230,11 @@ def parse_target_spec(raw: str | dict, client_dir: Path, valid_karts: dict[int, 
         else:
             parts = [p.strip() for p in text.split(":") if p.strip()]
             if not parts:
-                raise ValueError(f"无效的目标组合描述：{raw!r}")
+                raise ValueError(f"유효하지 않은 대상 조합 지정입니다: {raw!r}")
             item = {"track": parts[0]}
             for token in parts[1:]:
                 if "=" not in token:
-                    raise ValueError(f"目标组合字段缺少 '='：{token!r}（格式：track:kart=ID:build=CODE:pet=ID:weight=1）")
+                    raise ValueError(f"대상 조합 필드에 '='가 누락되었습니다: {token!r} (형식: track:kart=ID:build=CODE:pet=ID:weight=1)")
                 k, v = token.split("=", 1)
                 key = k.strip().lower()
                 val = v.strip()
@@ -247,7 +247,7 @@ def parse_target_spec(raw: str | dict, client_dir: Path, valid_karts: dict[int, 
                 elif key in ("weight", "w"):
                     item["weight"] = float(val)
                 else:
-                    raise ValueError(f"目标组合中存在未知字段：{k!r}")
+                    raise ValueError(f"대상 조합에 알 수 없는 필드가 있습니다: {k!r}")
     kid = int(item.get("kart") or 0)
     raw_b = str(item.get("build") or "").strip()
     if raw_b:
@@ -264,7 +264,7 @@ def _load_or_build_cohort(args) -> dict:
         spec_path = _resolve_cohort_file(args.cohort_spec)
         data = json.loads(spec_path.read_text("utf-8"))
         if not isinstance(data, dict) or not data.get("entries"):
-            raise ValueError(f"训练矩阵文件 {spec_path} 为空或缺少 entries。")
+            raise ValueError(f"학습 매트릭스 파일 {spec_path}이(가) 비어 있거나 entries가 없습니다.")
         return data
 
     inline_tracks = _split_csv(getattr(args, "tracks", ""))
@@ -298,7 +298,7 @@ def _load_or_build_cohort(args) -> dict:
             base.CLIENT,
         )
         if not cohort["entries"]:
-            raise ValueError("根据命令行矩阵参数未生成任何有效训练组合，请检查赛道、车型、改装和飞宠参数。")
+            raise ValueError("CLI 매트릭스 인자로 유효한 학습 조합을 생성하지 못했습니다. 트랙, 카트, 튜닝, 플라잉 펫 파라미터를 확인해 주세요.")
         return cohort
 
     kart_id = int(getattr(args, "kart", 0) or 0)
@@ -757,11 +757,11 @@ def main(args=None) -> None:
 
     if args is None:
         epilog = (
-            "底模与 LoRA 选型速查（完整指南见 `python kart-train/kart_train.py guide`）：\n"
-            "  • 底模预训练 (--train-mode base)：主力推荐 `--arch foundation_base`（18.1M，9464维原生双层 BEV + 84维车宠条件，8GB显存友好）\n"
-            "    或 `--arch foundation_xl`（56.6M，≥16GB显存大规模矩阵）；建议选 6–16 张机制互补赛道 + `--build-presets stock,full_max`。\n"
-            "  • LoRA 微调 (--train-mode lora)：Foundation 底模单图冲榜选 `--lora-scope foundation_track`（默认，含 2 轮 Critic PopArt 暖机）；\n"
-            "    跨世代新车/新改装/新飞宠迁移选 `--lora-scope foundation_full_adapt`；Pro/MLP 底模优先选 `--lora-scope actor_only`。"
+            "베이스 모델 및 LoRA 선택 요약(전체 가이드는 `python kart-train/kart_train.py guide` 참고):\n"
+            "  • 베이스 모델 사전학습 (--train-mode base): 주력 추천 `--arch foundation_base`(18.1M, 9464차원 네이티브 듀얼 레이어 BEV + 84차원 카트/펫 조건, 8GB VRAM 적합)\n"
+            "    또는 `--arch foundation_xl`(56.6M, ≥16GB VRAM 대규모 매트릭스). 기믹이 상호 보완되는 트랙 6~16개 + `--build-presets stock,full_max` 조합을 권장합니다.\n"
+            "  • LoRA 파인튜닝 (--train-mode lora): Foundation 베이스 모델 단일 트랙 타임어택은 `--lora-scope foundation_track`(기본값, Critic PopArt 2라운드 워밍업 포함),\n"
+            "    신규 세대 카트/신규 튜닝/신규 플라잉 펫 전이는 `--lora-scope foundation_full_adapt`, Pro/MLP 베이스 모델은 `--lora-scope actor_only`를 우선 권장합니다."
         )
         ap = argparse.ArgumentParser(
             description=__doc__,
@@ -936,7 +936,7 @@ def main(args=None) -> None:
         else:
             p = Path(resume_arg)
             if not p.is_file():
-                raise FileNotFoundError(f"找不到续训权重文件：{resume_arg}")
+                raise FileNotFoundError(f"이어서 학습할 가중치 파일을 찾을 수 없습니다: {resume_arg}")
             resume_path = p
 
     base_sha256 = ""

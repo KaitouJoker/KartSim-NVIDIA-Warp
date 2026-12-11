@@ -35,13 +35,13 @@ def _node() -> str:
     bundled = config.TOOLS / "node" / ("node.exe" if os.name == "nt" else "bin/node")
     node = str(bundled) if bundled.is_file() else shutil.which("node")
     if not node:
-        raise RuntimeError("找不到 Node.js，请重新运行项目安装程序。")
+        raise RuntimeError("Node.js를 찾을 수 없습니다. 프로젝트 설치 프로그램을 다시 실행하세요.")
     return node
 
 
 def _copy(source: Path, target: Path) -> None:
     if not source.is_file():
-        raise FileNotFoundError(f"合并程序缺少文件：{source.name}")
+        raise FileNotFoundError(f"병합 프로그램에 필요한 파일이 없습니다: {source.name}")
     if not target.is_file() or target.read_bytes() != source.read_bytes():
         target.write_bytes(source.read_bytes())
 
@@ -50,7 +50,7 @@ def bundle() -> Path:
     """Copy the merge sources next to the game client and bundle them once."""
     client = config.CLIENT
     if not (client / "node_modules" / "esbuild" / "package.json").is_file():
-        raise RuntimeError("游戏前端依赖还没安装，请先运行 setup 完成安装。")
+        raise RuntimeError("게임 프론트엔드 의존성이 아직 설치되지 않았습니다. 먼저 setup을 실행해 설치를 완료하세요.")
     target = client / "ksv-merge.mjs"
     with BUNDLE_LOCK:
         sources = [
@@ -67,27 +67,27 @@ def bundle() -> Path:
                                   errors="replace", timeout=60)
             if done.returncode or not target.is_file():
                 detail = (done.stderr or done.stdout).strip()[-600:]
-                raise RuntimeError(f"合并程序打包失败：{detail or '请重新运行项目安装程序。'}")
+                raise RuntimeError(f"병합 프로그램 번들링 실패: {detail or '프로젝트 설치 프로그램을 다시 실행하세요.'}")
     return target
 
 
 def _file(item, label: str) -> tuple[str, bytes]:
     if not isinstance(item, dict):
-        raise ValueError(f"请选择第 {label} 个 KSV 文件。")
+        raise ValueError(f"{label}번째 KSV 파일을 선택하세요.")
     name = Path(str(item.get("name") or "").strip()).name
     if not name or not name.lower().endswith(".ksv"):
         name = f"{label}.ksv"
     encoded = item.get("data")
     if not isinstance(encoded, str) or not encoded:
-        raise ValueError(f"第 {label} 个 KSV 文件为空。")
+        raise ValueError(f"{label}번째 KSV 파일이 비어 있습니다.")
     try:
         data = base64.b64decode(encoded, validate=True)
     except (ValueError, binascii.Error):
-        raise ValueError(f"第 {label} 个 KSV 文件内容不完整。") from None
+        raise ValueError(f"{label}번째 KSV 파일의 내용이 완전하지 않습니다.") from None
     if not data:
-        raise ValueError(f"第 {label} 个 KSV 文件为空。")
+        raise ValueError(f"{label}번째 KSV 파일이 비어 있습니다.")
     if len(data) > MAX_KSV:
-        raise ValueError(f"第 {label} 个 KSV 文件超过 32 MB。")
+        raise ValueError(f"{label}번째 KSV 파일이 32 MB를 초과합니다.")
     return name, data
 
 
@@ -106,13 +106,13 @@ def _safe_track(track: str) -> str:
 
 def _kart_name(kart: int) -> str:
     if kart == 0:
-        return "练习用卡丁车 V1"
+        return "연습용 카트 V1"
     try:
         catalog = json.loads((config.API / "api_shop_catalog.json").read_text("utf-8"))
         return next(item["name"] for item in catalog["items"]
                     if item.get("kind") == "kart" and item.get("itemId") == kart)
     except (OSError, ValueError, KeyError, StopIteration, TypeError):
-        return f"车型 {kart}"
+        return f"카트 {kart}"
 
 
 def _atomic(path: Path, data: bytes) -> None:
@@ -127,27 +127,27 @@ def _node_json(command: list[str], cwd: Path, timeout: int, label: str) -> dict:
                           errors="replace", timeout=timeout)
     if done.returncode:
         detail = (done.stderr or done.stdout).strip()[-800:]
-        raise ValueError(detail or f"{label}失败。")
+        raise ValueError(detail or f"{label}에 실패했습니다.")
     lines = [line for line in done.stdout.splitlines() if line.strip()]
     try:
         return json.loads(lines[-1])
     except (IndexError, ValueError):
-        raise ValueError(f"{label}没有返回可读取的结果。") from None
+        raise ValueError(f"{label}에서 읽을 수 있는 결과가 반환되지 않았습니다.") from None
 
 
 def inspect_bytes(name: str, data: bytes) -> dict:
     if not data or len(data) > MAX_KSV:
-        raise ValueError("KSV 文件为空或超过 32 MB。")
+        raise ValueError("KSV 파일이 비어 있거나 32 MB를 초과합니다.")
     with tempfile.TemporaryDirectory(prefix="kart-spectate-inspect-") as folder:
         path = Path(folder) / "first.ksv"
         path.write_bytes(data)
         return _node_json([_node(), str(bundle()), "--inspect", str(path), "--inspect-label", name],
-                          config.CLIENT, 30, "读取 KSV")
+                          config.CLIENT, 30, "KSV 읽기")
 
 
 def evolution_files(job: str) -> list[Path]:
     if not isinstance(job, str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", job):
-        raise ValueError("训练任务名无效。")
+        raise ValueError("학습 작업 이름이 유효하지 않습니다.")
     folder = model_store.records_dir(job, runs_dir=config.FARM_RUNS)
     return sorted(path for path in folder.glob("*.ksv") if not path.name.startswith(".")) if folder.is_dir() else []
 
@@ -161,21 +161,21 @@ def _evolution_signature(job: dict) -> tuple[str, int, str, str, str]:
 def evolution_chain(job: str, data, memo: dict | None = None) -> list[str]:
     """Compatible task names from the oldest ancestor to this job, never crossing a settings change."""
     if not isinstance(job, str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", job):
-        raise ValueError("训练任务名无效。")
+        raise ValueError("학습 작업 이름이 유효하지 않습니다.")
     jobs = data.get("jobs") if isinstance(data, dict) else None
     if not isinstance(jobs, dict) or job not in jobs:
-        raise ValueError("面板不认识这个训练任务。")
+        raise ValueError("패널에서 이 학습 작업을 찾을 수 없습니다.")
     if memo is not None and job in memo:
         return list(memo[job])
     import task_lineage
 
     found = task_lineage.build(job, data, config.FARM_RUNS)
     if found is None:
-        raise ValueError("面板不认识这个训练任务。")
+        raise ValueError("패널에서 이 학습 작업을 찾을 수 없습니다.")
     try:
         wanted = _evolution_signature(jobs[job])
     except ValueError as error:
-        raise ValueError(f"训练任务的比赛设置无法识别：{error}") from None
+        raise ValueError(f"학습 작업의 경기 설정을 인식할 수 없습니다: {error}") from None
     chain = []
     for node in found["nodes"]:
         name = node["name"]
@@ -219,16 +219,16 @@ def _check_record(detail: dict | None, path: Path, track: str, kart: int, race_l
     if not detail:
         return
     if "track" in detail and _base_track(detail["track"]) != track:
-        raise ValueError(f"进化录像 {path.name} 的赛道和当前训练链不一致，已停止合并。")
+        raise ValueError(f"진화 리플레이 {path.name}의 트랙이 현재 학습 체인과 일치하지 않아 병합을 중단했습니다.")
     if "kart" in detail:
         try:
             recorded_kart = int(detail["kart"])
         except (TypeError, ValueError):
             recorded_kart = None
         if recorded_kart != kart:
-            raise ValueError(f"进化录像 {path.name} 的车型和当前训练链不一致，已停止合并。")
+            raise ValueError(f"진화 리플레이 {path.name}의 카트가 현재 학습 체인과 일치하지 않아 병합을 중단했습니다.")
     if "race" in detail and isinstance(detail["race"], str) and detail["race"] != race_label:
-        raise ValueError(f"进化录像 {path.name} 的比赛模式和速度档和当前训练链不一致，已停止合并。")
+        raise ValueError(f"진화 리플레이 {path.name}의 경기 모드 및 속도 등급이 현재 학습 체인과 일치하지 않아 병합을 중단했습니다.")
 
 
 # One race shows at most eight karts, the game's own grid. With that many the viewer draws every kart in full
@@ -259,7 +259,7 @@ def evolution_records(job: str, data) -> list[dict]:
 def evolution_recent(job: str, data, count=EVOLUTION_LIMIT) -> list[dict]:
     """The newest `count` records of the chain (1 to EVOLUTION_LIMIT), newest first."""
     if isinstance(count, bool) or not isinstance(count, int) or not 1 <= count <= EVOLUTION_LIMIT:
-        raise ValueError(f"一次最多同时观看 {EVOLUTION_LIMIT} 场训练记录，请选择 1 到 {EVOLUTION_LIMIT} 场。")
+        raise ValueError(f"한 번에 최대 {EVOLUTION_LIMIT}개의 학습 기록을 동시에 시청할 수 있습니다. 1개에서 {EVOLUTION_LIMIT}개 사이로 선택하세요.")
     return evolution_records(job, data)[-count:][::-1]
 
 
@@ -286,7 +286,7 @@ def merge_evolution(job: str, data, count=EVOLUTION_LIMIT) -> dict:
         files.append({"name": path.name, "data": base64.b64encode(path.read_bytes()).decode("ascii")})
         players.append(record["label"])
     if not files:
-        raise ValueError("这条训练链还没有破纪录的 KSV。等下一次计时赛刷新最好成绩后再试。")
+        raise ValueError("이 학습 체인에는 아직 기록을 경신한 KSV가 없습니다. 다음 타임어택에서 최고 기록을 경신한 뒤 다시 시도하세요.")
     return merge_payload({"files": files, "players": players, "kart": kart,
                           "kartName": _kart_name(kart)})
 
@@ -294,32 +294,32 @@ def merge_evolution(job: str, data, count=EVOLUTION_LIMIT) -> dict:
 def merge_payload(payload) -> dict:
     """Accept {files:[{name,data},...]} with base64 KSV data."""
     if not isinstance(payload, dict):
-        raise ValueError("请求内容无效。")
+        raise ValueError("요청 내용이 유효하지 않습니다.")
     items = payload.get("files")
     if not isinstance(items, list):
         items = [payload.get("first"), payload.get("second")] if payload.get("first") and payload.get("second") else []
     if len(items) < 1:
-        raise ValueError("请至少上传一份 KSV 文件。")
+        raise ValueError("최소 1개의 KSV 파일을 업로드하세요.")
     files = [_file(item, str(index + 1)) for index, item in enumerate(items)]
     if sum(len(data) for _, data in files) > MAX_UPLOAD:
-        raise ValueError("KSV 文件合计超过 64 MB。")
+        raise ValueError("KSV 파일의 총 크기가 64 MB를 초과합니다.")
     players = payload.get("players")
     if players is not None:
         if not isinstance(players, list) or len(players) != len(files):
-            raise ValueError("车手名列表与 KSV 数量不一致。")
-        players = [str(name).strip()[:64] or f"车手 {index + 1}" for index, name in enumerate(players)]
+            raise ValueError("드라이버 이름 목록과 KSV 파일 수가 일치하지 않습니다.")
+        players = [str(name).strip()[:64] or f"드라이버 {index + 1}" for index, name in enumerate(players)]
     kart = payload.get("kart")
     if kart is not None and (isinstance(kart, bool) or not isinstance(kart, int) or kart < 0):
-        raise ValueError("KSV 车型编号无效。")
+        raise ValueError("KSV 카트 ID가 유효하지 않습니다.")
     kart_name = payload.get("kartName")
     if kart_name is not None and not isinstance(kart_name, str):
-        raise ValueError("KSV 车型名称无效。")
+        raise ValueError("KSV 카트 이름이 유효하지 않습니다.")
 
     first_name, first_data = files[0]
     first_info = inspect_bytes(first_name, first_data)
     track = str(first_info.get("trackName") or "").strip()
     if not track:
-        raise ValueError("KSV 缺少赛道编号。")
+        raise ValueError("KSV에 트랙 ID가 없습니다.")
     meta = _map(track)
     laps = meta.get("laps") if isinstance(meta.get("laps"), int) else 0
     laps = min(MAX_LAPS, max(1, laps or 2))
@@ -341,15 +341,15 @@ def merge_payload(payload) -> dict:
             command.extend(["--kart", str(kart)])
         if kart_name:
             command.extend(["--kart-name", kart_name[:64]])
-        summary = _node_json(command, config.CLIENT, 300, "合并 KSV")
+        summary = _node_json(command, config.CLIENT, 300, "KSV 병합")
         merged = merged_path.read_bytes()
         race = json.loads(race_path.read_text("utf-8"))
         if not merged or not race:
-            raise ValueError("合并程序没有生成完整结果。")
+            raise ValueError("병합 프로그램이 완전한 결과를 생성하지 못했습니다.")
 
     stamp = time.strftime("%Y%m%d-%H%M%S")
     token = hashlib.sha256(merged + stamp.encode("utf-8")).hexdigest()[:8]
-    stem = f"{'KSV合成' if len(files) > 1 else 'KSV回放'}-{_safe_track(track)}-{stamp}-{token}"
+    stem = f"{'KSV병합' if len(files) > 1 else 'KSV리플레이'}-{_safe_track(track)}-{stamp}-{token}"
     ksv_name, replay_name = stem + ".ksv", stem + ".json"
     ksv_path, replay_path = SPECTATE / ksv_name, REPLAYS / replay_name
     _atomic(ksv_path, merged)
@@ -398,7 +398,7 @@ def delete_merged(name) -> bool:
 
 def download(ident: str) -> tuple[Path, str]:
     if not isinstance(ident, str) or not re.fullmatch(r"[0-9a-f]{20}", ident):
-        raise KeyError("合并 KSV 不存在")
+        raise KeyError("병합된 KSV가 존재하지 않습니다")
     found = MERGED.get(ident)
     if found and found[0].is_file():
         return found
@@ -406,4 +406,4 @@ def download(ident: str) -> tuple[Path, str]:
         for path in SPECTATE.glob("*.ksv"):
             if hashlib.sha256(path.name.encode("utf-8")).hexdigest()[:20] == ident:
                 return path, path.name
-    raise KeyError("合并 KSV 不存在")
+    raise KeyError("병합된 KSV가 존재하지 않습니다")

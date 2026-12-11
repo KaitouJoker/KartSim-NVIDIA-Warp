@@ -45,7 +45,7 @@ def _program(executable) -> None:
     for name, folder in [(name, config.BENCH) for name in BENCH_SOURCES] + [("live-trajectory.ts", config.LIVE)]:
         source, target = folder / name, CLIENT / name
         if not source.is_file():
-            raise RuntimeError(f"转换程序缺少文件：{name}")
+            raise RuntimeError(f"변환 프로그램에 필요한 파일이 없습니다: {name}")
         if not _same(source, target):
             shutil.copyfile(source, target)
             changed = True
@@ -56,7 +56,7 @@ def _program(executable) -> None:
                                creationflags=QUIET)
         if build.returncode:
             bundle.unlink(missing_ok=True)
-            raise RuntimeError("准备转换程序失败，请重新运行安装程序后再试。")
+            raise RuntimeError("변환 프로그램 준비에 실패했습니다. 설치 프로그램을 다시 실행한 뒤 시도하세요.")
 
 
 def _track(track: str) -> str:
@@ -67,7 +67,7 @@ def _track(track: str) -> str:
         try:
             train.prepare(track)
         except SystemExit as error:
-            raise ValueError(f"这台电脑上还没有《{track}》这张图的赛道数据，无法模拟这份指法：{error}") from None
+            raise ValueError(f"이 PC에 '{track}' 맵의 트랙 데이터가 없어 이 키 입력을 시뮬레이션할 수 없습니다: {error}") from None
     return name
 
 
@@ -78,14 +78,14 @@ def dual_boost_taps(data) -> tuple[dict, dict]:
     The summary: taps, ticks, state ("finished", ...), raceMs, strayedAtTick (where the replay first left the kart
     states the file recorded, -1 never, None when the file has none)."""
     if not fingering.is_fingering(data):
-        raise ValueError(f"请选择指法 JSON（{fingering.FORMAT}）。")
+        raise ValueError(f"키 입력 JSON({fingering.FORMAT})을 선택하세요.")
     if not fingering.dual_boost_auto(data):
-        raise ValueError("这份指法已经按 AI 榜的规则（关闭自动双喷）记录，不需要再补按键。")
+        raise ValueError("이 키 입력은 이미 AI 랭킹 규칙(자동 더블 부스터 꺼짐)으로 기록되어 키 보정이 필요하지 않습니다.")
     standard = fingering.upgrade(data)
     track = standard["race"]["trackId"]
     executable = node()
     if not executable:
-        raise RuntimeError("找不到 Node.js。请重新运行项目安装程序后再试。")
+        raise RuntimeError("Node.js를 찾을 수 없습니다. 프로젝트 설치 프로그램을 다시 실행한 뒤 시도하세요.")
     _program(executable)
     track_file = _track(track)
     with tempfile.TemporaryDirectory(prefix="fingering-taps-") as scratch:
@@ -97,26 +97,26 @@ def dual_boost_taps(data) -> tuple[dict, dict]:
         if done.returncode or not output.is_file():
             lines = [line for line in (done.stderr or done.stdout).strip().splitlines() if "Warning" not in line and line.strip()]
             raise ValueError(lines[0] if lines and done.returncode == 1 else
-                             "这份指法无法在本地模拟，没有补上按键。" + ("\n" + "\n".join(lines[-6:]) if lines else ""))
+                             "이 키 입력은 로컬에서 시뮬레이션할 수 없어 키를 보정하지 못했습니다." + ("\n" + "\n".join(lines[-6:]) if lines else ""))
         result = json.loads(output.read_text("utf-8"))
         try:
             summary = json.loads(done.stdout.strip().splitlines()[-1])
         except (ValueError, IndexError):
             summary = {}
     if fingering.standard_problems(result) or fingering.dual_boost_auto(result):
-        raise RuntimeError("补上按键后的指法不符合指法标准，没有导出。")
+        raise RuntimeError("키 보정 후의 입력이 표준에 맞지 않아 내보내지 않았습니다.")
     return result, summary
 
 
 def taps_text(summary: dict) -> str:
     """What one conversion did, for the panel and the command line."""
     taps, state = summary.get("taps", 0), summary.get("state")
-    text = f"已把自动双喷补成按键：补了 {taps} 次氮气键点按，按 AI 榜的规则重放与原来逐帧相同。"
+    text = f"자동 더블 부스터를 키 입력으로 보정했습니다: 부스터 키 탭 {taps}회를 추가했으며, AI 랭킹 규칙으로 리플레이한 결과가 원본과 프레임 단위로 일치합니다."
     if state == "finished" and isinstance(summary.get("raceMs"), (int, float)):
-        text += f"这份指法在本地模拟里跑完，用时 {summary['raceMs'] / 1000:.3f} 秒。"
+        text += f" 이 키 입력은 로컬 시뮬레이션에서 완주했으며 기록은 {summary['raceMs'] / 1000:.3f}초입니다."
     elif state:
-        text += "注意：这份指法在本地模拟里没有跑完。"
+        text += " 주의: 이 키 입력은 로컬 시뮬레이션에서 완주하지 못했습니다."
     strayed = summary.get("strayedAtTick")
     if isinstance(strayed, int) and strayed >= 0:
-        text += f"注意：本地重放从第 {strayed + 1} 帧起就和文件自己记录的车辆状态不同，这份指法可能是别的版本导出的，建议从任务卡重新导出。"
+        text += f" 주의: 로컬 리플레이가 {strayed + 1}번째 프레임부터 파일에 기록된 차량 상태와 달라졌습니다. 다른 버전에서 내보낸 키 입력일 수 있으니 작업 카드에서 다시 내보내는 것을 권장합니다."
     return text

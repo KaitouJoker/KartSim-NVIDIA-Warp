@@ -53,13 +53,13 @@ class LoRAConfig:
 
     def validate(self) -> "LoRAConfig":
         if not isinstance(self.rank, int) or not 1 <= self.rank <= 256:
-            raise ValueError(f"LoRA rank 必须在 1..256 内：{self.rank}")
+            raise ValueError(f"LoRA rank는 1..256 범위여야 합니다: {self.rank}")
         if not math.isfinite(float(self.alpha)) or float(self.alpha) <= 0:
-            raise ValueError(f"LoRA alpha 必须大于 0：{self.alpha}")
+            raise ValueError(f"LoRA alpha는 0보다 커야 합니다: {self.alpha}")
         if not 0.0 <= float(self.dropout) < 0.8:
-            raise ValueError(f"LoRA dropout 必须在 [0, 0.8) 内：{self.dropout}")
+            raise ValueError(f"LoRA dropout은 [0, 0.8) 범위여야 합니다: {self.dropout}")
         if self.scope not in LORA_SCOPES:
-            raise ValueError(f"LoRA 范围无效：{self.scope}（可选：{'/'.join(LORA_SCOPES)}）")
+            raise ValueError(f"올바르지 않은 LoRA 범위입니다: {self.scope} (선택 가능: {'/'.join(LORA_SCOPES)})")
         if self.scope in FOUNDATION_LORA_SCOPES:
             # Consensus spec: Foundation presets force dropout=0, train_norms=False, train_head_bias=False
             self.dropout = 0.0
@@ -223,7 +223,7 @@ def _build_foundation_targets(policy: nn.Module, cfg: LoRAConfig) -> list[tuple[
     blocks = getattr(actor, "blocks", None) if actor is not None else None
     if actor is None or not isinstance(blocks, nn.ModuleList) or len(blocks) < 2 or len(blocks) % 2 != 0:
         raise ValueError(
-            f"LoRA preset {cfg.scope!r} 仅适用于 KartFoundationPolicy（缺少有效的 actor.blocks 结构）。"
+            f"LoRA 프리셋 {cfg.scope!r}은(는) KartFoundationPolicy에만 사용할 수 있습니다(유효한 actor.blocks 구조가 없음)."
         )
 
     L = len(blocks)
@@ -250,7 +250,7 @@ def _build_foundation_targets(policy: nn.Module, cfg: LoRAConfig) -> list[tuple[
 
     expected_count = 4 * L + 3 * (L - half) + 1 + ((L + 1) if full_adapt else 0)
     if len(spec_list) != expected_count:
-        raise ValueError(f"Foundation LoRA 目标数量异常：预期 {expected_count}，实际 {len(spec_list)}")
+        raise ValueError(f"Foundation LoRA 대상 수량이 비정상입니다: 예상 {expected_count}, 실제 {len(spec_list)}")
 
     module_map = dict(policy.named_modules())
     d_model = int(getattr(actor, "d_model", 0))
@@ -262,20 +262,20 @@ def _build_foundation_targets(policy: nn.Module, cfg: LoRAConfig) -> list[tuple[
     for dotted, r, alpha in spec_list:
         mod = module_map.get(dotted)
         if not isinstance(mod, nn.Linear):
-            raise ValueError(f"Foundation LoRA 目标层缺失或类型错误：{dotted}（实际：{type(mod).__name__}）")
+            raise ValueError(f"Foundation LoRA 대상 레이어가 없거나 타입이 잘못되었습니다: {dotted} (실제: {type(mod).__name__})")
         # Strict shape check
         if ".attn." in dotted and (mod.in_features, mod.out_features) != (d_model, d_model):
-            raise ValueError(f"{dotted} 形状不匹配：预期 {(d_model, d_model)}，实际 {(mod.in_features, mod.out_features)}")
+            raise ValueError(f"{dotted} 형상이 일치하지 않습니다: 예상 {(d_model, d_model)}, 실제 {(mod.in_features, mod.out_features)}")
         elif dotted.endswith((".w_gate", ".w_up")) and (mod.in_features, mod.out_features) != (d_model, ffn_dim):
-            raise ValueError(f"{dotted} 形状不匹配：预期 {(d_model, ffn_dim)}，实际 {(mod.in_features, mod.out_features)}")
+            raise ValueError(f"{dotted} 형상이 일치하지 않습니다: 예상 {(d_model, ffn_dim)}, 실제 {(mod.in_features, mod.out_features)}")
         elif dotted.endswith(".w_down") and (mod.in_features, mod.out_features) != (ffn_dim, d_model):
-            raise ValueError(f"{dotted} 形状不匹配：预期 {(ffn_dim, d_model)}，实际 {(mod.in_features, mod.out_features)}")
+            raise ValueError(f"{dotted} 형상이 일치하지 않습니다: 예상 {(ffn_dim, d_model)}, 실제 {(mod.in_features, mod.out_features)}")
         elif dotted.endswith(".film") and (mod.in_features, mod.out_features) != (z_dim, 4 * d_model):
-            raise ValueError(f"{dotted} 形状不匹配：预期 {(z_dim, 4 * d_model)}，实际 {(mod.in_features, mod.out_features)}")
+            raise ValueError(f"{dotted} 형상이 일치하지 않습니다: 예상 {(z_dim, 4 * d_model)}, 실제 {(mod.in_features, mod.out_features)}")
         elif dotted == "actor.action_head" and (mod.in_features, mod.out_features) != (d_model, out_actions):
-            raise ValueError(f"{dotted} 形状不匹配：预期 {(d_model, out_actions)}，实际 {(mod.in_features, mod.out_features)}")
+            raise ValueError(f"{dotted} 형상이 일치하지 않습니다: 예상 {(d_model, out_actions)}, 실제 {(mod.in_features, mod.out_features)}")
         elif dotted == "actor.physics_encoder.last" and (mod.in_features, mod.out_features) != (z_dim, z_dim):
-            raise ValueError(f"{dotted} 形状不匹配：预期 {(z_dim, z_dim)}，实际 {(mod.in_features, mod.out_features)}")
+            raise ValueError(f"{dotted} 형상이 일치하지 않습니다: 예상 {(z_dim, z_dim)}, 실제 {(mod.in_features, mod.out_features)}")
         resolved.append((dotted, mod, r, alpha))
     return resolved
 
@@ -284,7 +284,7 @@ def inject_lora(policy: nn.Module, cfg: LoRAConfig) -> dict[str, Any]:
     """Freeze all base weights and inject LoRA adapters in-place across matched modules."""
     cfg.validate()
     if any(isinstance(m, (LoRALinear, LoRAConv1d)) for m in policy.modules()):
-        raise ValueError("当前模型已经注入过 LoRA 适配器，不能重复调用 inject_lora。")
+        raise ValueError("현재 모델에 이미 LoRA 어댑터가 주입되어 있어 inject_lora를 중복 호출할 수 없습니다.")
 
     for param in policy.parameters():
         param.requires_grad_(False)
@@ -309,7 +309,7 @@ def inject_lora(policy: nn.Module, cfg: LoRAConfig) -> dict[str, Any]:
             if name and should_adapt_module(name, module, cfg.scope, actor_names)
         ]
         if not candidates:
-            raise ValueError(f"LoRA scope={cfg.scope!r} 在当前模型中未匹配到任何可适配的 Linear/Conv1d 层。")
+            raise ValueError(f"현재 모델에서 LoRA scope={cfg.scope!r}에 해당하는 적용 가능한 Linear/Conv1d 레이어를 찾지 못했습니다.")
 
         for name, module in candidates:
             if isinstance(module, nn.Linear):
@@ -538,7 +538,7 @@ def load_lora_state(
         }
         if expected_ranks != actual_ranks:
             raise ValueError(
-                f"LoRA 模块清单或有效秩不匹配：预期 {len(expected_ranks)} 层，实际 {len(actual_ranks)} 层。"
+                f"LoRA 모듈 목록 또는 유효 rank가 일치하지 않습니다: 예상 {len(expected_ranks)}개 레이어, 실제 {len(actual_ranks)}개 레이어."
             )
 
     params = dict(policy.named_parameters())
@@ -548,7 +548,7 @@ def load_lora_state(
                 # Allow actor-only deployment policies (`critic=None`) to skip `critic_tail_tensors`
                 if bucket == "critic_tail_tensors" and getattr(policy, "critic", None) is None:
                     continue
-                raise KeyError(f"LoRA 参数 {key} 在当前模型中不存在，请检查底模架构与 LoRA 范围是否匹配。")
+                raise KeyError(f"LoRA 파라미터 {key}이(가) 현재 모델에 없습니다. 베이스 모델 아키텍처와 LoRA 범위가 일치하는지 확인하세요.")
             params[key].copy_(value.to(device=params[key].device, dtype=params[key].dtype))
 
     buffers = dict(policy.named_buffers())

@@ -62,13 +62,13 @@ def _relative(path: Path) -> str:
 
 def _safe_path(value: str) -> Path:
     if not isinstance(value, str) or not value.strip():
-        raise ValueError("文件名无效。")
+        raise ValueError("파일 이름이 유효하지 않습니다.")
     relative = Path(value)
     if relative.is_absolute() or ".." in relative.parts:
-        raise ValueError("文件名无效。")
+        raise ValueError("파일 이름이 유효하지 않습니다.")
     path = (FOLDER / relative).resolve()
     if not path.is_relative_to(FOLDER.resolve()) or path.suffix.lower() != ".ksv":
-        raise ValueError("文件名无效。")
+        raise ValueError("파일 이름이 유효하지 않습니다.")
     return path
 
 
@@ -93,7 +93,7 @@ def _available_name(name: str, index: dict) -> str:
         candidate = f"{path.stem}-{number}{path.suffix}"
         if _relative(FOLDER / candidate) not in index["files"] and not (FOLDER / candidate).exists():
             return candidate
-    raise ValueError("同名 KSV 太多，无法生成新文件名。")
+    raise ValueError("동일한 이름의 KSV 파일이 너무 많아 새 파일 이름을 생성할 수 없습니다.")
 
 
 def _track_id(value) -> str:
@@ -116,10 +116,10 @@ def _inspect(path: Path, data: bytes) -> tuple[dict | None, str, str | None]:
     except Exception as error:
         return None, "", str(error)[:400]
     if not isinstance(meta, dict):
-        return None, "", "读取 KSV 没有返回信息。"
+        return None, "", "KSV 읽기에서 반환된 정보가 없습니다."
     track = _track_id(meta.get("trackName"))
     if not track:
-        return None, "", "KSV 缺少赛道编号。"
+        return None, "", "KSV에 트랙 ID가 없습니다."
     return meta, track, None
 
 
@@ -127,7 +127,7 @@ def _record(path: Path, data: bytes | None = None) -> dict:
     stat = path.stat()
     if stat.st_size > MAX_FILE:
         return {"size": stat.st_size, "mtimeNs": stat.st_mtime_ns, "md5": "",
-                "track": "", "error": "文件超过 32 MB。"}
+                "track": "", "error": "파일 크기가 32 MB를 초과했습니다."}
     if data is None:
         data = path.read_bytes()
     meta, track, error = _inspect(path, data)
@@ -152,7 +152,7 @@ def _participants(meta: dict) -> list[dict]:
             kart = int(row.get("kart"))
         except (TypeError, ValueError):
             kart = 0
-        result.append({"name": str(row.get("name") or "未命名车手")[:64],
+        result.append({"name": str(row.get("name") or "이름 없는 드라이버")[:64],
                        "kart": kart, "character": row.get("character")})
     return result
 
@@ -180,7 +180,7 @@ def _public(path: Path, row: dict, maps: dict[str, dict]) -> dict:
         "ok": not row.get("error") and bool(track),
         "error": row.get("error"),
         "track": track,
-        "trackLabel": about.get("name") or track or "未知地图",
+        "trackLabel": about.get("name") or track or "알 수 없는 맵",
         "laps": about.get("laps"),
         "playerCount": len(participants),
         "participants": participants,
@@ -297,27 +297,27 @@ def scan(force: bool = False) -> dict:
 def upload_many(payload) -> dict:
     items = payload.get("files") if isinstance(payload, dict) else None
     if not isinstance(items, list) or not items:
-        raise ValueError("请选择要导入的 KSV 文件。")
+        raise ValueError("가져올 KSV 파일을 선택하세요.")
     if len(items) > MAX_FILES:
-        raise ValueError(f"一次最多导入 {MAX_FILES} 份 KSV。")
+        raise ValueError(f"한 번에 최대 {MAX_FILES}개의 KSV 파일만 가져올 수 있습니다.")
     decoded = []
     total = 0
     for item in items:
         if not isinstance(item, dict):
-            raise ValueError("KSV 文件内容无效。")
+            raise ValueError("KSV 파일 내용이 유효하지 않습니다.")
         name = _safe_name(item.get("name", ""))
         data = item.get("data")
         try:
             raw = base64.b64decode(data, validate=True)
         except (TypeError, ValueError, binascii.Error):
-            raise ValueError(f"{name} 的文件内容不完整。") from None
+            raise ValueError(f"{name} 파일의 내용이 완전하지 않습니다.") from None
         if not raw:
-            raise ValueError(f"{name} 是空文件。")
+            raise ValueError(f"{name}은(는) 빈 파일입니다.")
         if len(raw) > MAX_FILE:
-            raise ValueError(f"{name} 超过 32 MB。")
+            raise ValueError(f"{name} 파일이 32 MB를 초과합니다.")
         total += len(raw)
         if total > MAX_UPLOAD:
-            raise ValueError("一次导入的 KSV 合计不能超过 96 MB。")
+            raise ValueError("한 번에 가져오는 KSV 파일의 총 크기는 96 MB를 초과할 수 없습니다.")
         decoded.append((name, raw))
 
     scan()
@@ -385,29 +385,29 @@ def merge(paths=None, track=None) -> dict:
     entries = [row for row in result["entries"] if row.get("ok")]
     if track is not None:
         if not isinstance(track, str) or not track.strip():
-            raise ValueError("请选择要合并的地图。")
+            raise ValueError("병합할 맵을 선택하세요.")
         wanted = _track_id(track).lower()
         selected = [row for row in entries if row["track"].lower() == wanted]
     else:
         if not isinstance(paths, list) or not paths:
-            raise ValueError("请选择要合并的 KSV。")
+            raise ValueError("병합할 KSV 파일을 선택하세요.")
         if len(paths) > 256:
-            raise ValueError("一次最多合并 256 份 KSV。")
+            raise ValueError("한 번에 최대 256개의 KSV 파일만 병합할 수 있습니다.")
         by_path = {row["path"]: row for row in entries}
         selected = []
         for value in paths:
             if not isinstance(value, str) or value not in by_path:
-                raise ValueError("选中的 KSV 不在文件库里，请刷新后重试。")
+                raise ValueError("선택한 KSV 파일이 라이브러리에 없습니다. 새로고침 후 다시 시도하세요.")
             selected.append(by_path[value])
     selected = _unique(selected)
     if not selected:
-        raise ValueError("这张地图还没有可合并的 KSV。")
+        raise ValueError("이 맵에는 병합할 수 있는 KSV 파일이 아직 없습니다.")
     tracks = {row["track"].lower() for row in selected}
     if len(tracks) != 1:
-        raise ValueError("只能合并同一张地图的 KSV。")
+        raise ValueError("같은 맵의 KSV 파일만 병합할 수 있습니다.")
     total = sum(row["size"] for row in selected)
     if total > 64 * 1024 * 1024:
-        raise ValueError("选中的 KSV 合计超过 64 MB。")
+        raise ValueError("선택한 KSV 파일의 총 크기가 64 MB를 초과합니다.")
     files = []
     for row in selected:
         path = _safe_path(row["path"])

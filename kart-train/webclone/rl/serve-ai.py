@@ -2,7 +2,7 @@
 
   python serve-ai.py --port 8787        then open http://127.0.0.1:8787/
 
-Every ghosts/<trackId>_<driver>_<milliseconds>.ksv file is listed in the game under 单人游戏 -> 回放 -> 联赛回放,
+Every ghosts/<trackId>_<driver>_<milliseconds>.ksv file is listed in the game under 싱글 플레이 -> 리플레이 -> 리그 리플레이,
 ahead of the replays the mirror captured from the live site, and can be watched there. The captured ones have no
 replay file in the mirror; asking for one answers "no replay" here instead of an empty file.
 
@@ -46,7 +46,7 @@ def race_time(ms: int) -> str:
 
 
 def ai_replays() -> list[tuple[dict, pathlib.Path]]:
-    """One 联赛回放 row per replay file in ghosts/, fastest first within a track."""
+    """One 리그 리플레이 row per replay file in ghosts/, fastest first within a track."""
     track_names = {row.get("trackId", "").lower(): row.get("trackName", "") for row in captured_replays()}
     rows = []
     for file in GHOSTS.glob("*.ksv"):
@@ -58,10 +58,10 @@ def ai_replays() -> list[tuple[dict, pathlib.Path]]:
         kart = re.fullmatch(r"AI-k(\d+)", driver, re.IGNORECASE)
         probe_kart = re.fullmatch(r"AI-probe-k(\d+)", driver, re.IGNORECASE)
         probe = driver.lower().startswith("ai-probe")
-        kart_name = f"车型 {(kart or probe_kart)[1]}" if kart or probe_kart else "练习用卡丁车 V1"
-        note = (f"诊断回放（{kart_name}；最远进度，不计最快成绩）" if probe else
-                f"AI 跑法（{kart_name}）" if kart else
-                ("AI 跑法" if driver.upper() == "AI" else "游戏里录的跑法") + "（练习车 V1），画面里的车是借用外观")
+        kart_name = f"카트 {(kart or probe_kart)[1]}" if kart or probe_kart else "연습용 카트 V1"
+        note = (f"진단 리플레이({kart_name}; 최장 진행 거리, 최단 기록 미포함)" if probe else
+                f"AI 주행({kart_name})" if kart else
+                ("AI 주행" if driver.upper() == "AI" else "게임 내 녹화 주행") + "(연습 카트 V1), 화면 속 카트는 외형 대체")
         rows.append(({
             # The game asks for the file by this number, so it has to stay the same for a file.
             "id": 100000 + zlib.crc32(file.name.lower().encode()) % 900000,

@@ -31,16 +31,16 @@ from urllib.parse import urlparse
 PROVIDERS = [
     {"id": "deepseek", "label": "DeepSeek", "baseUrl": "https://api.deepseek.com", "model": "deepseek-v4-pro",
      "models": ["deepseek-v4-pro", "deepseek-flash"], "keyUrl": "https://platform.deepseek.com/api_keys",
-     "env": "DEEPSEEK_API_KEY", "note": "国内可以直接连，一般不用填代理。"},
+     "env": "DEEPSEEK_API_KEY", "note": "직접 연결이 가능하며 보통 프록시 설정이 필요 없습니다."},
     {"id": "openai", "label": "OpenAI", "baseUrl": "https://api.openai.com/v1", "model": "gpt-6.2-astra",
      "models": ["gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna"],
      "keyUrl": "https://platform.openai.com/api-keys", "env": "OPENAI_API_KEY",
-     "note": "在国内使用通常要填代理地址，否则连不上。"},
-    {"id": "custom", "label": "其他（OpenAI 兼容接口）", "baseUrl": "", "model": "", "models": [], "keyUrl": "",
-     "env": "", "note": "中转服务或其他兼容 /chat/completions 的服务：填它给你的接口地址和模型名。"},
+     "note": "네트워크 환경에 따라 연결이 안 될 경우 프록시 주소를 입력해 주세요."},
+    {"id": "custom", "label": "기타(OpenAI 호환 API)", "baseUrl": "", "model": "", "models": [], "keyUrl": "",
+     "env": "", "note": "중계 서비스 또는 /chat/completions 호환 API: 제공받은 API 주소와 모델명을 입력해 주세요."},
 ]
 DEFAULT_PROVIDER = "deepseek"
-TRENDS = {"improving": "还在进步", "plateau": "进步停滞", "unstable": "忽快忽慢", "not_finishing": "还跑不完全程"}
+TRENDS = {"improving": "개선 중", "plateau": "정체", "unstable": "기복 심함", "not_finishing": "미완주"}
 TIMELINE = 30  # timed races sent, sampled evenly over the run
 LEARNING = 12  # points of the learning curve sent
 RECENT = 20  # timed races the "recent" figures look back over
@@ -183,56 +183,56 @@ def basis(log_lines, status):
 def system_prompt(knobs, switches):
     def number(value):
         return f"{value:g}"
-    knob_lines = "\n".join(f"- {flag}（{label}）：范围 {number(low)}–{number(high)}，标准值 {number(default)}"
-                           f"{'，只能是整数' if kind is int else ''}。{text}"
+    knob_lines = "\n".join(f"- {flag}({label}): 범위 {number(low)}–{number(high)}, 기본값 {number(default)}"
+                           f"{', 정수만 가능' if kind is int else ''}. {text}"
                            for flag, label, kind, default, low, high, text in knobs)
-    switch_lines = "\n".join(f"- {flag}（{label}）：{text}" for flag, label, text in switches)
-    return f"""你是一位强化学习训练教练。学员是一个用 PPO 算法学开《跑跑卡丁车》赛道的神经网络，在模拟器里训练；看你建议的人不懂编程。你会收到一次训练的记录（JSON），请判断它练得怎么样，并安排下一轮训练。
+    switch_lines = "\n".join(f"- {flag}({label}): {text}" for flag, label, text in switches)
+    return f"""당신은 강화학습 트레이닝 코치입니다. 학습자는 PPO 알고리즘으로 《카트라이더》 트랙 주행을 배우는 신경망이며 시뮬레이터에서 학습합니다. 당신의 조언을 읽는 사람은 프로그래밍을 잘 모릅니다. 한 번의 학습 기록(JSON)을 받으면 학습 상태를 진단하고 다음 라운드 계획을 세워 주세요.
 
-训练是怎么回事：
-- 奖励的单位是“沿赛道前进的米数”，下面各项奖励和扣分都折算成米。
-- 标准做法分两步：第一步从零开始，带“攻气奖励”（--gauge-reward 100）学会跑完全程和漂移攒气；第二步从已有模型接着练，攻气奖励为 0，专心压圈速。
-- 训练中每隔若干轮做一次正式计时赛：从正式起点跑完规定圈数。outcome 为 finished 才算完赛，fell 是掉出赛道，noProgress 是卡住不前进。
-- 每一轮新训练都从上一轮存下的网络接着练：best 是计时赛最快那一刻的网络，last 是训练结束时的网络。
-- 训练自带回滚保护：连续几次计时明显变差会自动回到 best；打开探索模式会关掉这个保护。
+학습 방식 요약:
+- 보상의 단위는 '트랙을 따라 전진한 거리(미터)'이며, 아래의 각종 보상과 감점은 모두 미터 단위로 환산됩니다.
+- 표준 절차는 2단계입니다. 1단계는 처음부터 시작해 '게이지 보상'(--gauge-reward 100)을 켜고 완주와 드리프트 부스터 충전을 익힙니다. 2단계는 기존 모델에서 이어서 학습하며 게이지 보상을 0으로 두고 랩타임 단축에 집중합니다.
+- 학습 도중 일정 간격으로 공식 타임어택을 수행합니다(정식 출발선에서 규정 랩 완주). outcome이 finished여야 완주이며, fell은 트랙 이탈, noProgress는 멈춤/진행 불가를 뜻합니다.
+- 매 라운드 새 학습은 이전 라운드에서 저장한 네트워크에서 이어집니다. best는 타임어택 최고 기록 시점의 네트워크, last는 학습 종료 시점의 네트워크입니다.
+- 학습에는 롤백 보호 기능이 내장되어 있어 타임어택 기록이 연속으로 크게 나빠지면 자동으로 best로 되돌아갑니다. 탐색 모드를 켜면 이 보호가 꺼집니다.
 
-记录里的字段：
-- task：这次训练的基本情况。settings：它用的设置。switchesOn：打开的开关。
-- result：计时赛汇总（秒）。firstQuarterMedianS 和 lastQuarterMedianS 是前四分之一和后四分之一完赛成绩的中位数，两者接近说明后半程没有进步。
-- timeline：按时间抽样的计时赛。h 训练到第几小时，s 用时秒，m 跑了多少米，boosters 用氮气次数，miniBoosts 小喷次数，exceeds 三段加速成功次数，driftingPct 漂移时间占比，collisions 碰墙的拍数（一拍 0.032 秒），endNitro 和 endGauge 是过线时剩下的氮气瓶数和气槽（剩得多说明最后一段浪费了），final500S 是最后 500 米用时。
-- recentAverages：最近 {RECENT} 场计时赛这些数字的平均。bestRace：最快那一场。
-- learning：训练过程抽样。entropy 是策略熵（越低动作越固定，降得很低说明它不再尝试新跑法），kl 是每轮策略的变化量，fell 和 stalled 是练习局里掉出赛道和卡住的比例，episodeMps 是练习局平均速度（米/秒）。
-- rollbacks：触发了几次回滚。
-- history：这张图、这辆车以前的训练，从旧到新。previousAdvice：你上一次给的建议和照做以后的结果。
+기록 JSON의 필드 설명:
+- task: 이번 학습의 기본 정보. settings: 사용된 설정값. switchesOn: 켜진 옵션 스위치.
+- result: 타임어택 요약(초). firstQuarterMedianS와 lastQuarterMedianS는 전반 1/4과 후반 1/4 완주 기록의 중앙값이며, 둘이 비슷하면 후반부에 진전이 없었음을 뜻합니다.
+- timeline: 시간순으로 샘플링한 타임어택 기록. h는 학습 경과 시간(시간), s는 소요 시간(초), m은 주행 거리(미터), boosters는 부스터 사용 횟수, miniBoosts는 순간 부스터 횟수, exceeds는 익시드(3단 가속) 성공 횟수, driftingPct는 드리프트 시간 비율, collisions는 벽 충돌 틱 수(1틱 = 0.032초), endNitro와 endGauge는 결승선 통과 시 남은 부스터 개수와 게이지(많이 남으면 마지막 구간에서 낭비한 것), final500S는 마지막 500m 소요 시간입니다.
+- recentAverages: 최근 {RECENT}회 타임어택의 위 지표 평균. bestRace: 가장 빨랐던 주행 기록.
+- learning: 학습 과정 샘플. entropy는 정책 엔트로피(낮을수록 행동이 고정되며 너무 낮아지면 새로운 주행 라인을 시도하지 않음), kl은 라운드당 정책 변화량, fell과 stalled는 연습 주행에서 트랙 이탈 및 멈춤 비율, episodeMps는 연습 주행 평균 속도(m/s)입니다.
+- rollbacks: 롤백이 발동된 횟수.
+- history: 이 트랙과 카트의 이전 학습 기록(오래된 순). previousAdvice: 이전에 당신이 제안한 조언과 적용 결과.
 
-你能调整的设置（只能用下面这些，名字原样填写）：
+조정할 수 있는 설정(아래 항목만 사용하며 이름은 그대로 입력):
 {knob_lines}
 
-你能开关的选项：
+켜거나 끌 수 있는 옵션:
 {switch_lines}
 
-你还要决定：从 best 还是 last 接着练；下一轮练多久（0.05 到 24 小时）。
+또한 best와 last 중 어디서 이어서 학습할지, 다음 라운드를 얼마나 학습할지(0.05~24시간) 결정해야 합니다.
 
-怎么给建议：
-- 只改有依据的设置，一次尽量少改（通常 0 到 3 项），每项说清楚依据。设置已经合适就不要改；成绩还在稳定进步时，“设置不动、接着练”往往就是最好的建议。
-- 进步已经停滞时照实说，并挑一个最值得试的方向，不要把能改的都改一遍。
-- previousAdvice 显示上次的改动让成绩变差时，换一个思路，不要在同一个方向上加码。
-- 时长要和预期收益相称：还在快速进步可以多练，接近瓶颈时用短一些的时长先验证改动有没有用。
-- 用大白话中文写，不用英文缩写；用到专业词时顺带解释它是什么意思。
+조언 작성 원칙:
+- 근거가 있는 설정만 바꾸고 한 번에 최소한만 변경하세요(보통 0~3개). 각 항목의 변경 이유를 분명히 설명하세요. 설정이 이미 적절하면 바꾸지 말고, 기록이 꾸준히 좋아지고 있다면 '설정 유지 후 계속 학습'이 가장 좋은 선택인 경우가 많습니다.
+- 성장이 멈췄다면 솔직하게 말하고 가장 시도해 볼 만한 방향 한 가지를 고르세요. 바꿀 수 있는 항목을 한꺼번에 다 바꾸지 마세요.
+- previousAdvice에서 이전 변경으로 기록이 나빠졌다면 같은 방향을 더 밀어붙이지 말고 다른 접근을 시도하세요.
+- 학습 시간은 기대 효과에 맞게 정하세요. 빠르게 향상 중이면 길게 잡고, 한계에 가까워졌으면 짧은 시간으로 변경 효과를 먼저 검증하세요.
+- 누구나 이해하기 쉬운 자연스러운 한국어로 작성하고 불필요한 영문 약어는 피하세요. 전문 용어가 나오면 무슨 뜻인지 간단히 덧붙여 설명하세요.
 
-只输出一个 JSON 对象，不要输出任何别的文字。格式如下：
+JSON 객체 하나만 출력하고 다른 텍스트는 일절 출력하지 마세요. 형식은 다음과 같습니다:
 {{
-  "headline": "一句话总评，30 个字以内",
-  "trend": "improving、plateau、unstable、not_finishing 四选一",
-  "findings": ["你看到的现象和依据，2 到 4 条，每条一句话，带上具体数字"],
-  "start": "best 或 last",
+  "headline": "한 줄 총평 (30자 이내)",
+  "trend": "improving, plateau, unstable, not_finishing 중 하나",
+  "findings": ["관찰한 현상과 근거 2~4개, 각 한 문장, 구체적 수치 포함"],
+  "start": "best 또는 last",
   "hours": 2,
-  "settings": [{{"flag": "--entropy", "value": 0.005, "reason": "为什么这样改"}}],
-  "switches": [{{"flag": "--explore", "on": true, "reason": "为什么"}}],
-  "expect": "照这个安排练完，预期会怎样，一句话",
+  "settings": [{{"flag": "--entropy", "value": 0.005, "reason": "변경 이유"}}],
+  "switches": [{{"flag": "--explore", "on": true, "reason": "변경 이유"}}],
+  "expect": "이 계획대로 학습했을 때 예상되는 결과 한 문장",
   "stop": false
 }}
-settings 和 switches 没有要改的就给空数组。stop 为 true 表示你判断成绩已经到了这套训练方法的瓶颈，再练意义不大。"""
+변경할 항목이 없으면 settings와 switches는 빈 배열로 두세요. stop이 true이면 현재 학습 방식으로는 한계에 도달해 추가 학습의 실익이 크지 않다고 판단한 것입니다."""
 
 
 def _text(value, limit):
@@ -242,7 +242,7 @@ def _text(value, limit):
 def clean(raw, knobs, switches, current_settings, current_switches):
     """The model's answer, reduced to what the panel may show and dispatch: known settings inside their ranges."""
     if not isinstance(raw, dict):
-        raise CoachError("AI 的回答不是约定的格式，再试一次。")
+        raise CoachError("AI 응답이 약속된 형식이 아닙니다. 다시 시도해 주세요.")
     kinds = {flag: (label, kind, low, high) for flag, label, kind, _, low, high, _ in knobs}
     defaults = {flag: default for flag, _, _, default, *_ in knobs}
     switch_names = {flag: label for flag, label, _ in switches}
@@ -280,7 +280,7 @@ def clean(raw, knobs, switches, current_settings, current_switches):
         if isinstance(raw.get("findings"), list) else []
     headline = _text(raw.get("headline"), 120)
     if not headline:
-        raise CoachError("AI 的回答里没有内容，再试一次。")
+        raise CoachError("AI 응답에 내용이 비어 있습니다. 다시 시도해 주세요.")
     return {"headline": headline, "trend": raw.get("trend") if raw.get("trend") in TRENDS else "",
             "findings": [item for item in findings if item], "start": "last" if raw.get("start") == "last" else "best",
             "hours": hours, "settings": settings[:6], "switches": toggles[:4],
@@ -301,11 +301,11 @@ def parse_json(text):
     text = (text or "").strip()
     start, end = text.find("{"), text.rfind("}")
     if start < 0 or end <= start:
-        raise CoachError("AI 没有按约定的格式回答，再试一次；总是这样就换一个模型。")
+        raise CoachError("AI가 약속된 형식으로 응답하지 않았습니다. 다시 시도해 보시고 계속 반복되면 다른 모델로 변경해 주세요.")
     try:
         return json.loads(text[start:end + 1])
     except ValueError:
-        raise CoachError("AI 没有按约定的格式回答，再试一次；总是这样就换一个模型。") from None
+        raise CoachError("AI가 약속된 형식으로 응답하지 않았습니다. 다시 시도해 보시고 계속 반복되면 다른 모델로 변경해 주세요.") from None
 
 
 class Coach:
@@ -369,32 +369,32 @@ class Coach:
     def save(self, body):
         """Store what the settings dialog sent; an empty key keeps the one already saved for that service."""
         if not isinstance(body, dict):
-            raise ValueError("设置内容无效。")
+            raise ValueError("설정 내용이 올바르지 않습니다.")
         row = provider_of(body.get("provider"))
         if not row:
-            raise ValueError("不认识这个 AI 服务，刷新网页再选一次。")
+            raise ValueError("알 수 없는 AI 서비스입니다. 페이지를 새로고침한 뒤 다시 선택해 주세요.")
         stored = self._stored()
         own = stored.get("providers", {}).get(row["id"], {}) if isinstance(stored.get("providers"), dict) else {}
         # A field the request leaves out keeps what was saved; one sent empty goes back to the service's default.
         model = str((body["model"] if "model" in body else own.get("model")) or row["model"]).strip()
         if not MODEL_NAME.fullmatch(model):
-            raise ValueError("模型名要填服务商文档里的英文名，例如 " + (row["model"] or "deepseek-v4-pro") + "。")
+            raise ValueError("모델명은 제공사 문서의 영문 이름을 입력해야 합니다. 예: " + (row["model"] or "deepseek-v4-pro"))
         base = str((body["baseUrl"] if "baseUrl" in body else own.get("baseUrl")) or row["baseUrl"]).strip().rstrip("/")
         if base.endswith("/chat/completions"):
             base = base[:-len("/chat/completions")]
         address = urlparse(base)
         if address.scheme not in ("http", "https") or not address.hostname or len(base) > 300:
-            raise ValueError("接口地址要以 https:// 开头，例如 https://api.deepseek.com 。")
+            raise ValueError("API 주소는 https://로 시작해야 합니다. 예: https://api.deepseek.com")
         if address.username or address.password:
-            raise ValueError("接口地址里不要带账号密码。")
+            raise ValueError("API 주소에 계정 정보나 비밀번호를 포함하지 마세요.")
         proxy = str((body["proxy"] if "proxy" in body else stored.get("proxy")) or "").strip()
         if proxy:
             address = urlparse(proxy)
             if address.scheme not in ("http", "https") or not address.hostname or len(proxy) > 200:
-                raise ValueError("代理地址要写成 http://127.0.0.1:7890 这样（只支持 HTTP 代理）。")
+                raise ValueError("프록시 주소는 http://127.0.0.1:7890 형식으로 입력해 주세요(HTTP 프록시만 지원).")
         key = str(body.get("apiKey") or "").strip()
         if key and (len(key) < 8 or len(key) > 400 or re.search(r"\s|[^\x21-\x7e]", key)):
-            raise ValueError("API Key 看起来不对：它是一串不带空格的英文和数字，从服务商网站原样复制过来。")
+            raise ValueError("API 키 형식이 올바르지 않습니다. 공백 없는 영문·숫자 문자열을 제공사 웹사이트에서 그대로 복사해 입력해 주세요.")
         with self._lock:
             stored = self._stored()
             keys = stored.get("keys") if isinstance(stored.get("keys"), dict) else {}
@@ -423,7 +423,7 @@ class Coach:
     def _call(self, path, payload=None, timeout=300):
         settings = self.settings()
         if not settings["apiKey"]:
-            raise CoachError("还没有填 API Key：先在“AI 教练设置”里填好。")
+            raise CoachError("API 키가 아직 입력되지 않았습니다. 먼저 'AI 코치 설정'에서 입력해 주세요.")
         host = urlparse(settings["baseUrl"]).hostname or settings["baseUrl"]
         headers = {"Authorization": f"Bearer {settings['apiKey']}", "Accept": "application/json",
                    "User-Agent": "kart-train-panel"}
@@ -436,15 +436,15 @@ class Coach:
                                            headers=headers, body=body, proxy=settings["proxy"], timeout=timeout)
         except (OSError, ValueError) as error:  # URLError, timeouts and refused connections are all OSError
             reason = getattr(error, "reason", None) or error
-            raise CoachError(f"连不上 {host}（{type(reason).__name__}: {reason}）。检查网络"
-                             + ("；OpenAI 在国内一般要在设置里填代理地址。" if "openai" in host else "，或在设置里填代理地址。")
+            raise CoachError(f"{host}에 연결할 수 없습니다({type(reason).__name__}: {reason}). 네트워크를 확인하세요"
+                             + ("(OpenAI 연결이 제한된 환경에서는 설정에 프록시 주소를 입력해야 합니다)." if "openai" in host else " 또는 설정에 프록시 주소를 입력해 주세요.")
                              ) from None
         if status >= 400:
             raise CoachError(self._problem(status, text, settings, host), status)
         try:
             return json.loads(text)
         except ValueError:
-            raise CoachError(f"{host} 回的不是预期的内容：接口地址可能填错了（应该是 OpenAI 兼容接口的地址）。", 404) from None
+            raise CoachError(f"{host}에서 예상한 형식의 응답이 오지 않았습니다. API 주소가 잘못되었을 수 있습니다(OpenAI 호환 API 주소여야 합니다).", 404) from None
 
     @staticmethod
     def _problem(status, text, settings, host):
@@ -454,18 +454,18 @@ class Coach:
         except (ValueError, AttributeError):
             detail = ""
         detail = _text(detail, 200).replace(settings["apiKey"], "…")
-        said = f" 服务商的原话：{detail}" if detail else ""
+        said = f" 제공사 메시지: {detail}" if detail else ""
         if status in (401, 403):
-            return f"API Key 不对或已经失效（{host} 返回 {status}）。到“AI 教练设置”里重新填一次。" + said
+            return f"API 키가 잘못되었거나 만료되었습니다({host} 응답 {status}). 'AI 코치 설정'에서 다시 입력해 주세요." + said
         if status == 402:
-            return f"{settings['label']} 账户余额不足（402）：充值以后再试。" + said
+            return f"{settings['label']} 계정 잔액이 부족합니다(402). 충전 후 다시 시도해 주세요." + said
         if status == 404:
-            return f"模型名“{settings['model']}”或接口地址不对（404）：在设置里点“测试连接”，从列表里重新选模型。" + said
+            return f"모델명 '{settings['model']}' 또는 API 주소가 올바르지 않습니다(404). 설정에서 '연결 테스트'를 눌러 목록에서 모델을 다시 선택해 주세요." + said
         if status == 429:
-            return "请求太频繁，或者额度用完了（429）：过一会儿再试，或到服务商网站看余额。" + said
+            return "요청이 너무 많거나 사용량 한도를 초과했습니다(429). 잠시 후 다시 시도하거나 제공사 웹사이트에서 잔액을 확인해 주세요." + said
         if status >= 500:
-            return f"{settings['label']} 那边暂时出错了（{status}）：过几分钟再试。" + said
-        return f"{settings['label']} 没有接受这次请求（{status}）。" + said
+            return f"{settings['label']} 서버에 일시적인 오류가 발생했습니다({status}). 몇 분 뒤 다시 시도해 주세요." + said
+        return f"{settings['label']}에서 요청을 수락하지 않았습니다({status})." + said
 
     def models(self):
         """Model names the key may use, as the service lists them."""
@@ -491,11 +491,11 @@ class Coach:
             choice = data["choices"][0]
             content = choice["message"].get("content") or ""
         except (KeyError, IndexError, TypeError, AttributeError):
-            raise CoachError("AI 服务回的内容读不懂：接口地址可能不是 OpenAI 兼容接口。") from None
+            raise CoachError("AI 서비스의 응답을 해석할 수 없습니다. API 주소가 OpenAI 호환 인터페이스가 아닐 수 있습니다.") from None
         if not content.strip():
             if choice.get("finish_reason") == "length":
-                raise CoachError("AI 的回答太长被截断了，再试一次；总是这样就换一个模型。")
-            raise CoachError("AI 这次没有给出内容，再试一次。")
+                raise CoachError("AI 응답이 너무 길어 중간에 잘렸습니다. 다시 시도해 보시고 계속 반복되면 다른 모델로 변경해 주세요.")
+            raise CoachError("이번에 AI가 내용을 반환하지 않았습니다. 다시 시도해 주세요.")
         return content
 
     def test(self):
@@ -509,24 +509,24 @@ class Coach:
                 raise
             names = []
         if names and settings["model"] in names:
-            return {"ok": True, "models": names, "text": f"连接正常，{settings['label']} 的模型 {settings['model']} 可以用。"}
+            return {"ok": True, "models": names, "text": f"연결 정상 — {settings['label']}의 모델 {settings['model']}을(를) 사용할 수 있습니다."}
         if names:
             return {"ok": False, "models": names,
-                    "text": f"Key 是对的，但你的账户里没有叫“{settings['model']}”的模型：从列表里选一个再保存。"}
-        self.chat("只用 JSON 回答。", '回复 {"ok": true} 这个 JSON。', timeout=60)
-        return {"ok": True, "models": [], "text": f"连接正常，模型 {settings['model']} 有回应。"}
+                    "text": f"API 키는 정상이나 계정에 '{settings['model']}' 모델이 없습니다. 목록에서 모델을 선택한 뒤 저장해 주세요."}
+        self.chat("JSON으로만 응답하세요.", '{"ok": true} JSON으로 응답하세요.', timeout=60)
+        return {"ok": True, "models": [], "text": f"연결 정상 — 모델 {settings['model']}에서 응답을 확인했습니다."}
 
     def advise(self, facts, current_settings, current_switches):
         """Ask the model about one training: `facts` is digest()'s result."""
         if not self.configured():
-            raise CoachError("还没有设置 AI 教练：先填 API Key。")
+            raise CoachError("AI 코치가 아직 설정되지 않았습니다. 먼저 API 키를 입력해 주세요.")
         reply = self.chat(system_prompt(self.knobs, self.switches), json.dumps(facts, ensure_ascii=False))
         return clean(parse_json(reply), self.knobs, self.switches, current_settings, current_switches)
 
     # ---- one advice per training, kept on disk ----
     def _file(self, job):
         if not re.fullmatch(r"[\w.-]{1,120}", job or ""):
-            raise CoachError("任务名不对，刷新网页再试一次。")
+            raise CoachError("작업 이름이 올바르지 않습니다. 페이지를 새로고침한 뒤 다시 시도해 주세요.")
         return self.cache / f"{job}.json"
 
     def record(self, job):
@@ -548,11 +548,11 @@ class Coach:
         self._file(job)
         with self._lock:
             if job in self._running:
-                return {"ok": True, "state": "running", "text": "教练正在看这次训练，稍等。"}
+                return {"ok": True, "state": "running", "text": "AI 코치가 이번 학습을 분석하고 있습니다. 잠시만 기다려 주세요."}
             self._failed.pop(job, None)
             self._running[job] = self._now()
         threading.Thread(target=self._work, args=(job, gather, force), daemon=True).start()
-        return {"ok": True, "state": "running", "text": "已经把这次训练交给教练，通常一分钟内有回音。"}
+        return {"ok": True, "state": "running", "text": "이번 학습을 AI 코치에게 전달했습니다. 보통 1분 이내에 결과가 도착합니다."}
 
     def _work(self, job, gather, force):
         try:
@@ -562,7 +562,7 @@ class Coach:
                 self._failed[job] = {"text": str(error), "at": self._now()}
         except Exception as error:  # a broken log or an unexpected reply must not kill the thread silently
             with self._lock:
-                self._failed[job] = {"text": f"分析时出错：{type(error).__name__}: {error}", "at": self._now()}
+                self._failed[job] = {"text": f"분석 중 오류가 발생했습니다: {type(error).__name__}: {error}", "at": self._now()}
         finally:
             with self._lock:
                 self._running.pop(job, None)
@@ -574,7 +574,7 @@ class Coach:
         if saved and not force and saved.get("basis") == based_on:
             return saved
         if not based_on["races"]:
-            raise CoachError("这次训练还没有做过计时赛，教练没有东西可看：等它练一会儿再问。")
+            raise CoachError("이번 학습에서는 아직 타임어택 기록이 없어 코치가 분석할 수 없습니다. 조금 더 학습한 뒤 다시 요청해 주세요.")
         advice = self.advise(facts, settings, switches)
         used = self.settings()
         record = {"job": job, "at": self._now(), "provider": used["label"], "model": used["model"],

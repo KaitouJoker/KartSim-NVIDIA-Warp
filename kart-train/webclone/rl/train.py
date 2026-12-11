@@ -97,7 +97,7 @@ def ensure_kart_profiles():
             data["sourceDigest"] = wanted
             output.write_text(json.dumps(data, separators=(",", ":")), "utf-8")
         return
-    print("从游戏资源读取所有车型的真实配置（首次需要一两分钟）…", flush=True)
+    print("게임 리소스에서 모든 카트의 실제 설정을 불러오는 중입니다(최초 1~2분 소요)…", flush=True)
     shutil.copyfile(BENCH / "kart-profiles.ts", CLIENT / "kart-profiles.ts")
     run(["node", "esbuild-bench.mjs", "kart-profiles.ts", "kart-profiles.mjs"], CLIENT)
     print(run(["node", "kart-profiles.mjs"], CLIENT).strip(), flush=True)
@@ -110,10 +110,10 @@ def ensure_kart_profiles():
 def kart_profile_digest(kart):
     data = json.loads((CLIENT / "kart-profiles.json").read_text("utf-8"))
     if data.get("version") != 1:
-        raise ValueError("车辆资源配置版本不正确，请重新打包训练环境")
+        raise ValueError("차량 리소스 설정 버전이 올바르지 않습니다. 학습 환경을 다시 패키징해 주세요.")
     profile = data["profiles"].get(str(kart))
     if not profile:
-        raise ValueError(f"车型 {kart} 没有完整的实车配置：{data['errors'].get(str(kart), '没有这个车型')}")
+        raise ValueError(f"카트 {kart}의 실제 차량 설정이 완전하지 않습니다: {data['errors'].get(str(kart), '해당 카트 없음')}")
     # CSV/spec/parser changes may leave the BodyParam unchanged while changing the resolved physics.
     return hashlib.sha256(json.dumps({"profile": profile, "sources": data.get("sourceDigest")}, sort_keys=True).encode()).hexdigest()
 
@@ -123,7 +123,7 @@ def resume_configuration_error(previous, current):
     # A checkpoint from before a field existed was made with that field's default.
     fields = {"map": None, "kart": 0, "kart_build": "", "flying_pet": 0, "rules": None, "profile_digest": None}
     if any(previous.get(key, default) != current.get(key, default) for key, default in fields.items()):
-        return "车型、改装、飞宠、地图或车辆资源配置已改变，不能沿用旧成绩续训；请用 --init 和新任务名接着练"
+        return "카트, 튜닝, 플라잉 펫, 트랙 또는 차량 리소스 설정이 변경되어 기존 기록으로 이어서 학습할 수 없습니다. --init과 새 작업 이름으로 계속 학습해 주세요."
     return None
 
 
@@ -705,7 +705,7 @@ def main():
     ap.add_argument("--speed-tier", default=race_options.DEFAULT_TIER,
                     help="speed tier for --speed-version (default: 标准)")
     ap.add_argument("--kart-build", default="",
-                    help="the kart's garage build (改装) as a kart_build.py code, e.g. e1080h1080w1080b1080c132393 "
+                    help="the kart's garage build (튜닝) as a kart_build.py code, e.g. e1080h1080w1080b1080c132393 "
                          "(default: the stock kart). It changes the kart's physics like the game's garage does")
     ap.add_argument("--flying-pet", type=int, default=0,
                     help="flying pet itemId (category 52; 0 = no flying pet). Applies real flying-pet physics")
@@ -821,7 +821,7 @@ def main():
     args.kart_build = race_options.build_of(race_setting)  # the canonical code is what checkpoints compare
     args.flying_pet = race_options.pet_of(race_setting)
     if args.kart_build and args.kart == 0:
-        ap.error("练习车不能改装；请用 --kart 选一辆车")
+        ap.error("연습 카트는 튜닝할 수 없습니다. --kart로 카트를 선택해 주세요.")
 
     # Delegate Base / LoRA / non-default-backbone runs to the unified multi-backbone trainer.
     _delegate_unified = args.train_mode in ("base", "lora") or (args.arch and args.arch != "mlp_82")
@@ -1627,4 +1627,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    main()

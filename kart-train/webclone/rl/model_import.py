@@ -54,10 +54,10 @@ def import_base_model(filename, payload, state, runs, name_override=""):
     import torch
     from action_space import checkpoint_heads
     if not payload or len(payload) > BASE_MAX_BYTES:
-        raise ValueError("底模 PT 文件为空或超过 256 MB。")
+        raise ValueError("베이스 모델 PT 파일이 비어 있거나 256 MB를 초과합니다.")
     match = BASE_FILENAME.fullmatch(Path(filename).name)
     if not match:
-        raise ValueError("请上传有效的 .pt 模型文件。")
+        raise ValueError("유효한 .pt 모델 파일을 업로드하세요.")
     try:
         checkpoint = _load_safe_checkpoint(payload)
         arch = model_registry.infer_arch(checkpoint)
@@ -66,11 +66,11 @@ def import_base_model(filename, payload, state, runs, name_override=""):
         policy = model_registry.build_policy(arch, heads=heads)
         policy.load_state_dict(checkpoint["policy"], strict=True)
         if any(not torch.isfinite(value).all().item() for value in policy.state_dict().values()):
-            raise ValueError("底模包含无效数值。")
+            raise ValueError("베이스 모델에 유효하지 않은 수치 값이 포함되어 있습니다.")
     except ValueError:
         raise
     except Exception as error:
-        raise ValueError("底模 PT 文件无效、架构不兼容，或包含不支持的序列化对象。") from error
+        raise ValueError("베이스 모델 PT 파일이 유효하지 않거나, 아키텍처가 호환되지 않거나, 지원하지 않는 직렬화 객체가 포함되어 있습니다.") from error
 
     which = (match["which"] or "best").lower()
     raw_name = name_override or match["stem"]
@@ -103,7 +103,7 @@ def import_base_model(filename, payload, state, runs, name_override=""):
     library = state / "imported-models"
     library.mkdir(parents=True, exist_ok=True)
     job = {
-        "worker": "本地导入底模",
+        "worker": "로컬 가져오기 베이스 모델",
         "status": "imported",
         "submitted": time.time(),
         "args": ["--train-mode", "base", "--arch", arch, "--map", str(args_saved.get("map") or "village_R01"), "--hours", "0"],
@@ -116,23 +116,23 @@ def import_base_model(filename, payload, state, runs, name_override=""):
         "kind": "base",
         "arch": arch,
         "modelDir": model_store.rel_display(mdir),
-        "text": f"已导入底模 {base_name}（架构 {arch}），存放于 {model_store.rel_display(mdir)}，可直接用于 LoRA 微调。",
+        "text": f"베이스 모델 {base_name}(아키텍처 {arch})을(를) 가져왔습니다. 저장 위치: {model_store.rel_display(mdir)}. LoRA 미세 조정에 바로 사용할 수 있습니다.",
     }
 
 
 def import_model(filename, payload, state, runs, tracks, kart_ids):
     match = FILENAME.fullmatch(filename)
     if not match:
-        raise ValueError("文件名应为 赛道-k车型[-模式/速度标记][-rptN]-best或last-秒数.pt，"
-                         "例如 village_R01-k1587-best-95.621.pt、"
-                         "village_R01-k1587-team-cn-s3-rpt4-best-95.621.pt。")
+        raise ValueError("파일 이름은 트랙-k카트[-모드/속도표시][-rptN]-best또는last-초.pt 형식이어야 합니다. "
+                         "예: village_R01-k1587-best-95.621.pt, "
+                         "village_R01-k1587-team-cn-s3-rpt4-best-95.621.pt.")
     if not payload or len(payload) > MAX_BYTES:
-        raise ValueError("PT 文件为空或超过 64 MB。")
+        raise ValueError("PT 파일이 비어 있거나 64 MB를 초과합니다.")
     track = next((row["track"] for row in tracks if row["track"].lower() == match["track"].lower()), None)
     kart, which = int(match["kart"]), match["which"].lower()
     race = race_options.from_markers(race_options.split_markers(match["race"] or ""))
     if track is None or kart not in kart_ids:
-        raise ValueError("文件名中的赛道或车型不可训练，请检查编号。")
+        raise ValueError("파일 이름의 트랙 또는 카트는 학습할 수 없습니다. 번호를 확인하세요.")
     # Never use the trainer's unrestricted pickle loader on an uploaded file.
     import numpy as np
     import torch
@@ -150,35 +150,35 @@ def import_model(filename, payload, state, runs, tracks, kart_ids):
         args = checkpoint["args"]
         if not isinstance(args, dict) or not isinstance(args.get("map"), str) \
                 or args["map"].lower() != track.lower() or int(args.get("kart", 0)) != kart:
-            raise ValueError("PT 内部的赛道或车型与文件名不一致。")
+            raise ValueError("PT 내부의 트랙 또는 카트가 파일 이름과 일치하지 않습니다.")
         repeat = int(args.get("repeat", frequency.DEFAULT_REPEAT))
         if not frequency.valid(repeat):
-            raise ValueError("PT 内部的操作频率超出支持范围。")
+            raise ValueError("PT 내부의 조작 빈도가 지원 범위를 벗어났습니다.")
         saved_race = race_options.normalize(args.get("mode"), args.get("speed_version"), args.get("speed_tier"),
                                             args.get("kart_build"), args.get("flying_pet"))
         if saved_race != race:
-            raise ValueError("文件名中的模式、速度或改装标记和 PT 内部记录不一致。")
+            raise ValueError("파일 이름의 모드, 속도 또는 튜닝 표시가 PT 내부 기록과 일치하지 않습니다.")
         marked = match["repeat"]
         if marked is None:
             if repeat != frequency.DEFAULT_REPEAT:
-                raise ValueError(f"非默认操作频率要在文件名标出：-rpt{repeat}")
+                raise ValueError(f"기본값이 아닌 조작 빈도는 파일 이름에 표시해야 합니다: -rpt{repeat}")
         elif int(marked) != repeat:
-            raise ValueError("文件名中的 repeat 和 PT 内部记录不一致。")
+            raise ValueError("파일 이름의 repeat 값이 PT 내부 기록과 일치하지 않습니다.")
         heads = checkpoint_heads(checkpoint)
         if checkpoint["policy"]["obs_mean"].shape != (82,):
-            raise ValueError("只支持当前 82 输入的模型，旧版观测结构不能继续训练。")
+            raise ValueError("현재 82차원 입력 모델만 지원합니다. 구버전 관측 구조는 이어서 학습할 수 없습니다.")
         policy = Policy(82, heads=heads)
         policy.load_state_dict(checkpoint["policy"], strict=True)
         if any(not torch.isfinite(value).all().item() for value in policy.state_dict().values()):
-            raise ValueError("模型包含无效数值。")
+            raise ValueError("모델에 유효하지 않은 수치 값이 포함되어 있습니다.")
     except ValueError:
         raise
     except Exception as error:
-        raise ValueError("PT 文件无效、结构不兼容，或包含不支持的序列化对象。") from error
+        raise ValueError("PT 파일이 유효하지 않거나, 구조가 호환되지 않거나, 지원하지 않는 직렬화 객체가 포함되어 있습니다.") from error
     score = match["score"].lower()
     seconds = float(score) if score not in ("unknown", "unfinished") else None
     if seconds is not None and (not math.isfinite(seconds) or seconds <= 0):
-        raise ValueError("文件名中的用时必须大于零。")
+        raise ValueError("파일 이름의 주행 시간은 0보다 커야 합니다.")
     digest = hashlib.sha256(payload).hexdigest()
     name = "import-" + hashlib.sha256(
         f"{track}:{kart}:{which}:{score}:{race}:{digest}".encode()).hexdigest()[:24]
@@ -189,12 +189,12 @@ def import_model(filename, payload, state, runs, tracks, kart_ids):
     if metadata.is_file() and model_store.weight_path(name, f"{which}.pt", runs_dir=runs).is_file():
         return {"ok": True, "name": name, "track": track, "kart": kart, "start": name + (":last" if which == "last" else ""),
                 **race_options.fields(race),
-                "text": "这个模型已经导入，已定位到对应赛道和车型。"}
+                "text": "이 모델은 이미 가져온 상태이며 해당 트랙과 카트로 이동했습니다."}
     train_args = ["--map", track, "--kart", str(kart), "--hours", "0", "--rules", str(args.get("rules", 1)),
                   *race_options.cli_args(*race)]
     if repeat != frequency.DEFAULT_REPEAT:
         train_args += ["--repeat", str(repeat)]
-    job = {"worker": "本地导入", "status": "imported", "submitted": time.time(), "args": train_args,
+    job = {"worker": "로컬 가져오기", "status": "imported", "submitted": time.time(), "args": train_args,
            "imported": {"filename": filename, "which": which, "seconds": seconds, "sha256": digest,
                         "repeat": repeat, **race_options.fields(race)}}
     # Publish metadata last, so incomplete uploads can never appear as selectable sources.
@@ -216,4 +216,4 @@ def import_model(filename, payload, state, runs, tracks, kart_ids):
         shutil.move(str(staged_meta), str(metadata))
     return {"ok": True, "name": name, "track": track, "kart": kart, "start": name + (":last" if which == "last" else ""),
             **race_options.fields(race),
-            "text": f"已导入 {filename}，可在“从哪个模型接着练”中选择。文件名用时仅作标注，续练后重新计成绩。"}
+            "text": f"{filename}을(를) 가져왔습니다. '이어서 학습할 모델'에서 선택할 수 있습니다. 파일 이름의 기록은 참고용이며 이어서 학습하면 성적이 새로 측정됩니다."}

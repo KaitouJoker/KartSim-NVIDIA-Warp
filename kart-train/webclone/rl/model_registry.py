@@ -151,7 +151,7 @@ def register_backbone(spec: BackboneSpec) -> BackboneSpec:
 def get_backbone(arch: str) -> BackboneSpec:
     key = str(arch or "mlp_82").strip()
     if key not in BACKBONES:
-        raise ValueError(f"未注册的模型架构：{arch}（可用：{', '.join(BACKBONES)}）")
+        raise ValueError(f"등록되지 않은 모델 아키텍처입니다: {arch} (사용 가능: {', '.join(BACKBONES)})")
     return BACKBONES[key]
 
 
@@ -296,8 +296,8 @@ def _build_foundation_xl(
 
 register_backbone(BackboneSpec(
     id="mlp_82",
-    label="经典轻量 MLP (82维)",
-    description="原版 256×2 Tanh 网络，推理极快，完全支持离线网页 AI 司机、KSV 与指法导出。",
+    label="클래식 경량 MLP (82차원)",
+    description="오리지널 256×2 Tanh 네트워크로 추론 속도가 매우 빠르며 오프라인 웹 AI 드라이버, KSV 및 키 입력 내보내기를 완벽히 지원합니다.",
     obs_dim=82,
     uses_window=False,
     pro_obs=False,
@@ -311,8 +311,8 @@ register_backbone(BackboneSpec(
 
 register_backbone(BackboneSpec(
     id="mlp_82_wide",
-    label="宽容量 MLP (82维 · 512×3)",
-    description="更大容量的 512×3 Tanh 策略网络，适合多图轻量底模与 LoRA 微调，仍原生兼容离线网页 AI 司机。",
+    label="대용량 MLP (82차원 · 512×3)",
+    description="더 큰 용량의 512×3 Tanh 정책 네트워크로 다중 트랙 경량 베이스 모델과 LoRA 미세조정에 적합하며 오프라인 웹 AI 드라이버와 기본 호환됩니다.",
     obs_dim=82,
     uses_window=False,
     pro_obs=False,
@@ -326,8 +326,8 @@ register_backbone(BackboneSpec(
 
 register_backbone(BackboneSpec(
     id="pro_137",
-    label="Pro 时空滑窗架构 (137维)",
-    description="16 帧因果 Conv1d + 12 门远眺路由编码 + 双 Gamma ResMLP，带 ≥160ms 人类指法冷却掩码。",
+    label="Pro 시공간 슬라이딩 윈도우 (137차원)",
+    description="16프레임 인과 Conv1d + 12게이트 전방 경로 인코딩 + 듀얼 Gamma ResMLP, ≥160ms 인간 키 입력 쿨다운 마스크 포함.",
     obs_dim=PRO_OBS_DIM,
     uses_window=True,
     pro_obs=True,
@@ -342,8 +342,8 @@ register_backbone(BackboneSpec(
 
 register_backbone(BackboneSpec(
     id="pro_137_xl",
-    label="Pro XL 大容量底模 (137维)",
-    description="768/1024 宽残差主干的通用底模，适合批量赛道/车型/改装/飞宠联合预训练。",
+    label="Pro XL 대용량 베이스 모델 (137차원)",
+    description="768/1024 와이드 잔차 백본 기반 범용 베이스 모델로 대량 트랙/카트/튜닝/플라잉 펫 통합 사전학습에 적합합니다.",
     obs_dim=PRO_OBS_DIM,
     uses_window=True,
     pro_obs=True,
@@ -358,8 +358,8 @@ register_backbone(BackboneSpec(
 
 register_backbone(BackboneSpec(
     id="foundation_base",
-    label="Foundation 多模态底模 (18.1M · 推荐底模)",
-    description="64-Token 原生多模态双层 BEV + FiLM-SwiGLU (Actor 12.53M) + 84维成车物理条件 + 32帧因果历史 + PopArt 8-Query 池化双头 Critic (5.58M)。",
+    label="Foundation 멀티모달 베이스 모델 (18.1M · 추천)",
+    description="64-토큰 네이티브 멀티모달 듀얼 BEV + FiLM-SwiGLU (Actor 12.53M) + 84차원 카트 물리 조건 + 32프레임 인과 히스토리 + PopArt 8-Query 풀링 듀얼 헤드 Critic (5.58M).",
     obs_dim=FOUNDATION_NATIVE_OBS_DIM,
     uses_window=True,
     pro_obs=True,
@@ -376,8 +376,8 @@ register_backbone(BackboneSpec(
 
 register_backbone(BackboneSpec(
     id="foundation_xl",
-    label="Foundation XL 旗舰底模 (56.6M)",
-    description="原生多模态双层 BEV + 8×512 FiLM-SwiGLU Actor (25.04M) + 4×1024 池化双头 PopArt Critic (31.60M)，专为大规模跨赛道/世代车型/改装/126飞宠底模设计。",
+    label="Foundation XL 플래그십 베이스 모델 (56.6M)",
+    description="네이티브 멀티모달 듀얼 BEV + 8×512 FiLM-SwiGLU Actor (25.04M) + 4×1024 풀링 듀얼 헤드 PopArt Critic (31.60M), 대규모 크로스 트랙/세대별 카트/튜닝/126종 플라잉 펫 베이스 모델 전용 설계.",
     obs_dim=FOUNDATION_NATIVE_OBS_DIM,
     uses_window=True,
     pro_obs=True,

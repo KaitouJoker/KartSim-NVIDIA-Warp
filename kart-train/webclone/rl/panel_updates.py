@@ -42,9 +42,9 @@ def _read_git_info():
     try:
         result = subprocess.run(["git", "show", "-s", "--format=%h%x00%ci", "HEAD"], cwd=ROOT,
                                 capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=3)
-        git, _, date = result.stdout.strip().partition("\x00") if result.returncode == 0 else ("未知", "", "")
+        git, _, date = result.stdout.strip().partition("\x00") if result.returncode == 0 else ("알 수 없음", "", "")
     except (OSError, subprocess.SubprocessError):
-        git, date = "未知", ""
+        git, date = "알 수 없음", ""
     return text, git, date
 
 
@@ -94,24 +94,24 @@ def update_guide():
     try:
         text = GUIDE.read_text("utf-8")
     except OSError:
-        return {"title": "更新项目", "content": "暂时无法读取更新步骤。"}
+        return {"title": "프로젝트 업데이트", "content": "업데이트 절차를 아직 불러올 수 없습니다."}
     match = re.search(r"^## 更新项目\s*$", text, re.M)
     if not match:
-        return {"title": "更新项目", "content": "暂时没有更新步骤。"}
+        return {"title": "프로젝트 업데이트", "content": "업데이트 절차가 아직 없습니다."}
     body = text[match.end():]
     next_section = re.search(r"^##\s+", body, re.M)
     if next_section:
         body = body[:next_section.start()]
-    return {"title": "更新项目", "content": body.strip()}
+    return {"title": "프로젝트 업데이트", "content": body.strip()}
 
 
 def save_settings(value):
     url = value.get("version_url", "") if isinstance(value, dict) else ""
     if not isinstance(url, str):
-        raise ValueError("请输入 http 或 https 开头的版本文件地址。")
+        raise ValueError("http:// 또는 https://로 시작하는 버전 파일 주소를 입력해 주세요.")
     url = url.strip()
     if url and not re.match(r"^https?://", url, re.I):
-        raise ValueError("请输入 http 或 https 开头的版本文件地址。")
+        raise ValueError("http:// 또는 https://로 시작하는 버전 파일 주소를 입력해 주세요.")
     SETTINGS.parent.mkdir(parents=True, exist_ok=True)
     SETTINGS.write_text(json.dumps({"version_url": url}, ensure_ascii=False), "utf-8")
     with _lock:

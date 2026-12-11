@@ -16,12 +16,12 @@ import kart_build
 import race_options
 
 BUILD_PRESETS: tuple[tuple[str, str, str], ...] = (
-    ("stock", "原装车", "不做车库改装，保持商店原厂物理"),
-    ("max_parts", "满级部件", "按车型代数自动装配最高数值引擎/方向盘/车轮/加速器（跳过锁定槽）"),
-    ("max_strengthen", "满级强化", "1–9 代自动分配 10/10/10/5 强化点；迅车自动满 15 点核心技能"),
-    ("cube_speed", "竞速魔方", "支持魔方的车型自动装配 最高速度3 + 加速度3 + 漂移最佳化3 (c132393)"),
-    ("cube_boost", "集气魔方", "支持魔方的车型自动装配 最高速度3 + 个人加速3 + 集气速度3 (c135383)"),
-    ("full_max", "满改毕业套", "自动拉满该车代数支持的最高部件 + 满级强化 + 竞速魔方"),
+    ("stock", "순정 카트", "차고 튜닝 없이 상점 기본 물리 특성 유지"),
+    ("max_parts", "최고급 파츠", "카트 세대에 맞춰 최고 수치 엔진/핸들/휠/부스터 자동 장착(잠금 슬롯 제외)"),
+    ("max_strengthen", "풀강화", "1–9세대는 10/10/10/5 강화 포인트 자동 배분, Xun 카트는 핵심 스킬 15포인트 자동 만렙"),
+    ("cube_speed", "스피드 큐브", "튜닝 큐브 지원 카트에 최고 속도3 + 가속도3 + 드리프트 최적화3 자동 장착 (c132393)"),
+    ("cube_boost", "게이지 큐브", "튜닝 큐브 지원 카트에 최고 속도3 + 개인 부스터 시간3 + 게이지 충전 속도3 자동 장착 (c135383)"),
+    ("full_max", "풀튜닝 종결 세트", "해당 세대가 지원하는 최고 파츠 + 풀강화 + 스피드 큐브 자동 장착"),
 )
 BUILD_PRESET_IDS = {row[0] for row in BUILD_PRESETS}
 
@@ -50,7 +50,7 @@ def _max_parts_dict(able: dict) -> dict[str, int]:
 def preset_build_for_kart(preset_id: str, kart_id: int, able: dict | None) -> str | None:
     """Resolve one garage-build preset to a canonical build code for `kart_id`, or None if inapplicable."""
     if preset_id not in BUILD_PRESET_IDS:
-        raise ValueError(f"未知的改装预设：{preset_id}")
+        raise ValueError(f"알 수 없는 튜닝 프리셋입니다: {preset_id}")
     if preset_id == "stock":
         return ""
     if kart_id == 0 or not able:
@@ -90,7 +90,7 @@ def build_cohort(
 ) -> dict:
     """Expand & validate a batch matrix + custom fine-tuning spec into a canonical `CohortSpec`."""
     if not isinstance(spec_input, dict):
-        raise ValueError("训练矩阵配置必须是 JSON 对象。")
+        raise ValueError("훈련 매트릭스 설정은 JSON 객체여야 합니다.")
 
     base_race = race_options.normalize(
         spec_input.get("mode") or race_options.DEFAULT_MODE,
@@ -114,7 +114,7 @@ def build_cohort(
     for t in raw_tracks:
         row = tracks_by_lower.get(str(t or "").lower())
         if not row:
-            warnings.append(f"跳过不可训练赛道：{t}")
+            warnings.append(f"훈련 불가 트랙 건너뜀: {t}")
             continue
         if row["track"].lower() not in seen_tracks:
             seen_tracks.add(row["track"].lower())
@@ -126,10 +126,10 @@ def build_cohort(
         try:
             kid = int(k)
         except (TypeError, ValueError):
-            warnings.append(f"跳过无效车型：{k}")
+            warnings.append(f"유효하지 않은 카트 건너뜀: {k}")
             continue
         if kid not in valid_karts:
-            warnings.append(f"跳过不可训练车型：#{kid}")
+            warnings.append(f"훈련 불가 카트 건너뜀: #{kid}")
             continue
         if kid not in seen_karts:
             seen_karts.add(kid)
@@ -171,11 +171,11 @@ def build_cohort(
             "trackName": track_row.get("name") or tid,
             "laps": int(track_row.get("laps") or 2),
             "kart": kid,
-            "kartName": kart_row.get("name") or f"车型 {kid}",
+            "kartName": kart_row.get("name") or f"카트 {kid}",
             "build": build_code,
-            "buildLabel": kart_build.short(build_code) if build_code else "原装",
+            "buildLabel": kart_build.short(build_code) if build_code else "순정",
             "pet": pet_id,
-            "petName": flying_pet.short(pet_id, client_dir) if pet_id else "无飞宠",
+            "petName": flying_pet.short(pet_id, client_dir) if pet_id else "플라잉 펫 없음",
             "mode": mode,
             "speedVersion": speed_version,
             "speedTier": speed_tier,
@@ -205,33 +205,33 @@ def build_cohort(
             continue
         track_row = tracks_by_lower.get(str(item.get("track") or "").lower())
         if not track_row:
-            warnings.append(f"自定义组合赛道不可训练：{item.get('track')}")
+            warnings.append(f"커스텀 조합의 트랙은 훈련할 수 없습니다: {item.get('track')}")
             continue
         try:
             kid = int(item.get("kart") or 0)
         except (TypeError, ValueError):
-            warnings.append(f"自定义组合车型无效：{item.get('kart')}")
+            warnings.append(f"커스텀 조합의 카트가 유효하지 않습니다: {item.get('kart')}")
             continue
         kart_row = valid_karts.get(kid)
         if not kart_row:
-            warnings.append(f"自定义组合车型不可训练：#{kid}")
+            warnings.append(f"커스텀 조합의 카트는 훈련할 수 없습니다: #{kid}")
             continue
         raw_build = str(item.get("build") or "").strip()
         try:
             able = kart_build.kart_capability(client_dir, kid, kart_row.get("grade"), kart_row.get("name", ""))
             build_code = kart_build.check(raw_build, able, kid) if raw_build else ""
         except ValueError as err:
-            warnings.append(f"自定义组合改装无效（#{kid} {raw_build}）：{err}")
+            warnings.append(f"커스텀 조합의 튜닝이 유효하지 않습니다(#{kid} {raw_build}): {err}")
             continue
         try:
             pet_id = flying_pet.check(item.get("pet", 0), client_dir)
         except ValueError as err:
-            warnings.append(f"自定义组合飞宠无效：{err}")
+            warnings.append(f"커스텀 조합의 플라잉 펫이 유효하지 않습니다: {err}")
             continue
         _add_entry(track_row, kart_row, build_code, pet_id, "custom", float(item.get("weight") or 1.0))
 
     if len(entries) > max_entries:
-        warnings.append(f"组合总数 {len(entries)} 超过单次上限 {max_entries}，已截取前 {max_entries} 项；建议精简矩阵或排除部分组合。")
+        warnings.append(f"전체 조합 수({len(entries)})가 1회 상한({max_entries})을 초과하여 앞의 {max_entries}개 항목만 사용합니다. 매트릭스를 줄이거나 일부 조합을 제외하세요.")
         entries = entries[:max_entries]
 
     total_w = sum(e["weight"] for e in entries) or 1.0
@@ -283,11 +283,11 @@ def single_entry_cohort(
         "trackName": track_name or track,
         "laps": int(laps or 2),
         "kart": int(kart),
-        "kartName": kart_name or (f"车型 {kart}" if kart else "练习用卡丁车 V1"),
+        "kartName": kart_name or (f"카트 {kart}" if kart else "연습카트 V1"),
         "build": build_code,
-        "buildLabel": kart_build.short(build_code) if build_code else "原装",
+        "buildLabel": kart_build.short(build_code) if build_code else "순정",
         "pet": pet_id,
-        "petName": flying_pet.short(pet_id, client_dir) if pet_id else "无飞宠",
+        "petName": flying_pet.short(pet_id, client_dir) if pet_id else "플라잉 펫 없음",
         "mode": mode,
         "speedVersion": speed_version,
         "speedTier": speed_tier,

@@ -11,16 +11,16 @@ HIDDEN = {"shortcut_reward", "shortcut_penalty", "shortcut_practice", "shortcut_
 PARAMETERS = [
     (flag[2:].replace("-", "_"), label) for flag, label, *_ in newmap.KNOBS
 ] + [(flag[2:].replace("-", "_"), label) for flag, label, *_ in newmap.SWITCHES] + [
-    ("hours", "计划训练时长（小时）"), ("map", "地图"), ("kart", "车型编号"), ("laps", "圈数"),
-    ("rules", "记录的规则版本"), ("borrow_kart", "借鉴车型编号"),
-    ("workers", "环境进程数"), ("envs", "每进程环境数"), ("rollout", "每轮采样步数"),
-    ("repeat", "每次决策的物理拍数"), ("episode_steps", "练习局最长决策数"),
-    ("torch_threads", "训练计算线程"), ("inference_threads", "动作计算线程"),
-    ("device", "计算设备设置"), ("steer_choices", "转向动作数"),
-    ("gamma", "远期奖励折扣"), ("lam", "优势估计系数"), ("clip", "策略更新裁剪"),
-    ("epochs", "每轮更新遍数"), ("minibatch", "更新批量大小"), ("eval_every", "计时赛间隔（轮）"),
-    ("equal_branch_progress", "岔路进度等价（实验）"), ("resume", "继续同一任务"),
-    ("profile_digest", "车辆资源配置摘要"),
+    ("hours", "계획 학습 시간(시간)"), ("map", "맵"), ("kart", "카트 ID"), ("laps", "랩 수"),
+    ("rules", "기록된 규칙 버전"), ("borrow_kart", "참고 카트 ID"),
+    ("workers", "환경 프로세스 수"), ("envs", "프로세스당 환경 수"), ("rollout", "라운드당 샘플링 스텝 수"),
+    ("repeat", "결정당 물리 틱 수"), ("episode_steps", "연습 주행 최대 결정 수"),
+    ("torch_threads", "학습 연산 스레드"), ("inference_threads", "추론 연산 스레드"),
+    ("device", "연산 장치 설정"), ("steer_choices", "조향 액션 수"),
+    ("gamma", "할인율(감마)"), ("lam", "어드밴티지 추정 계수"), ("clip", "정책 업데이트 클리핑"),
+    ("epochs", "라운드당 업데이트 에폭 수"), ("minibatch", "업데이트 미니배치 크기"), ("eval_every", "타임어택 간격(라운드)"),
+    ("equal_branch_progress", "분기 경로 진행도 동등화(실험)"), ("resume", "동일 작업 이어하기"),
+    ("profile_digest", "차량 리소스 구성 요약"),
 ]
 PARAMETERS = [(key, label) for key, label in PARAMETERS if key not in HIDDEN]
 PARAMETERS = list(dict(PARAMETERS).items())
@@ -62,9 +62,9 @@ def recorded_config(name, job, runs):
             raise ValueError("not an object")
         return saved, "config", None
     except FileNotFoundError:
-        problem = "没有留存运行配置，只能展示派发时明确指定的参数。"
+        problem = "저장된 실행 구성이 없어 작업 분배 시 명시적으로 지정된 파라미터만 표시합니다."
     except (OSError, ValueError):
-        problem = "留存的运行配置无法读取，只能展示派发时明确指定的参数。"
+        problem = "저장된 실행 구성을 읽을 수 없어 작업 분배 시 명시적으로 지정된 파라미터만 표시합니다."
     return argument_config(job.get("args", [])), "dispatch", problem
 
 
@@ -104,7 +104,7 @@ def build(name, data, runs):
             end = {"kind": "unknown" if init else "scratch", "model": init}
             # In a partial record, an absent --init only establishes the submitted start.
             if source == "dispatch" and "--resume" in job.get("args", []):
-                end = {"kind": "unknown", "model": "同一任务的更早存档（未留存来源）"}
+                end = {"kind": "unknown", "model": "동일 작업의 이전 체크포인트(출처 미보관)"}
             break
         if parent["name"] in seen:
             end = {"kind": "cycle", "model": parent["name"]}
