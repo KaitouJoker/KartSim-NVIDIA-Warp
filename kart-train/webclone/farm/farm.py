@@ -178,9 +178,9 @@ JOIN = """$dir = Join-Path $env:USERPROFILE 'kart-farmDASH'
 $ErrorActionPreference = 'Stop'
 New-Item -ItemType Directory -Force $dir | Out-Null
 function Fail($reason) {
-  Write-Host "加入训练电脑失败：$reason"
-  Write-Host '请手动安装 Python 3.11 和 Node.js 22 或更新的 LTS 版（建议勾选加入 PATH），重新打开 PowerShell 后再运行这条加入命令。'
-  Write-Host '需要排查时，请回主机面板点“导出诊断包”；面板打不开可在主机项目目录运行 python webclone/diagnostics.py。'
+  Write-Host "학습 PC 연결 실패: $reason"
+  Write-Host 'Python 3.11과 Node.js 22 이상 LTS 버전을 직접 설치(PATH 추가 권장)한 뒤 PowerShell을 다시 열어 이 명령을 실행해 주세요.'
+  Write-Host '문제를 확인하려면 호스트 패널에서 진단 패키지를 내보내거나, 호스트 프로젝트 폴더에서 python webclone/diagnostics.py를 실행해 주세요.'
   return
 }
 WORKERS_LINE
@@ -203,10 +203,10 @@ try {
     New-Item -ItemType Directory -Force $bootstrapDir | Out-Null
     Invoke-WebRequest 'http://HUB/bootstrap.ps1' -OutFile (Join-Path $bootstrapDir 'bootstrap.ps1') -UseBasicParsing
     & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $bootstrapDir 'bootstrap.ps1')
-    if ($LASTEXITCODE -ne 0) { throw '自动安装 Python 或 Node.js 失败。' }
+    if ($LASTEXITCODE -ne 0) { throw 'Python 또는 Node.js 자동 설치에 실패했습니다.' }
     $python = if (Test-Path $pythonPathFile) { (Get-Content $pythonPathFile -Raw -Encoding UTF8).Trim() } else { '' }
     $node = if (Test-Path $nodePathFile) { (Get-Content $nodePathFile -Raw -Encoding UTF8).Trim() } else { $node }
-    if (-not (Test-Path $python) -or -not (Test-Path $node)) { throw '安装完成后没有找到 Python 或 Node.js。' }
+    if (-not (Test-Path $python) -or -not (Test-Path $node)) { throw '설치 완료 후 Python 또는 Node.js를 찾을 수 없습니다.' }
     New-Item -ItemType Directory -Force $cache | Out-Null
     New-Item -ItemType File -Force (Join-Path $cache 'setup-ok') | Out-Null
   }
@@ -350,7 +350,7 @@ class Hub:
                 # The worker process changed while the job was active, so its
                 # trainer was killed rather than failing on its own.
                 job.update(status="killed", exit="worker restarted", ended=time.time(),
-                           error="任务进程被强制终止（本机 worker 重启）；已保存的模型仍可继续训练。")
+                           error="작업 프로세스가 강제 종료되었습니다 (로컬 워커 재시작). 저장된 모델로 학습을 이어갈 수 있습니다.")
         active = {n for n in running if n in mine and mine[n]["status"] in ("running", "stopping")}
         for job_name in active:
             mine[job_name]["report"] = time.time()
@@ -369,7 +369,7 @@ class Hub:
         record["python_setup_ack"] = min(setup_request, max(0, ack))
         python_pending = setup_request > record["python_setup_ack"]
         if python_pending:
-            record["resource_wait"] = "已收到环境安装请求，等待当前训练结束后准备。" if active else "已发送训练环境安装请求，等待 worker 响应。"
+            record["resource_wait"] = "환경 설치 요청을 수신했습니다. 현재 학습이 끝나면 준비합니다." if active else "학습 환경 설치 요청을 보냈습니다. 워커 응답을 기다리는 중입니다."
         runtime = body.get("python_runtime")
         if isinstance(runtime, dict) and runtime:
             record["python_runtime"] = {key: str(runtime.get(key, ""))[:500]
@@ -424,24 +424,24 @@ class Hub:
             local = socket.gethostname()
             remote = [j for j in jobs.values() if j["worker"] != local and j["status"] in ("running", "stopping")]
             if remote:
-                return {"error": f"其他电脑还有 {len(remote)} 个任务运行中，请等它们结束后再停止后台服务。"}
+                return {"error": f"다른 PC에서 아직 {len(remote)}개 작업이 실행 중입니다. 종료된 뒤 백그라운드 서비스를 중지해 주세요."}
             record = workers.get(local, {})
             if now - record.get("seen", 0) < 120 and record.get("info", {}).get("worker_version", 0) < 5:
-                return {"error": "本机 worker 需要重启升级后，才能从面板安全停止。"}
+                return {"error": "로컬 워커를 재시작해 업데이트한 뒤 패널에서 안전하게 중지할 수 있습니다."}
             self.stopping = True
             for job in jobs.values():
                 if job["worker"] == local and job["status"] == "running":
                     job["status"] = "stopping"
             self.save()
-            return {"lines": ["正在停止本机 worker，保存并回传训练结果…"]}
+            return {"lines": ["로컬 워커를 중지하고 학습 결과를 저장·전송하는 중…"]}
         if command == "cancel-stop-services":
             self.stopping = False
-            return {"lines": ["已恢复派活程序；已停止的任务不会自动重跑。"]}
+            return {"lines": ["작업 허브가 복구되었습니다. 이미 중지된 작업은 자동으로 재실행되지 않습니다."]}
         if command == "shutdown":
             if not self.stopping or any(j["status"] in ("running", "stopping") for j in jobs.values()):
-                return {"error": "仍有任务未结束，派活程序保持运行。"}
+                return {"error": "아직 종료되지 않은 작업이 있어 작업 허브를 유지합니다."}
             self.save()
-            return {"lines": ["派活程序已停止。"], "shutdown": True}
+            return {"lines": ["작업 허브가 중지되었습니다."], "shutdown": True}
         if command == "local-worker":
             # /admin is loopback-only. Only the panel host's own identity may be enrolled automatically.
             name, key = body.get("name"), body.get("key")
@@ -450,12 +450,12 @@ class Hub:
             digest = hashlib.sha256(key.encode()).hexdigest()
             record = workers.get(name)
             if record and not hmac.compare_digest(record["key"], digest) and now - record.get("seen", 0) < 120:
-                return {"error": "本机还有使用其他凭据的 worker 在线，请先关闭旧 worker 再重新打开面板。"}
+                return {"error": "다른 인증 정보를 사용하는 로컬 워커가 이미 실행 중입니다. 기존 워커를 먼저 종료한 뒤 패널을 다시 열어 주세요."}
             if record is None:
                 record = workers[name] = {"joined": now}
             record.update(key=digest, approved=True, retired=False, local_worker=True)
             self.save()
-            return {"lines": [f"本机训练电脑已准备：{name}"]}
+            return {"lines": [f"로컬 학습 PC 준비 완료: {name}"]}
         if command == "workers":
             return {"home": str(HERE),
                     "lines": [f"{name}: {'retired' if w.get('retired') else 'approved' if w['approved'] else 'WAITING FOR APPROVAL'}, {w.get('address')}, "
@@ -465,29 +465,29 @@ class Hub:
         if command == "prepare-python":
             record = workers.get(body.get("name"))
             if not record or not record.get("approved") or record.get("retired"):
-                return {"error": "请先批准这台训练电脑。"}
+                return {"error": "먼저 이 학습 PC를 승인해 주세요."}
             if LOCAL_ONLY and not is_local_worker(body.get("name"), record):
-                return {"error": "外部训练电脑已停用，只能准备本机 worker。"}
+                return {"error": "외부 학습 PC 기능이 비활성화되어 있어 로컬 워커만 준비할 수 있습니다."}
             if now - record.get("seen", 0) >= 120:
-                return {"error": "训练电脑已离线，无法发送安装请求。"}
+                return {"error": "학습 PC가 오프라인 상태여서 설치 요청을 보낼 수 없습니다."}
             if record.get("info", {}).get("worker_version", 0) < 7:
-                return {"error": "旧版 worker 不支持面板安装环境，请在训练结束后退出并重新执行加入命令一次。"}
+                return {"error": "구버전 워커는 패널 환경 설치를 지원하지 않습니다. 학습 종료 후 워커를 닫고 연결 명령을 다시 실행해 주세요."}
             if self.stopping:
-                return {"error": "后台服务正在停止，暂时不能安装训练环境。"}
+                return {"error": "백그라운드 서비스가 중지 중이어서 학습 환경을 설치할 수 없습니다."}
             pending = record.get("python_setup_request", 0) > record.get("python_setup_ack", 0)
             if pending or record.get("python_setup_state") == "preparing":
-                return {"lines": ["这台电脑已有环境准备请求，请等待完成。"]}
+                return {"lines": ["이 PC에 이미 환경 준비 요청이 접수되어 있습니다. 완료될 때까지 기다려 주세요."]}
             record["python_setup_request"] = record.get("python_setup_request", 0) + 1
-            record["resource_wait"] = "已发送训练环境安装请求；如有训练任务，将等待其结束。"
+            record["resource_wait"] = "학습 환경 설치 요청을 보냈습니다. 진행 중인 학습이 있으면 종료 후 시작합니다."
             self.save()
-            return {"lines": [f"已向 {body['name']} 发送环境安装/检查请求；当前训练会继续，结束后自动准备。"]}
+            return {"lines": [f"{body['name']}에 환경 설치/점검 요청을 보냈습니다. 현재 학습은 계속 진행되며 종료 후 자동으로 준비됩니다."]}
         if command in ("approve", "forget", "retire", "profile", "slots", "mode"):
             if body.get("name") not in workers:
                 return {"error": f"unknown computer {body.get('name')}"}
             record = workers[body["name"]]
             if command == "approve":
                 if LOCAL_ONLY and not is_local_worker(body["name"], record):
-                    return {"error": "外部训练电脑已停用，只能批准本机 worker。"}
+                    return {"error": "외부 학습 PC 기능이 비활성화되어 있어 로컬 워커만 승인할 수 있습니다."}
                 record.update(approved=True, retired=False)
             elif command == "forget":
                 del workers[body["name"]]
@@ -515,12 +515,12 @@ class Hub:
             return {"lines": [f"{command}: {body['name']}"]}
         if command == "submit":
             if self.stopping:
-                return {"error": "后台服务正在停止，暂时不能派发新任务。"}
+                return {"error": "백그라운드 서비스가 중지 중이어서 새 작업을 배정할 수 없습니다."}
             worker, job = body.get("worker"), body.get("job")
             if worker not in workers or not workers[worker]["approved"] or workers[worker].get("retired"):
                 return {"error": f"{worker} is not an approved computer"}
             if LOCAL_ONLY and not is_local_worker(worker, workers[worker]):
-                return {"error": "外部训练电脑已停用，只能向本机 worker 派活。"}
+                return {"error": "외부 학습 PC 기능이 비활성화되어 있어 로컬 워커에만 작업을 배정할 수 있습니다."}
             if not NAME.match(job or "") or job in jobs:
                 return {"error": f"job name {job} is invalid or already used"}
             args = [str(a) for a in body.get("args", [])]

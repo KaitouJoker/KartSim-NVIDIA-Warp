@@ -25,7 +25,7 @@ def admin(body):
     if "error" in result:
         raise RuntimeError(result["error"])
     if not isinstance(result.get("lines"), list):
-        raise RuntimeError("派活端口返回了无法识别的内容。")
+        raise RuntimeError("작업 허브 포트에서 인식할 수 없는 응답을 반환했습니다.")
     return result
 
 
@@ -42,8 +42,8 @@ def check_hub_home():
     """Refuse a hub that answers on our port but belongs to another copy of the project."""
     home = admin({"cmd": "workers"}).get("home")
     if not home or Path(home).resolve() != farm.HERE:
-        raise RuntimeError(f"端口 {farm.PORT} 被另一份项目的派活程序占用（{home or '旧版本，路径未知'}）。"
-                           "请先在那份项目的面板里点“停止后台服务”，或结束它的 farm.py 进程，再重新打开本面板。")
+        raise RuntimeError(f"포트 {farm.PORT}이(가) 다른 프로젝트의 작업 허브에서 사용 중입니다 ({home or '구버전, 경로 알 수 없음'}). "
+                           "해당 프로젝트 패널에서 '백그라운드 서비스 중지'를 누르거나 해당 farm.py 프로세스를 종료한 뒤 다시 열어 주세요.")
 
 
 def ensure_hub():
@@ -54,18 +54,18 @@ def ensure_hub():
         # Do not mistake a different service on the port for a working farm hub.
         with socket.socket() as probe:
             if probe.connect_ex(("127.0.0.1", farm.PORT)) == 0:
-                raise RuntimeError(f"端口 {farm.PORT} 已被占用，但不是可用的派活程序。")
+                raise RuntimeError(f"포트 {farm.PORT}이(가) 이미 사용 중이지만 정상적인 작업 허브가 아닙니다.")
     child = spawn(farm.HERE / "farm.py", ["serve"], "panel-hub.log")
     deadline = time.monotonic() + 20
     while time.monotonic() < deadline:
         if child.poll() is not None:
-            raise RuntimeError("派活程序启动失败，请查看 logs/panel-hub.log。")
+            raise RuntimeError("작업 허브 시작 실패. logs/panel-hub.log를 확인해 주세요.")
         try:
             check_hub_home()
             return
         except OSError:
             time.sleep(.2)
-    raise RuntimeError("派活程序启动超时，请查看 logs/panel-hub.log。")
+    raise RuntimeError("작업 허브 시작 시간 초과. logs/panel-hub.log를 확인해 주세요.")
 
 
 def local_key(data):
@@ -113,26 +113,26 @@ def stop_services(lan_address):
         admin({"cmd": "stop-services"})
     except RuntimeError as error:
         if "unknown command" in str(error):
-            raise RuntimeError("当前派活程序仍是旧进程，需要重启后台服务后才能使用停止按钮。") from error
+            raise RuntimeError("현재 실행 중인 작업 허브가 구버전 프로세스입니다. 백그라운드 서비스를 재시작해야 중지 버튼을 사용할 수 있습니다.") from error
         raise
     except OSError:
         if local_worker_running(lan_address):
-            raise RuntimeError("派活程序无法连接，本机 worker 尚在运行；请先恢复派活程序再停止。")
-        return "派活程序和本机 worker 已停止。"
+            raise RuntimeError("작업 허브에 연결할 수 없으며 로컬 워커가 아직 실행 중입니다. 작업 허브를 먼저 복구한 뒤 중지해 주세요.")
+        return "작업 허브와 로컬 워커가 중지되었습니다."
     try:
         deadline = time.monotonic() + 180
         while local_worker_running(lan_address):
             if time.monotonic() >= deadline:
-                raise RuntimeError("本机 worker 尚未退出，派活程序保持运行。请查看 logs/panel-local-worker.log 后重试。")
+                raise RuntimeError("로컬 워커가 아직 종료되지 않아 작업 허브를 유지합니다. logs/panel-local-worker.log를 확인한 뒤 다시 시도해 주세요.")
             time.sleep(.5)
         admin({"cmd": "shutdown"})
         deadline = time.monotonic() + 10
         while time.monotonic() < deadline:
             with socket.socket() as probe:
                 if probe.connect_ex(("127.0.0.1", farm.PORT)) != 0:
-                    return "派活程序和本机 worker 已停止；排队任务已保留。"
+                    return "작업 허브와 로컬 워커가 중지되었습니다. 대기 중인 작업은 유지됩니다."
             time.sleep(.2)
-        raise RuntimeError("派活程序尚未退出，请查看 logs/panel-hub.log。")
+        raise RuntimeError("작업 허브가 아직 종료되지 않았습니다. logs/panel-hub.log를 확인해 주세요.")
     except Exception:
         try:
             admin({"cmd": "cancel-stop-services"})
@@ -158,7 +158,7 @@ def ensure_services(data_reader, lan_address):
                 admin({"cmd": "local-worker", "name": socket.gethostname(), "key": key})
             elif not record.get("approved"):
                 admin({"cmd": "approve", "name": socket.gethostname()})
-        return "派活程序和本机 worker 已运行，已复用。"
+        return "작업 허브와 로컬 워커가 이미 실행 중이어서 그대로 연결했습니다."
     key = local_key(data)
     admin({"cmd": "local-worker", "name": socket.gethostname(), "key": key})
     started = time.time()
@@ -166,9 +166,9 @@ def ensure_services(data_reader, lan_address):
     deadline = time.monotonic() + 90
     while time.monotonic() < deadline:
         if child.poll() is not None:
-            raise RuntimeError("本机 worker 启动失败，请查看 logs/panel-local-worker.log。")
+            raise RuntimeError("로컬 워커 시작 실패. logs/panel-local-worker.log를 확인해 주세요.")
         machine = data_reader().get("workers", {}).get(socket.gethostname(), {})
         if machine.get("approved") and machine.get("seen", 0) >= started:
-            return f"派活程序和本机训练电脑 {socket.gethostname()} 已自动启动。"
+            return f"작업 허브와 로컬 학습 PC ({socket.gethostname()})가 자동으로 시작되었습니다."
         time.sleep(.5)
-    raise RuntimeError("本机 worker 尚未完成接入，请查看 logs/panel-local-worker.log。")
+    raise RuntimeError("로컬 워커 연결이 시간 내에 완료되지 않았습니다. logs/panel-local-worker.log를 확인해 주세요.")

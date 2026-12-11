@@ -186,7 +186,7 @@ def replay_library():
         if REPLAY_LIBRARY is None:
             node = replay_node()
             if not node:
-                raise ValueError("找不到 Node.js，请先完成项目安装")
+                raise ValueError("Node.js를 찾을 수 없습니다. 먼저 초기 설치를 완료해 주세요")
             REPLAY_LIBRARY = ReplayLibrary(config.LOCAL / "replays", node)
         return REPLAY_LIBRARY
 
@@ -3778,7 +3778,7 @@ def start_services():
         text = panel_services.ensure_services(hub_data, lan_address)
         SERVICE_STARTUP.update(state="done", text=text)
     except Exception as error:
-        text = f"自动启动未完成：{error}"
+        text = f"자동 시작 미완료: {error}"
         SERVICE_STARTUP.update(state="failed", text=text)
     print(text, flush=True)
 
@@ -3788,7 +3788,7 @@ def main():
     try:
         process_lifetime.install()
     except OSError as error:
-        print(f"进程生命周期保护未启用：{error}", flush=True)
+        print(f"프로세스 수명 주기 보호 비활성화: {error}", flush=True)
     if "--port" in sys.argv[1:-1]:  # a second panel beside the one in use, to try a change of the panel itself
         PORT = int(sys.argv[sys.argv.index("--port") + 1])
         OWN_ORIGINS = {f"http://127.0.0.1:{PORT}", f"http://localhost:{PORT}"}
@@ -3796,26 +3796,26 @@ def main():
     if listening(PORT):
         state = running_panel_state(PORT)
         if state == "ready":
-            print("面板已经开着了，网页已重新打开。")
+            print("학습 패널이 이미 실행 중이어서 브라우저 페이지를 다시 열었습니다.")
             if "--no-browser" not in sys.argv:
                 webbrowser.open(address)
             return
         if state in ("legacy", "stale") and stop_stale_panel(PORT):
-            print("检测到旧版面板，已停止旧进程，正在启动新版…", flush=True)
+            print("구버전 패널이 감지되어 기존 프로세스를 종료하고 새 버전을 시작합니다…", flush=True)
         else:
-            print("训练面板端口被旧版或无法确认的程序占用，请关闭后重新运行 start.bat。", flush=True)
+            print("학습 패널 포트가 구버전 또는 알 수 없는 프로그램에서 사용 중입니다. 종료 후 start.bat을 다시 실행해 주세요.", flush=True)
             return
     try:
         node = replay_node()
         if not node:
-            raise ValueError("找不到 Node.js，请先完成项目安装")
+            raise ValueError("Node.js를 찾을 수 없습니다. 먼저 초기 설치를 완료해 주세요")
         build_viewers(config.ROOT, config.CACHE / "workspace", node)
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
-        print(f"回放与地图资源准备失败：{error}；训练面板仍会启动。", flush=True)
+        print(f"리플레이·맵 리소스 준비 실패 ({error}). 학습 패널은 계속 시작합니다.", flush=True)
     try:
         server = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
     except OSError as error:
-        print(f"训练面板启动失败：{error}", flush=True)
+        print(f"학습 패널 시작 실패: {error}", flush=True)
         return
     if "--no-browser" not in sys.argv:
         webbrowser.open(address)
@@ -3824,7 +3824,7 @@ def main():
         os.environ["KART_TRAIN_HERE"] = "1"
         AUTOPILOT_WATCHING = True
         threading.Thread(target=autopilot().run_forever, daemon=True).start()
-        SERVICE_STARTUP.update(state="starting", text="正在启动派活程序并接入本机训练电脑…")
+        SERVICE_STARTUP.update(state="starting", text="작업 허브를 시작하고 로컬 학습 PC에 연결하는 중…")
         SERVICE_LOCK.acquire()
         def startup():
             try:
@@ -3832,11 +3832,11 @@ def main():
             finally:
                 SERVICE_LOCK.release()
         threading.Thread(target=startup, daemon=True).start()
-    print(f"训练面板已打开：{address}\n" + (
-        "关闭这个窗口会同时停止后台服务、训练进程和相关 Node.js / Python 进程。" if os.name == "nt" else
+    print(f"학습 패널이 열렸습니다: {address}\n" + (
+        "이 창을 닫으면 백그라운드 서비스, 학습 프로세스 및 관련 Node.js / Python 프로세스도 함께 종료됩니다." if os.name == "nt" else
         # macOS / Linux: the hub and worker run in their own sessions and outlive this window.
-        "关掉这个窗口只会关掉面板网页，正在进行的训练会在后台继续；再运行一次 start 就能回到面板。\n"
-        "想彻底停止：先在面板里停止训练，或在“服务诊断”里点“停止后台服务”。"), flush=True)
+        "이 창을 닫아도 패널 웹만 닫히며 진행 중인 학습은 백그라운드에서 계속됩니다. start를 다시 실행하면 패널로 돌아올 수 있습니다.\n"
+        "완전히 종료하려면 패널에서 학습을 중지하거나 '서비스 진단'에서 '백그라운드 서비스 중지'를 누르세요."), flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

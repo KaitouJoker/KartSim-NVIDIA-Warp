@@ -80,13 +80,13 @@ def driver_id(track_id, kart, repeat=frequency.DEFAULT_REPEAT, race=race_options
 
 def kart_name(kart):
     if not kart:
-        return "练习用卡丁车 V1"
+        return "연습용 카트 V1"
     try:
         path = config.API / "api_shop_catalog.json"
         return next(item["name"] for item in json.loads(path.read_text("utf-8"))["items"]
                     if item.get("kind") == "kart" and item.get("itemId") == kart)
     except (OSError, ValueError, StopIteration):
-        return f"车型 {kart}"
+        return f"카트 {kart}"
 
 
 def driver_profile_digest(kart):
@@ -140,7 +140,7 @@ def driver_build_lock():
                 import fcntl
                 fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
-            raise DriverBuildBusy("另一个窗口正在制作 AI 司机，请等它完成后再更新。") from None
+            raise DriverBuildBusy("다른 창에서 AI 드라이버를 생성 중입니다. 완료된 뒤 다시 업데이트해 주세요.") from None
         try:
             yield
         finally:
@@ -170,7 +170,7 @@ def _cmd_driver(key, kart=0, repeat=frequency.DEFAULT_REPEAT, race=race_options.
     row = newmap.find_map(key)
     track_id = row["track"]
     if newmap.virtual_walls.is_virtual(track_id):
-        raise SystemExit("这张虚拟地图只用于训练（空气墙不在游戏里），不能生成 AI 司机。")
+        raise SystemExit("이 가상 벽 트랙은 학습 전용(인게임에 투명 벽 없음)이므로 AI 드라이버를 생성할 수 없습니다.")
     trained, source = newmap.best_job(track_id, kart, repeat=repeat, race=race)
     track_file, about = train.prepare(track_id)
     laps = int(about.get("laps") or row["laps"])
@@ -192,7 +192,7 @@ def _cmd_driver(key, kart=0, repeat=frequency.DEFAULT_REPEAT, race=race_options.
             # A driver of a built kart only takes over a kart with the same build in the game's garage.
             metadata["buildLabel"] = kart_build.label(race_options.build_of(race))
         export_policy.export(model, draft, track_id, row["name"], laps, 0, source, metadata)
-        print(f"用 {source} 的模型（训练时最好 {trained:.2f} 秒），在命令行里跑两场核对，大约半分钟…", flush=True)
+        print(f"{source} 모델(학습 최고 기록 {trained:.2f}초)로 CLI 검증 주행 2회를 진행합니다 (약 30초 소요)…", flush=True)
         def reference_run():
             return subprocess.run(["node", "live-ref.mjs", track_file, "practiceV1-param.xml", str(draft), str(laps), str(prefix)],
                                   cwd=CLIENT, capture_output=True, text=True, encoding="utf-8", errors="replace")
@@ -208,18 +208,18 @@ def _cmd_driver(key, kart=0, repeat=frequency.DEFAULT_REPEAT, race=race_options.
             if legacy.returncode == 0:
                 metadata = legacy_metadata
                 run = legacy
-                print("RESULT 旧模型兼容：按训练时的旧规则（禁漂关闭）核对通过", flush=True)
+                print("RESULT 구모델 호환: 학습 당시 규칙(피니시 드리프트 제한 해제)으로 검증 통과", flush=True)
         print(run.stdout.strip(), flush=True)
         if run.returncode != 0:
-            raise SystemExit("没做成：页面那套开法和训练环境没对上（见上面的 RESULT）。\n" + run.stderr[-800:])
+            raise SystemExit("생성 실패: 웹 주행 결과와 학습 환경이 일치하지 않습니다 (위 RESULT 참고).\n" + run.stderr[-800:])
         ref = json.loads(Path(f"{prefix}-ref.json").read_text("utf-8"))
         # the same observations through the trainer's own torch code: does the page's arithmetic pick the same keys?
         seen = np.fromfile(f"{prefix}-obs.bin", dtype="<f4").reshape(len(ref["actions"]), -1)
         torch_actions = encode_actions(export_policy.reference(model, seen)).tolist()
         other = sum(1 for a, b in zip(torch_actions, ref["policyActions"]) if a != b)
-        print(f"RESULT torch 对照：{len(torch_actions)} 次决定里，按键和训练端算法不同的有 {other} 次")
+        print(f"RESULT torch 대조: 총 {len(torch_actions)}회 결정 중 학습 측 알고리즘과 다른 입력 {other}회")
         if other:
-            raise SystemExit("没做成：页面的算法和训练端的算法在同样的输入下按了不同的键。")
+            raise SystemExit("생성 실패: 동일한 입력에 대해 웹 페이지와 학습 측 알고리즘의 키 입력이 다릅니다.")
         # The page refuses takeover if its real kart differs from this verified reference.
         export_policy.export(model, draft, track_id, row["name"], laps, ref["seconds"], source,
                              {**metadata, "tuning": ref["tuning"], "rules": ref["rules"],
@@ -229,7 +229,7 @@ def _cmd_driver(key, kart=0, repeat=frequency.DEFAULT_REPEAT, race=race_options.
     finally:
         model.unlink(missing_ok=True)
         draft.unlink(missing_ok=True)
-    print(f"RESULT AI 司机已做好：{ident}（{row['name']} · {metadata['kartName']}），{laps} 圈 {ref['seconds']:.3f} 秒，来自 {source}。")
+    print(f"RESULT AI 드라이버 생성 완료: {ident} ({row['name']} · {metadata['kartName']}), {laps}랩 {ref['seconds']:.3f}초, 원본 {source}.")
 
 
 def failed_note(ident):
@@ -305,10 +305,10 @@ def driver_inventory(data=None):
             previous_failure = json.loads(failed.read_text("utf-8")) == {**model, "builder": builder}
         except (OSError, ValueError):
             previous_failure = False
-        why = "还没有" if not file else "是旧版本做的" if file.get("driverVersion") != version else "不是用现在最好的模型做的"
+        why = "아직 없음" if not file else "구버전으로 생성됨" if file.get("driverVersion") != version else "현재 최고 기록 모델이 아님"
         result.append({"track": track_id, "kart": kart, "repeat": repeat, **model,
                        "state": "current" if current else "failed" if previous_failure else "outdated" if file else "missing",
-                       "reason": "已是最新司机，刷新游戏页面后使用" if current else why})
+                       "reason": "최신 AI 드라이버입니다. 게임 페이지를 새로고침해 사용하세요" if current else why})
     return result
 
 
@@ -326,11 +326,11 @@ def cmd_drivers():
     train.ensure_kart_profiles()
     todo = outdated_drivers()
     if not todo:
-        print("练出成绩的图都有 AI 司机，而且都是用最好的模型做的。", flush=True)
+        print("기록이 나온 모든 트랙에 최신 최고 모델 기준 AI 드라이버가 준비되어 있습니다.", flush=True)
         return
     for number, (track_id, kart, repeat, race, why, seconds, job) in enumerate(todo, 1):
         ident = driver_id(track_id, kart, repeat, race)
-        print(f"[{number}/{len(todo)}] {ident} 的 AI 司机{why}，现在做（每个约半分钟到一分钟）…", flush=True)
+        print(f"[{number}/{len(todo)}] {ident} AI 드라이버 ({why}) 생성 중 (개당 약 30초~1분 소요)…", flush=True)
         try:
             cmd_driver(track_id, kart, repeat, race)
         except DriverBuildBusy:
@@ -344,7 +344,7 @@ def cmd_drivers():
                             "profileDigest": driver_profile_digest(kart),
                             "builderDigest": driver_builder_digest(),
                             "builder": driver_builder_digest()}), "utf-8")
-            print(f"RESULT {ident} 的 AI 司机没做成，先跳过：{error}", flush=True)
+            print(f"RESULT {ident} AI 드라이버 생성 실패, 건너뜁니다: {error}", flush=True)
 
 
 def page_sources_digest():
@@ -363,7 +363,7 @@ def build(force):
     if not force and (PAGE / "index.html").is_file() and stamp.is_file() \
             and json.loads(stamp.read_text("utf-8")).get("sources") == wanted:
         return False
-    print("打包 AI 页面（十几秒）…", flush=True)
+    print("AI 오프라인 주행 페이지 번들링 중 (약 10~20초 소요)…", flush=True)
     for name in PAGE_SOURCES:
         shutil.copyfile(source_file(name), CLIENT / name)
     # The client's own vite.config.ts stamps a build with the resource manifest it reads from ../mirror (the
@@ -379,9 +379,9 @@ def build(force):
     output = result.stdout + result.stderr
     (HERE / "ai-build.log").write_text(output, "utf-8")
     if result.returncode != 0 or not (PAGE / "index.html").is_file():
-        raise SystemExit("AI 页面没打包成功（完整日志：webclone/live/ai-build.log）：\n" + output)
+        raise SystemExit("AI 페이지 번들링 실패 (전체 로그: webclone/live/ai-build.log):\n" + output)
     stamp.write_text(json.dumps({"sources": wanted}), "utf-8")
-    print("RESULT AI 页面已打包。", flush=True)
+    print("RESULT AI 페이지 번들링 완료.", flush=True)
     return True
 
 
@@ -405,25 +405,25 @@ def cmd_page(port, open_browser, refresh=True):
         try:
             cmd_drivers()
         except (SystemExit, Exception) as error:
-            print(f"没能检查 AI 司机齐不齐（页面照常开，已有的 AI 司机照常用）：{error}", flush=True)
+            print(f"AI 드라이버 최신화 확인 실패 (페이지는 정상 실행되며 기존 AI 드라이버 사용 가능): {error}", flush=True)
     status = ai_page_status(url)
     if status:
         if status.get("driverIndexVersion", 1) < 2:
-            raise SystemExit("旧版 AI 页面服务还在运行。请关闭它的黑窗口，再在训练面板右上角重新启动离线驾驶，才能加载其它车型的 AI 司机。")
+            raise SystemExit("구버전 AI 페이지 서버가 아직 실행 중입니다. 해당 콘솔 창을 닫고 학습 패널 오른쪽 상단에서 오프라인 주행을 다시 시작해 주세요.")
         # the running server reads the page files on every request, so a fresh bundle only needs a reload
-        print(f"AI 页面已经开着：{url}" + ("（刚重新打包过，在浏览器里刷新一下）" if built else ""))
+        print(f"AI 페이지가 이미 실행 중입니다: {url}" + (" (방금 다시 번들링했으니 브라우저를 새로고침하세요)" if built else ""))
         if open_browser:
             webbrowser.open(url)
         return
     with socket.socket() as probe:
         if probe.connect_ex(("127.0.0.1", port)) == 0:
-            raise SystemExit(f"{port} 端口被别的程序占着，AI 页面开不了。可以换一个：python live.py page --port 8796")
+            raise SystemExit(f"포트 {port}이(가) 다른 프로그램에서 사용 중이어서 AI 페이지를 열 수 없습니다. 다른 포트로 실행하세요: python live.py page --port 8796")
     tracks = driver_tracks()
     if tracks:
-        print(f"AI 司机：{'、'.join(tracks)}。页面默认 AI 开，进对应图的计时赛由 AI 接管。F8 可松手/恢复。")
+        print(f"AI 드라이버: {', '.join(tracks)}. 기본으로 AI가 활성화되며 해당 트랙 타임어택 진입 시 AI가 주행합니다. (F8: 수동/AI 전환)")
     else:
-        print("还没有 AI 司机，仍可自己开或导入指法重放。先在训练面板上练出一张图的成绩，再重新打开。")
-    print("关掉这个窗口即停止。", flush=True)
+        print("아직 생성된 AI 드라이버가 없습니다. 직접 주행하거나 키 입력 리플레이를 불러올 수 있으며, 학습 패널에서 기록을 만든 뒤 다시 여세요.")
+    print("이 창을 닫으면 서버가 종료됩니다.", flush=True)
     if open_browser:
         threading.Timer(1.5, webbrowser.open, [url]).start()
     raise SystemExit(subprocess.run([sys.executable, str(HERE / "serve-live.py"), "--port", str(port)]).returncode)
@@ -440,7 +440,7 @@ def find_browser():
                  *(shutil.which(name) or "" for name in ("google-chrome", "chromium", "chromium-browser", "microsoft-edge"))):
         if path and Path(path).is_file():
             return Path(path)
-    raise SystemExit("没找到 Chrome 或 Edge，自检做不了（AI 页面本身不受影响）。")
+    raise SystemExit("Chrome 또는 Edge를 찾을 수 없어 자가 테스트를 실행할 수 없습니다 (AI 페이지 자체는 정상 사용 가능).")
 
 
 def free_port():
@@ -472,7 +472,7 @@ def cmd_selftest(key, uncapped=False, kart=0, hz60=False, repeat=frequency.DEFAU
     if not ref.is_file() or not (DRIVERS / f"{ident}.json").is_file():
         extra = "".join(f" {value}" for value in race_options.cli_args(*race))
         extra += "" if repeat == frequency.DEFAULT_REPEAT else f" --repeat {repeat}"
-        raise SystemExit(f"这个地图、车型、模式和频率还没有 AI 司机，先执行：python live.py driver {track_id} --kart {kart}{extra}")
+        raise SystemExit(f"이 트랙·카트·모드·주기 조합의 AI 드라이버가 없습니다. 먼저 실행하세요: python live.py driver {track_id} --kart {kart}{extra}")
     build(False)
     browser = find_browser()
     # its own server, browser and browser profile: an open AI page and your own browser are left alone
@@ -507,16 +507,16 @@ def main():
         parser.add_argument("--mode", choices=race_options.MODES, default=race_options.DEFAULT_MODE)
         parser.add_argument("--speed-version", choices=tuple(race_options.SPEEDS), default=race_options.DEFAULT_VERSION)
         parser.add_argument("--speed-tier", default=race_options.DEFAULT_TIER)
-        parser.add_argument("--kart-build", default="", help="the kart's garage build code (改装); default: the stock kart")
+        parser.add_argument("--kart-build", default="", help="카트 파츠/개조 코드 (기본값: 순정 카트)")
         if command == "selftest":
             display = parser.add_mutually_exclusive_group()
             display.add_argument("--uncapped", action="store_true")
             display.add_argument("--hz60", action="store_true")
         args = parser.parse_args(rest)
         if args.kart < 0:
-            parser.error("--kart 必须是非负的车型编号")
+            parser.error("--kart는 0 이상의 카트 번호여야 합니다")
         if not frequency.valid(args.repeat):
-            parser.error(f"--repeat 要在 {frequency.MIN_REPEAT} 到 {frequency.MAX_REPEAT} 之间")
+            parser.error(f"--repeat 값은 {frequency.MIN_REPEAT}~{frequency.MAX_REPEAT} 사이여야 합니다")
         try:
             race = race_options.normalize(args.mode, args.speed_version, args.speed_tier, args.kart_build)
         except ValueError as error:
