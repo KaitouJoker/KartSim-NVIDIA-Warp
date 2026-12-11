@@ -1,12 +1,12 @@
 #!/bin/sh
-# 游戏资源检查：挂载进来的 mirror/p3553 与镜像里的资源清单（构建镜像时的 mirror/__p3553）是否是同一版本。
-# 不一致时页面照常打开，但读到那些文件就失败，玩家看到“…与资源清单版本不一致”（例如进不了卡丁城）。
-# Nginx 启动时运行（/docker-entrypoint.d/），docker-start 启动后再运行一次把结果告诉你；只提示，不阻止启动。
-# 一切正常时什么也不输出。
+# 게임 리소스 검사: 마운트된 mirror/p3553와 이미지 내부 리소스 매니페스트(이미지 빌드 시점의 mirror/__p3553)가 같은 버전인지 확인합니다.
+# 버전이 다르면 페이지는 정상적으로 열리지만 해당 파일을 읽을 때 실패하며 플레이어에게 '...리소스 매니페스트 버전과 일치하지 않습니다' 오류가 표시됩니다(예: 카트 시티 진입 불가).
+# Nginx 시작 시 실행(/docker-entrypoint.d/)되고 docker-start 직후에도 한 번 더 실행해 결과를 알립니다. 경고만 출력하며 시작을 막지 않습니다.
+# 모든 항목이 정상이면 아무것도 출력하지 않습니다.
 manifest=/srv/web/__p3553/resources
 dir=/srv/web/p3553
 [ -f "$manifest" ] && [ -d "$dir" ] || exit 0
-# 先是文件名与大小（跟随符号链接），再是清单：格式化的 JSON，每个文件的 "name" 行在 "size" 行之前。
+# 먼저 파일명과 크기(심볼릭 링크 추적)를 출력한 뒤 매니페스트를 이어서 전달합니다(포맷된 JSON이며 각 파일의 "name" 줄이 "size" 줄보다 앞에 위치).
 {
   (cd "$dir" && stat -L -c '%n %s' -- * 2>/dev/null)
   echo "@@manifest"
@@ -20,16 +20,16 @@ dir=/srv/web/p3553
     if (!(name in have)) { missing++; if (missing <= 5) gone = gone "\n  " name }
     else if (have[name] != size) {
       bad++
-      if (bad <= 10) wrong = wrong sprintf("\n  %s：清单 %s 字节，mirror/p3553 里是 %s 字节", name, size, have[name])
+      if (bad <= 10) wrong = wrong sprintf("\n  %s: 매니페스트 %s바이트, mirror/p3553에는 %s바이트", name, size, have[name])
     }
   }
   END {
     if (!bad && !missing) exit
-    printf "警告：mirror/p3553 的游戏资源和网页镜像的资源清单不是同一版本"
-    if (bad) printf "\n%d 个文件大小不同：%s%s", bad, wrong, (bad > 10 ? "\n  …" : "")
-    if (missing) printf "\n缺少 %d 个文件：%s%s", missing, gone, (missing > 5 ? "\n  …" : "")
-    printf "\n玩家读到这些文件时会失败（例如进入卡丁城失败）。在仓库目录运行 git pull 和 git lfs pull，\n"
-    printf "让 mirror/p3553 与镜像同一版本后重启；用 --pull 时也可以在 .env 把 KART_IMAGE_TAG 改成与检出相同的提交号。\n"
+    printf "경고: mirror/p3553의 게임 리소스와 웹 이미지의 리소스 매니페스트 버전이 일치하지 않습니다"
+    if (bad) printf "\n크기가 다른 파일 %d개:%s%s", bad, wrong, (bad > 10 ? "\n  ..." : "")
+    if (missing) printf "\n누락된 파일 %d개:%s%s", missing, gone, (missing > 5 ? "\n  ..." : "")
+    printf "\n플레이어가 이 파일들을 읽을 때 실패합니다(예: 카트 시티 진입 실패). 저장소 디렉터리에서 git pull과 git lfs pull을 실행해\n"
+    printf "mirror/p3553를 이미지와 같은 버전으로 맞춘 뒤 재시작하세요. --pull 사용 시 .env의 KART_IMAGE_TAG를 현재 체크아웃 커밋 해시로 지정할 수도 있습니다.\n"
   }
 ' >&2
 exit 0

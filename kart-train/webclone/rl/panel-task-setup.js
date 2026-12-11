@@ -15,7 +15,7 @@ const petSummaryText = id => {
   if (!n) return "플라잉 펫 없음 (기본)";
   const row = flyingPetsCatalog().find(item => item.id === n);
   if (!row) return `플라잉 펫 #${n}`;
-  return row.summary ? `${row.name}（${row.summary}）` : row.name;
+  return row.summary ? `${row.name} (${row.summary})` : row.name;
 };
 const taskFrequencyNow = () => taskFrequency((S.taskDraft || TASK_DEFAULTS).freq).value;
 const taskRepeatNow = () => taskRepeat(taskFrequencyNow());
@@ -206,7 +206,7 @@ function renderKartPicker() {
   if (!categories.includes(S.kartPickerCategory)) S.kartPickerCategory = "全部车型";
   put("kartPickerCategories", categories.map(category => {
     const badge = KART_CATEGORY_BADGES[category] || category.split(" ")[0].replace(".5세대", "+").replace("세대", "");
-    return `<button type="button" data-kart-category="${esc(category)}" aria-pressed="${category === S.kartPickerCategory}"><i>${esc(badge)}</i>${esc(category)}</button>`;
+    return `<button type="button" data-kart-category="${esc(category)}" aria-pressed="${category === S.kartPickerCategory}"><i>${esc(badge)}</i>${esc(category === "全部车型" ? "전체 카트" : category)}</button>`;
   }).join(""));
   const query = ($("#kartPickerSearch")?.value || "").trim().toLowerCase();
   const rows = S.o.karts.filter(row => (S.kartPickerCategory === "全部车型" || kartGeneration(row) === S.kartPickerCategory)
@@ -217,14 +217,14 @@ function renderKartPicker() {
   put("kartPickerPage", pickerPageLabel(metrics));
   put("kartPickerList", pickerPageMarkup(rows, metrics, row => {
     const [bar, ink] = kartRarityStyle(row.rarity);
-    return `<button type="button" class="kartPickButton${row.id === selected ? " on" : ""}" data-picker-kart="${row.id}" aria-pressed="${row.id === selected}" style="--kart-bar:${bar};--kart-ink:${ink}"><span class="kartPickName">${esc(row.name || `车型 ${row.id}`)}</span><span class="kartPickArt"><img src="/kart-img/${row.id}.webp" alt="" loading="lazy" draggable="false" onload="this.parentElement.classList.add('loaded')" onerror="this.style.visibility='hidden';this.parentElement.classList.add('loaded')">${row.id === selected ? '<span class="kartPickCheck" aria-hidden="true">✓</span>' : ""}</span><span class="kartPickMeta"><span class="kartPickIdentity"><span class="kartPickId">#${row.id}</span>${kartGenerationBadge(row)}</span><span class="kartPickType">${esc(kartTypeLabel(row.type))}</span></span></button>`;
+    return `<button type="button" class="kartPickButton${row.id === selected ? " on" : ""}" data-picker-kart="${row.id}" aria-pressed="${row.id === selected}" style="--kart-bar:${bar};--kart-ink:${ink}"><span class="kartPickName">${esc(row.name || `카트 ${row.id}`)}</span><span class="kartPickArt"><img src="/kart-img/${row.id}.webp" alt="" loading="lazy" draggable="false" onload="this.parentElement.classList.add('loaded')" onerror="this.style.visibility='hidden';this.parentElement.classList.add('loaded')">${row.id === selected ? '<span class="kartPickCheck" aria-hidden="true">✓</span>' : ""}</span><span class="kartPickMeta"><span class="kartPickIdentity"><span class="kartPickId">#${row.id}</span>${kartGenerationBadge(row)}</span><span class="kartPickType">${esc(kartTypeLabel(row.type))}</span></span></button>`;
   }, "조건에 맞는 카트가 없습니다."));
   syncPickerScroll("kart", list, metrics);
   renderKartBuild();
 }
 const TRACK_NAME_ALIASES = {
-  xyy_i01: "喜羊羊 青青草原", xyy_r01: "喜羊羊 狼堡", xyy_r02: "喜羊羊 羊村",
-  transformer_i01: "变形金刚 博派基地", transformer_r01: "变形金刚 惊破天逆袭", transformer_r02: "变形金刚 赛博坦星球之谜",
+  xyy_i01: "시양양 푸른 초원", xyy_r01: "시양양 늑대 성", xyy_r02: "시양양 양 마을",
+  transformer_i01: "트랜스포머 오토봇 기지", transformer_r01: "트랜스포머 갈바트론의 역습", transformer_r02: "트랜스포머 사이버트론의 비밀",
 };
 const TRACK_THEME_LABELS = {
   forest: "포레스트", desert: "사막", village: "빌리지", ice: "아이스", tomb: "공동묘지", mine: "광산", northeu: "노르테유",
@@ -262,7 +262,7 @@ function renderMapPicker() {
   const all = [...S.o.maps].sort((a, b) => mapSortRank(a) - mapSortRank(b));
   const categories = ["全部赛道", ...new Set(all.map(mapCategory))];
   if (!categories.includes(S.mapPickerCategory)) S.mapPickerCategory = "全部赛道";
-  put("mapPickerCategories", categories.map(category => `<button type="button" data-map-category="${esc(category)}" aria-pressed="${category === S.mapPickerCategory}"><i>${category === "全部赛道" ? "全" : esc(category.slice(0, 1))}</i>${esc(category)}</button>`).join(""));
+  put("mapPickerCategories", categories.map(category => `<button type="button" data-map-category="${esc(category)}" aria-pressed="${category === S.mapPickerCategory}"><i>${category === "全部赛道" ? "전" : esc(category.slice(0, 1))}</i>${esc(category === "全部赛道" ? "전체 트랙" : category)}</button>`).join(""));
   const query = $("#mapPickerSearch").value.trim().toLowerCase(), item = $("#mapPickerItem").checked !== false, speed = $("#mapPickerSpeed").checked !== false;
   const rows = all.filter(row => (S.mapPickerCategory === "全部赛道" || mapCategory(row) === S.mapPickerCategory)
     && (row.kind !== "道具" || item) && (row.kind !== "竞速" || speed)
@@ -274,7 +274,7 @@ function renderMapPicker() {
     const reasons = row.trainable ? [] : mapReasons(row);
     const notes = row.trainable ? [...new Set(row.notes || [])].filter(Boolean) : [];
     const title = reasons.length ? `훈련 불가: ${reasons.join(", ")}` : notes.length ? `실험 지원: ${notes.join(", ")}` : "";
-    return `<button type="button" class="mapTile${row.trainable ? "" : " unavailable"}" data-picker-track="${esc(row.track)}" aria-pressed="${row.track === S.mapPickerDraft}"${row.trainable ? "" : ' aria-disabled="true" tabindex="-1"'}${title ? ` title="${esc(title)}"` : ""}><span class="mapTileImage"><img src="/img/${encodeURIComponent(row.track)}" alt="" loading="lazy" draggable="false" onload="this.parentElement.classList.add('loaded')" onerror="this.style.display='none';this.parentElement.classList.add('loaded')"><span class="mapTileKind">${esc(row.kind || "赛道")}${row.laps ? ` · ${row.laps} 圈` : ""}</span>${/_rvs$/i.test(row.track) ? '<i class="reverseMark" aria-label="反向地图"></i>' : ""}${row.track === S.mapPickerDraft ? `<span class="mapTileSelected" aria-hidden="true">✓</span>` : ""}${reasons.length ? `<span class="mapTileReasons${/_rvs$/i.test(row.track) ? " hasReverse" : ""}" aria-label="不可训练原因">${reasons.map(reason => `<span class="mapTileReason">${esc(reason)}</span>`).join("")}</span>` : ""}${notes.length ? `<span class="mapTileReasons${/_rvs$/i.test(row.track) ? " hasReverse" : ""}" aria-label="新放行提示">${notes.map(note => `<span class="mapTileReason admitted">${esc(note)}</span>`).join("")}</span>` : ""}</span><span class="mapTileCaption"><span class="mapTileCode">${esc(row.track)}</span><span class="mapTileName">${esc(trackDisplayName(row))}</span></span></button>`;
+    return `<button type="button" class="mapTile${row.trainable ? "" : " unavailable"}" data-picker-track="${esc(row.track)}" aria-pressed="${row.track === S.mapPickerDraft}"${row.trainable ? "" : ' aria-disabled="true" tabindex="-1"'}${title ? ` title="${esc(title)}"` : ""}><span class="mapTileImage"><img src="/img/${encodeURIComponent(row.track)}" alt="" loading="lazy" draggable="false" onload="this.parentElement.classList.add('loaded')" onerror="this.style.display='none';this.parentElement.classList.add('loaded')"><span class="mapTileKind">${esc(row.kind === "道具" ? "아이템" : row.kind === "竞速" ? "스피드" : (row.kind || "트랙"))}${row.laps ? ` · ${row.laps}랩` : ""}</span>${/_rvs$/i.test(row.track) ? '<i class="reverseMark" aria-label="리버스 트랙"></i>' : ""}${row.track === S.mapPickerDraft ? `<span class="mapTileSelected" aria-hidden="true">✓</span>` : ""}${reasons.length ? `<span class="mapTileReasons${/_rvs$/i.test(row.track) ? " hasReverse" : ""}" aria-label="훈련 불가 사유">${reasons.map(reason => `<span class="mapTileReason">${esc(reason)}</span>`).join("")}</span>` : ""}${notes.length ? `<span class="mapTileReasons${/_rvs$/i.test(row.track) ? " hasReverse" : ""}" aria-label="신규 지원 안내">${notes.map(note => `<span class="mapTileReason admitted">${esc(note)}</span>`).join("")}</span>` : ""}</span><span class="mapTileCaption"><span class="mapTileCode">${esc(row.track)}</span><span class="mapTileName">${esc(trackDisplayName(row))}</span></span></button>`;
   }, "조건에 맞는 트랙이 없습니다."));
   syncPickerScroll("map", list, metrics);
 }
@@ -501,9 +501,9 @@ function kartBuildHTML(kart) {
   if (!able) return `${head}<p class="kartBuildEmpty">${kart.id === 0 ? "연습 카트는 튜닝할 수 없으며 순정 상태로만 훈련합니다." : "이 카트는 튜닝 가능 항목이 없어 순정 상태로 훈련합니다."}</p>`;
   const state = kartBuildDraft(kart.id), code = buildCode(state), sections = [];
   if (able.parts) {
-    sections.push(`<section class="kartBuildSection"><h3>파츠<small>${able.parts === "xun" ? "迅 파츠 Lv.2–30" : `${able.parts === "v1" ? "V1" : "X"} 파츠 (수치가 높을수록 좋음)`}</small></h3>
+    sections.push(`<section class="kartBuildSection"><h3>파츠<small>${able.parts === "xun" ? "XUN 파츠 Lv.2–30" : `${able.parts === "v1" ? "V1" : "X"} 파츠 (수치가 높을수록 좋음)`}</small></h3>
       <div class="kartBuildGrid">${BUILD_SLOTS.map((slot, index) => `<label><span>${BUILD_SLOT_NAMES[slot]}</span>${buildPartSelect(able, state, slot, index)}</label>`).join("")}
-      ${able.parts === "xun" ? `<label><span>익시드 타입</span><select data-build="exceed" aria-label="익시드 타입">${buildOption(0, `순정 (타입 ${able.exceed || "?"})`, state.exceed)}${Array.from({ length: 10 }, (_, at) => at + 1).filter(type => type !== able.exceed).map(type => buildOption(type, `类型 ${type}`, state.exceed)).join("")}</select></label>` : ""}</div>
+      ${able.parts === "xun" ? `<label><span>익시드 타입</span><select data-build="exceed" aria-label="익시드 타입">${buildOption(0, `순정 (타입 ${able.exceed || "?"})`, state.exceed)}${Array.from({ length: 10 }, (_, at) => at + 1).filter(type => type !== able.exceed).map(type => buildOption(type, `타입 ${type}`, state.exceed)).join("")}</select></label>` : ""}</div>
       ${able.parts === "xun" ? "" : '<button type="button" class="small" data-act="build-parts-best" title="잠긴 슬롯을 제외한 모든 파츠를 최고 수치로 장착합니다">전체 최고 파츠</button>'}</section>`);
   }
   if (able.progression === "classic") {
@@ -518,15 +518,15 @@ function kartBuildHTML(kart) {
       <div class="kartBuildRows">${state.skills.map(([skill, points], index) => {
         const values = table.find(row => row.id === skill)?.values || [];
         return `<div class="kartBuildRow"><select data-build="skill:${index}" aria-label="성능 슬롯 ${index + 1}">${[1, 2, 3, 4, 5, 6, 7, 8, 9].map(id =>
-          buildOption(id, buildSkillName(id), skill, id !== skill && state.skills.some(([other]) => other === id))).join("")}</select><select data-build="skillPoints:${index}" aria-label="성능 슬롯 ${index + 1} 点数">${[0, 1, 2, 3, 4, 5].map(value =>
+          buildOption(id, buildSkillName(id), skill, id !== skill && state.skills.some(([other]) => other === id))).join("")}</select><select data-build="skillPoints:${index}" aria-label="성능 슬롯 ${index + 1} 포인트">${[0, 1, 2, 3, 4, 5].map(value =>
           buildOption(value, value && values[value] !== undefined ? `${value}pt (${buildDelta(values[value])})` : `${value}pt`, points)).join("")}</select></div>`;
       }).join("")}</div></section>`);
   }
   if (able.cube) {
     const chosen = state.cube.filter(([group]) => group > 0).length, table = buildTables().cube || [];
-    sections.push(`<section class="kartBuildSection"><h3>튜닝 큐브<small class="${chosen === 3 ? "on" : chosen ? "warn" : ""}">${chosen === 3 ? "적용됨" : chosen ? `${3 - chosen}개 더 필요 (미적용)` : "未装"}</small></h3>
-      <div class="kartBuildRows">${state.cube.map(([group, level], index) => `<div class="kartBuildRow"><select data-build="cubeFn:${index}" aria-label="큐브 옵션 ${index + 1}">${buildOption(0, "不装", group)}${[1, 2, 3, 4, 5, 6, 7, 8, 9].map(id =>
-        buildOption(id, buildCubeName(id), group, id !== group && state.cube.some(([other]) => other === id))).join("")}</select><select data-build="cubeLevel:${index}" aria-label="큐브 옵션 ${index + 1} 等级"${group ? "" : " disabled"}>${[1, 2, 3].map(value => {
+    sections.push(`<section class="kartBuildSection"><h3>튜닝 큐브<small class="${chosen === 3 ? "on" : chosen ? "warn" : ""}">${chosen === 3 ? "적용됨" : chosen ? `${3 - chosen}개 더 필요 (미적용)` : "미장착"}</small></h3>
+      <div class="kartBuildRows">${state.cube.map(([group, level], index) => `<div class="kartBuildRow"><select data-build="cubeFn:${index}" aria-label="큐브 옵션 ${index + 1}">${buildOption(0, "미장착", group)}${[1, 2, 3, 4, 5, 6, 7, 8, 9].map(id =>
+        buildOption(id, buildCubeName(id), group, id !== group && state.cube.some(([other]) => other === id))).join("")}</select><select data-build="cubeLevel:${index}" aria-label="큐브 옵션 ${index + 1} 레벨"${group ? "" : " disabled"}>${[1, 2, 3].map(value => {
           const delta = table.find(row => row.function === group && row.level === value)?.delta;
           return buildOption(value, delta === undefined ? `${value}레벨` : `${value}레벨 (${buildDelta(delta)})`, level);
         }).join("")}</select></div>`).join("")}</div><p class="kartBuildHint">3개 항목을 모두 선택해야 적용되며 중복 선택할 수 없습니다.</p></section>`);

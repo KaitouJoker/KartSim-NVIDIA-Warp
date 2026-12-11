@@ -1,17 +1,17 @@
 #!/usr/bin/env bash
-# 构建三个镜像并推到 Docker Hub（或其他镜像仓库），amd64 与 arm64 两种架构一起：
+# 3개 이미지를 빌드하여 Docker Hub(또는 다른 레지스트리)에 푸시합니다(amd64, arm64 멀티 아키텍처):
 #
-#   ./docker-push.sh                  # 推到 kbl13350/kartsim-client、kartsim-data、kartsim-node
-#   ./docker-push.sh 名字             # 推到 名字/kartsim-…（Docker Hub 用户或组织；也可以是 ghcr.io/名字）
-#   ./docker-push.sh --build-only     # 只构建（检查能否构建、预热缓存），不推送
+#   ./docker-push.sh                  # kbl13350/kartsim-client, kartsim-data, kartsim-node로 푸시
+#   ./docker-push.sh 이름             # 이름/kartsim-...로 푸시(Docker Hub 사용자·조직 또는 ghcr.io/이름)
+#   ./docker-push.sh --build-only     # 빌드만 수행(빌드 가능 여부 확인·캐시 예열), 푸시하지 않음
 #
-# 标签：latest 和当前提交号（如 cc55ba69）。工作区有未提交的改动时拒绝推送（标签要对得上提交），
-# 加 --dirty 强制。推送前先登录：Docker Desktop 里登录，或 docker login。
-# 架构用 KART_PLATFORMS 改，如 KART_PLATFORMS=linux/amd64 ./docker-push.sh。
+# 태그: latest와 현재 커밋 해시(예: cc55ba69). 작업 트리에 커밋되지 않은 변경 사항이 있으면 푸시를 거부합니다(태그와 커밋 일치 보장).
+# 강제 푸시하려면 --dirty를 추가하세요. 푸시 전 Docker Desktop 로그인 또는 docker login이 필요합니다.
+# 아키텍처는 KART_PLATFORMS로 변경합니다. 예: KART_PLATFORMS=linux/amd64 ./docker-push.sh
 set -euo pipefail
 cd "$(dirname "$0")"
 
-die() { printf '\n错误：%s\n' "$*" >&2; exit 1; }
+die() { printf '\n오류: %s\n' "$*" >&2; exit 1; }
 
 namespace=kbl13350
 push=1
@@ -21,25 +21,25 @@ for arg in "$@"; do
     --build-only) push= ;;
     --dirty) dirty=1 ;;
     -h|--help) sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
-    -*) die "不认识的参数 $arg" ;;
+    -*) die "알 수 없는 인수: $arg" ;;
     *) namespace=$arg ;;
   esac
 done
 platforms=${KART_PLATFORMS:-linux/amd64,linux/arm64}
 
-command -v docker >/dev/null 2>&1 || die "没有找到 docker"
-docker buildx version >/dev/null 2>&1 || die "没有 docker buildx（Docker Desktop 自带；Linux 安装 docker-buildx-plugin）"
-[ -f mirror/assets/VorbisDecodeWorker-IhDQFtip.js ] || die "缺少 mirror/assets（客户端构建要用）"
-[ -f server-go/plugins/anticheat.wasm ] || die "缺少 server-go/plugins/anticheat.wasm（节点镜像要带反作弊插件）"
+command -v docker >/dev/null 2>&1 || die "docker를 찾을 수 없습니다"
+docker buildx version >/dev/null 2>&1 || die "docker buildx가 없습니다(Docker Desktop에는 기본 포함, Linux에서는 docker-buildx-plugin 설치)"
+[ -f mirror/assets/VorbisDecodeWorker-IhDQFtip.js ] || die "mirror/assets가 없습니다(클라이언트 빌드에 필요)"
+[ -f server-go/plugins/anticheat.wasm ] || die "server-go/plugins/anticheat.wasm이 없습니다(노드 이미지에 안티치트 플러그인 포함 필요)"
 
 revision=$(git rev-parse HEAD)
 tag=$(git rev-parse --short=8 HEAD)
 if [ -n "$push" ] && [ -z "$dirty" ] && [ -n "$(git status --porcelain | grep -v 'node_modules$' || true)" ]; then
   git status --short | grep -v 'node_modules$' >&2
-  die "工作区有未提交的改动，镜像会和提交 $tag 对不上。先提交，或加 --dirty"
+  die "작업 트리에 커밋되지 않은 변경 사항이 있어 이미지가 커밋 $tag와 일치하지 않습니다. 먼저 커밋하거나 --dirty를 추가하세요"
 fi
 
-# 多架构镜像要用 docker-container 驱动的构建器（默认的 docker 驱动只能构建本机架构）。
+# 멀티 아키텍처 이미지 빌드에는 docker-container 드라이버 빌더가 필요합니다(기본 docker 드라이버는 호스트 아키텍처만 빌드 가능).
 builder=kartsim-multiarch
 if ! docker buildx inspect "$builder" >/dev/null 2>&1; then
   docker buildx create --name "$builder" --driver docker-container >/dev/null
@@ -48,12 +48,12 @@ fi
 output=()
 if [ -n "$push" ]; then
   output=(--push)
-  echo "推送到 $namespace/kartsim-{client,data,node}:{latest,$tag}（$platforms）"
+  echo "$namespace/kartsim-{client,data,node}:{latest,$tag} 푸시 중 ($platforms)"
 else
-  echo "只构建（$platforms），不推送"
+  echo "빌드만 수행 중 ($platforms), 푸시하지 않음"
 fi
 
-build() { # 镜像名 构建参数…
+build() { # 이미지 이름 빌드 인수...
   local name=$1
   shift
   echo ""
@@ -70,8 +70,8 @@ build kartsim-client -f client/Dockerfile .
 
 echo ""
 if [ -n "$push" ]; then
-  echo "完成：$namespace/kartsim-client、$namespace/kartsim-data、$namespace/kartsim-node（latest、$tag）"
-  echo "用它们一键启动：./docker-start.sh --pull；其他机器上的节点：docker run … $namespace/kartsim-node（server-go/NODE.md）"
+  echo "완료: $namespace/kartsim-client, $namespace/kartsim-data, $namespace/kartsim-node (latest, $tag)"
+  echo "이 이미지로 원클릭 시작: ./docker-start.sh --pull | 다른 기기 노드 실행: docker run ... $namespace/kartsim-node (server-go/NODE.md)"
 else
-  echo "构建完成（没有推送）"
+  echo "빌드 완료(푸시하지 않음)"
 fi

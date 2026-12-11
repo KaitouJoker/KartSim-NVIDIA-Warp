@@ -12,18 +12,18 @@ import { confirmAction, showError } from './ui'
  */
 export async function kickAccount(account: { id: string; username?: string | null; nickname?: string | null }): Promise<boolean> {
   if (isSelf(account.id)) {
-    ElMessage.warning('不能把自己踢下线')
+    ElMessage.warning('본인 계정은 강제 퇴장할 수 없습니다')
     return false
   }
   const who = accountLabel(account.nickname, account.username)
-  if (!await confirmAction(`确认将 ${who} 踢下线？该账号的所有会话将失效，并断开游戏连接。`, '踢下线',
-    { danger: true, confirmText: '踢下线' })) {
+  if (!await confirmAction(`${who} 계정을 강제 퇴장하시겠습니까? 해당 계정의 모든 세션이 만료되며 게임 연결이 종료됩니다.`, '강제 퇴장',
+    { danger: true, confirmText: '강제 퇴장' })) {
     return false
   }
   try {
     const result = await api.post<KickResult>(`/api/admin/accounts/${encodeURIComponent(account.id)}/kick`)
-    ElMessage.success(`已将 ${who} 踢下线：作废 ${result.sessions ?? 0} 个会话` +
-      (result.game ? '，已通知游戏节点断开' : ''))
+    ElMessage.success(`${who} 계정을 강제 퇴장했습니다: 세션 ${result.sessions ?? 0}개 만료` +
+      (result.game ? ', 게임 노드에 연결 종료를 요청했습니다' : ''))
     return true
   } catch (error) {
     showError(error)

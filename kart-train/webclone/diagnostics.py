@@ -64,12 +64,12 @@ def _tail(path, lines, byte_limit=None, secrets=()):
     try:
         text = path.read_text("utf-8", errors="replace")
     except Exception as error:
-        return f"无法读取：{_safe_text(error)}\n"
+        return f"읽기 실패: {_safe_text(error)}\n"
     rows = text.splitlines()
     result = "\n".join(rows[-lines:]) + ("\n" if rows else "")
     if byte_limit is not None and len(result.encode("utf-8")) > byte_limit:
         raw = result.encode("utf-8")[-byte_limit:]
-        result = "（内容过长，已截短为尾部）\n" + raw.decode("utf-8", errors="replace")
+        result = "(내용이 너무 길어 끝부분만 잘라냈습니다)\n" + raw.decode("utf-8", errors="replace")
     result = _safe_text(result)
     for secret in secrets:
         if secret:
@@ -81,10 +81,10 @@ def _read_json(path):
     try:
         value = json.loads(path.read_text("utf-8"))
         if not isinstance(value, dict):
-            raise ValueError("内容不是 JSON 对象")
+            raise ValueError("내용이 JSON 객체가 아닙니다")
         return value
     except Exception as error:
-        return {"无法读取": _safe_text(error)}
+        return {"읽기 실패": _safe_text(error)}
 
 
 def _command(args, cwd=ROOT):
@@ -93,9 +93,9 @@ def _command(args, cwd=ROOT):
                                 encoding="utf-8", errors="replace", timeout=30,
                                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         output = (result.stdout or "") + (result.stderr or "")
-        return output.rstrip() or f"退出码：{result.returncode}"
+        return output.rstrip() or f"종료 코드: {result.returncode}"
     except Exception as error:
-        return f"无法读取：{_safe_text(error)}"
+        return f"읽기 실패: {_safe_text(error)}"
 
 
 def _memory_mb():
@@ -123,21 +123,21 @@ def _memory_mb():
 def _gpu():
     try:
         output = _command(["nvidia-smi", "--query-gpu=name", "--format=csv,noheader"])
-        if not output.startswith("无法读取") and output and not output.startswith("退出码"):
+        if not output.startswith("읽기 실패") and output and not output.startswith("종료 코드"):
             return output.splitlines()[0].strip()
     except Exception:
         pass
-    return "未知"
+    return "알 수 없음"
 
 
 def _torch_info():
     try:
         import torch
         device = "cuda" if torch.cuda.is_available() else "cpu"
-        gpu = torch.cuda.get_device_name(0) if device == "cuda" else "未知"
+        gpu = torch.cuda.get_device_name(0) if device == "cuda" else "알 수 없음"
         return torch.__version__, device, gpu
     except Exception as error:
-        return f"无法读取：{_safe_text(error)}", "未知", _gpu()
+        return f"읽기 실패: {_safe_text(error)}", "알 수 없음", _gpu()
 
 
 def _port(port):
@@ -161,20 +161,20 @@ def _status_lines(hub):
         workers = {}
     if not isinstance(jobs, dict):
         jobs = {}
-    lines = ["训练电脑："]
+    lines = ["학습 PC:"]
     for name, worker in workers.items():
         if not isinstance(worker, dict):
             worker = {}
         seen = worker.get("seen")
-        when = _dt.datetime.fromtimestamp(seen).isoformat(timespec="seconds") if isinstance(seen, (int, float)) else "未知"
+        when = _dt.datetime.fromtimestamp(seen).isoformat(timespec="seconds") if isinstance(seen, (int, float)) else "알 수 없음"
         online = isinstance(seen, (int, float)) and now - seen < 120
-        lines.append(f"- {name}：{'在线' if online else '离线'}；最后汇报 {when}；"
+        lines.append(f"- {name}：{'온라인' if online else '오프라인'}; 마지막 보고 {when};"
                      + balance_text(worker.get("load_balance")))
-    lines.append("进行中和排队的任务：")
+    lines.append("진행 중 및 대기 중인 작업:")
     active = [(name, job) for name, job in jobs.items() if job.get("status") in ("queued", "running", "stopping")]
-    lines.extend(f"- {name}：{job.get('status', '未知')}；电脑 {job.get('worker', '未知')}" for name, job in active)
+    lines.extend(f"- {name}: {job.get('status', '알 수 없음')}; PC {job.get('worker', '알 수 없음')}" for name, job in active)
     if not active:
-        lines.append("- 无")
+        lines.append("- 없음")
     return lines
 
 
@@ -183,24 +183,24 @@ def balance_text(balance):
     balance = balance if isinstance(balance, dict) else {}
     parts = []
     if balance.get("phase") and balance.get("workers"):
-        parts.append(f"当前 phase={balance['phase']} workers={balance['workers']} reason={balance.get('reason', '未知')}")
+        parts.append(f"현재 phase={balance['phase']} workers={balance['workers']} reason={balance.get('reason', '알 수 없음')}")
     table = balance.get("table")
     best = table.get("best") if isinstance(table, dict) else None
     calibrated = []
     for key, workers in sorted((best or {}).items()):
         tasks = str(key).split("x", 1)[0]
-        calibrated.append(f"{tasks} 个任务 → {workers} 档")
-    parts.append("已标定：" + "、".join(calibrated) if calibrated else "尚未标定")
-    return "负载 " + "；".join(parts)
+        calibrated.append(f"작업 {tasks}개 → {workers}단계")
+    parts.append("보정 완료: " + ", ".join(calibrated) if calibrated else "미보정")
+    return "부하 " + "; ".join(parts)
 
 
 def project_version(text, git):
     """VERSION.txt is filled in by git archive; a working copy still holds the placeholder."""
     text = (text or "").strip()
     if not text:
-        return "未知"
+        return "알 수 없음"
     if "$Format:" in text:
-        return f"开发版（git {git}）"
+        return f"개발 버전(git {git})"
     return text
 
 
@@ -214,17 +214,17 @@ def collect_entries():
         version = ""
     try:
         git = _command(["git", "rev-parse", "--short", "HEAD"])
-        git = git if git and not git.startswith(("无法读取", "退出码")) else "未知"
+        git = git if git and not git.startswith(("읽기 실패", "종료 코드")) else "알 수 없음"
     except Exception:
-        git = "未知"
+        git = "알 수 없음"
     version = project_version(version, git)
     summary = [
-        "卡丁车项目诊断摘要", "=" * 24,
-        f"项目版本：{version}；git：{git}", f"操作系统：{platform.platform()}",
-        f"CPU 线程数：{os.cpu_count() or '未知'}", f"内存：{_memory_mb() or '未知'} MB",
-        f"显卡：{torch_gpu if torch_gpu != '未知' else _gpu()}", f"Python：{platform.python_version()}",
-        f"Torch：{torch_version}", f"训练设备：{device}", "", "setup_env.py --check：",
-        _command([sys.executable, "webclone/setup_env.py", "--check"]), "", "端口：",
+        "카트라이더 프로젝트 진단 요약", "=" * 24,
+        f"프로젝트 버전: {version}; git: {git}", f"운영체제: {platform.platform()}",
+        f"CPU 스레드 수: {os.cpu_count() or '알 수 없음'}", f"메모리: {_memory_mb() or '알 수 없음'} MB",
+        f"GPU: {torch_gpu if torch_gpu != '알 수 없음' else _gpu()}", f"Python: {platform.python_version()}",
+        f"Torch: {torch_version}", f"학습 장치: {device}", "", "setup_env.py --check:",
+        _command([sys.executable, "webclone/setup_env.py", "--check"]), "", "포트:",
     ]
     try:
         import config
@@ -232,9 +232,9 @@ def collect_entries():
         ports = (8865, 8890, 8892, 8895)
     else:
         ports = (config.FARM_PORT, config.PANEL_PORT, config.WORKER_DASHBOARD_PORT, config.LIVE_PORT)
-    summary.extend(f"- {port}：{'正在监听' if _port(port) else '未监听'}" for port in ports)
-    if "无法读取" in hub:
-        summary.extend(["", f"派活程序状态：无法读取：{hub['无法读取']}"])
+    summary.extend(f"- {port}: {'수신 대기 중' if _port(port) else '미수신'}" for port in ports)
+    if "읽기 실패" in hub:
+        summary.extend(["", f"작업 분배기 상태: 읽기 실패: {hub['읽기 실패']}"])
     summary.extend(["", *_status_lines(hub)])
     secrets = _secret_values(hub)
     summary_text = "\n".join(summary) + "\n"
@@ -248,7 +248,7 @@ def collect_entries():
             if path.is_file():
                 entries.append((f"logs/{path.name}", _tail(path, LOG_LINES, secrets=secrets), True))
     else:
-        entries.append(("logs/README.txt", "无法读取：logs 文件夹不存在。\n", False))
+        entries.append(("logs/README.txt", "읽기 실패: logs 폴더가 존재하지 않습니다.\n", False))
     jobs = hub.get("jobs", {})
     if not isinstance(jobs, dict):
         jobs = {}
@@ -271,7 +271,7 @@ def collect_entries():
                 except Exception:
                     content = _tail(path, 200, secrets=secrets)
             else:
-                content = "无法读取：文件不存在。\n"
+                content = "읽기 실패: 파일이 존재하지 않습니다.\n"
             entries.append((f"tasks/{name}/{filename}", content, False))
         entries.append((f"tasks/{name}/progress.csv", _tail(folder / "progress.csv", PROGRESS_LINES, secrets=secrets), True))
     entries.append(("hub.json", json.dumps(redact_data(hub), ensure_ascii=False, indent=2) + "\n", False))
@@ -291,11 +291,11 @@ def collect_worker_entries(worker_dir):
     try:
         state = _read_json(worker_dir / "worker_dashboard_state.json")
     except Exception as error:
-        state = {"无法读取": _safe_text(error)}
-    version = "未知"
+        state = {"읽기 실패": _safe_text(error)}
+    version = "알 수 없음"
     try:
         version_text = (worker_dir / "pack" / "VERSION").read_text("utf-8", errors="replace")
-        version = project_version(version_text, "未知")
+        version = project_version(version_text, "알 수 없음")
     except OSError:
         pass
     runtime = {}
@@ -316,27 +316,27 @@ def collect_worker_entries(worker_dir):
     for value in secret_data:
         secrets.extend(_secret_values(value))
     summary = [
-        "训练电脑诊断摘要", "=" * 24,
-        f"电脑：{_safe_text(platform.node() or '未知')}", f"训练包版本：{version}",
-        f"操作系统：{platform.platform()}", f"CPU 线程数：{os.cpu_count() or '未知'}",
-        f"内存：{_memory_mb() or '未知'} MB", f"显卡：{_safe_text(runtime.get('gpu') or _gpu())}",
+        "학습 PC 진단 요약", "=" * 24,
+        f"PC: {_safe_text(platform.node() or '알 수 없음')}", f"학습 패키지 버전: {version}",
+        f"운영체제: {platform.platform()}", f"CPU 스레드 수: {os.cpu_count() or '알 수 없음'}",
+        f"메모리: {_memory_mb() or '알 수 없음'} MB", f"GPU: {_safe_text(runtime.get('gpu') or _gpu())}",
         f"Python：{_safe_text(runtime.get('python') or platform.python_version())}",
-        f"Torch：{_safe_text(runtime.get('torch') or '未知')}",
-        f"训练设备：{_safe_text(runtime.get('device') or '未知')}",
-        "", "worker 状态：",
+        f"Torch: {_safe_text(runtime.get('torch') or '알 수 없음')}",
+        f"학습 장치: {_safe_text(runtime.get('device') or '알 수 없음')}",
+        "", "워커 상태:",
     ]
-    if "无法读取" in state:
-        summary.append(f"无法读取：{state['无法读取']}")
+    if "읽기 실패" in state:
+        summary.append(f"읽기 실패: {state['읽기 실패']}")
     else:
         active = state.get("active", [])
         if not isinstance(active, list):
             active = []
-        summary.extend([f"状态页端口：{state.get('port', '未知')}",
-                        f"活动任务：{', '.join(_safe_text(name) for name in active if isinstance(name, str)) or '无'}"])
+        summary.extend([f"상태 페이지 포트: {state.get('port', '알 수 없음')}",
+                        f"활성 작업: {', '.join(_safe_text(name) for name in active if isinstance(name, str)) or '없음'}"])
     entries = [("summary.txt", "\n".join(summary) + "\n", False)]
     setup_log = worker_dir / "python-setup.log"
     entries.append(("logs/python-setup.log", _tail(setup_log, LOG_LINES, secrets=secrets), True))
-    if "无法读取" not in state:
+    if "읽기 실패" not in state:
         active = state.get("active", [])
         active_names = {name for name in active if isinstance(name, str)} if isinstance(active, list) else set()
         run_by_name = {name: run for _root, name, run in runs}
@@ -352,7 +352,7 @@ def collect_worker_entries(worker_dir):
                         content = json.dumps(redact_data(json.loads(path.read_text("utf-8"))),
                                              ensure_ascii=False, indent=2) + "\n"
                     except Exception as error:
-                        content = f"无法读取：{_safe_text(error)}\n"
+                        content = f"읽기 실패: {_safe_text(error)}\n"
                 else:
                     content = _tail(path, PROGRESS_LINES, secrets=secrets)
                 entries.append((f"tasks/{name}/{filename}", content, filename == "progress.csv"))
@@ -394,7 +394,7 @@ def _archive(entries, log_limit=None):
                 if log_limit and is_log:
                     raw = content.encode("utf-8")
                     if len(raw) > log_limit:
-                        content = "（内容过长，已截短为尾部）\n" + raw[-log_limit:].decode("utf-8", errors="replace")
+                        content = "(내용이 너무 길어 끝부분만 잘라냈습니다)\n" + raw[-log_limit:].decode("utf-8", errors="replace")
                 content = content.encode("utf-8")
             archive.writestr(name, content)
     return output.getvalue()
@@ -404,7 +404,7 @@ def _create_archive(entries):
     data = _archive(entries)
     limit = 1 << 20
     while len(data) > MAX_ZIP_BYTES and limit >= 4096:
-        entries = [(name, (content + "\n诊断包超过 20 MB，日志已截短。" if name == "summary.txt" else content), is_log)
+        entries = [(name, (content + "\n진단 패키지가 20 MB를 초과하여 로그가 잘렸습니다." if name == "summary.txt" else content), is_log)
                    for name, content, is_log in entries]
         data = _archive(entries, limit)
         limit //= 2

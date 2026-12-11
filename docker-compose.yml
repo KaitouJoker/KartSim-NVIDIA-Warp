@@ -1,16 +1,16 @@
-# KartSim 一键启动：三个镜像 kartsim-client（网页客户端）、kartsim-data（数据服务，含全局大厅与
-# 管理后台）、kartsim-node（游戏节点），加上 MySQL 8.4 与 Redis 7。
+# KartSim 원클릭 시작: 3개 이미지 kartsim-client(웹 클라이언트), kartsim-data(데이터 서비스, 전역 로비 및
+# 관리자 페이지 포함), kartsim-node(게임 노드)와 MySQL 8.4, Redis 7.
 #
-#   ./docker-start.sh            # macOS / Linux：生成 .env（随机密码与管理员）、构建、启动、打印地址
-#   ./docker-start.sh --pull     # 不在本机构建，直接用 Docker Hub 上的 kbl13350/kartsim-…（docker-push.sh 推送）
-#   docker-start.cmd             # Windows（Docker Desktop；-Pull 同上）
+#   ./docker-start.sh            # macOS / Linux: .env 생성(무작위 비밀번호 및 관리자), 빌드, 시작, 접속 주소 출력
+#   ./docker-start.sh --pull     # 로컬 빌드 생략, Docker Hub의 kbl13350/kartsim-... 바로 사용(docker-push.sh로 푸시)
+#   docker-start.cmd             # Windows (Docker Desktop; -Pull 동일)
 #
-# 也可以手动：先按 .env 的说明准备好变量，再 docker compose up -d --build。
-# 浏览器只连客户端（http 8780 / https 8443）：页面、账号、大厅、比赛都经它同源转发；
-# 游戏节点另外发布一个 UDP 端口给 WebRTC（与 KART_GAME_PORT 同号）。数据服务、MySQL、
-# Redis 不对外发布。游戏资源 mirror/p3553（git LFS）挂载进客户端。
-# 其他机器上加节点：在后台添加节点得到密钥，在那台机器上 docker run kartsim-node（server-go/NODE.md）。
-# 只要服务端（自己配 Nginx、两个节点）时用 server-go/docker-compose.yml。
+# 수동 실행도 가능합니다: .env 안내에 따라 변수를 준비한 뒤 docker compose up -d --build를 실행하세요.
+# 브라우저는 클라이언트(http 8780 / https 8443)에만 연결하며 페이지·계정·로비·경기는 모두 클라이언트가 동일 출처로 전달합니다.
+# 게임 노드는 WebRTC용 UDP 포트(KART_GAME_PORT와 동일)를 별도로 노출합니다. 데이터 서비스, MySQL,
+# Redis는 외부로 노출하지 않습니다. 게임 리소스 mirror/p3553(git LFS)은 클라이언트에 마운트됩니다.
+# 다른 기기에 노드 추가: 관리자 페이지에서 노드를 추가해 키를 발급받고 해당 기기에서 docker run kartsim-node 실행(server-go/NODE.md).
+# 서버만 필요한 경우(Nginx 직접 구성, 노드 2개)는 server-go/docker-compose.yml을 사용하세요.
 name: kartsim-stack
 
 x-logging: &logging
@@ -27,10 +27,10 @@ services:
       - --character-set-server=utf8mb4
       - --collation-server=utf8mb4_0900_as_ci
     environment:
-      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?缺少 .env，请运行 ./docker-start.sh 或 docker-start.cmd}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?.env 파일이 없습니다. ./docker-start.sh 또는 docker-start.cmd를 실행하세요}
       MYSQL_DATABASE: kartsim
       MYSQL_USER: kart
-      MYSQL_PASSWORD: ${KART_MYSQL_PASSWORD:?缺少 KART_MYSQL_PASSWORD}
+      MYSQL_PASSWORD: ${KART_MYSQL_PASSWORD:?KART_MYSQL_PASSWORD가 없습니다}
     networks: [backend]
     volumes:
       - mysql-data:/var/lib/mysql
@@ -46,10 +46,10 @@ services:
 
   redis:
     image: redis:7
-    # 只有缓存、在线昵称与节点注册，可重建，不持久化。
+    # 캐시, 온라인 닉네임, 노드 등록 정보만 저장하므로 재구축 가능하며 영구 저장하지 않습니다.
     command: ["sh", "-c", "exec redis-server --requirepass \"$${REDISCLI_AUTH}\" --save '' --appendonly no"]
     environment:
-      REDISCLI_AUTH: ${KART_REDIS_PASSWORD:?缺少 KART_REDIS_PASSWORD}
+      REDISCLI_AUTH: ${KART_REDIS_PASSWORD:?KART_REDIS_PASSWORD가 없습니다}
     networks: [backend]
     healthcheck:
       test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"]
@@ -60,7 +60,7 @@ services:
     logging: *logging
 
   kart-data:
-    # 本机构建时是 kartsim-data:local；--pull 时 KART_IMAGE_PREFIX=kbl13350/kartsim、KART_IMAGE_TAG=latest。
+    # 로컬 빌드 시 kartsim-data:local; --pull 시 KART_IMAGE_PREFIX=kbl13350/kartsim, KART_IMAGE_TAG=latest.
     image: ${KART_IMAGE_PREFIX:-kartsim}-data:${KART_IMAGE_TAG:-local}
     build:
       context: ./server-go
@@ -69,11 +69,11 @@ services:
       KART_MYSQL_DSN: kart:${KART_MYSQL_PASSWORD}@tcp(mysql:3306)/kartsim?charset=utf8mb4&collation=utf8mb4_0900_as_ci
       KART_REDIS_ADDR: redis:6379
       KART_REDIS_PASSWORD: ${KART_REDIS_PASSWORD}
-      KART_CLUSTER_SECRET: ${KART_CLUSTER_SECRET:?缺少 KART_CLUSTER_SECRET}
+      KART_CLUSTER_SECRET: ${KART_CLUSTER_SECRET:?KART_CLUSTER_SECRET가 없습니다}
       KART_DATA_NODE_ID: data-1
-      # 页面与接口同源，经客户端访问；玩家用什么主机名或 IP 打开都接受。
+      # 페이지와 API가 동일 출처로 클라이언트를 통해 접속되므로 플레이어가 어떤 호스트명이나 IP로 열든 허용합니다.
       KART_LAN_HOSTS: ${KART_LAN_HOSTS:-*}
-      # 只信任客户端（固定地址）转发的 X-Forwarded-For（注册与登录按玩家的真实 IP 限流）。
+      # 클라이언트(고정 주소)가 전달한 X-Forwarded-For만 신뢰합니다(가입·로그인 시 플레이어 실제 IP 기준 속도 제한).
       KART_TRUSTED_PROXIES: 172.31.250.2/32
       KART_ADMIN_USERNAMES: ${KART_ADMIN_USERNAMES:-admin}
       KART_BOOTSTRAP_INVITE: ${KART_BOOTSTRAP_INVITE:-}
@@ -99,19 +99,19 @@ services:
     build:
       context: ./server-go
       target: node
-    # 人数等上限按容器分到的 CPU 与内存自动计算（server-go/NODE.md“自动人数”）。
+    # 최대 인원 등 상한은 컨테이너에 할당된 CPU와 메모리에 따라 자동 계산됩니다(server-go/NODE.md 자동 인원 안내 참고).
     environment:
       KART_DATA_URL: http://kart-data:8790
       KART_DATA_NODE_ID: data-1
       KART_CLUSTER_SECRET: ${KART_CLUSTER_SECRET}
       KART_NODE_ID: game-1
-      KART_NODE_NAME: ${KART_GAME_NAME:-游戏服 1}
+      KART_NODE_NAME: ${KART_GAME_NAME:-게임 서버 1}
       KART_GAME_PORT: ${KART_GAME_PORT:-8788}
       KART_WEBRTC_UDP_PORT: ${KART_GAME_PORT:-8788}
-      # 浏览器经客户端同源连接节点。
+      # 브라우저는 클라이언트를 통해 동일 출처로 노드에 연결합니다.
       KART_PUBLIC_ORIGIN: same-origin
       KART_LAN_HOSTS: ${KART_LAN_HOSTS:-*}
-      # WebRTC 候选地址：浏览器访问这台机器所用的 IP（docker-start 自动填本机与局域网地址）。
+      # WebRTC 후보 주소: 브라우저가 이 서버에 접속할 때 사용하는 IP(docker-start가 로컬 및 LAN 주소를 자동 입력).
       KART_WEBRTC_PUBLIC_IPS: ${KART_WEBRTC_PUBLIC_IPS:-127.0.0.1}
       KART_MAX_PLAYERS: ${KART_MAX_PLAYERS:-auto}
       KART_UPLINK_MBPS: ${KART_UPLINK_MBPS:-}
@@ -141,7 +141,7 @@ services:
       - "${KART_BIND_ADDR:-0.0.0.0}:${KART_HTTPS_PORT:-8443}:8443"
     volumes:
       - ./mirror/p3553:/srv/web/p3553:ro
-      # 放自己的 cert.pem 与 key.pem 就用它们，否则自动生成自签名证书。
+      # 직접 준비한 cert.pem과 key.pem을 넣으면 이를 사용하고, 없으면 자체 서명 인증서를 자동 생성합니다.
       - ./docker-data/tls:/etc/nginx/tls
     networks:
       edge:
@@ -161,13 +161,13 @@ services:
     logging: *logging
 
 networks:
-  # 没有出网路由：只有 MySQL、Redis 与数据服务。
+  # 외부 라우트 없음: MySQL, Redis, 데이터 서비스만 연결됩니다.
   backend:
     internal: true
-  # 数据服务的内部端口给游戏节点。
+  # 데이터 서비스의 내부 포트를 게임 노드에 연결합니다.
   cluster: {}
-  # 客户端到数据服务与游戏节点。客户端用固定地址 .2（数据服务只信任它转发的玩家地址），
-  # 其他容器的地址从 .8 起自动分配，不会占用它。
+  # 클라이언트와 데이터 서비스·게임 노드 연결. 클라이언트는 고정 주소 .2를 사용하며(데이터 서비스는 이 주소가 전달한 플레이어 IP만 신뢰),
+  # 다른 컨테이너 주소는 .8부터 자동 할당되어 충돌하지 않습니다.
   edge:
     ipam:
       config:

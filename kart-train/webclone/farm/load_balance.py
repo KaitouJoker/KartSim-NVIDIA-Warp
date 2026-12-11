@@ -89,19 +89,19 @@ def balance(previous, names, info, reports, now, available=None, fingerprint=Non
     def calibrate():
         state.update(phase="baseline", scores={}, best=None)
         budget = max(1, cpus * 3 // 4 // len(names))
-        request(max(n for n in choices if n <= budget), "首次标定：比较模拟进程数")
+        request(max(n for n in choices if n <= budget), "최초 보정: 시뮬레이션 프로세스 수 비교")
 
     def finish():
         table["best"][key] = state["best"]
         table["scores"][key] = dict(state["scores"])
-        adopt(state["best"], "标定完成，已保存并采用最快配置")
+        adopt(state["best"], "보정 완료, 가장 빠른 설정을 저장하고 적용했습니다")
 
     if state.get("signature") != signature:
         state = {"signature": signature, "generation": state.get("generation", 0),
                  "workers": state.get("workers"), "started": now, "seen": {},
                  "samples": [], "warmup": 0, "slow": 0}
         if known():
-            adopt(known(), "使用已标定配置")
+            adopt(known(), "보정된 설정 사용")
         else:
             calibrate()
     state["table"] = table
@@ -114,14 +114,14 @@ def balance(previous, names, info, reports, now, available=None, fingerprint=Non
             lower = max(n for n in choices if n < state["workers"])
             state.update(phase="steady", memory_hold=True,
                          memory_backoff_at=now + MEMORY_BACKOFF_SECONDS)
-            request(lower, "内存紧张，减少一档模拟进程")
+            request(lower, "메모리 부족으로 시뮬레이션 프로세스를 한 단계 줄입니다")
     elif state.get("memory_hold"):
         if state.get("memory_ok_since") is None:
             state["memory_ok_since"] = now
         elif now - state["memory_ok_since"] >= MEMORY_RECOVER_SECONDS:
             state.update(memory_hold=False, memory_ok_since=None)
             if known():
-                adopt(known(), "内存恢复，回到已标定配置")
+                adopt(known(), "메모리가 회복되어 보정된 설정으로 복귀합니다")
             else:
                 calibrate()
 
@@ -144,20 +144,20 @@ def balance(previous, names, info, reports, now, available=None, fingerprint=Non
                 index = choices.index(state["workers"])
                 if state["phase"] in ("baseline", "up") and improved and index + 1 < len(choices):
                     state["phase"] = "up"
-                    request(choices[index + 1], "标定中：比较更多模拟进程")
+                    request(choices[index + 1], "보정 중: 더 많은 시뮬레이션 프로세스 비교")
                 else:
                     # Probe below the best as well: more processes aren't always faster.
                     best_index = choices.index(state["best"])
                     lower = choices[best_index - 1] if best_index else None
                     if lower is not None and str(lower) not in state["scores"]:
                         state["phase"] = "down"
-                        request(lower, "标定中：比较更少模拟进程")
+                        request(lower, "보정 중: 더 적은 시뮬레이션 프로세스 비교")
                     else:
                         finish()
     elif state["phase"] == "check":
         failed, total = _collect(state, names, reports)
         if failed is not None:
-            adopt(state["target"], "少一档应用失败，恢复已标定配置")
+            adopt(state["target"], "한 단계 축소 적용에 실패하여 보정된 설정으로 복귀합니다")
         elif total is not None:
             state["samples"].append(total)
             if len(state["samples"]) >= SAMPLES and now - state["started"] >= MIN_SECONDS:
@@ -165,14 +165,14 @@ def balance(previous, names, info, reports, now, available=None, fingerprint=Non
                 if score > state["slow_score"] * GAIN:
                     table["best"][key] = state["workers"]
                     table["scores"].setdefault(key, {})[str(state["workers"])] = score
-                    adopt(state["workers"], "持续变慢，已改用少一档的配置")
+                    adopt(state["workers"], "지속적인 속도 저하로 한 단계 적은 설정으로 변경했습니다")
                 else:
-                    adopt(state["target"], "少一档没有更快，恢复已标定配置")
+                    adopt(state["target"], "한 단계 축소해도 더 빨라지지 않아 보정된 설정으로 복귀합니다")
     else:
         failed, total = _collect(state, names, reports)
         expected = table["scores"].get(key, {}).get(str(state["workers"]))
         if failed is not None:
-            adopt(failed if failed in choices else choices[0], "配置应用失败，保留当前配置")
+            adopt(failed if failed in choices else choices[0], "설정 적용에 실패하여 현재 설정을 유지합니다")
         elif total is not None and expected:
             if total < expected * SLOW:
                 state["slow"] += 1
@@ -186,7 +186,7 @@ def balance(previous, names, info, reports, now, available=None, fingerprint=Non
                 if index:
                     state.update(phase="check", target=state["workers"],
                                  slow_score=statistics.median(state["samples"]))
-                    request(choices[index - 1], "持续变慢，试少一档模拟进程")
+                    request(choices[index - 1], "지속적인 속도 저하로 시뮬레이션 프로세스를 한 단계 줄여 테스트합니다")
     return state, {"generation": state["generation"], "workers": state["workers"],
                    "envs": 192 // state["workers"], "tasks": len(names),
                    "reason": state["reason"]}

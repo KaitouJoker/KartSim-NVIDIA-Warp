@@ -11,8 +11,8 @@ import { showError } from '../utils/ui'
 //
 // The search inputs (q, range, filters) are only read by search() and
 // reset(): they validate the inputs and keep a snapshot, and every load
-// (paging, sorting, 刷新, silent reloads) queries that snapshot. Text typed
-// into a box without pressing 搜索 therefore never leaks into a page change.
+// (paging, sorting, 새로고침, silent reloads) queries that snapshot. Text typed
+// into a box without pressing 검색 therefore never leaks into a page change.
 
 export type SortOrder = '' | 'asc' | 'desc'
 
@@ -29,7 +29,7 @@ export interface PagedTable<T, F extends Record<string, QueryValue>> {
   total: number
   loading: boolean
   error: string
-  /** Whether a load has finished (empty text says 暂无数据 only then). */
+  /** Whether a load has finished (empty text says 데이터 없음 only then). */
   loaded: boolean
   /** Bumped when the sort is cleared, so the table clears its sort arrows. */
   sortResets: number

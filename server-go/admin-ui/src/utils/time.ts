@@ -73,15 +73,15 @@ export function beijingWallDate(ms: number): Date {
   return new Date(p.year, p.month - 1, p.day, p.hour, p.minute, p.second)
 }
 
-/** The far-future ban used for "永久" (2100-01-01 00:00:00 Beijing). */
+/** The far-future ban used for "영구" (2100-01-01 00:00:00 Beijing). */
 export const PERMANENT_BAN = Date.UTC(2100, 0, 1, -8, 0, 0)
 
-/** True for bans that run to 2099 or later (shown as 永久). */
+/** True for bans that run to 2099 or later (shown as 영구). */
 export function isPermanent(ms: number | null | undefined): boolean {
   return !!ms && ms >= Date.UTC(2099, 0, 1)
 }
 
-/** "3天 4小时" / "5小时 12分" / "12分 3秒" for a duration in ms. */
+/** "3일 4시간" / "5시간 12분" / "12분 3초" for a duration in ms. */
 export function formatDuration(ms: number | null | undefined): string {
   if (ms === null || ms === undefined || !Number.isFinite(ms) || ms < 0) return '—'
   const seconds = Math.floor(ms / 1000)
@@ -89,20 +89,20 @@ export function formatDuration(ms: number | null | undefined): string {
   const hours = Math.floor((seconds % 86400) / 3600)
   const minutes = Math.floor((seconds % 3600) / 60)
   const rest = seconds % 60
-  if (days > 0) return `${days}天 ${hours}小时`
-  if (hours > 0) return `${hours}小时 ${minutes}分`
-  if (minutes > 0) return `${minutes}分 ${rest}秒`
-  return `${rest}秒`
+  if (days > 0) return `${days}일 ${hours}시간`
+  if (hours > 0) return `${hours}시간 ${minutes}분`
+  if (minutes > 0) return `${minutes}분 ${rest}초`
+  return `${rest}초`
 }
 
-/** "12秒前" / "3分钟前" relative to the server's now. */
+/** "12초 전" / "3분 전" relative to the server's now. */
 export function formatAgo(now: number, at: number | null | undefined): string {
   if (!at) return '—'
   const seconds = Math.max(0, Math.round((now - at) / 1000))
-  if (seconds < 60) return `${seconds}秒前`
-  if (seconds < 3600) return `${Math.floor(seconds / 60)}分钟前`
-  if (seconds < 86400) return `${Math.floor(seconds / 3600)}小时前`
-  return `${Math.floor(seconds / 86400)}天前`
+  if (seconds < 60) return `${seconds}초 전`
+  if (seconds < 3600) return `${Math.floor(seconds / 60)}분 전`
+  if (seconds < 86400) return `${Math.floor(seconds / 3600)}시간 전`
+  return `${Math.floor(seconds / 86400)}일 전`
 }
 
 /** A race time "1:23.456" from milliseconds. */
@@ -120,8 +120,8 @@ export function rangeShortcuts() {
   const last = (days: number) => () => [beijingWallDate(beijingDayStart(Date.now()) - (days - 1) * day),
     beijingWallDate(Date.now())]
   return [
-    { text: '今天', value: today },
-    { text: '最近 7 天', value: last(7) },
-    { text: '最近 30 天', value: last(30) },
+    { text: '오늘', value: today },
+    { text: '최근 7일', value: last(7) },
+    { text: '최근 30일', value: last(30) },
   ]
 }

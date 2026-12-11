@@ -1,7 +1,7 @@
 import type { DriverKeys } from "./live-driver";
 
-// 指法 JSON, as every tool of this repository reads and writes it: FINGERING_STANDARD.md at the repository root.
-// The game's AI 榜 (client/src/timeattack/ai-input-file.ts, server-go/internal/data/airuns/input.go), this page,
+// 키 입력 JSON (저장소의 모든 도구가 읽고 쓰는 형식): FINGERING_STANDARD.md 참고.
+// 게임의 AI 랭킹 (client/src/timeattack/ai-input-file.ts, server-go/internal/data/airuns/input.go), 이 페이지,
 // and the panel's exports all use the one file. What makes a file a standard file is its core:
 //   format, timing.tickMs, conversion.sourceConfiguration, race.{trackId, kart.itemId, laps} and, for every
 //   physics tick (16 ms, or 8 ms in a file that says so), the ordered key events `edges` ({action: the game's
@@ -38,15 +38,15 @@ export const RESET_ACTION = 11;
 export const BOOST_ACTION = 5;
 /**
  * Tools of this project whose exports, before race.dualBoostAuto was written, came from a kart that arms its dual
- * booster (双喷) by itself: the game's 自动双重加速 setting, on by default and in the training environment. The
- * game's AI 榜 turns it off, so such a file drives differently there until dualBoostTaps() has run on it.
+ * booster (더블 부스터) by itself: the game's 자동 더블 부스터 setting, on by default and in the training environment. The
+ * game's AI 랭킹 turns it off, so such a file drives differently there until dualBoostTaps() has run on it.
  */
 const AUTO_DUAL_BOOST_SOURCES: readonly unknown[] = ["training-model", "web-live", "converted-key-edges"];
 
 /**
- * Whether a file's keys count on the kart arming its dual booster by itself (see FINGERING_STANDARD.md, 双喷).
+ * Whether a file's keys count on the kart arming its dual booster by itself (see FINGERING_STANDARD.md, 더블 부스터).
  * race.dualBoostAuto says so; a file without it is read by where it came from. false is the standard's own rule,
- * the AI 榜's: the dual booster fires only when the file taps the booster key for it.
+ * the AI 랭킹's: the dual booster fires only when the file taps the booster key for it.
  */
 export function dualBoostAuto(value: unknown): boolean {
   const data = value as any, flag = data?.race?.dualBoostAuto;
@@ -65,11 +65,11 @@ export interface Trajectory {
   /** The recorded race time; the file's length when it does not say (`timed` false). */
   raceMs: number; timed: boolean;
   flyingPet: { equipped: boolean; itemId: number | null };
-  /** The race settings: from conversion.sourceConfiguration, or the solo 国服 standard race of an older export. */
+  /** The race settings: from conversion.sourceConfiguration, or the solo CN-server standard race of an older export. */
   region: string; speed: number; booster: number; startSlot: number;
-  /** The kart's garage build (改装) the keys were driven with, as a bench/kart-build.ts code; absent for the stock kart. */
+  /** The kart's garage build (튜닝) the keys were driven with, as a bench/kart-build.ts code; absent for the stock kart. */
   build?: string;
-  /** The keys count on the kart arming its dual booster by itself; false is the AI 榜's rule (dualBoostAuto()). */
+  /** The keys count on the kart arming its dual booster by itself; false is the AI 랭킹's rule (dualBoostAuto()). */
   dualBoostAuto: boolean;
   /** Why the file is not a standard file (an export older than the standard); empty when it is one. */
   problems: string[];
@@ -102,63 +102,63 @@ export function edgesBetween(before: Partial<DriverKeys>, after: Partial<DriverK
 }
 
 /**
- * Why a file is not a 指法标准 file; an empty list means every tool here and the game's AI 榜 parser accept it.
+ * Why a file is not a 키 입력 표준 file; an empty list means every tool here and the game's AI 랭킹 parser accept it.
  * The same rules as the game's parseAIInput and the server's airuns.Parse, without their admission limits
  * (rankingProblems): a file for another server's rules is still a standard file.
  */
 export function standardProblems(value: unknown): string[] {
   const problems: string[] = [];
-  if (!isObject(value)) return ["文件不是 JSON 对象"];
-  if (value.format !== STANDARD_FORMAT) problems.push(`format 应为 ${STANDARD_FORMAT}`);
+  if (!isObject(value)) return ["파일이 JSON 객체가 아닙니다"];
+  if (value.format !== STANDARD_FORMAT) problems.push(`format은 ${STANDARD_FORMAT}여야 합니다`);
   const tickOk = isObject(value.timing) && isStandardTick(value.timing.tickMs);
-  if (!tickOk) problems.push(`timing.tickMs 应为 ${STANDARD_TICKS_MS.join(" 或 ")}`);
+  if (!tickOk) problems.push(`timing.tickMs는 ${STANDARD_TICKS_MS.join(" 또는 ")}여야 합니다`);
   // A file with another tick length is read as 16 ms ticks for the rest of the check; it is not a standard file either way.
   const tickMs: number = tickOk ? value.timing.tickMs : STANDARD_TICK_MS, maxTicks = standardMaxTicks(tickMs);
   const race = isObject(value.race) ? value.race : {};
   const source = isObject(value.conversion) && isObject(value.conversion.sourceConfiguration) ? value.conversion.sourceConfiguration : undefined;
   const trackOk = typeof race.trackId === "string" && /^[A-Za-z0-9_]{1,64}$/.test(race.trackId);
-  if (!trackOk) problems.push("race.trackId 应为游戏的赛道编号（字母、数字、下划线，最多 64 个字符）");
-  if (!isObject(race.kart) || !isInteger(race.kart.itemId, 0, 65535)) problems.push("race.kart.itemId 应为 0–65535 的车型编号");
-  if (!isInteger(race.laps, 1, 9)) problems.push("race.laps 应为 1–9");
-  if (!source) problems.push("缺少 conversion.sourceConfiguration（赛道、车型、服务器、速度、资源版本、个人/组队氮气、起步位）");
+  if (!trackOk) problems.push("race.trackId는 게임 트랙 ID(영문자, 숫자, 밑줄, 최대 64자)여야 합니다");
+  if (!isObject(race.kart) || !isInteger(race.kart.itemId, 0, 65535)) problems.push("race.kart.itemId는 0~65535 범위의 카트 번호여야 합니다");
+  if (!isInteger(race.laps, 1, 9)) problems.push("race.laps는 1~9 사이여야 합니다");
+  if (!source) problems.push("conversion.sourceConfiguration(트랙, 카트, 서버, 속도, 리소스 버전, 개인/팀 부스터, 출발 위치)가 누락되었습니다");
   else {
     if (typeof source.track !== "string" || !trackOk || source.track.toLowerCase() !== race.trackId.toLowerCase())
-      problems.push("conversion.sourceConfiguration.track 与 race.trackId 不一致");
+      problems.push("conversion.sourceConfiguration.track과 race.trackId가 일치하지 않습니다");
     if (!isInteger(source.kart, 0, 65535) || !isObject(race.kart) || source.kart !== race.kart.itemId)
-      problems.push("conversion.sourceConfiguration.kart 与 race.kart.itemId 不一致");
-    if (typeof source.region !== "string" || !source.region) problems.push("conversion.sourceConfiguration.region 应写明服务器规则（如 国服）");
-    if (typeof source.resourceVersion !== "string" || !source.resourceVersion) problems.push("conversion.sourceConfiguration.resourceVersion 应写明资源版本（如 p3553）");
-    if (!isInteger(source.speed, 0, 9)) problems.push("conversion.sourceConfiguration.speed 应为 0–9 的速度编号");
-    if (typeof source.personalNitro !== "boolean") problems.push("conversion.sourceConfiguration.personalNitro 应为 true（个人）或 false（组队）");
-    if (!isInteger(source.startSlot, 0, 8)) problems.push("conversion.sourceConfiguration.startSlot 应为 0–8 的起步位");
+      problems.push("conversion.sourceConfiguration.kart와 race.kart.itemId가 일치하지 않습니다");
+    if (typeof source.region !== "string" || !source.region) problems.push("conversion.sourceConfiguration.region에 서버 규칙을 명시해야 합니다");
+    if (typeof source.resourceVersion !== "string" || !source.resourceVersion) problems.push("conversion.sourceConfiguration.resourceVersion에 리소스 버전(예: p3553)을 명시해야 합니다");
+    if (!isInteger(source.speed, 0, 9)) problems.push("conversion.sourceConfiguration.speed는 0~9 범위의 속도 번호여야 합니다");
+    if (typeof source.personalNitro !== "boolean") problems.push("conversion.sourceConfiguration.personalNitro는 true(개인전) 또는 false(팀전)여야 합니다");
+    if (!isInteger(source.startSlot, 0, 8)) problems.push("conversion.sourceConfiguration.startSlot은 0~8 범위의 출발 위치여야 합니다");
   }
   const ticks = value.ticks;
   if (!Array.isArray(ticks) || ticks.length < 1 || ticks.length > maxTicks)
-    return [...problems, `ticks 应有 1–${maxTicks} 拍（最多 10 分钟）`];
+    return [...problems, `ticks는 1~${maxTicks}틱(최대 10분)이어야 합니다`];
   for (let i = 0; i < ticks.length; i++) {
     const tick = ticks[i];
-    if (!isObject(tick) || tick.tick !== i || tick.timeMs !== i * tickMs) return [...problems, `第 ${i + 1} 拍的 tick / timeMs 不连续`];
-    if (!Array.isArray(tick.edges)) return [...problems, `第 ${i + 1} 拍缺少按键事件 edges（没有事件时写空数组）`];
-    if (tick.edges.length > STANDARD_MAX_EDGES) return [...problems, `第 ${i + 1} 拍的按键事件超过 ${STANDARD_MAX_EDGES} 个`];
+    if (!isObject(tick) || tick.tick !== i || tick.timeMs !== i * tickMs) return [...problems, `${i + 1}번째 틱의 tick / timeMs가 연속적이지 않습니다`];
+    if (!Array.isArray(tick.edges)) return [...problems, `${i + 1}번째 틱에 키 입력 이벤트 edges가 없습니다(이벤트가 없으면 빈 배열 작성)`];
+    if (tick.edges.length > STANDARD_MAX_EDGES) return [...problems, `${i + 1}번째 틱의 키 입력 이벤트가 ${STANDARD_MAX_EDGES}개를 초과했습니다`];
     for (const edge of tick.edges)
       if (!isObject(edge) || !STANDARD_ACTIONS.includes(edge.action) || typeof edge.down !== "boolean")
-        return [...problems, `第 ${i + 1} 拍包含标准以外的按键事件`];
+        return [...problems, `${i + 1}번째 틱에 표준 외의 키 입력 이벤트가 포함되어 있습니다`];
   }
   return problems;
 }
 
-/** What keeps a standard file off the game's AI 榜 as it is today: it admits 国服 p3553 races only. */
+/** What keeps a standard file off the game's AI 랭킹 as it is today: it admits CN-server p3553 races only. */
 export function rankingProblems(value: unknown): string[] {
   const problems = standardProblems(value);
   if (problems.length) return problems;
   const source = (value as any).conversion.sourceConfiguration;
-  if (source.region !== "国服") problems.push(`AI 榜目前只收国服规则的指法（这份是 ${source.region}）`);
-  if (source.resourceVersion !== STANDARD_RESOURCE) problems.push(`AI 榜目前只收 ${STANDARD_RESOURCE} 资源版本的指法`);
+  if (source.region !== "国服") problems.push(`AI 랭킹은 현재 중국 서버 규칙의 키 입력 파일만 허용합니다(이 파일: ${source.region})`);
+  if (source.resourceVersion !== STANDARD_RESOURCE) problems.push(`AI 랭킹은 현재 ${STANDARD_RESOURCE} 리소스 버전의 키 입력 파일만 허용합니다`);
   return problems;
 }
 
 /** What every tool says about a file that still counts on the automatic dual booster. */
-export const AUTO_DUAL_BOOST_TEXT = "这份指法是开着“自动双喷”跑出来的，游戏的 AI 榜会关掉自动双喷，上榜后少了这些双喷会走偏、撞墙。先把双喷补成按键（训练面板“KSV 录像 → 指法”里选这份文件再下载，或重新从任务卡导出）";
+export const AUTO_DUAL_BOOST_TEXT = "이 키 입력 파일은 ‘자동 더블 부스터’를 켠 상태로 주행한 기록입니다. 게임 AI 랭킹에서는 자동 더블 부스터가 꺼지므로, 그대로 등록하면 경로가 틀어지거나 벽에 충돌할 수 있습니다. 먼저 더블 부스터를 키 입력으로 변환해 주세요(학습 패널의 ‘KSV 리플레이 → 키 입력’에서 이 파일을 선택해 다시 다운로드하거나, 작업 카드에서 다시 내보내기).";
 
 /** conversion.sourceConfiguration of a race, for the tools that write a standard file. */
 export function standardConfiguration(race: { trackId: string; kart: number; region?: string; speed?: number; booster?: number | boolean;
@@ -168,31 +168,31 @@ export function standardConfiguration(race: { trackId: string; kart: number; reg
 }
 
 /**
- * Reads a 指法 JSON: a standard file (with or without the diagnostic extensions), or an export older than the
+ * Reads a 키 입력 JSON: a standard file (with or without the diagnostic extensions), or an export older than the
  * standard (held keys per tick, no events, no sourceConfiguration), which still replays and says so in `problems`.
  *
  * What a file must have is checked strictly. A diagnostic extension that is malformed is left out and named in
- * `warnings` instead: the game's AI 榜 never reads the extensions, and a file it accepts has to load here too.
+ * `warnings` instead: the game's AI 랭킹 never reads the extensions, and a file it accepts has to load here too.
  * Never evaluates imported content.
  */
 export function parseTrajectory(value: unknown): Trajectory {
   const data = value as any;
   const fail = (message: string): never => { throw new Error(message); };
   const warnings: string[] = [];
-  if (!data || data.format !== STANDARD_FORMAT) fail("请选择指法 JSON（kart-ai-live-trajectory-v1）。");
+  if (!data || data.format !== STANDARD_FORMAT) fail("키 입력 JSON(kart-ai-live-trajectory-v1)을 선택해 주세요.");
   const r = data.race, t = data.timing;
   if (!r || !/^[A-Za-z0-9_-]+$/.test(r.trackId ?? "") || !Number.isSafeInteger(r.kart?.itemId) || r.kart.itemId < 0 ||
       !Number.isSafeInteger(r.laps) || r.laps < 1)
-    fail("JSON 缺少有效的赛道、车型或圈数。");
-  if (!isStandardTick(t?.tickMs)) fail(`JSON 的物理 tick 时长不受支持（应为每 tick ${STANDARD_TICKS_MS.join(" 或 ")} ms）。`);
-  if (!Array.isArray(data.ticks) || !data.ticks.length || data.ticks.length > 200000) fail("JSON 的 tick 记录为空或过长。");
+    fail("JSON에 유효한 트랙, 카트 또는 랩 수가 없습니다.");
+  if (!isStandardTick(t?.tickMs)) fail(`지원하지 않는 물리 틱 길이입니다(틱당 ${STANDARD_TICKS_MS.join(" 또는 ")} ms여야 함).`);
+  if (!Array.isArray(data.ticks) || !data.ticks.length || data.ticks.length > 200000) fail("JSON의 틱 기록이 비어 있거나 너무 깁니다.");
   const source = data.conversion?.sourceConfiguration;
   if (source !== undefined) {
     // A file that names its race twice has to name the same race: nothing downstream may pick the other one.
     if (!isObject(source) || typeof source.track !== "string" || source.track.toLowerCase() !== r.trackId.toLowerCase() ||
         source.kart !== r.kart.itemId || typeof source.personalNitro !== "boolean" || !isInteger(source.speed, 0, 9) ||
         !isInteger(source.startSlot, 0, 8) || typeof source.region !== "string" || !source.region)
-      fail("JSON 的 conversion.sourceConfiguration 无效，或与 race 里的赛道、车型不一致。");
+      fail("JSON의 conversion.sourceConfiguration이 올바르지 않거나 race의 트랙·카트와 일치하지 않습니다.");
   }
   const hasEdges = data.ticks.some((tick: any) => tick?.edges !== undefined);
 
@@ -200,50 +200,50 @@ export function parseTrajectory(value: unknown): Trajectory {
   const none = { equipped: false, itemId: null as number | null };
   let pet = r.flyingPet ?? none;
   if (typeof pet.equipped !== "boolean" || (pet.equipped ? !Number.isSafeInteger(pet.itemId) || pet.itemId <= 0 : pet.itemId !== null)) {
-    warnings.push("飞宠配置无效，按没有飞宠处理"); pet = none;
+    warnings.push("플라잉 펫 설정이 올바르지 않아 미장착으로 처리합니다"); pet = none;
   }
   let repeat = t.repeat ?? 1;
-  if (!Number.isSafeInteger(repeat) || repeat < 1) { warnings.push("timing.repeat 无效，已忽略"); repeat = 1; }
-  if (t.actionGranularity !== undefined && t.actionGranularity !== "per-physics-tick") warnings.push("timing.actionGranularity 不是逐物理 tick，已忽略：按逐拍记录读取");
-  if (r.ticks !== undefined && r.ticks !== data.ticks.length) warnings.push("race.ticks 与实际拍数不一致，以实际拍数为准");
+  if (!Number.isSafeInteger(repeat) || repeat < 1) { warnings.push("timing.repeat가 올바르지 않아 무시했습니다"); repeat = 1; }
+  if (t.actionGranularity !== undefined && t.actionGranularity !== "per-physics-tick") warnings.push("timing.actionGranularity가 물리 틱 단위가 아니므로 무시하고 틱별 기록으로 읽습니다");
+  if (r.ticks !== undefined && r.ticks !== data.ticks.length) warnings.push("race.ticks가 실제 틱 수와 일치하지 않아 실제 틱 수를 기준으로 처리합니다");
   let timed = r.raceMs !== undefined;
-  if (timed && (!Number.isFinite(r.raceMs) || r.raceMs < 0)) { warnings.push("race.raceMs 无效，已忽略"); timed = false; }
+  if (timed && (!Number.isFinite(r.raceMs) || r.raceMs < 0)) { warnings.push("race.raceMs가 올바르지 않아 무시했습니다"); timed = false; }
   const validRow = (row: unknown): row is number[] => Array.isArray(row) && row.length === 11 && row.every(Number.isFinite);
   let hasState = data.start !== undefined || data.ticks.some((tick: any) => tick?.state !== undefined);
   if (hasState && !(validRow(data.start) && data.ticks.every((tick: any) => validRow(tick?.state)))) {
-    warnings.push("车辆状态记录不完整或无效，已忽略：重放时不做逐拍核对"); hasState = false;
+    warnings.push("차량 상태 기록이 불완전하거나 올바르지 않아 무시했습니다(리플레이 시 틱별 대조 생략)"); hasState = false;
   }
   let build: string | undefined = r.build === undefined || r.build === "" ? undefined : r.build;
   if (build !== undefined && (typeof build !== "string" || !/^[A-Za-z0-9]{1,128}$/.test(build))) {
-    warnings.push("改装码 race.build 无效，已忽略：按原厂车处理"); build = undefined;
+    warnings.push("튜닝 코드 race.build가 올바르지 않아 무시하고 순정 카트로 처리합니다"); build = undefined;
   }
-  if (r.dualBoostAuto !== undefined && typeof r.dualBoostAuto !== "boolean") warnings.push("race.dualBoostAuto 应为 true 或 false，已忽略：按文件来源判断");
+  if (r.dualBoostAuto !== undefined && typeof r.dualBoostAuto !== "boolean") warnings.push("race.dualBoostAuto는 true 또는 false여야 합니다. 무시하고 파일 출처에 따라 판단합니다");
   let keysMismatch = false, actionInvalid = false;
 
   const held = Object.fromEntries(REPLAY_KEYS.map(key => [key, false])) as unknown as DriverKeys;
   const ticks = data.ticks.map((tick: any, i: number) => {
-    if (!tick || tick.tick !== i || tick.timeMs !== i * t.tickMs) fail(`第 ${i + 1} 拍的时间无效。`);
+    if (!tick || tick.tick !== i || tick.timeMs !== i * t.tickMs) fail(`${i + 1}번째 틱의 시간이 올바르지 않습니다.`);
     const keysOk = !!tick.keys && typeof tick.keys === "object" && REPLAY_KEYS.every(key => typeof tick.keys[key] === "boolean");
     let edges: ReplayEdge[] | undefined;
     if (hasEdges) {
-      if (!Array.isArray(tick.edges) || tick.edges.length > 1024) fail(`第 ${i + 1} 拍的按键事件无效。`);
+      if (!Array.isArray(tick.edges) || tick.edges.length > 1024) fail(`${i + 1}번째 틱의 키 입력 이벤트가 올바르지 않습니다.`);
       edges = tick.edges.map((edge: any) => {
         if (!edge || !STANDARD_ACTIONS.includes(edge.action) || typeof edge.down !== "boolean")
-          fail(`第 ${i + 1} 拍包含不支持的按键事件。`);
+          fail(`${i + 1}번째 틱에 지원하지 않는 키 입력 이벤트가 포함되어 있습니다.`);
         const key = EDGE_KEY[edge.action];
         if (key) held[key] = edge.down;
         return { action: edge.action, down: edge.down };
       });
       // The events are what is replayed; held keys beside them are a convenience that must not say otherwise.
       if (tick.keys !== undefined && (!keysOk || REPLAY_KEYS.some(key => held[key] !== tick.keys[key]))) keysMismatch = true;
-    } else if (!keysOk) fail(`第 ${i + 1} 拍既没有按键事件 edges，也没有完整的按住状态 keys。`);
+    } else if (!keysOk) fail(`${i + 1}번째 틱에 키 입력 이벤트(edges)와 키 유지 상태(keys)가 모두 없습니다.`);
     const keys = Object.fromEntries(REPLAY_KEYS.map(key => [key, hasEdges ? held[key] : tick.keys[key]])) as unknown as DriverKeys;
     let action = tick.action;
     if (action !== undefined && (!Number.isSafeInteger(action) || action < 0)) { actionInvalid = true; action = undefined; }
     return { keys, action: action ?? actionOf(keys), state: hasState ? [...tick.state] : undefined, edges };
   });
-  if (keysMismatch) warnings.push("按住状态 keys 与按键事件 edges 不一致，以按键事件为准");
-  if (actionInvalid) warnings.push("部分动作编号 action 无效，已按按键重新计算");
+  if (keysMismatch) warnings.push("키 유지 상태(keys)와 키 입력 이벤트(edges)가 일치하지 않아 키 입력 이벤트를 기준으로 처리합니다");
+  if (actionInvalid) warnings.push("일부 동작 번호(action)가 올바르지 않아 키 입력 기준으로 다시 계산했습니다");
   // New exports carry the actual page configuration. Older exports can still be replayed, with a visible note.
   let environment: Trajectory["environment"];
   if (data.environment != null) {
@@ -253,15 +253,15 @@ export function parseTrajectory(value: unknown): Trajectory {
         !rules?.shape || ["rawHalfWidth", "rawHalfLength", "scaleX", "scaleY", "rawHeight"].some(k => !Number.isFinite(rules.shape[k])) ||
         !rules.clipMs || typeof rules.clipMs !== "object" || Object.values(rules.clipMs).some(v => typeof v !== "number" || !Number.isFinite(v)) ||
         !rules.visual || !Number.isFinite(rules.visual.autoChargeLowSpeed) || !Number.isFinite(rules.visual.transformTime) ||
-        typeof rules.visual.isTransformAutoCharge !== "boolean") warnings.push("车辆参数记录不完整，已忽略：重放时不核对车辆参数");
+        typeof rules.visual.isTransformAutoCharge !== "boolean") warnings.push("차량 파라미터 기록이 불완전하여 무시했습니다(리플레이 시 차량 파라미터 대조 생략)");
     else environment = { tuning: { ...tuning }, rules };
   }
   const raceMs = timed ? r.raceMs : (ticks.length - 1) * t.tickMs;
-  // The race fields of exports older than the standard: the trainer's own (speed, booster), else the solo 国服 standard race.
+  // The race fields of exports older than the standard: the trainer's own (speed, booster), else the solo CN-server standard race.
   const speed = source?.speed ?? (isInteger(r.speed, 0, 9) ? r.speed : 7);
   const booster = source ? +!source.personalNitro : r.booster === 1 || r.mode === "组队" ? 1 : 0;
   return { mode: "replay", track: r.trackId, name: String(r.trackName || r.trackId), kart: r.kart.itemId,
-    kartName: String(r.kart.name || `车型 ${r.kart.itemId}`), laps: r.laps, tickMs: t.tickMs, repeat,
+    kartName: String(r.kart.name || `카트 ${r.kart.itemId}`), laps: r.laps, tickMs: t.tickMs, repeat,
     seconds: (raceMs + t.tickMs) / 1000, raceMs, timed, flyingPet: { ...pet },
     region: source?.region ?? String(r.speedVersion ?? "国服"), speed, booster, startSlot: source?.startSlot ?? 0, build,
     dualBoostAuto: dualBoostAuto(data),
@@ -291,13 +291,13 @@ export function upgradeTrajectory(value: unknown): any {
     standardConfiguration({ trackId, kart: parsed.kart, region: parsed.region, speed: parsed.speed,
       booster: parsed.booster, startSlot: parsed.startSlot }) }, ticks };
   const left = standardProblems(upgraded);
-  if (left.length) throw new Error(`这份指法无法升级为标准格式：${left.join("；")}`);
+  if (left.length) throw new Error(`이 키 입력 파일을 표준 형식으로 업그레이드할 수 없습니다: ${left.join("; ")}`);
   return upgraded;
 }
 
 /**
- * The standard core of a file, without the diagnostic extensions: what the game's AI 榜 reads, and nothing else.
- * The core cannot say that its keys count on the automatic dual booster, and the AI 榜 would drive such keys
+ * The standard core of a file, without the diagnostic extensions: what the game's AI 랭킹 reads, and nothing else.
+ * The core cannot say that its keys count on the automatic dual booster, and the AI 랭킹 would drive such keys
  * differently, so a file that does is refused: bench/fingering-dual-boost.ts puts the taps into it first.
  */
 export function standardCore(value: unknown): any {
@@ -319,7 +319,7 @@ export class TrajectoryDriver {
   constructor(readonly recording: Trajectory) {}
   beforeTick(): DriverKeys {
     const tick = this.recording.ticks[this.ticks];
-    if (!tick) throw new Error("按键记录已播放完毕。");
+    if (!tick) throw new Error("키 입력 기록 재생이 완료되었습니다.");
     this.ticks++;
     this.action = tick.action;
     this.edges = tick.edges;
@@ -342,7 +342,7 @@ export function driveByEdges(env: any): { edges: ReplayEdge[]; readonly held: Dr
   env.applyKeys = () => {
     for (const edge of drive.edges) {
       if (edge.action === RESET_ACTION && edge.down)
-        throw new Error("这份指法按了复位键（R）。本地模拟环境没有手动复位，请在游戏的 AI 榜里跑这份指法。");
+        throw new Error("이 키 입력 파일에는 리셋 키(R) 입력이 포함되어 있습니다. 로컬 시뮬레이션 환경에서는 수동 리셋을 지원하지 않으므로 게임 내 AI 랭킹에서 실행해 주세요.");
       const key = EDGE_KEY[edge.action];
       if (key) held[key] = edge.down;
     }
@@ -359,6 +359,6 @@ export function trajectoryDifference(actual: number[], expected: number[]): stri
   const velocity = Math.hypot(...actual.slice(3, 6).map((v, i) => v - expected[i + 3]!));
   if (position > 0.01 || velocity > 0.01 || Math.abs(actual[6]! - expected[6]!) > 0.0001 ||
       actual.slice(7, 10).some((v, i) => v !== expected[i + 7]))
-    return `位置差 ${position.toFixed(3)} 米，速度差 ${velocity.toFixed(3)} 米/秒`;
+    return `위치 차이 ${position.toFixed(3)} m, 속도 차이 ${velocity.toFixed(3)} m/s`;
   return undefined;
 }

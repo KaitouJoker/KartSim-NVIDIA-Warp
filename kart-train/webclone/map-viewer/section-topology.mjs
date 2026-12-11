@@ -13,11 +13,11 @@ export function layoutSectionTopology(reference, roles) {
     segment.sectionIds.map(index => [index, segment.id])));
   const edges = reference.edges.map((edge, index) => {
     const from = byId.get(edge.from), to = byId.get(edge.to);
-    if (!from || !to) throw new Error(`拓扑连接指向未知分段：${edge.from} → ${edge.to}`);
+    if (!from || !to) throw new Error(`토폴로지 연결이 알 수 없는 구간을 가리킵니다: ${edge.from} → ${edge.to}`);
     const segment = reference.segments.find(item => item.id === edge.from);
     const nativeEdge = segment.exitGates.find(item => bySection.get(item.section) === edge.to &&
       item.gate.name === edge.gate.name);
-    if (!nativeEdge) throw new Error(`拓扑连接与原始出口不一致：${edge.from} → ${edge.to}`);
+    if (!nativeEdge) throw new Error(`토폴로지 연결이 원본 출구와 일치하지 않습니다: ${edge.from} → ${edge.to}`);
     const result = { from: from.id, to: to.id, index, back: false,
       final: edge.gate.final === true, gate: edge.gate.name,
       afterFinal: from.afterFinal && !edge.gate.final };
@@ -37,7 +37,7 @@ export function layoutSectionTopology(reference, roles) {
     colors.set(node.id, 2);
   }
   const start = byId.get(reference.startSegment);
-  if (!start) throw new Error('拓扑图缺少起点');
+  if (!start) throw new Error('토폴로지 그래프에 시작 구간이 없습니다');
   visit(start);
   for (const node of nodes) if (!colors.has(node.id)) visit(node);
 
@@ -117,7 +117,7 @@ export function mountSectionTopology(container, summary, reference, roles, onSel
   const arrowId = `topology-arrow-${++nextMount}`;
   const graph = layoutSectionTopology(reference, roles);
   const svg = element('svg', { class: 'topology-svg', width: graph.width, height: graph.height,
-    viewBox: `0 0 ${graph.width} ${graph.height}`, role: 'group', 'aria-label': `${reference.track} 分段连接图` });
+    viewBox: `0 0 ${graph.width} ${graph.height}`, role: 'group', 'aria-label': `${reference.track} 구간 연결도` });
   const defs = element('defs');
   const marker = element('marker', { id: arrowId, viewBox: '0 0 8 8', refX: 7, refY: 4,
     markerWidth: 5, markerHeight: 5, orient: 'auto-start-reverse' });
@@ -129,30 +129,30 @@ export function mountSectionTopology(container, summary, reference, roles, onSel
   for (const edge of graph.edges) {
     const group = element('g', { class: `topology-edge${edge.back ? ' back' : ''}${edge.final ? ' finish' : ''}${edge.afterFinal ? ' after-final' : ''}`,
       'data-from': edge.from, 'data-to': edge.to, 'data-final': edge.final, 'data-back': edge.back });
-    group.append(element('title', {}, `${byId.get(edge.from).label} → ${byId.get(edge.to).label}${edge.gate ? ` · ${edge.gate}` : ''}${edge.final ? ' · 终点 final=true' : ''}${edge.afterFinal ? ' · 终点后拓扑衔接，不代表路面连续' : ''}`));
+    group.append(element('title', {}, `${byId.get(edge.from).label} → ${byId.get(edge.to).label}${edge.gate ? ` · ${edge.gate}` : ''}${edge.final ? ' · 결승선 final=true' : ''}${edge.afterFinal ? ' · 결승선 이후 토폴로지 연결(노면 연속 아님)' : ''}`));
     group.append(element('path', { d: edge.path, 'marker-end': `url(#${arrowId})` }));
     const from = byId.get(edge.from), to = byId.get(edge.to);
-    if (edge.final) group.append(element('text', { x: from.x + 10, y: (from.y + to.y) / 2 + 3 }, '终点'));
-    if (edge.back) group.append(element('text', { x: edge.returnX + 5, y: from.y + 29 }, `↶ 回到 ${to.label}`));
+    if (edge.final) group.append(element('text', { x: from.x + 10, y: (from.y + to.y) / 2 + 3 }, '결승'));
+    if (edge.back) group.append(element('text', { x: edge.returnX + 5, y: from.y + 29 }, `↶ ${to.label} 복귀`));
     svg.append(group);
     edgeElements.set(edge.index, group);
   }
   if (graph.remnantTop !== null) {
     svg.append(element('line', { class: 'topology-separator', x1: 12, x2: graph.width - 12,
       y1: graph.remnantTop - 10, y2: graph.remnantTop - 10 }));
-    svg.append(element('text', { class: 'topology-remnant-label', x: 16, y: graph.remnantTop + 9 }, '不可达残留 · 与起点不连通'));
+    svg.append(element('text', { class: 'topology-remnant-label', x: 16, y: graph.remnantTop + 9 }, '도달 불가 잔여 · 시작 구간과 미연결'));
   }
   for (const node of graph.nodes) {
-    const role = !node.reachable ? '不可达残留' : node.start ? '起点' : node.afterFinal ? '终点后'
-      : node.outgoing.length > 1 ? '分流' : node.incoming.length > 1 ? '汇流' : '路线段';
+    const role = !node.reachable ? '도달 불가 잔여' : node.start ? '시작' : node.afterFinal ? '결승선 이후'
+      : node.outgoing.length > 1 ? '분기' : node.incoming.length > 1 ? '합류' : '경로 구간';
     const group = element('g', { class: `topology-node${!node.reachable ? ' unreachable' : ''}${node.afterFinal ? ' after-final' : ''}`,
       transform: `translate(${node.x},${node.y})`, role: 'button', tabindex: 0,
-      'aria-label': `${node.label} · ${role} · ${node.incoming.length} 入 / ${node.outgoing.length} 出`,
+      'aria-label': `${node.label} · ${role} · 진입 ${node.incoming.length} / 진출 ${node.outgoing.length}`,
       'aria-current': false, 'data-node': node.id });
-    group.append(element('title', {}, `${node.label} · ${role}\n前驱：${node.incoming.map(edge => byId.get(edge.from).label).join('、') || '无'}\n后继：${node.outgoing.map(edge => byId.get(edge.to).label).join('、') || '无'}`));
+    group.append(element('title', {}, `${node.label} · ${role}\n이전 구간: ${node.incoming.map(edge => byId.get(edge.from).label).join(', ') || '없음'}\n다음 구간: ${node.outgoing.map(edge => byId.get(edge.to).label).join(', ') || '없음'}`));
     group.append(element('rect', { x: -29, y: -13, width: 58, height: 26, rx: 6 }));
     group.append(element('text', { 'text-anchor': 'middle', y: 4 }, node.label));
-    if (node.start) group.append(element('text', { class: 'topology-badge', x: 37, y: 4 }, '起点'));
+    if (node.start) group.append(element('text', { class: 'topology-badge', x: 37, y: 4 }, '시작'));
     group.addEventListener('click', () => onSelect(node.id));
     group.addEventListener('keydown', event => {
       if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); onSelect(node.id); }
@@ -176,9 +176,9 @@ export function mountSectionTopology(container, summary, reference, roles, onSel
       for (const [key, item] of nodeElements) item.setAttribute('aria-current', String(key === id));
       for (const edge of graph.edges) edgeElements.get(edge.index).classList.toggle('connected', edge.from === id || edge.to === id);
       const node = byId.get(id);
-      const role = !node.reachable ? '不可达残留' : node.afterFinal ? '终点后' : node.start ? '起点'
-        : node.outgoing.length > 1 ? '分流' : node.incoming.length > 1 ? '汇流' : '路线段';
-      summary.textContent = `${node.label} · ${role} · ${node.incoming.length} 入 / ${node.outgoing.length} 出`;
+      const role = !node.reachable ? '도달 불가 잔여' : node.afterFinal ? '결승선 이후' : node.start ? '시작'
+        : node.outgoing.length > 1 ? '분기' : node.incoming.length > 1 ? '합류' : '경로 구간';
+      summary.textContent = `${node.label} · ${role} · 진입 ${node.incoming.length} / 진출 ${node.outgoing.length}`;
       locate();
     },
   };

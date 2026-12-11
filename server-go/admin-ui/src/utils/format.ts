@@ -1,7 +1,7 @@
 // Display helpers: numbers with thousands separators, "—" for missing
-// values, and Chinese labels of the API's enum values.
+// values, and Korean labels of the API's enum values.
 
-const numbers = new Intl.NumberFormat('zh-CN')
+const numbers = new Intl.NumberFormat('ko-KR')
 
 /** 1,234,567; "—" for null/undefined/''. */
 export function formatNumber(value: number | null | undefined): string {
@@ -9,7 +9,7 @@ export function formatNumber(value: number | null | undefined): string {
   return numbers.format(value)
 }
 
-const heap = new Intl.NumberFormat('zh-CN', { minimumFractionDigits: 1, maximumFractionDigits: 1 })
+const heap = new Intl.NumberFormat('ko-KR', { minimumFractionDigits: 1, maximumFractionDigits: 1 })
 
 /** A heap size in MB with one decimal ("0.6 MB"); "—" when missing. */
 export function formatHeap(value: number | null | undefined): string {
@@ -29,7 +29,7 @@ export function text(value: unknown): string {
   return String(value)
 }
 
-export const currencyNames: Record<string, string> = { coupon: '点券', lucci: '金币', koin: 'K币', exp: '经验' }
+export const currencyNames: Record<string, string> = { coupon: '쿠폰', lucci: '루찌', koin: 'K코인', exp: '경험치' }
 
 export function currencyName(currency: string | null | undefined): string {
   return currency ? currencyNames[currency] ?? currency : '—'
@@ -40,54 +40,54 @@ export type TagType = 'primary' | 'success' | 'info' | 'warning' | 'danger'
 export const currencyTags: Record<string, TagType> = { coupon: 'warning', lucci: 'success', koin: 'primary', exp: 'info' }
 
 export const currencyOptions = [
-  { value: 'coupon', label: '点券' },
-  { value: 'lucci', label: '金币' },
-  { value: 'koin', label: 'K币' },
-  { value: 'exp', label: '经验' },
+  { value: 'coupon', label: '쿠폰' },
+  { value: 'lucci', label: '루찌' },
+  { value: 'koin', label: 'K코인' },
+  { value: 'exp', label: '경험치' },
 ]
 
 /** Ledger reasons (wallet_ledger.reason / exp_ledger.reason). */
 export const reasonNames: Record<string, string> = {
-  starter: '新手礼包',
-  race: '比赛奖励',
-  racebonus: '比赛赠送',
-  shopclaim: '商城领取',
-  levelup: '升级奖励',
-  timeattack: '计时赛奖励',
-  purchase: '商城购买',
-  admin: '管理员发放',
-  lottery: '抽奖',
-  lotterydaily: '每日免费道具',
-  clubcreate: '创建俱乐部',
-  clubdonate: '俱乐部捐助',
-  clubwelfare: '俱乐部福利',
-  dictionary: '道具图鉴',
-  expedition: '赛车探险队',
-  license: '驾照考试',
-  rewardbox: '奖励箱',
-  cityfuel: '卡丁城加油',
-  cityrescue: '道路救援',
+  starter: '신규 패키지',
+  race: '경기 보상',
+  racebonus: '경기 보너스',
+  shopclaim: '상점 수령',
+  levelup: '레벨업 보상',
+  timeattack: '타임어택 보상',
+  purchase: '상점 구매',
+  admin: '관리자 지급',
+  lottery: '뽑기',
+  lotterydaily: '일일 무료 아이템',
+  clubcreate: '클럽 생성',
+  clubdonate: '클럽 기부',
+  clubwelfare: '클럽 복지',
+  dictionary: '아이템 도감',
+  expedition: '카트 탐험대',
+  license: '라이선스 시험',
+  rewardbox: '보상함',
+  cityfuel: '카트 시티 주유',
+  cityrescue: '긴급 견인',
 }
 
 export function reasonName(reason: string | null | undefined): string {
   return reason ? reasonNames[reason] ?? reason : '—'
 }
 
-export const reasonOptions = Object.entries(reasonNames).map(([value, label]) => ({ value, label: `${label}（${value}）` }))
+export const reasonOptions = Object.entries(reasonNames).map(([value, label]) => ({ value, label: `${label} (${value})` }))
 
 /** Inventory sources. */
 const sourceNames: Record<string, string> = {
-  starter: '新手礼包',
-  shop: '商城',
-  pack: '礼包',
-  daily: '每日免费',
-  lottery: '抽奖/开箱',
-  license: '驾照考试',
-  expedition: '赛车探险队',
-  rewardbox: '奖励箱',
-  admin: '管理员',
-  quest: '任务',
-  club: '俱乐部',
+  starter: '신규 패키지',
+  shop: '상점',
+  pack: '패키지',
+  daily: '일일 무료',
+  lottery: '뽑기/상자',
+  license: '라이선스 시험',
+  expedition: '카트 탐험대',
+  rewardbox: '보상함',
+  admin: '관리자',
+  quest: '퀘스트',
+  club: '클럽',
 }
 
 export function sourceName(source: string | null | undefined): string {
@@ -95,15 +95,15 @@ export function sourceName(source: string | null | undefined): string {
 }
 
 export const gameplayNames: Record<string, string> = {
-  ordinary: '竞速',
-  grip: '抓地',
-  shadow: '幽灵',
-  roadblock: '挡人',
+  ordinary: '스피드',
+  grip: '그립',
+  shadow: '고스트',
+  roadblock: '블로킹',
   lte: 'LTE',
-  giant: '巨人',
+  giant: '자이언트',
   rp: 'RP',
-  item: '道具',
-  brawl: '50人乱斗',
+  item: '아이템',
+  brawl: '50인 난투',
 }
 
 export function gameplayName(gameplay: string | null | undefined): string {
@@ -112,7 +112,7 @@ export function gameplayName(gameplay: string | null | undefined): string {
 
 export const gameplayOptions = Object.entries(gameplayNames).map(([value, label]) => ({ value, label }))
 
-export const loginKindNames: Record<string, string> = { login: '登录', register: '注册', resume: '自动登录' }
+export const loginKindNames: Record<string, string> = { login: '로그인', register: '회원가입', resume: '자동 로그인' }
 
 export function loginKindName(kind: string | null | undefined): string {
   return kind ? loginKindNames[kind] ?? kind : '—'
@@ -128,16 +128,16 @@ export function loginKindTag(kind: string | null | undefined): TagType {
 
 /** The anti-cheat checks (ANTICHEAT.md 2). */
 export const antiCheatChecks: Record<string, string> = {
-  TELEPORT: '坐标瞬移',
-  SPEED: '移动速度异常',
-  CLOCK: '时钟加速',
-  PROGRESS: '赛道进度异常',
-  LAP: '圈数异常',
-  FINISH_TIME: '完赛时间异常',
-  FINISH_EARLY: '未跑完就完赛',
-  FINISH_FAST: '完赛过快',
-  CUBE_RATE: '道具箱拾取过快',
-  BAD_FRAME: '运动帧格式无效',
+  TELEPORT: '좌표 순간이동',
+  SPEED: '이동 속도 이상',
+  CLOCK: '클럭 가속',
+  PROGRESS: '트랙 진행도 이상',
+  LAP: '랩 수 이상',
+  FINISH_TIME: '완주 시간 이상',
+  FINISH_EARLY: '미완주 상태에서 완주',
+  FINISH_FAST: '비정상적 빠른 완주',
+  CUBE_RATE: '아이템 박스 과속 획득',
+  BAD_FRAME: '유효하지 않은 모션 프레임 형식',
 }
 
 export function antiCheatCheck(code: string | null | undefined): string {
@@ -147,8 +147,8 @@ export function antiCheatCheck(code: string | null | undefined): string {
 export const antiCheatCheckOptions = Object.entries(antiCheatChecks).map(([value, label]) => ({ value, label }))
 
 export const antiCheatActions: Record<string, { label: string; type: TagType }> = {
-  kick: { label: '已踢出', type: 'danger' },
-  log: { label: '仅记录', type: 'warning' },
+  kick: { label: '퇴장됨', type: 'danger' },
+  log: { label: '기록만 함', type: 'warning' },
 }
 
 export const antiCheatActionOptions = Object.entries(antiCheatActions).map(([value, { label }]) => ({ value, label }))
@@ -157,13 +157,13 @@ export function antiCheatAction(action: string | null | undefined): { label: str
   return (action && antiCheatActions[action]) || { label: text(action), type: 'info' }
 }
 
-export const drawKindNames: Record<string, string> = { treasure: '寻宝', gacha: '精品道具场' }
+export const drawKindNames: Record<string, string> = { treasure: '보물찾기', gacha: '프리미엄 뽑기' }
 
 export function drawKindName(kind: string | null | undefined): string {
   return kind ? drawKindNames[kind] ?? kind : '—'
 }
 
-const clubGrades: Record<string, string> = { '1': '会长', '2': '管理层', '3': '优秀会员', '4': '会员' }
+const clubGrades: Record<string, string> = { '1': '클럽장', '2': '운영진', '3': '우수 멤버', '4': '멤버' }
 
 export function clubGradeName(grade: number | string | null | undefined): string {
   if (grade === null || grade === undefined || grade === '') return '—'
@@ -172,9 +172,9 @@ export function clubGradeName(grade: number | string | null | undefined): string
 
 /** ClubRow.state. */
 export const clubStates: Record<string, { label: string; type: TagType }> = {
-  active: { label: '正常', type: 'success' },
-  breaking: { label: '解散中', type: 'warning' },
-  disbanded: { label: '已解散', type: 'danger' },
+  active: { label: '정상', type: 'success' },
+  breaking: { label: '해산 중', type: 'warning' },
+  disbanded: { label: '해산됨', type: 'danger' },
 }
 
 export const clubStateOptions = Object.entries(clubStates).map(([value, { label }]) => ({ value, label }))
@@ -183,19 +183,19 @@ export function clubState(state: string | null | undefined): { label: string; ty
   return (state && clubStates[state]) || { label: state || '—', type: 'info' }
 }
 
-/** License levels (驾照: baseStringBag licenseLevel1..6); 0 is none. */
-const licenseLevels: Record<string, string> = { '0': '无', '1': '新手', '2': '初级', '3': 'L3', '4': 'L2', '5': 'L1', '6': 'PRO' }
+/** License levels (라이선스: baseStringBag licenseLevel1..6); 0 is none. */
+const licenseLevels: Record<string, string> = { '0': '없음', '1': '초보', '2': '초급', '3': 'L3', '4': 'L2', '5': 'L1', '6': 'PRO' }
 
 export function licenseLevelName(level: number | null | undefined): string {
   if (level === null || level === undefined) return '—'
-  return licenseLevels[String(level)] ?? `等级 ${level}`
+  return licenseLevels[String(level)] ?? `등급 ${level}`
 }
 
 /** Reward box sources (rewardMajorType). */
 export const rewardBoxSources: Record<string, { label: string; type: TagType }> = {
-  quest: { label: '任务', type: 'primary' },
-  club: { label: '俱乐部', type: 'success' },
-  admin: { label: '管理员', type: 'warning' },
+  quest: { label: '퀘스트', type: 'primary' },
+  club: { label: '클럽', type: 'success' },
+  admin: { label: '관리자', type: 'warning' },
 }
 
 export const rewardBoxSourceOptions = Object.entries(rewardBoxSources).map(([value, { label }]) => ({ value, label }))
@@ -206,9 +206,9 @@ export function rewardBoxSource(source: string | null | undefined): { label: str
 
 /** RewardBoxRow.state. */
 export const rewardBoxStates: Record<string, { label: string; type: TagType }> = {
-  unclaimed: { label: '未领取', type: 'warning' },
-  claimed: { label: '已领取', type: 'success' },
-  expired: { label: '已过期', type: 'info' },
+  unclaimed: { label: '미수령', type: 'warning' },
+  claimed: { label: '수령 완료', type: 'success' },
+  expired: { label: '만료됨', type: 'info' },
 }
 
 export const rewardBoxStateOptions = Object.entries(rewardBoxStates).map(([value, { label }]) => ({ value, label }))
@@ -219,8 +219,8 @@ export function rewardBoxState(state: string | null | undefined): { label: strin
 
 /** MapRow.hidden as a state (the list's state filter: public, hidden). */
 export const mapStates: Record<string, { label: string; type: TagType }> = {
-  public: { label: '公开', type: 'success' },
-  hidden: { label: '已隐藏', type: 'info' },
+  public: { label: '공개', type: 'success' },
+  hidden: { label: '숨김', type: 'info' },
 }
 
 export const mapStateOptions = Object.entries(mapStates).map(([value, { label }]) => ({ value, label }))
@@ -231,16 +231,16 @@ export function mapState(hidden: boolean): { label: string; type: TagType } {
 
 /** Map themes, as the map editor names them (client/src/mapeditor/source-tracks.ts THEME_TITLES). */
 const themeNames: Record<string, string> = {
-  village: '城镇', forest: '森林', desert: '沙漠', ice: '冰河', tomb: '墓地', mine: '矿山',
-  northeu: '北欧', factory: '工厂', pirate: '海盗', fairy: '童话', moonhill: '月光',
-  gold: '黄金文明', china: '中国', castle: '城堡', nymph: '妖精', mechanic: '机械',
-  xyy: '喜羊羊', wkc: '世界赛', brodi: '布罗迪', park: '公园', beach: '海滨',
-  transFormer: '变形金刚', jurassic: '侏罗纪', world: '世界', nemo: '尼莫',
-  sword: '剑', god: '神殿', abyss: '深渊', camelot: '卡美洛', olympos: '奥林匹斯',
-  korea: '韩国', mabi: '洛奇', maple: '冒险岛', fengshen: '封神', steam: '蒸汽',
+  village: '빌리지', forest: '포레스트', desert: '사막', ice: '아이스', tomb: '공동묘지', mine: '광산',
+  northeu: '노르테유', factory: '팩토리', pirate: '해적', fairy: '동화', moonhill: '문힐시티',
+  gold: '황금문명', china: '차이나', castle: '대저택', nymph: '님프', mechanic: '메카닉',
+  xyy: '시양양', wkc: 'WKC', brodi: '브로디', park: '놀이공원', beach: '비치',
+  transFormer: '트랜스포머', jurassic: '쥐라기', world: '월드', nemo: '네모',
+  sword: '도검', god: '신화', abyss: '어비스', camelot: '카멜롯', olympos: '올림포스',
+  korea: '코리아', mabi: '마비노기', maple: '메이플스토리', fengshen: '봉신', steam: '스팀',
 }
 
-/** A theme's Chinese name; the id itself when unknown. */
+/** A theme's Korean name; the id itself when unknown. */
 export function themeName(theme: string | null | undefined): string {
   return theme ? themeNames[theme] ?? theme : '—'
 }
@@ -262,7 +262,7 @@ export function formatBytes(bytes: number | null | undefined): string {
 export function userAgentSummary(ua: string | null | undefined): string {
   if (!ua) return '—'
   const browsers: [RegExp, string][] = [
-    [/MicroMessenger\/([\d.]+)/, '微信'],
+    [/MicroMessenger\/([\d.]+)/, '위챗'],
     [/Edg(?:e|A|iOS)?\/(\d+)/, 'Edge'],
     [/OPR\/(\d+)/, 'Opera'],
     [/Firefox\/(\d+)/, 'Firefox'],
@@ -275,7 +275,7 @@ export function userAgentSummary(ua: string | null | undefined): string {
   for (const [pattern, name] of browsers) {
     const match = pattern.exec(ua)
     if (match) {
-      browser = name === '微信' ? name : `${name} ${match[1]}`
+      browser = name === '위챗' ? name : `${name} ${match[1]}`
       break
     }
   }
@@ -290,23 +290,23 @@ export function userAgentSummary(ua: string | null | undefined): string {
   return summary || ua.slice(0, 40)
 }
 
-/** A display name "昵称（账号）", falling back to whichever exists. */
+/** A display name "닉네임 (아이디)", falling back to whichever exists. */
 export function accountLabel(nickname: string | null | undefined, username: string | null | undefined): string {
-  if (nickname && username) return `${nickname}（${username}）`
+  if (nickname && username) return `${nickname} (${username})`
   return nickname || username || '—'
 }
 
-/** How a 卡丁城 node was chosen (NodeChoice.rule, CityServer.next.rule). */
+/** How a 카트 시티 node was chosen (NodeChoice.rule, CityServer.next.rule). */
 export const cityRuleLabels: Record<string, string> = {
-  setting: '后台指定',
-  crowd: '城里人最多的节点',
-  last: '城里还没人，跟上一位进城的玩家',
-  latency: '城里还没人，按进城玩家的延迟选（没测速时选负载最低的）',
+  setting: '관리자 지정',
+  crowd: '시티 인원이 가장 많은 노드',
+  last: '시티가 비어 있어 직전 입장 플레이어 노드 따라가기',
+  latency: '시티가 비어 있어 입장 플레이어 지연 시간 기준 선택(미측정 시 최소 부하 노드)',
 }
 
-/** Why the 卡丁城 node set in the console could not take a player. */
+/** Why the 카트 시티 node set in the console could not take a player. */
 export const cityExcludedLabels: Record<string, string> = {
-  offline: '不在线',
-  protocol: '协议版本不同',
-  full: '已满员',
+  offline: '오프라인',
+  protocol: '프로토콜 버전 불일치',
+  full: '정원 초과',
 }

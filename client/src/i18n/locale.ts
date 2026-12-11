@@ -22,7 +22,7 @@ export function gameLocale(): GameLocale {
     const saved = localStorage.getItem(STORAGE_KEY);
     if (valid(saved)) return saved;
   } catch { /* Private browsing can disable storage. */ }
-  return "zh-CN";
+  return "ko";
 }
 
 export function resourceLocale(): "cn" | "us" | "kr" {

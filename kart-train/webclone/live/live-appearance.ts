@@ -6,23 +6,23 @@ const applied = new WeakMap<object, Applied>();
 
 export async function applyGlobalAppearance(host: any, selection: any): Promise<{ selection: any; profile: any }> {
   const response = await fetch("/ai/appearance", { cache: "no-store", signal: AbortSignal.timeout(5000) });
-  if (!response.ok) throw new Error("无法读取全局外观，请确认离线驾驶服务已更新并重启。");
+  if (!response.ok) throw new Error("전역 외형 설정을 불러올 수 없습니다. 오프라인 주행 서비스가 업데이트되고 재시작되었는지 확인해 주세요.");
   const { settings } = await response.json().catch(() => {
-    throw new Error("离线驾驶服务尚未更新，请关闭离线驾驶窗口后重新打开。");
+    throw new Error("오프라인 주행 서비스가 아직 업데이트되지 않았습니다. 오프라인 주행 창을 닫고 다시 열어 주세요.");
   });
   if (!settings || !["character", "paint", "dye"].every(key =>
     settings[key] === null || (Number.isInteger(settings[key]) && settings[key] > 0)))
-    throw new Error("全局外观设置无效，请在控制面板重新保存。");
+    throw new Error("전역 외형 설정이 올바르지 않습니다. 제어판에서 다시 저장해 주세요.");
   const previous = host.getProfile(), previousApplied = applied.get(host);
   if (fields.every(([key]) => settings[key] === null) && !previousApplied)
     return { selection, profile: previous };
   const catalog = await host.getLibrary().timeAttackGarageCatalog();
   const character = settings.character === null ? undefined :
     catalog.characters.find((row: any) => row.itemId === settings.character);
-  if (settings.character !== null && !character) throw new Error("当前游戏资源没有所选角色，请在面板重新选择。");
+  if (settings.character !== null && !character) throw new Error("현재 게임 리소스에 선택한 캐릭터가 없습니다. 패널에서 다시 선택해 주세요.");
   for (const [key, category] of [["paint", 2], ["dye", 70]] as const)
     if (settings[key] !== null && !catalog.equipment.some((row: any) => row.category === category && row.itemId === settings[key]))
-      throw new Error("当前游戏资源没有所选喷漆或颜色，请在面板重新选择。");
+      throw new Error("현재 게임 리소스에 선택한 페인트 또는 색상이 없습니다. 패널에서 다시 선택해 주세요.");
   const itemIds = { ...previous.equipment.itemIds };
   const nextApplied: Applied = { base: {}, values: {} };
   for (const [key, category] of fields) {
@@ -38,7 +38,7 @@ export async function applyGlobalAppearance(host: any, selection: any): Promise<
   const targetCharacter = character ?? (itemIds[1] !== selection.characterItemId
     ? catalog.characters.find((row: any) => row.itemId === itemIds[1]) : undefined);
   if (itemIds[1] !== selection.characterItemId && !targetCharacter)
-    throw new Error("原角色资源不可用，请先在游戏车库选择角色。");
+    throw new Error("기존 캐릭터 리소스를 사용할 수 없습니다. 먼저 게임 차고에서 캐릭터를 선택해 주세요.");
   const next = targetCharacter ? { ...selection, characterPath: targetCharacter.path, characterItemId: targetCharacter.itemId } : selection;
   const profile = { ...previous, equipment: { ...previous.equipment, itemIds } };
   host.setProfile(profile);
@@ -54,7 +54,7 @@ export async function prepareReadyAppearance(host: any, selection: any): Promise
     return await applyGlobalAppearance(host, selection);
   } catch (error) {
     // A failed preferences read must not prevent login or opening the garage to repair a choice.
-    host.hud.showDebugText(`外观设置暂未应用：${error instanceof Error ? error.message : String(error)}`, "error");
+    host.hud.showDebugText(`외형 설정이 아직 적용되지 않았습니다: ${error instanceof Error ? error.message : String(error)}`, "error");
     return { selection, profile: host.getProfile() };
   }
 }

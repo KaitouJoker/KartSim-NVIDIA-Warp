@@ -1,6 +1,6 @@
 const kartName = () => S.o ? ((S.o.karts || []).find(k => k.id === S.kart) || {}).name || `카트 ${S.kart}` : `카트 ${S.kart}`;
 const COLORS = ["#4c9aff", "#ff9a2e", "#3fb950", "#d58cff", "#ffd84d", "#ff6f91", "#4fd6c8", "#aab4c0"];
-const KIND = ["没有加速", "氮气", "小喷", "起步冲刺"];
+const KIND = ["가속 없음", "부스터", "순간 부스터", "출발 부스터"];
 const KIND_LINE = ["#e8eef5", "#ff9a2e", "#ffd84d", "#ff6fb1"], KIND_STRIP = ["#27313d", "#ff9a2e", "#ffd84d", "#ff6fb1"];
 
 async function act(button, body, question) {
@@ -12,9 +12,9 @@ async function act(button, body, question) {
     const result = await postJsonResult("/api/do", body);
     // A command that sends a job out first lists every file of the training package: left out, it buries the answer.
     const text = (result.text || result.error || "").split("\n").filter(line => !line.startsWith("RESULT packed ")).join("\n").trim();
-    note(Boolean(result.ok), text || "没有返回内容");
+    note(Boolean(result.ok), text || "응답 내용이 없습니다");
   } catch (error) {
-    note(false, "面板程序没有回应（那个黑窗口是不是被关了？）：" + error.message);
+    note(false, "패널 프로그램 응답 없음 (콘솔 창이 닫혔는지 확인하세요): " + error.message);
   }
   button.textContent = label;
   button.disabled = false;
@@ -33,7 +33,7 @@ async function updateDriver() {
     }
     note(Boolean(result.ok), result.text || result.error || "응답 없음");
   } catch (error) {
-    note(false, "更新请求没有收到回应，请等待面板새로고침后다시 시도：" + error.message);
+    note(false, "업데이트 요청에 응답이 없습니다. 패널 새로고침 후 다시 시도하세요: " + error.message);
   } finally {
     S.driverSubmitting = false;
     renderActiveJobs();
@@ -51,7 +51,7 @@ async function downloadModel(button) {
     const response = await fetch("/api/model-export?" + new URLSearchParams({ job, which }));
     if (!response.ok) {
       const result = await response.json().catch(() => ({}));
-      throw new Error(result.error || `导出失败（${response.status}）`);
+      throw new Error(result.error || `내보내기 실패 (${response.status})`);
     }
     const url = URL.createObjectURL(await response.blob());
     const link = document.createElement("a");
@@ -61,10 +61,10 @@ async function downloadModel(button) {
     link.click();
     link.remove();
     setTimeout(() => URL.revokeObjectURL(url), 60000);
-    const whichLabels = { best: "최단模型", last: "最后模型", best_lora: "최단轻量 LoRA", last_lora: "最后轻量 LoRA" };
-    note(true, `已开始下载${whichLabels[which] || "模型"}：${link.download}`);
+    const whichLabels = { best: "최고 모델", last: "마지막 모델", best_lora: "최고 경량 LoRA", last_lora: "마지막 경량 LoRA" };
+    note(true, `${whichLabels[which] || "모델"} 다운로드 시작: ${link.download}`);
   } catch (error) {
-    note(false, "模型导出失败：" + error.message);
+    note(false, "모델 내보내기 실패: " + error.message);
   } finally {
     S.transferBusy = false;
     button.textContent = label;
@@ -83,7 +83,7 @@ async function downloadKeys(button) {
     const response = await fetch("/api/keys-export?" + new URLSearchParams({ job }));
     if (!response.ok) {
       const result = await response.json().catch(() => ({}));
-      throw new Error(result.error || `导出失败（${response.status}）`);
+      throw new Error(result.error || `내보내기 실패 (${response.status})`);
     }
     const url = URL.createObjectURL(await response.blob());
     const link = document.createElement("a");
@@ -95,7 +95,7 @@ async function downloadKeys(button) {
     setTimeout(() => URL.revokeObjectURL(url), 60000);
     note(true, `최고 모델 키입력 다운로드를 시작했습니다: ${link.download}`);
   } catch (error) {
-    note(false, "指法导出失败：" + error.message);
+    note(false, "키 입력 내보내기 실패: " + error.message);
   } finally {
     S.transferBusy = false;
     button.textContent = label;
@@ -112,10 +112,14 @@ const jobAtRace = job => {
     && (job.build || "") === (race.build || "")  // a built kart's jobs are not the stock kart's
     && Number(job.pet || 0) === Number(race.pet || 0);  // flying-pet runs are isolated from no-pet runs
 };
+const raceModeLabel = mode => mode === "组队" ? "팀전" : mode === "个人" ? "개인전" : mode;
+const speedTierLabel = (version, tier) => (SPEED_TIERS[version] ? speedTierEntry(version, tier)?.label : null)
+  || ({ "标准": "표준", "无限": "무한부스터", "真无限": "진 무한부스터", "新手": "루키", "初级": "초보" }[tier] || tier);
 const taskRaceLabel = () => {
   const race = taskRaceNow();
-  return `${race.mode} · ` + (race.speedVersion === "国服"
-    ? race.speedTier : `${race.speedVersion} · ${race.speedTier}`)
+  const tierText = speedTierLabel(race.speedVersion, race.speedTier);
+  return `${raceModeLabel(race.mode)} · ` + (race.speedVersion === "国服"
+    ? tierText : `${speedVersionLabel(race.speedVersion)} · ${tierText}`)
     + (race.build ? ` · 튜닝 ${buildShort(race.build)}` : "")
     + (race.pet ? ` · 플라잉 펫 ${petShortName(race.pet)}` : "");
 };
@@ -139,23 +143,23 @@ function renderChecks() {
   const env = S.environment || {state: "checking", items: []};
   const envBad = (env.items || []).filter(row => row.status === "bad").length;
   const envWarn = (env.items || []).filter(row => row.status === "warn").length;
-  const envState = env.state === "checking" ? "检查中…" : envBad ? `${envBad} 项需要处理` : envWarn ? `${envWarn} 项需要留意` : "正常";
+  const envState = env.state === "checking" ? "검사 중…" : envBad ? `${envBad}개 조치 필요` : envWarn ? `${envWarn}개 주의 필요` : "정상";
   const envClass = env.state === "checking" ? "warn" : envBad ? "bad" : envWarn ? "warn" : "ok";
-  const envItems = env.state === "checking" ? `<div class="dim">백그라운드에서 검사 중입니다. 페이지를 계속 사용할 수 있습니다.</div>` : (env.items || []).map(row => `<div class="environmentRow ${row.status}"><span>${esc(row.name)}</span><span><span class="envState">${row.status === "ok" ? "好" : row.status === "warn" ? "警告" : "缺"}</span> · ${esc(row.detail)}</span>${row.fix ? `<button class="small environmentRepair" data-act="environment-repair">복구</button>` : ""}</div>`).join("") + (env.setup ? `<details><summary class="dim">setup 전체 검사 출력</summary><div class="environmentSetup">${esc(env.setup)}</div></details>` : "");
+  const envItems = env.state === "checking" ? `<div class="dim">백그라운드에서 검사 중입니다. 페이지를 계속 사용할 수 있습니다.</div>` : (env.items || []).map(row => `<div class="environmentRow ${row.status}"><span>${esc(row.name)}</span><span><span class="envState">${row.status === "ok" ? "정상" : row.status === "warn" ? "경고" : "누락"}</span> · ${esc(row.detail)}</span>${row.fix ? `<button class="small environmentRepair" data-act="environment-repair">복구</button>` : ""}</div>`).join("") + (env.setup ? `<details><summary class="dim">setup 전체 검사 출력</summary><div class="environmentSetup">${esc(env.setup)}</div></details>` : "");
   const starting = o.serviceStartup?.state === "starting", stopping = o.serviceStartup?.state === "stopping", startError = o.serviceStartup?.state === "failed";
   const busy = starting || stopping;
   put("checks", `<details class="check environmentCheck ${envClass}"><summary><i></i><div><b>환경 검사</b><span role="status">${envState}</span></div></summary><div class="environmentDetails">${envItems}</div></details>
-    <div class="check ${busy ? "warn" : o.hub ? "ok" : "bad"}" title="${esc(o.serviceStartup?.text || "控制派活程序和로컬 worker")}"><i></i><div><b>작업 분배기</b><span role="status">${stopping ? "저장 후 서비스 중지 중…" : starting ? "서비스 시작 중…" : startError ? esc(o.serviceStartup.text) : o.hub ? "실행 중" : "중지됨"}</span></div><button class="small ${o.hub ? "" : "primary"}" data-act="${o.hub ? "services-stop" : "services-start"}" ${busy ? "disabled" : ""}>${stopping ? "중지 중…" : starting ? "시작 중…" : o.hub ? "백그라운드 서비스 중지" : "백그라운드 서비스 시작"}</button></div>
-    <div class="check ${startError ? "bad" : online.length ? "ok" : "warn"}" title="${esc(o.serviceStartup?.text || "")}"><i></i><div><b>로컬 워커</b><span>${starting ? "연결 중…" : startError ? "자동 연결 실패 (마우스 올려 확인)" : online.length ? "온라인" : "未온라인"}</span></div></div>`);
+    <div class="check ${busy ? "warn" : o.hub ? "ok" : "bad"}" title="${esc(o.serviceStartup?.text || "작업 분배기와 로컬 워커 제어")}"><i></i><div><b>작업 분배기</b><span role="status">${stopping ? "저장 후 서비스 중지 중…" : starting ? "서비스 시작 중…" : startError ? esc(o.serviceStartup.text) : o.hub ? "실행 중" : "중지됨"}</span></div><button class="small ${o.hub ? "" : "primary"}" data-act="${o.hub ? "services-stop" : "services-start"}" ${busy ? "disabled" : ""}>${stopping ? "중지 중…" : starting ? "시작 중…" : o.hub ? "백그라운드 서비스 중지" : "백그라운드 서비스 시작"}</button></div>
+    <div class="check ${startError ? "bad" : online.length ? "ok" : "warn"}" title="${esc(o.serviceStartup?.text || "")}"><i></i><div><b>로컬 워커</b><span>${starting ? "연결 중…" : startError ? "자동 연결 실패 (마우스 올려 확인)" : online.length ? "온라인" : "오프라인"}</span></div></div>`);
 }
 
 function renderLiveControl() {
   const live = Boolean(S.o?.live);
-  const liveHelp = "启动로컬游戏页面和 AI 司机服务。启动后“打开游戏”是原样的游戏；“AI 驾驶”是带驾驶모드面板的同一个游戏，可选择 AI 开、自己开或指法重放。";
+  const liveHelp = "로컬 게임 페이지와 AI 드라이버 서비스를 시작합니다. 시작 후 '게임 열기'는 일반 게임 화면이며, 'AI 주행'은 주행 모드 패널이 포함된 화면으로 AI 주행, 직접 주행, 키 입력 리플레이를 선택할 수 있습니다.";
   put("liveTop", `<div class="liveTopControls ${live ? "on" : "off"}">
     <span class="liveTopState" role="status" title="${liveHelp}"><i></i><b>게임 본체 / AI 드라이버</b><span>${live ? "실행 중" : "미실행"}</span></span>
     ${live
-      ? `<button type="button" class="liveTopButton" data-open="live" title="打开로컬游戏，画面和正式游戏一样，由你自己开">게임 열기</button><button type="button" class="liveTopButton" data-open="live-ai" title="打开带“驾驶모드”面板和 AI 司机列表的游戏页面：看 AI 开车、指法重放、导出上一场指法">AI 주행</button><button type="button" class="liveTopButton" data-act="live-restart" title="重新打包并加载最新 AI 司机；游戏页会短暂断开">재시작</button><button type="button" class="liveTopButton danger" data-act="live-stop" title="关闭游戏本体和 AI 司机服务">종료</button>`
+      ? `<button type="button" class="liveTopButton" data-open="live" title="로컬 게임을 엽니다. 일반 게임과 동일한 화면에서 직접 주행할 수 있습니다">게임 열기</button><button type="button" class="liveTopButton" data-open="live-ai" title="주행 모드 패널과 AI 드라이버 목록이 있는 게임 페이지를 엽니다 (AI 주행 관전, 키 입력 리플레이, 직전 경기 키 입력 내보내기)">AI 주행</button><button type="button" class="liveTopButton" data-act="live-restart" title="최신 AI 드라이버를 다시 패키징하여 불러옵니다 (게임 페이지 연결이 잠시 끊깁니다)">재시작</button><button type="button" class="liveTopButton danger" data-act="live-stop" title="게임 본체와 AI 드라이버 서비스를 종료합니다">종료</button>`
       : `<button type="button" class="liveTopButton primary" data-act="launch" data-what="live" title="${liveHelp}">시작</button>`}
   </div>`);
 }
@@ -165,10 +169,10 @@ function driverUpdateControls() {
   const working = (S.o.driverUpdates || []).find(task => task.state === "running");
   const busy = S.driverSubmitting || Boolean(working);
   const pending = (S.o.driverInventory || []).filter(row => ["missing", "outdated", "failed", "waiting", "updating"].includes(row.state)).length;
-  const hint = !S.o.canUpdateDrivers ? "重启训练面板程序后可使用此功能，训练不受影响。"
-    : working?.title || "覆盖所有트랙和카트，包含已结束的训练；失败保留原司机，完成后새로고침游戏页面。";
+  const hint = !S.o.canUpdateDrivers ? "훈련 패널 프로그램을 재시작하면 이 기능을 사용할 수 있습니다 (진행 중인 훈련에는 영향 없음)."
+    : working?.title || "종료된 훈련을 포함해 모든 트랙과 카트에 적용됩니다. 실패 시 기존 드라이버를 유지하며, 완료 후 게임 페이지를 새로고침하세요.";
   const progress = working?.total ? `${working.completed || 0}/${working.total}` : "";
-  return `<div class="driverSummary"><span class="dim" role="status">${busy ? `正在准备 ${progress}` : S.o.canUpdateDrivers ? `업데이트 대기 ${pending}개 조합` : "드라이버 상태 로딩 대기"}</span><button class="small" data-act="driver-update-all" ${busy || !S.o.canUpdateDrivers || !pending ? "disabled" : ""} title="${esc(hint)}">${busy ? "준비 중…" : "미갱신 드라이버 전체 업데이트"}</button></div>`;
+  return `<div class="driverSummary"><span class="dim" role="status">${busy ? `준비 중 ${progress}` : S.o.canUpdateDrivers ? `업데이트 대기 ${pending}개 조합` : "드라이버 상태 로딩 대기"}</span><button class="small" data-act="driver-update-all" ${busy || !S.o.canUpdateDrivers || !pending ? "disabled" : ""} title="${esc(hint)}">${busy ? "준비 중…" : "미갱신 드라이버 전체 업데이트"}</button></div>`;
 }
 
 function transferTab(tab, focus = false) {
@@ -198,9 +202,9 @@ function renderBestKsv(job, jobs = ksvJobs()) {
   const tasks = (S.o?.tasks || []).filter(task => task.key[0] === "ksv-best" && task.key[1] === job?.name);
   const task = tasks[0], busy = S.bestKsvSubmitting || (S.o?.tasks || []).some(task => task.key[0] === "ksv-best" && task.state === "running");
   const ready = task?.state === "done" && task.download;
-  const select = jobs.length ? `<label class="field"><b>训练任务</b><select id="bestKsvJob">${jobs.map(row => `<option value="${esc(row.name)}" ${row.name === job?.name ? "selected" : ""}>${esc(row.name)} · ${esc(jobKartName(row))}${row.best != null ? ` · ${sec(row.best)} 秒` : ""}</option>`).join("")}</select></label>` : "";
+  const select = jobs.length ? `<label class="field"><b>훈련 작업</b><select id="bestKsvJob">${jobs.map(row => `<option value="${esc(row.name)}" ${row.name === job?.name ? "selected" : ""}>${esc(row.name)} · ${esc(jobKartName(row))}${row.best != null ? ` · ${sec(row.best)}초` : ""}</option>`).join("")}</select></label>` : "";
   put("bestKsvExport", job
-    ? `${select}<p>来源：${esc(job.name)} · ${esc(jobKartName(job))}${job.frequency ? ` · ${esc(job.frequency)}` : ""}${job.best != null ? ` · 训练최고 ${sec(job.best)} 秒` : ""}</p><div class="row"><button data-act="ksv-best" data-job="${esc(job.name)}" ${busy ? "disabled" : ""}>${busy ? "正在制作 KSV…" : "최고 모델 KSV 내보내기"}</button>${ready ? `<a href="${esc(task.download)}" download>생성된 KSV 다운로드</a>` : ""}</div>${task ? `<p role="status">${esc(task.state === "running" ? "백그라운드에서 생성 중입니다. 완료 후 다운로드하세요." : task.text)}</p>` : ""}`
+    ? `${select}<p>출처: ${esc(job.name)} · ${esc(jobKartName(job))}${job.frequency ? ` · ${esc(job.frequency)}` : ""}${job.best != null ? ` · 훈련 최고 ${sec(job.best)}초` : ""}</p><div class="row"><button data-act="ksv-best" data-job="${esc(job.name)}" ${busy ? "disabled" : ""}>${busy ? "KSV 생성 중…" : "최고 모델 KSV 내보내기"}</button>${ready ? `<a href="${esc(task.download)}" download>생성된 KSV 다운로드</a>` : ""}</div>${task ? `<p role="status">${esc(task.state === "running" ? "백그라운드에서 생성 중입니다. 완료 후 다운로드하세요." : task.text)}</p>` : ""}`
     : `<div class="transferEmpty">best.pt가 있는 훈련 작업이 없습니다. 훈련을 완료하거나 새 작업에서 PT를 가져오세요.</div>`);
 }
 async function exportBestKsv(button) {
@@ -222,15 +226,15 @@ function fingeringText(report) {
   if (!report) return "";
   if (report.error) return report.error;
   if (!report.fingering) return "올바른 키입력 JSON이 아닙니다.";
-  const size = report.coreBytes ? `；精简版约 ${(report.coreBytes / 1024).toFixed(0)} KB` : "";
-  const caveats = (report.caveats || []).map(note => ` 注意：${note}。`).join("");
+  const size = report.coreBytes ? `; 경량판 약 ${(report.coreBytes / 1024).toFixed(0)} KB` : "";
+  const caveats = (report.caveats || []).map(note => ` 참고: ${note}.`).join("");
   // Recorded with 自动双喷: the AI 榜 turns it off. The two download buttons write the booster-key taps into the file.
   if (report.dualBoostAuto && (report.standard || report.upgradable))
-    return `这份指法是开着“自动双喷”跑出来的，游戏的 AI 榜会关掉自动双喷，直接上传会少掉这些双喷，走偏、撞墙。点“下载표준指法”或“下载精简版”，面板会先把双喷补成按键再给你文件（${report.ticks} 拍，${report.events} 个按键事件${size}）。${(report.caveats || []).slice(1).map(note => ` 注意：${note}。`).join("")}`;
-  if (report.ranked) return `符合指法표준，可直接上传游戏的 AI 榜（${report.ticks} 拍，${report.events} 个按键事件${size}）。${caveats}`;
-  if (report.standard) return `符合指法표준；AI 榜目前不收：${report.ranking.join("；")}。${caveats}`;
-  return report.upgradable ? `这是指法표준之前导出的旧指法（${report.problems[0]}）。点“下载표준指法”补齐后即可上传 AI 榜。`
-    : `不符合指法표준，也补不出缺的内容：${report.problems.join("；")}。`;
+    return `이 키 입력은 "자동 더블 부스터"가 켜진 상태로 녹화되었습니다. AI 랭킹에서는 자동 더블 부스터가 꺼지므로 그대로 업로드하면 더블 부스터가 누락되어 경로가 이탈하거나 벽에 충돌할 수 있습니다. "표준 키 입력 다운로드" 또는 "경량판 다운로드"를 누르면 더블 부스터를 키 입력으로 보완해 저장합니다 (${report.ticks}틱, 키 이벤트 ${report.events}건${size}).${(report.caveats || []).slice(1).map(note => ` 참고: ${note}.`).join("")}`;
+  if (report.ranked) return `키 입력 표준을 충족하므로 AI 랭킹에 바로 업로드할 수 있습니다 (${report.ticks}틱, 키 이벤트 ${report.events}건${size}).${caveats}`;
+  if (report.standard) return `키 입력 표준은 충족하지만 현재 AI 랭킹에는 등록할 수 없습니다: ${report.ranking.join("; ")}.${caveats}`;
+  return report.upgradable ? `키 입력 표준 도입 전에 내보낸 구형 파일입니다 (${report.problems[0]}). "표준 키 입력 다운로드"로 보완하면 AI 랭킹에 업로드할 수 있습니다.`
+    : `키 입력 표준에 맞지 않으며 누락된 항목을 복구할 수 없습니다: ${report.problems.join("; ")}.`;
 }
 function renderFingering() {
   const report = S.fingering?.report, busy = Boolean(S.fingeringBusy);
@@ -246,21 +250,21 @@ async function checkFingering() {
   try {
     const response = await fetch("/api/fingering", { method: "POST", headers: { "Content-Type": "application/json", "X-Fingering-Mode": "check" }, body: file });
     report = await response.json();
-  } catch (error) { report = { error: "没能检查这份指法：" + (error.message || error) }; }
+  } catch (error) { report = { error: "키 입력 파일을 검사하지 못했습니다: " + (error.message || error) }; }
   if (S.fingering?.file === file) { S.fingering.report = report; renderFingering(); }
 }
 async function downloadFingering(mode) {
   const chosen = S.fingering;
   if (!chosen || S.fingeringBusy) return;
-  S.fingeringBusy = true; chosen.message = "正在生成…"; renderFingering();
+  S.fingeringBusy = true; chosen.message = "생성 중…"; renderFingering();
   try {
     const response = await fetch("/api/fingering", { method: "POST", headers: { "Content-Type": "application/json", "X-Fingering-Mode": mode }, body: chosen.file });
-    if (!response.ok) { const result = await response.json(); throw new Error(result.error || "没有生成"); }
+    if (!response.ok) { const result = await response.json(); throw new Error(result.error || "생성 실패"); }
     const blob = await response.blob(), encoded = response.headers.get("Content-Disposition")?.match(/filename="([^"]+)"/)?.[1];
     const url = URL.createObjectURL(blob), link = document.createElement("a");
     link.href = url; link.download = encoded ? decodeURIComponent(encoded) : "fingering.json"; link.click(); URL.revokeObjectURL(url);
     const note = decodeURIComponent(response.headers.get("X-Fingering-Note") || "");
-    chosen.message = `已下载 ${link.download}。${note}`;
+    chosen.message = `${link.download} 다운로드 완료. ${note}`;
   } catch (error) { chosen.message = error.message || String(error); }
   finally { S.fingeringBusy = false; renderFingering(); }
 }
@@ -271,15 +275,15 @@ async function convertTrajectory(mode) {
   const status = $("#ksvConvertStatus"), buttons = [$("#downloadKsvButton"), $("#installKsvButton")];
   S.ksvBusy = true; renderKsvFile(); status.textContent = "키입력을 재생해 KSV를 생성하는 중…";
   try {
-    if (!file.size || file.size > 32 * 1024 * 1024) throw new Error("指法文件为空或超过 32 MB。");
+    if (!file.size || file.size > 32 * 1024 * 1024) throw new Error("키 입력 파일이 비어 있거나 32 MB를 초과합니다.");
     const response = await fetch("/api/ksv-convert", { method: "POST", headers: { "Content-Type": "application/json", "X-KSV-Mode": mode }, body: file });
     if (!response.ok) { const result = await response.json(); throw new Error(result.error || "변환 실패"); }
     const blob = await response.blob(), name = response.headers.get("Content-Disposition")?.match(/filename="([^"]+)"/)?.[1] || "record.ksv";
     if (mode === "download") {
       const url = URL.createObjectURL(blob), link = document.createElement("a");
       link.href = url; link.download = name; link.click(); URL.revokeObjectURL(url);
-      status.textContent = `생성 및 다운로드 완료 ${name}。`;
-    } else status.textContent = `설치 완료: ${name}，原记录已留底。`;
+      status.textContent = `${name} 생성 및 다운로드 완료.`;
+    } else status.textContent = `설치 완료: ${name} (기존 기록은 백업됨).`;
     const result = decodeURIComponent(response.headers.get("X-KSV-Result") || "");
     if (result) status.textContent += ` ${result}`;
   } catch (error) { status.textContent = error.message || String(error); }
@@ -325,7 +329,7 @@ function renderDimensionsPage() {
   const groups = OBSERVATION_GROUPS.map(group => {
     const start = index;
     const rows = group.rows.map(([name, detail]) => `<tr><td class="obsIndex">${index++}</td><td>${esc(name)}</td><td>${esc(detail)}</td></tr>`).join("");
-    return `<tbody><tr class="obsGroup"><th colspan="3">${esc(group.name)} · ${group.rows.length} 维（第 ${start}–${index - 1} 维）</th></tr>${rows}</tbody>`;
+    return `<tbody><tr class="obsGroup"><th colspan="3">${esc(group.name)} · ${group.rows.length}차원 (${start}–${index - 1}번)</th></tr>${rows}</tbody>`;
   }).join("");
   const stats = OBSERVATION_GROUPS.map(group => `<span><b>${group.rows.length}</b> ${esc(group.name)}</span>`).join("");
   put("dimensionsBody", `<div class="dimensionsIntro"><div><h2>현재 관측 차원</h2><p>모델 입력은 ${OBSERVATION_DIM_COUNT}차원으로 고정됩니다. 순서는 학습 엔진 <code>observe()</code> 과 동일합니다 (구 76/78/80차원 폐기).</p></div><div class="dimensionsStats">${stats}</div></div>
@@ -334,9 +338,9 @@ function renderDimensionsPage() {
 
 function speedHelpHTML() {
   const rows = SPEED_RANKING.map((row, index) =>
-    `<tr${index < 2 ? ' class="speedTop"' : ""}><td class="num">${index + 1}</td><td>${esc(row.version)}</td><td>${esc(row.tier)}</td><td class="num speedRelative">${row.relative.toFixed(1)}%</td></tr>`).join("");
-  return `<div class="speedHelpIntro"><b>이론 최고속도 빠른 순</b><span>同一辆车、없음加速상태估算；国服 · 표준 = 100%</span></div>
-    <table class="speedHelpTable"><thead><tr><th>排名</th><th>版本</th><th>档位</th><th>相对표준</th></tr></thead><tbody>${rows}</tbody></table>
+    `<tr${index < 2 ? ' class="speedTop"' : ""}><td class="num">${index + 1}</td><td>${esc(speedVersionLabel(row.version))}</td><td>${esc(speedTierLabel(row.version, row.tier))}</td><td class="num speedRelative">${row.relative.toFixed(1)}%</td></tr>`).join("");
+  return `<div class="speedHelpIntro"><b>이론 최고속도 빠른 순</b><span>동일 카트·부스터 미사용 기준 추정; 중섭 · 표준 = 100%</span></div>
+    <table class="speedHelpTable"><thead><tr><th>순위</th><th>버전</th><th>채널/등급</th><th>표준 대비</th></tr></thead><tbody>${rows}</tbody></table>
     <p class="speedHelpNote">비율이 높을수록 빠릅니다. 한섭/중섭 클래식 Pro가 가장 빠르며, 중섭 표준과 무한부스터의 기본 최고속도는 동일합니다.</p>`;
 }
 
@@ -364,7 +368,7 @@ function syncTaskPrimary() {
     button.disabled = !visible || !ready;
   }
   next.disabled = !simple || !continueReady;
-  next.title = continueReady ? "从当前카트的第一步成绩继续练" : "先完成这辆车在这张图的第一步训练，或选择一辆已완주的车借它的走线";
+  next.title = continueReady ? "현재 카트의 1단계 기록에서 이어서 훈련합니다" : "이 트랙에서 이 카트의 1단계 훈련을 먼저 완료하거나, 완주 기록이 있는 다른 카트의 주행 라인을 참고하세요";
   start.textContent = !d ? "1단계 · 불러오는 중…" : !machine ? "1단계 · 워커 대기" : "1단계 · 처음부터 시작";
   next.textContent = !d ? "2단계 · 불러오는 중…" : !machine ? "2단계 · 워커 대기"
     : d.latestFirst || ownModel ? "2단계 · 이어서 훈련"
@@ -436,7 +440,7 @@ function renderHeroLoading(message = "트랙 및 기록 불러오는 중…", bu
   hero.className = busy ? "hero loading" : "hero";
   hero.ariaBusy = String(busy);
   hero.innerHTML = `<div class="trackTitle"><span class="heroSkeleton thumb" aria-hidden="true"></span><div><div class="heroLoadingText" role="status">${esc(message)}</div><span class="heroSkeleton subtitle" aria-hidden="true"></span></div></div>
-    <div class="tiles" aria-hidden="true">${["내 기록", "对比 AI", "AI 최고 기록"].map((label, index) => `<div class="tile${index === 0 ? " headline" : ""}"><span>${label}</span><span class="heroSkeleton score"></span><em>트랙 기록</em></div>`).join("")}</div>`;
+    <div class="tiles" aria-hidden="true">${["내 기록", "AI 대비", "AI 최고 기록"].map((label, index) => `<div class="tile${index === 0 ? " headline" : ""}"><span>${label}</span><span class="heroSkeleton score"></span><em>트랙 기록</em></div>`).join("")}</div>`;
   hero._html = hero.innerHTML;
 }
 
@@ -453,9 +457,9 @@ function renderHero() {
   $("#hero").ariaBusy = "false";
   put("hero", `<div class="trackTitle"><span class="heroThumb"><img src="/img/${encodeURIComponent(d.track)}" alt="" onerror="this.style.display='none'">${/_rvs$/i.test(d.track) ? '<i class="reverseMark" aria-label="리버스 트랙"></i>' : ""}</span><div><h2>${esc(d.name)}</h2><span class="dim">${esc(d.track)} · ${d.laps} 랩 · ${esc(d.kind === "道具" ? "아이템" : d.kind === "竞速" ? "스피드" : d.kind)} · ${esc(kartName())}</span></div></div>
     <div class="tiles">
-      <div class="tile headline" title="${own == null ? "기록 없음" : sec(own) + " 秒"}"><span>내 기록 <small>本赛道</small></span><b class="own">${raceTime(own)}</b><em>${own == null ? "游戏里还没有这张图的录像" : "游戏原纪录 · 分:秒:百分秒"}</em></div>
-      <div class="tile"><span>对比 AI</span><b class="${deltaCls}">${deltaText}</b><em>${deltaNote}</em></div>
-      <div class="tile" title="${best < Infinity ? sec(best) + " 秒" : "기록 없음"}"><span>AI 최고 기록 <small>전체 카트</small></span><b>${raceTime(best)}</b><em>${best < Infinity ? "本트랙所有카트中的최단成绩 · 分:秒:百分秒" : "이 트랙에 아직 AI 기록이 없습니다"}</em></div>
+      <div class="tile headline" title="${own == null ? "기록 없음" : sec(own) + "초"}"><span>내 기록 <small>현재 트랙</small></span><b class="own">${raceTime(own)}</b><em>${own == null ? "게임에 이 트랙의 주행 기록이 없습니다" : "게임 원본 기록 · 분:초:밀리초"}</em></div>
+      <div class="tile"><span>AI 대비</span><b class="${deltaCls}">${deltaText}</b><em>${deltaNote}</em></div>
+      <div class="tile" title="${best < Infinity ? sec(best) + "초" : "기록 없음"}"><span>AI 최고 기록 <small>전체 카트</small></span><b>${raceTime(best)}</b><em>${best < Infinity ? "이 트랙 전체 카트 중 최단 기록 · 분:초:밀리초" : "이 트랙에 아직 AI 기록이 없습니다"}</em></div>
     </div>`);
 }
 
@@ -464,21 +468,21 @@ function hintOf() {
   // This hint is about the selected kart only. mapBest/allJobs cover every kart on the map and must not make a
   // different kart look trained.
   const best = Math.min(currentBestOf(d), historicalBestOf(d));
-  if (!o.hub) return ["작업 분배기가 꺼져 있어 로컬 워커가 작업을 받을 수 없습니다.", "点右上角“派活程序”旁边的“启动”。"];
-  if (!panelMachines(o).some(m => m.approved && m.online)) return ["로컬 워커가 오프라인입니다.", "点“派活程序”旁边的“백그라운드 서비스 시작”，稍等它自动接入。"];
+  if (!o.hub) return ["작업 분배기가 꺼져 있어 로컬 워커가 작업을 받을 수 없습니다.", "우측 상단의 '작업 분배기' 옆 '백그라운드 서비스 시작'을 누르세요."];
+  if (!panelMachines(o).some(m => m.approved && m.online)) return ["로컬 워커가 오프라인입니다.", "'작업 분배기' 옆 '백그라운드 서비스 시작'을 누르고 자동 연결될 때까지 잠시 기다리세요."];
   if (active.length) {
     const job = active[0];
-    return [`正在训练：${active.length} 个任务 · ${job.name}（已练 ${job.hours.toFixed(2)} / ${job.planned} 시간${job.best != null ? `，최고 ${raceTime(job.best)}` : "，아직 완주 기록 없음"}）。`,
-            job.stage === 1 ? "等它跑完，再点“接着练（第二步）”。刚开始几분기록 없음是正常的。" : "언제든 리플레이를 내보내 주행을 확인할 수 있으며, 완료 후 더 빠르게 하려면 2단계를 다시 실행하세요."];
+    return [`훈련 중: 작업 ${active.length}개 · ${job.name} (${job.hours.toFixed(2)} / ${job.planned}시간 진행${job.best != null ? `, 최고 ${raceTime(job.best)}` : ", 아직 완주 기록 없음"}).`,
+            job.stage === 1 ? "완료된 뒤 '이어서 훈련 (2단계)'을 실행하세요. 초반 몇 분간 완주 기록이 없는 것은 정상입니다." : "언제든 리플레이를 내보내 주행을 확인할 수 있으며, 완료 후 더 빠르게 하려면 2단계를 다시 실행하세요."];
   }
   const free = panelMachines(o).some(usable);
   if (d.verified && d.jobs.some(job => jobAtSelection(job) && job.oldRules)
       && !d.jobs.some(job => jobAtSelection(job) && !job.oldRules && job.best != null))
-    return [`旧模型按当前车辆配置复跑为 ${sec(d.verified.seconds)} 秒，现场计时为 ${sec(d.verified.pageSeconds)} 秒。`, "下方“旧规则”成绩保留作기록记录；接着练会使用当前车辆配置重新记成绩。"];
+    return [`기존 모델을 현재 차량 설정으로 재측정한 기록은 ${sec(d.verified.seconds)}초 (실시간 계측 ${sec(d.verified.pageSeconds)}초)입니다.`, "아래 '구 규칙' 기록은 참고용으로 보존되며, 이어서 훈련 시 현재 차량 설정으로 새 기록이 집계됩니다."];
   if (best === Infinity) return ["이 카트는 아직 이 트랙 기록이 없습니다.", free ? "처음부터 시작하거나, 이미 완주한 다른 카트의 라인을 빌려 이어서 훈련할 수 있습니다." : "로컬 훈련 슬롯이 모두 사용 중입니다. 빈 슬롯을 기다리거나 다른 작업을 중지하세요."];
   if (d.latestFirst && !d.jobs.some(job => jobAtSelection(job) && job.stage === 2)) return [`1단계 완료, 최고 ${sec(best)}초.`, "2단계(약 2시간)를 실행해 기록을 단축하세요."];
-  if (newest == null || newest > best + 0.05) return [`훈련 최고 ${sec(best)}초，${newest == null ? "아직 내보낸 리플레이 없음" : `已导出的回放是 ${sec(newest)} 秒`}。`, "아래 주행 라인 비교에서 리플레이 내보내기를 누르면 주행을 확인할 수 있습니다."];
-  return [`这张图目前최고 ${sec(best)} 秒，回放已经导出。`, "想更快：再点一次“接着练（第二步）”，或者在“고급 훈련 설정”里换시작점、改设置试试。想看 AI 现场开这张图：点右上角“게임 본체 / AI 드라이버 → 打开游戏”，再选择“AI 开”。"];
+  if (newest == null || newest > best + 0.05) return [`훈련 최고 ${sec(best)}초, ${newest == null ? "아직 내보낸 리플레이 없음" : `내보낸 리플레이는 ${sec(newest)}초`}.`, "아래 주행 라인 비교에서 리플레이 내보내기를 누르면 주행을 확인할 수 있습니다."];
+  return [`이 트랙의 현재 최고 기록은 ${sec(best)}초이며 리플레이가 내보내졌습니다.`, "더 단축하려면 '이어서 훈련 (2단계)'을 다시 실행하거나 '고급 훈련 설정'에서 시작점과 설정을 바꿔 보세요. AI 실시간 주행을 보려면 우측 상단 '게임 본체 / AI 드라이버 → AI 주행'을 선택하세요."];
 }
 
 function workerIsLocal(machine) {
@@ -508,27 +512,27 @@ function renderTrain() {
   const machineCard = m => {
     const available = usable(m), slots = Math.max(1, m.slots || 1), running = m.running ?? (m.job ? 1 : 0);
     const ready = m.approved && m.online;
-    const status = !m.approved ? "연결 대기" : !m.online ? "오프라인" : !running ? "여유" : freeSlots(m) > 0 ? "有空位" : "가득 참";
+    const status = !m.approved ? "연결 대기" : !m.online ? "오프라인" : !running ? "여유" : freeSlots(m) > 0 ? "여유 있음" : "가득 참";
     const jobs = m.jobs || (m.job ? [{ name: m.job, kart: m.jobKart }] : []);
     const environmentBusy = m.environmentPending || m.environmentState === "preparing";
-    return `<div class="machine ${available ? "" : "off"} ${ready || !m.approved ? "" : "unavailable"} ${m.name === S.machine ? "pick" : ""}" data-worker="${esc(m.name)}" ${m.online ? "" : 'inert aria-disabled="true" title="worker 已오프라인，暂时없음法작업"'} ${available ? `data-machine="${esc(m.name)}" role="button" tabindex="0" aria-pressed="${m.name === S.machine}" aria-label="选择로컬 worker ${esc(m.name)}"` : ""}>${m.name === S.machine ? '<span class="machinePick" aria-label="已选">已选</span>' : ""}
-      <div class="machineHead"><b><span class="machineName">${esc(m.name)}</span>${workerIsLocal(m) ? '<small class="machineLocal">로컬</small>' : ""}${m.runtime?.device === "cuda" ? '<small class="machineGpu" title="已通过 CUDA 实测">&#9889; GPU</small>' : m.runtime?.device === "cpu" ? '<small class="machineCpu" title="已通过 CPU 实测">&#128034; CPU</small>' : ""}</b><span class="state ${ready && freeSlots(m) > 0 ? "run" : ""}">${status}</span></div>
-      <span>位置：<strong>${esc(workerAddress(m) || "未知")}</strong> · ${m.cpus ?? "?"} 线程</span>
-      ${m.runtime?.device ? `<span title="${esc(m.runtime.python || '')}">训练设备：<strong>${esc(m.runtime.device === 'cuda' ? m.runtime.gpu || 'NVIDIA GPU' : 'CPU')}</strong> · Torch ${esc(m.runtime.torch || '')}</span>` : ""}
-      <div class="machineActions"><div><span>自动负载平衡</span><span class="dim">${esc(m.loadBalance || (m.adaptive ? "单任务使用整机预算，多任务共享" : "워커 재시작 후 동적 조절 활성화"))}</span></div>
+    return `<div class="machine ${available ? "" : "off"} ${ready || !m.approved ? "" : "unavailable"} ${m.name === S.machine ? "pick" : ""}" data-worker="${esc(m.name)}" ${m.online ? "" : 'inert aria-disabled="true" title="워커가 오프라인이라 현재 작업을 실행할 수 없습니다"'} ${available ? `data-machine="${esc(m.name)}" role="button" tabindex="0" aria-pressed="${m.name === S.machine}" aria-label="로컬 워커 ${esc(m.name)} 선택"` : ""}>${m.name === S.machine ? '<span class="machinePick" aria-label="선택됨">선택됨</span>' : ""}
+      <div class="machineHead"><b><span class="machineName">${esc(m.name)}</span>${workerIsLocal(m) ? '<small class="machineLocal">로컬</small>' : ""}${m.runtime?.device === "cuda" ? '<small class="machineGpu" title="CUDA 실측 완료">&#9889; GPU</small>' : m.runtime?.device === "cpu" ? '<small class="machineCpu" title="CPU 실측 완료">&#128034; CPU</small>' : ""}</b><span class="state ${ready && freeSlots(m) > 0 ? "run" : ""}">${status}</span></div>
+      <span>위치: <strong>${esc(workerAddress(m) || "알 수 없음")}</strong> · ${m.cpus ?? "?"} 스레드</span>
+      ${m.runtime?.device ? `<span title="${esc(m.runtime.python || '')}">훈련 장치: <strong>${esc(m.runtime.device === 'cuda' ? m.runtime.gpu || 'NVIDIA GPU' : 'CPU')}</strong> · Torch ${esc(m.runtime.torch || '')}</span>` : ""}
+      <div class="machineActions"><div><span>자동 부하 분산</span><span class="dim">${esc(m.loadBalance || (m.adaptive ? "단일 작업 시 전체 리소스 사용, 다중 작업 시 공유" : "워커 재시작 후 동적 조절 활성화"))}</span></div>
         <button class="small monitorOpen" data-open="worker-monitor" data-name="${esc(m.name)}" ${!m.online ? 'disabled title="PC 오프라인"' : workerMonitorUrl(m) ? `title="${esc(workerMonitorUrl(m))}"` : 'disabled title="PC IP 미확인"'}>모니터링 열기</button></div>
-      ${ready ? `<div class="machineSlots" role="img" aria-label="${slots} 个训练位，${running} 个占用，${freeSlots(m)} 个여유">${Array.from({ length: slots }, (_, index) => `<i class="machineSlot ${index < running ? "busy" : ""}" title="${index < running ? "훈련 중" : "여유 슬롯"}"></i>`).join("")}</div>
-        <div class="machineSummary"><span><strong>${running}/${slots}</strong> 훈련 중</span><span class="free">여유 ${freeSlots(m)}</span>${m.queued ? `<span>${m.queued} 排队</span>` : ""}</div>` : ""}
-      ${jobs.length ? `<details data-machine-details="${esc(m.name)}"><summary>작업 ${jobs.length}개 보기</summary>${jobs.map(j => `<span class="machineJob" title="${esc(j.name)} · ${esc(kartLabel(j.kart))}">${j.status === "queued" ? "排队 · " : "● "}${esc(j.name)}</span>`).join("")}</details>` : ""}
+      ${ready ? `<div class="machineSlots" role="img" aria-label="훈련 슬롯 ${slots}개 중 ${running}개 사용, ${freeSlots(m)}개 여유">${Array.from({ length: slots }, (_, index) => `<i class="machineSlot ${index < running ? "busy" : ""}" title="${index < running ? "훈련 중" : "여유 슬롯"}"></i>`).join("")}</div>
+        <div class="machineSummary"><span><strong>${running}/${slots}</strong> 훈련 중</span><span class="free">여유 ${freeSlots(m)}</span>${m.queued ? `<span>대기 ${m.queued}</span>` : ""}</div>` : ""}
+      ${jobs.length ? `<details data-machine-details="${esc(m.name)}"><summary>작업 ${jobs.length}개 보기</summary>${jobs.map(j => `<span class="machineJob" title="${esc(j.name)} · ${esc(kartLabel(j.kart))}">${j.status === "queued" ? "대기 · " : "● "}${esc(j.name)}</span>`).join("")}</details>` : ""}
       ${m.resourceWait ? `<span class="dim">${esc(m.resourceWait)}</span>` : ""}
-      ${m.approved ? `<button class="small" data-act="worker-environment" data-name="${esc(m.name)}" ${!m.online || !m.environmentManage || environmentBusy ? "disabled" : ""} title="${m.environmentManage ? '自动选择 CUDA 或 CPU 环境；如有训练，将等待结束后실행' : '更新项目并重启后台服务后，可从这里准备环境'}">${m.environmentPending ? "等待安装" : m.environmentState === "preparing" ? "환경 준비 중…" : m.environmentState === "failed" ? "다시 시도安装环境" : "훈련 환경 설치/검사"}</button>${!m.environmentManage ? '<span class="dim">worker 版本较旧，更新项目后重启后台服务</span>' : ""}` : ""}</div>`;
+      ${m.approved ? `<button class="small" data-act="worker-environment" data-name="${esc(m.name)}" ${!m.online || !m.environmentManage || environmentBusy ? "disabled" : ""} title="${m.environmentManage ? 'CUDA 또는 CPU 환경을 자동 선택합니다. 진행 중인 훈련이 있으면 종료 후 실행됩니다' : '프로젝트 업데이트 및 백그라운드 서비스 재시작 후 여기서 환경을 준비할 수 있습니다'}">${m.environmentPending ? "설치 대기" : m.environmentState === "preparing" ? "환경 준비 중…" : m.environmentState === "failed" ? "환경 설치 재시도" : "훈련 환경 설치/검사"}</button>${!m.environmentManage ? '<span class="dim">워커 버전이 오래되었습니다. 업데이트 후 백그라운드 서비스를 재시작하세요</span>' : ""}` : ""}</div>`;
   };
   const canContinue = hasModel || S.borrow !== null || d.latestFirst;
   const expanded = [...document.querySelectorAll("#train details[open]")].map(el => el.dataset.machineDetails);
-  const machineCards = machines.map(machineCard).join("") || `<p class="dim">로컬 worker 未온라인，请백그라운드 서비스 시작。</p>`;
+  const machineCards = machines.map(machineCard).join("") || `<p class="dim">로컬 워커가 오프라인입니다. 백그라운드 서비스를 시작하세요.</p>`;
   const statusNote = d.jobs.some(job => jobAtSelection(job) && job.active && job.stage === 1) ? "현재 1단계 훈련 중입니다. 완료 후 2단계를 시작하세요." : hasModel ? "이 카트는 이미 이 트랙 모델이 있으므로 2단계(이어서 훈련)를 권장합니다." : "이 카트는 아직 사용 가능한 모델이 없습니다. 처음부터 시작하거나 다른 카트의 라인을 참고할 수 있습니다.";
-  const rhythm = `比赛设置 ${esc(taskRaceLabel())}；작업빈도 ${esc(taskFrequencyNow())} Hz（${16 * taskRepeatNow()}ms · repeat=${taskRepeatNow()}）。`;
-  const destination = `${S.machine ? `로컬 워커(${esc(S.machine)})에서 실행됩니다.` : "로컬 워커가 오프라인이라 우측 하단 버튼을 누를 수 없습니다."}　${rhythm}${canContinue ? "" : "　2단계는 1단계 기록이 있거나 참고할 카트를 선택해야 시작할 수 있습니다."}`;
+  const rhythm = `경기 설정 ${esc(taskRaceLabel())}; 작업 빈도 ${esc(taskFrequencyNow())} Hz (${16 * taskRepeatNow()}ms · repeat=${taskRepeatNow()}).`;
+  const destination = `${S.machine ? `로컬 워커(${esc(S.machine)})에서 실행됩니다.` : "로컬 워커가 오프라인이라 우측 하단 버튼을 누를 수 없습니다."} ${rhythm}${canContinue ? "" : " 2단계는 1단계 기록이 있거나 참고할 카트를 선택해야 시작할 수 있습니다."}`;
   put("train", `<div class="trainColumns">
     <div class="trainLeft"><div class="trainColHead"><h2>로컬 훈련</h2><span class="dim">워커 상태</span></div>
       <div class="machines" id="trainMachines">${machineCards}</div>
@@ -537,10 +541,10 @@ function renderTrain() {
     <div class="steps"><div class="step stack"><div class="head"><b>1단계: 처음부터 학습</b><br><span>완주와 드리프트·부스터 충전을 처음부터 학습합니다. 이미 모델이 있다면 2단계로 이어서 훈련하는 편이 좋습니다.</span></div>
       <div class="controls"><label class="hours"><input type="number" data-hours="start" min="0.1" max="24" step="0.5" value="${S.hours.start}"> 시간</label><span class="taskControlHint">우측 하단 버튼으로 시작</span></div></div>
     <div class="step stack"><div class="head"><b>2단계: 이어서 훈련 (기록 단축)</b><br><span>기본적으로 현재 카트의 최고 모델에서 이어서 훈련합니다. 다른 카트의 주행 라인을 시작점으로 빌려올 수도 있습니다(원본 모델은 변경되지 않음).</span></div>
-      <div class="controls"><label>라인 참고 카트：<select id="borrowSelect" data-borrow>
+      <div class="controls"><label>라인 참고 카트: <select id="borrowSelect" data-borrow>
          <option value="" ${S.borrow === null && !S.fromFirst ? "selected" : ""}>참고 안 함 (현재 카트의 최고 모델 사용)</option>
          ${d.latestFirst ? `<option value="__latest_first__" ${S.fromFirst ? "selected" : ""}>현재 카트 최근 1단계 (${sec(d.latestFirst.seconds)}초)</option>` : ""}
-         ${(d.borrowable || []).map(k => `<option value="${k.id}" ${k.id === S.borrow ? "selected" : ""}>${esc(k.name)}（${sec(k.seconds)} 秒）</option>`).join("")}
+         ${(d.borrowable || []).map(k => `<option value="${k.id}" ${k.id === S.borrow ? "selected" : ""}>${esc(k.name)} (${sec(k.seconds)}초)</option>`).join("")}
       </select></label>
       <button class="small" data-act="borrow-refresh" aria-label="목록 새로고침" ${S.listsRefreshing ? "disabled" : ""}>${S.listsRefreshing ? "새로고침 중…" : "새로고침"}</button>
       <label class="hours"><input type="number" data-hours="next" min="0.1" max="24" step="0.5" value="${S.hours.next}"> 시간</label>
@@ -560,9 +564,9 @@ function renderTrain() {
 function customStarts() {
   return [...S.d.jobs].filter(job => jobAtSelection(job))
     .sort((a, b) => (a.best ?? 1e9) - (b.best ?? 1e9)).flatMap(job => [
-    job.model && job.imported ? [job.name, `导入 · ${job.imported.filename}（文件名用时，未复测）`] :
-    job.model && job.best != null ? [job.name, `${job.name} · 최고那场 ${sec(job.best)} 秒`] : null,
-    job.last ? [job.name + ":last", job.imported ? `导入 · ${job.imported.filename}（最后模型，未复测）` : `${job.name} · 最后的网络`] : null]).filter(Boolean);
+    job.model && job.imported ? [job.name, `가져옴 · ${job.imported.filename} (파일명 기록, 미검증)`] :
+    job.model && job.best != null ? [job.name, `${job.name} · 최고 기록 ${sec(job.best)}초`] : null,
+    job.last ? [job.name + ":last", job.imported ? `가져옴 · ${job.imported.filename} (마지막 모델, 미검증)` : `${job.name} · 마지막 네트워크`] : null]).filter(Boolean);
 }
 
 async function importModel(file) {
@@ -570,7 +574,7 @@ async function importModel(file) {
   const button = $("#importModelButton");
   if (button) { button.disabled = true; button.textContent = "가져오는 중…"; }
   try {
-    if (!file.size || file.size > 64 * 1024 * 1024) throw new Error("PT 文件为空或超过 64 MB。");
+    if (!file.size || file.size > 64 * 1024 * 1024) throw new Error("PT 파일이 비어 있거나 64 MB를 초과합니다.");
     const response = await fetch("/api/model-import", { method: "POST", headers: {
       "Content-Type": "application/octet-stream", "X-Model-Filename": encodeURIComponent(file.name) }, body: file });
     const result = await response.json();
@@ -602,14 +606,14 @@ const customChanged = knob => customValue(knob) != null
 // What the form changes, in words.
 function customChanges() {
   return [...S.d.knobs.filter(customChanged).map(knob => knob.name === "--seed"
-            ? `${knob.label}：${customValue(knob)}` : POSITION_FLAGS.includes(knob.name)
-              ? `${knob.label}：${positionLabel(customValue(knob))}` : `${knob.label} ${customStandard(knob)} → ${customValue(knob)}`),
+            ? `${knob.label}: ${customValue(knob)}` : POSITION_FLAGS.includes(knob.name)
+              ? `${knob.label}: ${positionLabel(customValue(knob))}` : `${knob.label} ${customStandard(knob)} → ${customValue(knob)}`),
           ...(S.custom.ksvRef ? [`KSV 참고: ${S.custom.ksvRef.source} (${sec(S.custom.ksvRef.seconds)}초)`] : []),
           ...S.d.switches.filter(item => S.custom.switches[item.name]).map(item => item.label)];
 }
 function customDiff() {
   const rows = customChanges();
-  return rows.length ? `기본 설정과 다른 항목 (${rows.length}개): <b>${rows.map(esc).join("；")}</b>`
+  return rows.length ? `기본 설정과 다른 항목 (${rows.length}개): <b>${rows.map(esc).join("; ")}</b>`
     : `현재 기본 설정과 동일합니다: ${S.custom.start ? "2단계(이어서 훈련)와 동일 (시작 모델만 지정)" : "1단계(처음부터)와 동일"}.`;
 }
 // Typing in a box updates the summary line and the 已改 marks only: the form is never redrawn under the cursor.
@@ -636,18 +640,18 @@ function positionProblem() {
   const [start, low, high] = POSITION_FLAGS.map(positionValue), course = courseData();
   const penalty = Number(S.custom.values["--local-wall-penalty"] || 0);
   if (course) {
-    for (const id of [start, low, high]) if (id !== -1 && !course.sections.some(s => s.id === id)) return "选中的赛道位置不存在，请重新选择。";
-    if (start !== -1 && !course.sections.find(s => s.id === start)?.start) return "这个位置不能安全地中途起步，请换一个位置。";
-  } else if ([start, low, high].some(id => id !== -1) || penalty > 0) return "请先等트랙 위치 맵读取完成，再核对选择的位置。";
-  if (low !== -1 && high !== -1 && low > high) return "范围起始编号大于结束编号，请重新选择范围。";
-  if (penalty > 0 && (low === -1 || high === -1)) return "请选齐페널티 구간的시작점和终点。";
+    for (const id of [start, low, high]) if (id !== -1 && !course.sections.some(s => s.id === id)) return "선택한 트랙 위치가 존재하지 않습니다. 다시 선택하세요.";
+    if (start !== -1 && !course.sections.find(s => s.id === start)?.start) return "이 위치에서는 안전하게 중간 출발할 수 없습니다. 다른 위치를 선택하세요.";
+  } else if ([start, low, high].some(id => id !== -1) || penalty > 0) return "트랙 위치 맵 로딩이 완료된 후 선택한 위치를 확인하세요.";
+  if (low !== -1 && high !== -1 && low > high) return "구간 시작 번호가 종료 번호보다 큽니다. 범위를 다시 선택하세요.";
+  if (penalty > 0 && (low === -1 || high === -1)) return "페널티 구간의 시작점과 끝점을 모두 선택하세요.";
   return "";
 }
 async function loadCourse(force = false) {
   if (!force && S.course?.track === S.track) return;
   const request = S.course = { track: S.track, data: null, error: "" };
   try { request.data = await get(`/api/sections?track=${encodeURIComponent(request.track)}`); }
-  catch (error) { request.error = "트랙 위치 맵没有读出来。请다시 시도；若一直失败，关闭面板窗口后重新打开。"; }
+  catch (error) { request.error = "트랙 위치 맵을 불러오지 못했습니다. 다시 시도하거나 패널 창을 닫고 다시 열어주세요."; }
   if (S.course === request && S.d) renderPositions();
 }
 function renderPositions() {
@@ -663,7 +667,7 @@ function renderPositions() {
       <div class="pickHead"><b>${POSITION_LABELS[i]}</b><button class="small" data-pick-position="${flag}" aria-pressed="${S.custom.pick === flag}" ${ready ? "" : "disabled"}>맵에서 선택</button></div>
       <select data-knob="${flag}" aria-label="${POSITION_LABELS[i]}" ${ready ? "" : "disabled"}>
         <option value="-1" ${value === -1 ? "selected" : ""}>${i === 0 ? "랜덤 선택 (기본)" : "미선택"}</option>
-        ${missing ? `<option value="${value}" selected>${esc(positionLabel(value))} · 请重新选择</option>` : ""}
+        ${missing ? `<option value="${value}" selected>${esc(positionLabel(value))} · 다시 선택하세요</option>` : ""}
         ${rows.map(s => `<option value="${s.id}" ${value === s.id ? "selected" : ""}>${esc(positionLabel(s.id))}</option>`).join("")}</select>
       <span>${i === 0 ? "파란색 표시가 실제 출발 위치이며, 회색 구간 중 일부는 출발할 수 없습니다." : i === 1 ? "시작점과 끝점을 차례로 선택하세요. 주황색 도로가 추가 페널티 구간입니다." : "맵의 두 지점을 클릭해 구간을 지정합니다(강조된 영역 기준)."}</span></div>`;
   }).join("");
@@ -674,7 +678,7 @@ function renderPositions() {
       <p id="positionStatus" role="status" aria-live="polite"></p>
       ${error ? '<button class="small" data-act="positions-retry">위치 맵 다시 불러오기</button>' : ""}
       <div class="row"><button class="small" data-act="positions-clear">랜덤 출발 복원 / 구간 초기화</button><button class="small" data-act="positions-flip">위치 맵 좌우 반전</button></div></div>
-      <div class="positionControls">${controls}<label class="field"><b>${esc(penalty.label)}</b><input type="number" data-knob="${penalty.name}" min="${penalty.low}" max="${penalty.high}" step="any" value="${esc(S.custom.values[penalty.name] ?? "")}" placeholder="사용 안 함（0）"><span>${esc(penalty.help)}</span></label></div></div>
+      <div class="positionControls">${controls}<label class="field"><b>${esc(penalty.label)}</b><input type="number" data-knob="${penalty.name}" min="${penalty.low}" max="${penalty.high}" step="any" value="${esc(S.custom.values[penalty.name] ?? "")}" placeholder="사용 안 함 (0)"><span>${esc(penalty.help)}</span></label></div></div>
     <p id="positionSummary" role="status" aria-live="polite"></p>`;
   customNote();
 }
@@ -691,7 +695,7 @@ function positionSvg(course) {
   }).join("");
   const hits = course.sections.map(s => {
     const d = s.points.map((p, i) => `${i ? "L" : "M"}${px(p[0]).toFixed(1)},${py(p[1]).toFixed(1)}`).join(" ");
-    const label = `${positionLabel(s.id)}${s.start ? "，可设为연습 시작점" : "，不可设为연습 시작점"}`;
+    const label = `${positionLabel(s.id)}${s.start ? ", 연습 시작점으로 지정 가능" : ", 연습 시작점으로 지정 불가"}`;
     return `<g class="segmentChoice" data-position-id="${s.id}" role="button" tabindex="0" aria-label="${esc(label)}"><title>${esc(label)}</title><path class="segmentHit" d="${d}"/></g>`;
   }).join("");
   const markers = course.sections.filter(s => s.start).map(s => `<circle data-start-marker="${s.id}" cx="${px(s.start[0])}" cy="${py(s.start[1])}" r="7" fill="#4c9aff" stroke="#e8eef5" stroke-width="2" style="display:none;pointer-events:none"/>`).join("");
@@ -711,20 +715,20 @@ function updatePositionMap() {
   }
   for (const marker of document.querySelectorAll("#positionMap [data-start-marker]")) marker.style.display = Number(marker.dataset.startMarker) === start ? "" : "none";
   const status = $("#positionStatus");
-  if (status) status.textContent = `선택 중: ${POSITION_LABELS[POSITION_FLAGS.indexOf(S.custom.pick)]}。${S.custom.pick === POSITION_FLAGS[0] ? "도로를 클릭해 출발 위치를 지정하세요." : "도로를 클릭해 구간 경계를 지정하세요."}`;
+  if (status) status.textContent = `선택 중: ${POSITION_LABELS[POSITION_FLAGS.indexOf(S.custom.pick)]}. ${S.custom.pick === POSITION_FLAGS[0] ? "도로를 클릭해 출발 위치를 지정하세요." : "도로를 클릭해 구간 경계를 지정하세요."}`;
   const summary = $("#positionSummary");
   if (!summary) return;
   const penalty = Number(S.custom.values["--local-wall-penalty"] || 0);
   const count = course?.sections.filter(s => low >= 0 && high >= low && s.id >= low && s.id <= high).length || 0;
   const problem = positionProblem();
-  summary.textContent = problem || `중간 연습: ${start === -1 ? "랜덤 출발" : positionLabel(start)}。${penalty > 0 ? `주황색 구간 ${count}개, 벽 충돌 시 틱당 ${penalty}m 추가 차감.` : count ? `${count}개 구간 선택됨 (추가 페널티가 0이라 미적용).` : "국소 페널티 미사용。"}${start !== -1 && Number(S.custom.values["--official"] || 0.25) === 1 ? " 정식 출발선比例为 1，중간 연습 시작점不会使用。" : ""}`;
+  summary.textContent = problem || `중간 연습: ${start === -1 ? "랜덤 출발" : positionLabel(start)}. ${penalty > 0 ? `주황색 구간 ${count}개, 벽 충돌 시 틱당 ${penalty}m 추가 차감.` : count ? `${count}개 구간 선택됨 (추가 페널티가 0이라 미적용).` : "국소 페널티 미사용."}${start !== -1 && Number(S.custom.values["--official"] || 0.25) === 1 ? " 정식 출발선 비율이 1이므로 중간 연습 시작점은 사용되지 않습니다." : ""}`;
   summary.classList.toggle("warnText", Boolean(problem) || (count > 0 && penalty === 0));
 }
 function choosePosition(id) {
   const section = courseData()?.sections.find(s => s.id === id);
   if (!section) return;
   const flag = S.custom.pick;
-  if (flag === "--start-section" && !section.start) return note(false, "这个位置不能安全地中途起步，请选择相邻位置。");
+  if (flag === "--start-section" && !section.start) return note(false, "이 위치에서는 안전하게 중간 출발할 수 없습니다. 인접한 위치를 선택하세요.");
   S.custom.values[flag] = String(id);
   if (flag === "--local-section-start") {
     S.custom.values["--local-section-end"] = String(id);
@@ -742,27 +746,27 @@ function choosePosition(id) {
 
 function renderCustom() {
   const d = S.d, c = S.custom, starts = customStarts(), machines = customMachines();
-  if (d.outdated) return put("custom", `<h2>고급 훈련 설정</h2><p class="warnText" style="margin-top:8px">面板程序还是更新之前开的那个：把面板的黑窗口关掉，再双击 start.bat 打开，这一块和任务表里的新按钮才能用。训练不受影响。</p>`);
+  if (d.outdated) return put("custom", `<h2>고급 훈련 설정</h2><p class="warnText" style="margin-top:8px">업데이트 이전에 실행된 패널 프로그램입니다. 콘솔 창을 닫고 start.bat을 다시 실행해야 이 영역과 작업 표의 새 버튼을 사용할 수 있습니다 (진행 중인 훈련에는 영향 없음).</p>`);
   if (c.start === undefined || (c.start && !starts.some(([value]) => value === c.start))) c.start = starts.length ? starts[0][0] : "";
   if (!machines.some(m => m.name === c.machine)) c.machine = (machines.find(m => freeSlots(m) > 0) || machines[0] || {}).name || null;
-  const machineOptions = machines.map(m => `<option value="${esc(m.name)}" ${m.name === c.machine ? "selected" : ""}>${esc(workerAddress(m) || "로컬")} · ${esc(m.name)} · ${freeSlots(m) > 0 ? `여유 슬롯 ${freeSlots(m)}개` : "位置가득 참，新任务排队"}</option>`).join("") || `<option value="">로컬 worker 未온라인</option>`;
+  const machineOptions = machines.map(m => `<option value="${esc(m.name)}" ${m.name === c.machine ? "selected" : ""}>${esc(workerAddress(m) || "로컬")} · ${esc(m.name)} · ${freeSlots(m) > 0 ? `여유 슬롯 ${freeSlots(m)}개` : "슬롯 가득 참, 새 작업 대기열 등록"}</option>`).join("") || `<option value="">로컬 워커 오프라인</option>`;
   const box = knob => `<label class="field ${customChanged(knob) ? "changed" : ""}"><b>${esc(knob.label)}</b>
       <input type="number" step="any" min="${knob.low}" max="${knob.high}" data-knob="${esc(knob.name)}" value="${esc(c.values[knob.name] ?? "")}" placeholder="${knob.name === "--seed" ? "자동 랜덤" : `표준 ${customStandard(knob)}`}">
       <span>${esc(knob.help)}</span></label>`;
   put("custom", `<div class="row between"><h2>고급 훈련 설정</h2></div>
     <p class="dim">${d.finishVersion === 1 ? "새 작업은 기본적으로 결승선 정보가 활성화되며 기존 모델에서 이어서 훈련할 수 있습니다. 활성화 여부 및 세부 기록은 작업 목록에서 확인할 수 있습니다." : "패널 서비스가 최신 버전이 아닙니다. 콘솔 창을 닫고 start.bat을 다시 실행하세요."}</p>
-    <p class="dim">上面两个按钮是固定做法。这里从哪起步、练多久、奖励怎么给都由你定：除랜덤 시드外，空着的格子就是표준值；种子留空时每次派单자동 랜덤，填整数可复现。用的还是同一个训练程序。想知道某一项有没有用，就只改这一项派一个，再派一个什么都不改的当对照，比两个任务的“近 ${d.recent} 场중앙값数”。只比“최고”容易被运气骗：同一个任务里，各场计时赛的成绩能差好几秒。</p>
+    <p class="dim">위 두 버튼은 고정 방식입니다. 여기서는 시작점, 훈련 시간, 보상 설정을 직접 지정할 수 있습니다. 랜덤 시드를 제외한 빈 칸은 기본값이 적용되며, 시드를 비워두면 실행마다 자동 랜덤, 정수를 입력하면 재현 가능합니다. 특정 항목의 효과를 검증하려면 해당 항목만 바꾼 작업과 기본 대조 작업을 함께 실행해 "최근 ${d.recent}회 중앙값"을 비교하세요. 최고 기록만 비교하면 운에 따른 편차가 클 수 있습니다.</p>
     <div class="fields">
       <div class="field"><div class="fieldHead"><label for="customStart"><b>이어서 훈련할 모델</b></label><button class="small" data-act="custom-refresh" aria-label="모델 목록 새로고침" ${S.listsRefreshing ? "disabled" : ""}>${S.listsRefreshing ? "새로고침 중…" : "새로고침"}</button></div><select id="customStart"><option value="" ${c.start === "" ? "selected" : ""}>처음부터 시작 (1단계와 동일)</option>
         ${starts.map(([value, label]) => `<option value="${esc(value)}" ${value === c.start ? "selected" : ""}>${esc(label)}</option>`).join("")}</select>
-        <span>기본적으로 최고 기록 모델에서 이어가며, 가져온 PT나 마지막 모델도 선택 가능합니다。</span></div>
+        <span>기본적으로 최고 기록 모델에서 이어가며, 가져온 PT나 마지막 모델도 선택 가능합니다.</span></div>
       <div class="field"><div class="fieldHead"><label for="customMachine"><b>로컬 실행 위치</b></label><button class="small" data-act="custom-refresh" aria-label="로컬 워커 상태 새로고침" ${S.listsRefreshing ? "disabled" : ""}>${S.listsRefreshing ? "새로고침 중…" : "새로고침"}</button></div><select id="customMachine">${machineOptions}</select>
-        <span>슬롯이 가득 차도 대기열에 등록되어 이전 작업 종료 후 자동 시작됩니다。</span></div>
+        <span>슬롯이 가득 차도 대기열에 등록되어 이전 작업 종료 후 자동 시작됩니다.</span></div>
       <label class="field"><b>훈련 시간 (시간)</b><input type="number" id="customHours" min="0.05" max="24" step="0.5" value="${esc(isFinite(c.hours) ? c.hours : "")}">
         <span>0.05 ~ 24시간</span></label>
       <label class="field"><b>메모 태그 (선택)</b><input id="customTag" maxlength="16" value="${esc(c.tag)}" placeholder="예: wsp2">
         <span>작업 이름에 포함되어 구분하기 쉬워집니다. 영문자로 시작하는 영문/숫자만 가능합니다.</span></label>
-      ${typeof backbonesCatalog === "function" ? `<label class="field"><b>단일 트랙 백본 아키텍처</b><select id="customArchSelect">${backbonesCatalog().map(row => `<option value="${esc(row.id)}"${row.id === (S.singleArch || "mlp_82") ? " selected" : ""}>${esc(row.label)}</option>`).join("")}</select><span>기본 mlp_82 (mlp_82_wide / pro_137 등 선택 가능)。</span></label>` : ""}
+      ${typeof backbonesCatalog === "function" ? `<label class="field"><b>단일 트랙 백본 아키텍처</b><select id="customArchSelect">${backbonesCatalog().map(row => `<option value="${esc(row.id)}"${row.id === (S.singleArch || "mlp_82") ? " selected" : ""}>${esc(row.label)}</option>`).join("")}</select><span>기본 mlp_82 (mlp_82_wide / pro_137 등 선택 가능).</span></label>` : ""}
     </div>
     <div class="fields">${d.knobs.filter(k => !POSITION_FLAGS.includes(k.name) && k.name !== "--local-wall-penalty").map(box).join("")}</div>
     <div class="field ${c.ksvRef ? "changed" : ""}" style="margin:10px 0">
@@ -775,7 +779,7 @@ function renderCustom() {
       </div>
       <input type="file" id="customKsvFile" accept=".ksv" hidden>
       <span>${c.ksvRef
-        ? `로드됨: <b>${esc(c.ksvRef.source)}</b> · ${sec(c.ksvRef.seconds)} 초 (결승선 진행도 ${Math.round(c.ksvRef.finishProgress || 0)} m）`
+        ? `로드됨: <b>${esc(c.ksvRef.source)}</b> · ${sec(c.ksvRef.seconds)} 초 (결승선 진행도 ${Math.round(c.ksvRef.finishProgress || 0)} m)`
         : "현재 트랙의 .ksv 리플레이를 경로/속도 참고용으로 업로드합니다. KSV 속도 보상 또는 KSV 경로 보상(> 0)과 함께 적용됩니다."}</span>
     </div>
     <details class="positionPicker" ${c.positionsOpen ? "open" : ""}><summary>고급 설정: 트랙 시작 구간 및 국소 벽 페널티</summary><div id="customPositions"></div></details>
@@ -827,7 +831,7 @@ async function uploadKsvReference(file) {
       S.custom.values["--ksv-route-reward"] = "1";
       extra = " (KSV 경로 보상을 자동으로 1로 설정)";
     }
-    note(true, `참고 KSV 로드 완료: ${body.source} (${sec(body.seconds)}초)${extra}。`);
+    note(true, `참고 KSV 로드 완료: ${body.source} (${sec(body.seconds)}초)${extra}.`);
   } catch (error) {
     note(false, `참고 KSV 업로드 실패: ${error.message || error}`);
   } finally {
@@ -842,16 +846,16 @@ function customSubmit(button, track, name) {
     const value = customValue(knob);
     if (value == null) continue;
     if (!isFinite(value) || value < knob.low || value > knob.high || (knob.integer && !Number.isInteger(value)))
-      problems.push(`${knob.label}要填 ${knob.low} 到 ${knob.high} 之间的${knob.integer ? "整数" : "数"}`);
+      problems.push(`${knob.label} 항목은 ${knob.low}~${knob.high} 사이의 ${knob.integer ? "정수" : "숫자"}를 입력하세요`);
     else if (knob.name === "--seed" || value !== customStandard(knob)) settings[knob.name] = value;
   }
-  if (!(c.hours >= 0.05 && c.hours <= 24)) problems.push("练多久要填 0.05 到 24 之间的시간数");
-  if (c.tag && !/^[A-Za-z][A-Za-z0-9]{0,15}$/.test(c.tag)) problems.push("备注只能用字母和数字，字母开头，最多 16 个字符");
+  if (!(c.hours >= 0.05 && c.hours <= 24)) problems.push("훈련 시간은 0.05~24 사이의 시간을 입력하세요");
+  if (c.tag && !/^[A-Za-z][A-Za-z0-9]{0,15}$/.test(c.tag)) problems.push("태그는 영문으로 시작하는 영문/숫자만 가능하며 최대 16자입니다");
   if (positionProblem()) problems.push(positionProblem());
   const ksvWeights = (Number(settings["--ksv-time-reward"]) || 0) + (Number(settings["--ksv-route-reward"]) || 0);
   if (ksvWeights > 0 && !c.ksvRef?.id) problems.push("KSV 속도/경로 보상이 입력되었습니다. 먼저 참고 KSV를 업로드하세요");
   if (c.ksvRef?.id && ksvWeights <= 0) problems.push("참고 KSV가 업로드되었습니다. KSV 속도 보상 또는 경로 보상 중 하나 이상을 0보다 크게 설정하세요");
-  if (problems.length) return note(false, problems.join("；") + "。");
+  if (problems.length) return note(false, problems.join("; ") + ".");
   const machine = panelMachines(S.o).find(m => m.name === c.machine), rows = customChanges();
   const start = c.start ? (customStarts().find(([value]) => value === c.start) || [c.start, c.start])[1] : "처음부터 시작";
   act(button, { action: "custom", track, machine: c.machine, hours: c.hours, kart: S.kart, start: c.start || null, settings,
@@ -859,8 +863,8 @@ function customSubmit(button, track, name) {
                 repeat: taskRepeatNow(), ...taskRaceNow(),
                 ...(S.singleArch && S.singleArch !== "mlp_82" ? { arch: S.singleArch } : {}),
                 switches: d.switches.filter(item => c.switches[item.name]).map(item => item.name), tag: c.tag, queue: Boolean(machine && freeSlots(machine) === 0) },
-    `로컬에서 고급 훈련을 시작할까요?\n《${name}》 · ${kartName()} · ${taskRaceLabel()} · ${c.hours} 시간 · ${taskFrequencyNow()} Hz\n시작점：${start}\n`
-      + (rows.length ? `기본 설정과 다른 항목: ${rows.join("；")}` : "기본 설정과 동일")
+    `로컬에서 고급 훈련을 시작할까요?\n[${name}] · ${kartName()} · ${taskRaceLabel()} · ${c.hours}시간 · ${taskFrequencyNow()} Hz\n시작점: ${start}\n`
+      + (rows.length ? `기본 설정과 다른 항목: ${rows.join("; ")}` : "기본 설정과 동일")
       + (machine && freeSlots(machine) === 0 ? "\n로컬 슬롯이 모두 사용 중이므로 대기열 등록 후 자동 시작됩니다." : ""));
 }
 
@@ -879,7 +883,7 @@ function customCopy(name, like) {
     S.fromFirst = false;
     renderTrain();
     $("#train").scrollIntoView({ behavior: "smooth", block: "start" });
-    note(true, `已切换到“接着练”，借用 ${jobKartName(job)} 的走线作为시작점；成绩会用 ${kartName()} 的物理重新训练。`);
+    note(true, `"이어서 훈련"으로 전환했습니다. ${jobKartName(job)}의 주행 라인을 시작점으로 참고하며, 기록은 ${kartName()} 물리로 새로 훈련됩니다.`);
     return;
   }
   let missing = false;
@@ -901,10 +905,10 @@ function customCopy(name, like) {
   renderCustom();
   $("#custom").scrollIntoView({ behavior: "smooth", block: "start" });
   note(!missing, missing ? (crossKart
-    ? `已把 ${jobKartName(job)} 的训练设置复制到 ${kartName()}。跨카트不能直接复用模型，当前처음부터 시작；如果要借用走线，请用“接着练”里的借车选项。`
-    : `${name} 改过的设置已照抄，但它的시작점（${job.init}）不是这张图这辆车现在还留着模型的任务，시작점请自己选。`)
-    : like ? `已把 ${name} 的시작점和它改过的设置填进“고급 훈련 설정”。改一项再派出去，就是只差这一项的对照。`
-    : `已填好：从 ${name} 接着练，它改过的设置也一起带上了。可以再改，然后点“派出去”。`);
+    ? `${jobKartName(job)}의 훈련 설정을 ${kartName()}(으)로 복사했습니다. 다른 카트의 모델은 직접 재사용할 수 없어 처음부터 시작하며, 주행 라인만 참고하려면 "이어서 훈련"의 라인 참고 옵션을 사용하세요.`
+    : `${name}의 변경된 설정을 복사했습니다. 다만 기존 시작점(${job.init})은 현재 트랙·카트에 보존된 모델이 아니므로 시작점을 직접 선택하세요.`)
+    : like ? `${name}의 시작점과 변경 설정을 "고급 훈련 설정"에 불러왔습니다. 한 항목만 바꿔 실행하면 대조 실험을 할 수 있습니다.`
+    : `${name}에서 이어서 훈련하도록 설정을 채웠습니다. 필요시 수정한 뒤 실행 버튼을 누르세요.`);
 }
 
 // “放进游戏对战” is no longer on the page. What is left is one line, and only on a map whose recording in the game
@@ -913,8 +917,8 @@ function renderGame() {
   const g = S.d.game, section = $("#game");
   section.hidden = g.holds !== "ai";
   if (section.hidden) return;
-  put("game", `<div class="row"><span>游戏里这张图现在放着的还是以前放进去的 <b>AI ${sec(g.ai)} 秒</b>${g.own != null ? `，你自己的记录（${sec(g.own)} 秒）有留底` : g.backups ? "，你自己的记录有留底" : "，没有找到你自己记录的留底"}。</span>
-    <button data-act="restore" ${g.backups ? "" : "disabled"}>换回我自己的记录</button></div>`);
+  put("game", `<div class="row"><span>현재 게임 내 이 트랙에 이전에 적용한 <b>AI ${sec(g.ai)}초</b> 기록이 남아 있습니다${g.own != null ? ` (내 기록 ${sec(g.own)}초 백업 있음)` : g.backups ? " (내 기록 백업 있음)" : " (내 기록 백업을 찾을 수 없음)"}.</span>
+    <button data-act="restore" ${g.backups ? "" : "disabled"}>내 기록으로 복원</button></div>`);
 }
 
 function paceOf(job) {
@@ -922,10 +926,10 @@ function paceOf(job) {
   if (!job.active || !p) return "";
   const finished = job.races.filter(race => race[1] === "finished");
   const race = job.best ?? (finished.length ? finished[finished.length - 1][2] : null);
-  const wait = p.nextRace < 60 ? "不到 1 분" : `约 ${Math.round(p.nextRace / 60)} 분`;
+  const wait = p.nextRace < 60 ? "1분 미만" : `약 ${Math.round(p.nextRace / 60)}분`;
   const age = p.updated == null ? "" : Math.max(0, Math.round(Date.now() / 1000 - p.updated));
   const stale = age > 90;
-  return `<span class="pace ${stale ? "warnText" : ""}">本任务合计시뮬 속도：实时的 ${p.speedup} 倍${race ? `<br>按 ${sec(race)} 秒一局折算，约 ${Math.round(60 * p.speedup / race)} 局/분的驾驶量` : ""}<br>累计等效驾驶 ${p.driven} 시간，다음 평가计时赛${wait}后${age !== "" ? `<br>${stale ? "进度文件已超过" : "进度更新"} ${age} 秒` : ""}</span>`;
+  return `<span class="pace ${stale ? "warnText" : ""}">합산 시뮬 속도: 실시간의 ${p.speedup}배${race ? `<br>${sec(race)}초 1판 기준 분당 약 ${Math.round(60 * p.speedup / race)}판 주행` : ""}<br>누적 환산 주행 ${p.driven}시간, 다음 평가 타임어택까지 ${wait}${age !== "" ? `<br>${stale ? "진행 파일 갱신 지연" : "진행 갱신"} ${age}초 전` : ""}</span>`;
 }
 
 const matchesJobFilter = job => S.jobFilter === "all" || (S.jobFilter === "running" ? job.active : !job.active);
@@ -938,9 +942,9 @@ const visibleJobs = () => [...allDetailJobs()].filter(matchesJobFilter).sort((a,
   // Historical jobs follow their real start time, regardless of score or last log update.
   return !a.active ? jobStart(b) - jobStart(a) : (a.best ?? Infinity) - (b.best ?? Infinity);
 });
-const startedLabel = job => jobStart(job) ? new Date(job.started * 1000).toLocaleString("zh-CN", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false }) : "未记录";
+const startedLabel = job => jobStart(job) ? new Date(job.started * 1000).toLocaleString("ko-KR", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false }) : "기록 없음";
 function filterButtons() {
-  return `<span>任务显示</span><div class="segmented" role="group" aria-label="작업 상태 필터">${[["all", "전체"], ["running", "훈련 중"], ["history", "기록"]].map(([key, label]) => `<button class="${S.jobFilter === key ? "on" : ""}" data-job-filter="${key}" aria-pressed="${S.jobFilter === key}">${label}</button>`).join("")}</div>`;
+  return `<span>작업 표시</span><div class="segmented" role="group" aria-label="작업 상태 필터">${[["all", "전체"], ["running", "훈련 중"], ["history", "기록"]].map(([key, label]) => `<button class="${S.jobFilter === key ? "on" : ""}" data-job-filter="${key}" aria-pressed="${S.jobFilter === key}">${label}</button>`).join("")}</div>`;
 }
 function renderTaskFilters() { put("taskFilters", filterButtons()); }
 
@@ -982,8 +986,8 @@ function deltaChip(seconds, base, label, prefix = "") {
   if (!Number.isFinite(seconds) || !Number.isFinite(base) || base <= 0) return "";
   const percent = seconds / base * 100, sign = seconds > 0 ? "+" : "";
   const kind = Math.abs(seconds) < 0.005 ? "flat" : seconds < 0 ? "faster" : "slower";
-  const arrow = kind === "flat" ? "＝" : seconds < 0 ? "▼" : "▲";
-  return `<span class="delta ${kind}" title="${esc(label)}">${prefix ? `<span class="deltaLabel">${esc(prefix)}</span>` : ""}${arrow} ${sign}${sec(seconds)} 秒 · ${sign}${percent.toFixed(2)}%</span>`;
+  const arrow = kind === "flat" ? "=" : seconds < 0 ? "▼" : "▲";
+  return `<span class="delta ${kind}" title="${esc(label)}">${prefix ? `<span class="deltaLabel">${esc(prefix)}</span>` : ""}${arrow} ${sign}${sec(seconds)}초 · ${sign}${percent.toFixed(2)}%</span>`;
 }
 function medianValue(values) {
   const sorted = values.filter(Number.isFinite).sort((a, b) => a - b);
@@ -1011,18 +1015,18 @@ function curveLegendHTML(scope, color) {
   return `<div class="curveLegend" aria-label="기록 곡선 범례"><span><i class="best" style="background:${color}"></i>최고 기록</span><span><i class="median"></i>${scope} 중앙값</span><span><i class="average"></i>${scope} 평균</span></div>`;
 }
 function runOriginText(job) {
-  if (job.parent) return `从上一代的${job.parent.which === "last" ? "最后" : "최고"}模型继续训练`;
-  if (job.start) return `从「${job.start[0]}」的${job.start[1] === "last" ? "最后" : "최고"}模型起步`;
-  if (job.imported) return `导入模型：${job.imported.filename || job.imported.which || "已导入"}`;
-  if (job.init) return `从模型文件 ${job.init} 起步`;
+  if (job.parent) return `이전 세대의 ${job.parent.which === "last" ? "마지막" : "최고"} 모델에서 이어서 훈련`;
+  if (job.start) return `[${job.start[0]}]의 ${job.start[1] === "last" ? "마지막" : "최고"} 모델에서 시작`;
+  if (job.imported) return `가져온 모델: ${job.imported.filename || job.imported.which || "가져옴"}`;
+  if (job.init) return `모델 파일 ${job.init}에서 시작`;
   return "처음부터 시작";
 }
 function runParentText(job) {
   const parent = job.parent;
   if (!parent) return "";
-  const bits = [`「${parent.name}」${parent.status ? `（${parent.status}）` : ""}`,
-    parent.best == null ? "暂없음成绩" : `当时최고 ${raceTime(parent.best)}`];
-  if (Number.isFinite(parent.hours)) bits.push(`已练 ${Number(parent.hours).toFixed(2)}${Number.isFinite(parent.planned) ? ` / ${Number(parent.planned).toFixed(2)}` : ""} 시간`);
+  const bits = [`[${parent.name}]${parent.status ? ` (${parent.status})` : ""}`,
+    parent.best == null ? "기록 없음" : `당시 최고 ${raceTime(parent.best)}`];
+  if (Number.isFinite(parent.hours)) bits.push(`진행 ${Number(parent.hours).toFixed(2)}${Number.isFinite(parent.planned) ? ` / ${Number(parent.planned).toFixed(2)}` : ""}시간`);
   return bits.join(" · ");
 }
 function jobRaceSettings(job) {
@@ -1033,15 +1037,15 @@ function jobRaceSettings(job) {
   const version = job.speedVersion || legacy[offset] || TASK_DEFAULTS.speedVersion;
   const tier = job.speedTier || legacy[offset + 1] || TASK_DEFAULTS.speedTier;
   const frequency = job.frequency || `${taskFrequencyFromRepeat(job.repeat ?? 2)} Hz`;
-  return { mode, speed: `${version} · ${tier}`, frequency };
+  return { mode: raceModeLabel(mode), speed: `${speedVersionLabel(version)} · ${speedTierLabel(version, tier)}`, frequency };
 }
 function evolutionButton(job) {
   return job?.evolution
-    ? `<button class="small" data-act="evolution-merge" data-job="${esc(job.name)}" title="看这条训练链破纪录的录像：최근 1 场，或최근 8 场同场出发（同车、同图、同모드、同속도档）">진화전 관전 ${Number(job.evolution)}</button>`
+    ? `<button class="small" data-act="evolution-merge" data-job="${esc(job.name)}" title="이 훈련 체인의 기록 경신 리플레이 보기: 최근 1회 또는 최근 8회 동시 출발 (동일 카트·트랙·모드·속도)">진화전 관전 ${Number(job.evolution)}</button>`
     : "";
 }
 function jobCardHTML(j, history = false) {
-  const driverLabel = state => ({ current: "已更新", outdated: "待更新", missing: "未生成", failed: "更新失败", waiting: "대기 중", updating: "正在更新", unavailable: "资源不可用", untrained: "暂없음可用模型" }[state] || "待读取");
+  const driverLabel = state => ({ current: "최신", outdated: "업데이트 필요", missing: "미생성", failed: "업데이트 실패", waiting: "대기 중", updating: "업데이트 중", unavailable: "리소스 불가", untrained: "사용 가능한 모델 없음" }[state] || "로딩 대기");
   const finished = history && j.active === false;
   const recentWindow = Number(S.o?.recentWindow) || 10;
   const hours = Number(j.hours) || 0, planned = Number(j.planned) || 0;
@@ -1056,7 +1060,7 @@ function jobCardHTML(j, history = false) {
     ? ((Number.isFinite(p.updated) ? p.updated : Date.now() / 1000) + p.nextRace) * 1000 : null;
   const parentNote = runParentText(j);
   const parentDelta = j.best != null && Number.isFinite(j.parent?.best)
-    ? deltaChip(j.best - j.parent.best, j.parent.best, "当前최고 기록相对上一代") : "";
+    ? deltaChip(j.best - j.parent.best, j.parent.best, "이전 세대 대비 현재 최고 기록") : "";
   const recentTimes = (j.recentTimes || []).map(Number).filter(Number.isFinite);
   const curveMedian = medianValue(recentTimes);
   const lastDelta = lastSeconds != null && Number.isFinite(j.best)
@@ -1083,52 +1087,52 @@ function jobCardHTML(j, history = false) {
   const trainingHours = planned > 0 ? `${compactHours(hours)}/${compactHours(planned)}h` : `${compactHours(hours)}h`;
   const paramsText = j.extras?.length ? j.extras.join(" · ") : "표준훈련 파라미터";
   const seedText = j.seed == null ? "기본 1" : String(j.seed);
-  const freshness = age == null ? "未写入" : stale ? "延迟" : "";
-  const countdownTitle = `다음 평가计时赛${age == null ? "；进度文件尚未写入" : `；进度更新于 ${age} 秒前${stale ? "，数据已延迟" : ""}`}`;
+  const freshness = age == null ? "미기록" : stale ? "지연" : "";
+  const countdownTitle = `다음 평가 타임어택${age == null ? "; 진행 파일 미기록" : `; ${age}초 전 갱신${stale ? " (데이터 지연)" : ""}`}`;
   const driverClass = j.driver?.state === "current" ? "good" : j.driver?.state === "failed" ? "bad" : "";
   const race = jobRaceSettings(j);
   const meta = history
-    ? `<span>开始 <b>${startedLabel(j)}</b></span><span>训练 <b>${trainingHours}</b></span>`
-    : `<span><b>${esc(j.machine || "로컬")}</b></span><span>第${Number.isFinite(j.stage) ? j.stage : "?"}步</span><span>训练 ${trainingHours}</span><span class="runPlanProgress" role="progressbar" aria-label="计划进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(percent)}" title="计划进度 ${Math.round(percent)}% · ${hours.toFixed(2)} / ${planned ? planned.toFixed(2) : "?"} 시간${planned ? ` · 剩余 ${Math.max(0, planned - hours).toFixed(2)} 시간` : ""}"><span>计划进度</span><i aria-hidden="true"><em style="width:${percent}%"></em></i><b>${Math.round(percent)}%</b></span>`;
+    ? `<span>시작 <b>${startedLabel(j)}</b></span><span>훈련 <b>${trainingHours}</b></span>`
+    : `<span><b>${esc(j.machine || "로컬")}</b></span><span>${Number.isFinite(j.stage) ? j.stage : "?"}단계</span><span>훈련 ${trainingHours}</span><span class="runPlanProgress" role="progressbar" aria-label="계획 진행률" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(percent)}" title="계획 진행률 ${Math.round(percent)}% · ${hours.toFixed(2)} / ${planned ? planned.toFixed(2) : "?"}시간${planned ? ` · 남음 ${Math.max(0, planned - hours).toFixed(2)}시간` : ""}"><span>진행률</span><i aria-hidden="true"><em style="width:${percent}%"></em></i><b>${Math.round(percent)}%</b></span>`;
   const metrics = history
     ? `<div class="runMetrics historyMetrics">
-        <div class="runMetric"><span>开始</span><b>${startedLabel(j)}</b></div>
+        <div class="runMetric"><span>시작</span><b>${startedLabel(j)}</b></div>
         <div class="runMetric"><span>훈련 시간</span><b>${trainingHours}</b></div>
         <div class="runMetric"><span>완주 횟수</span><b>${Number(recent.finished) || 0}/${Number(recent.races) || 0}</b></div>
         <div class="runMetric"><span>랜덤 시드</span><b>${esc(seedText)}</b></div>
       </div>`
     : `<div class="runMetrics">
-        <div class="runMetric" title="实时加速倍率"><span>시뮬 속도</span><b>${p ? `${p.speedup}×` : "—"}</b></div>
-        <div class="runMetric" title="累计等效驾驶时间"><span>누적 주행</span><b>${p ? `${p.driven} h` : "—"}</b></div>
-        <div class="runMetric" title="每분분당 주행"><span>분당 주행</span><b>${p && paceRace ? `${Math.round(60 * p.speedup / paceRace)} 局/分` : "—"}</b></div>
+        <div class="runMetric" title="실시간 대비 시뮬레이션 배속"><span>시뮬 속도</span><b>${p ? `${p.speedup}×` : "—"}</b></div>
+        <div class="runMetric" title="누적 환산 주행 시간"><span>누적 주행</span><b>${p ? `${p.driven} h` : "—"}</b></div>
+        <div class="runMetric" title="분당 주행 판수"><span>분당 주행</span><b>${p && paceRace ? `${Math.round(60 * p.speedup / paceRace)}판/분` : "—"}</b></div>
         <div class="runMetric countdownMetric" title="${countdownTitle}"><span>다음 평가${freshness ? `<em class="runMetricNote warnText">${freshness}</em>` : ""}</span><b class="runCountdown ${until && until - Date.now() <= 0 ? "due" : ""}" data-countdown="${until ? Math.round(until) : ""}">${until ? countdownText(until - Date.now()) : "—"}</b></div>
       </div>`;
   const modeBadge = j.trainMode === "base"
-    ? `<span class="modeBadge base" title="底模批量训练">底模 · ${esc(j.arch || "pro_137")}${j.cohortSummary?.totalEntries ? ` · ${j.cohortSummary.totalEntries}组` : ""}</span>`
+    ? `<span class="modeBadge base" title="베이스 모델 일괄 훈련">베이스 · ${esc(j.arch || "pro_137")}${j.cohortSummary?.totalEntries ? ` · ${j.cohortSummary.totalEntries}조합` : ""}</span>`
     : j.trainMode === "lora"
-      ? `<span class="modeBadge lora" title="基于底模 ${esc(j.baseModel || "")} 的 LoRA 微调">LoRA r=${esc(j.loraRank || 16)} · ${esc(j.baseModel || "底模")}</span>`
+      ? `<span class="modeBadge lora" title="베이스 모델 ${esc(j.baseModel || "")} 기반 LoRA 미세조정">LoRA r=${esc(j.loraRank || 16)} · ${esc(j.baseModel || "베이스")}</span>`
       : (j.arch && j.arch !== "mlp_82" ? `<span class="modeBadge">${esc(j.arch)}</span>` : "");
   const petSetting = Number(j.pet || 0) > 0
     ? `<span class="runSetting"><span>플라잉 펫</span><b>${esc(j.petLabel || petShortName(j.pet) || `#${j.pet}`)}</b></span>`
     : "";
-  const loraExportBtns = (j.hasLoraBest ? `<button class="small" data-act="export-model" data-job="${esc(j.name)}" data-which="best_lora" title="下载轻量 LoRA 适配器权重（best_lora.pt）">경량 LoRA 내보내기</button>` : "")
-    + (j.hasLoraLast && !j.hasLoraBest ? `<button class="small" data-act="export-model" data-job="${esc(j.name)}" data-which="last_lora" title="下载最后轻量 LoRA 适配器权重（last_lora.pt）">경량 LoRA 내보내기</button>` : "");
+  const loraExportBtns = (j.hasLoraBest ? `<button class="small" data-act="export-model" data-job="${esc(j.name)}" data-which="best_lora" title="경량 LoRA 어댑터 가중치 다운로드 (best_lora.pt)">경량 LoRA 내보내기</button>` : "")
+    + (j.hasLoraLast && !j.hasLoraBest ? `<button class="small" data-act="export-model" data-job="${esc(j.name)}" data-which="last_lora" title="마지막 경량 LoRA 어댑터 가중치 다운로드 (last_lora.pt)">경량 LoRA 내보내기</button>` : "");
   return `<article class="runCard">
     <div class="runCardHead">
       <div class="runArt">
-        <span class="runPick runMapPick" title="트랙：${esc(j.mapName || j.map)}"><span class="runPickImage"><b class="runArtGlyph" aria-hidden="true">地</b><img src="${mapUrl}" alt="" loading="lazy" draggable="false" onerror="this.style.display='none'">${reverse ? '<i class="reverseMark" aria-label="리버스 트랙"></i>' : ""}</span><span class="runPickName">${esc(j.mapName || j.map)}</span></span>
-        <span class="runPick runKartPick" title="카트：${esc(j.kartName || `카트 ${j.kart}`)}"><span class="runPickImage"><b class="runArtGlyph" aria-hidden="true">车</b><img src="${kartUrl}" alt="" loading="lazy" draggable="false" onerror="this.style.display='none'"></span><span class="runPickName">${esc(j.kartName || `카트 ${j.kart}`)}</span></span>
+        <span class="runPick runMapPick" title="트랙: ${esc(j.mapName || j.map)}"><span class="runPickImage"><b class="runArtGlyph" aria-hidden="true">트</b><img src="${mapUrl}" alt="" loading="lazy" draggable="false" onerror="this.style.display='none'">${reverse ? '<i class="reverseMark" aria-label="리버스 트랙"></i>' : ""}</span><span class="runPickName">${esc(j.mapName || j.map)}</span></span>
+        <span class="runPick runKartPick" title="카트: ${esc(j.kartName || `카트 ${j.kart}`)}"><span class="runPickImage"><b class="runArtGlyph" aria-hidden="true">카</b><img src="${kartUrl}" alt="" loading="lazy" draggable="false" onerror="this.style.display='none'"></span><span class="runPickName">${esc(j.kartName || `카트 ${j.kart}`)}</span></span>
       </div>
       <div class="runTitleBlock">
-        <div class="runNameRow"><span class="runCardName" title="${esc(j.name)}">${esc(j.name)}</span>${modeBadge}<span class="state ${jobStatusTone(j.status)}"${j.error ? ` title="${esc(j.error)}"` : ""}>${esc(j.statusText || (finished ? "完成" : "훈련 중"))}</span></div>
-        <div class="runRaceSettings" aria-label="比赛设置"><span class="runSetting mode"><span>모드</span><b>${esc(race.mode)}</b></span><span class="runSetting speed"><span>속도</span><b>${esc(race.speed)}</b></span><span class="runSetting"><span>빈도</span><b>${esc(race.frequency)}</b></span>${petSetting}</div>
+        <div class="runNameRow"><span class="runCardName" title="${esc(j.name)}">${esc(j.name)}</span>${modeBadge}<span class="state ${jobStatusTone(j.status)}"${j.error ? ` title="${esc(j.error)}"` : ""}>${esc(j.statusText || (finished ? "완료" : "훈련 중"))}</span></div>
+        <div class="runRaceSettings" aria-label="경기 설정"><span class="runSetting mode"><span>모드</span><b>${esc(race.mode)}</b></span><span class="runSetting speed"><span>속도</span><b>${esc(race.speed)}</b></span><span class="runSetting"><span>빈도</span><b>${esc(race.frequency)}</b></span>${petSetting}</div>
         <div class="runCardMeta">${meta}</div>
       </div>
       <div class="runActions">${loraExportBtns}${j.model ? `<button class="small" data-act="export-model" data-job="${esc(j.name)}" data-which="best" title="${j.trainMode === "lora" ? "자동 병합된 전체 최고 모델(best.pt) 다운로드" : "이 작업의 최고 기록 모델 PT 다운로드"}">${j.trainMode === "lora" ? "병합 PT 내보내기" : "최고 PT 내보내기"}</button>` : ""}${j.last ? `<button class="small" data-act="export-model" data-job="${esc(j.name)}" data-which="last" title="이 작업의 마지막 모델 PT 다운로드">마지막 PT 내보내기</button>` : ""}${j.model ? `<button class="small" data-act="export-keys" data-job="${esc(j.name)}" title="최고 모델로 로컬에서 1회 주행(수 초 소요)해 틱별 키 입력 및 차량 상태 JSON 다운로드">키 입력 내보내기</button>` : ""}<button class="small" data-act="analysis-job" data-job="${esc(j.name)}">기록 분석</button><button class="small" data-act="lineage" data-job="${esc(j.name)}">계보 보기</button>${!history && j.active ? `<button class="small danger" data-act="stop" data-job="${esc(j.name)}" aria-label="작업 중지 ${esc(j.name)}">중지</button>` : ""}</div>
     </div>
     <div class="runMain">
       <section class="runPerformance" aria-label="기록 현황">
-        <div class="runSectionHead"><span class="runSectionTitle">成绩</span></div>
+        <div class="runSectionHead"><span class="runSectionTitle">기록</span></div>
         <div class="runRaceGrid">
           ${raceResultCard("best", j.best, j.resources?.best, j.collisions?.best, j.best == null ? null : "finished", parentDelta)}
           ${raceResultCard("last", lastFinished ? last[2] : null, j.resources?.last, j.collisions?.last, last?.[1] || null, lastDelta, last?.[0])}
@@ -1137,8 +1141,8 @@ function jobCardHTML(j, history = false) {
       <section class="runStatusPanel" aria-label="훈련 상태">
         <div class="runTrendBox">
           <div class="runTrendTop"><span class="runTrendTitle">기록 곡선 <b class="runTrendValue">${raceTime(curveBest)}</b></span>${stabilityGap}</div>
-          <div class="runTrendChart">${curveFinished.length ? `<canvas data-task-curve="${esc(j.name)}" role="img" aria-label="${esc(j.name)} 训练기록 곡선，최고 ${raceTime(curveBest)}"></canvas>` : '<div class="runTrendEmpty">아직 완주 기록 없음</div>'}</div>
-          ${curveFinished.length ? curveLegendHTML(`近 ${recentScope} 场`, curveColor) : ""}
+          <div class="runTrendChart">${curveFinished.length ? `<canvas data-task-curve="${esc(j.name)}" role="img" aria-label="${esc(j.name)} 훈련 기록 곡선, 최고 ${raceTime(curveBest)}"></canvas>` : '<div class="runTrendEmpty">아직 완주 기록 없음</div>'}</div>
+          ${curveFinished.length ? curveLegendHTML(`최근 ${recentScope}회`, curveColor) : ""}
           <div class="runTrendFoot">${fastest == null ? "<span>완주 기록 없음</span>" : `<span>완주 <b>${Number(recent.finished) || 0}/${Number(recent.races) || 0}</b></span><span>중앙값 <b>${raceTime(curveMedian)}</b></span><span>평균 <b>${raceTime(curveAverage)}</b></span><span>최단 <b>${raceTime(fastest)}</b></span>`}</div>
         </div>
       </section>
@@ -1147,13 +1151,13 @@ function jobCardHTML(j, history = false) {
     <details class="runDetails" data-job-details="${esc(j.name)}" ${S.taskDetails.has(j.name) ? "open" : ""}>
       <summary>작업 상세</summary>
       <div class="runDetailsBody">
-        <div class="runDetail"><span>开始</span><b>${startedLabel(j)}</b></div>
-        ${history ? "" : `<div class="runDetail"><span>司机</span><b class="${driverClass}" title="${esc(j.driver?.reason || "")}">${driverLabel(j.driver?.state)}</b></div>`}
-        <div class="runDetail"><span>种子</span><b>${esc(seedText)}</b></div>
+        <div class="runDetail"><span>시작</span><b>${startedLabel(j)}</b></div>
+        ${history ? "" : `<div class="runDetail"><span>드라이버</span><b class="${driverClass}" title="${esc(j.driver?.reason || "")}">${driverLabel(j.driver?.state)}</b></div>`}
+        <div class="runDetail"><span>시드</span><b>${esc(seedText)}</b></div>
         <div class="runDetail wide"><span>시작점</span><b>${esc(runOriginText(j))}</b></div>
-        ${parentNote ? `<div class="runDetail wide"><span>上一代</span><b>${esc(parentNote)}</b></div>` : ""}
+        ${parentNote ? `<div class="runDetail wide"><span>이전 세대</span><b>${esc(parentNote)}</b></div>` : ""}
         <div class="runDetail wide"><span>훈련 파라미터</span><b>${esc(paramsText)}</b></div>
-        ${j.modelDir ? `<div class="runDetail wide"><span>모델 경로</span><b>${esc(j.modelDir)}${j.outputDir ? ` · 产出 ${esc(j.outputDir)}` : ""}</b></div>` : ""}
+        ${j.modelDir ? `<div class="runDetail wide"><span>모델 경로</span><b>${esc(j.modelDir)}${j.outputDir ? ` · 출력 ${esc(j.outputDir)}` : ""}</b></div>` : ""}
         <div class="runDetail wide"><span>결승선 정보</span><b>${esc(finishModeLabel(j.finishMode))}</b></div>
       </div>
     </details>
@@ -1167,7 +1171,7 @@ function renderActiveJobs() {
   $("#activeJobs").ariaBusy = "false";
   const cards = running.map(job => jobCardHTML(job, false)
     .replace('<div class="runActions">', `<div class="runActions">${evolutionButton(job)}`)).join("");
-  put("activeJobs", `<div class="runningBox"><div class="runningHead"><div class="runningTitle"><h2>현재 작업</h2><span class="runningSub">进行中 <span class="runningCount"><b>${running.length}</b> 个</span></span></div><div class="runningActions">${driverUpdateControls()}</div></div>
+  put("activeJobs", `<div class="runningBox"><div class="runningHead"><div class="runningTitle"><h2>현재 작업</h2><span class="runningSub">진행 중 <span class="runningCount"><b>${running.length}</b>개</span></span></div><div class="runningActions">${driverUpdateControls()}</div></div>
     ${running.length ? `<div class="runCards">${cards}</div>` : '<div class="runningEmpty" role="status"><b>진행 중인 작업이 없습니다</b><span>“새 작업” 탭에서 트랙과 카트를 선택해 훈련을 시작하면 여기에 표시됩니다.</span></div>'}</div>`);
   scheduleTaskCurves("activeJobs", running);
   tickCountdowns();
@@ -1199,9 +1203,9 @@ function historyRowHTML(job) {
   </div></details>`;
   return `<div class="historyRow" role="row" data-created="${jobStart(job)}" title="${esc(job.name)}">
     <div class="historyThumbCell" role="cell"><span class="historyThumb"><b aria-hidden="true">맵</b><img src="/img/${encodeURIComponent(job.map)}" alt="" loading="lazy" draggable="false" onerror="this.style.display='none'"></span></div>
-    <div class="historyNameCell" role="cell"><span class="historyName" title="${esc(mapName)}">${esc(mapName)}</span><span class="historySub" title="작업명：${esc(job.name)}">${esc(job.name)}</span></div>
+    <div class="historyNameCell" role="cell"><span class="historyName" title="${esc(mapName)}">${esc(mapName)}</span><span class="historySub" title="작업명: ${esc(job.name)}">${esc(job.name)}</span></div>
     <div class="historyThumbCell" role="cell"><span class="historyThumb kart"><b aria-hidden="true">차</b><img src="/kart-img/${encodeURIComponent(job.kart)}.webp" alt="" loading="lazy" draggable="false" onerror="this.style.display='none'"></span></div>
-    <div class="historyNameCell" role="cell"><span class="historyName" title="${esc(kart)}">${esc(kart)}</span><span class="historySub" title="빈도 · 모드 · 속도${job.build ? ` · 튜닝：${esc(job.buildLabel || job.build)}` : ""}${job.pet ? ` · 플라잉 펫：${esc(job.petLabel || `#${job.pet}`)}` : ""}">${esc(race.frequency)} · ${esc(race.mode)} · ${esc(race.speed)}${job.build ? ` · 튜닝 ${esc(buildShort(job.build))}` : ""}${job.pet ? ` · 플라잉 펫 ${esc(job.petLabel || `#${job.pet}`)}` : ""}${job.trainMode === "base" ? ` · 베이스(${esc(job.arch || "pro_137")})` : job.trainMode === "lora" ? ` · LoRA(${esc(job.baseModel || "베이스")})` : ""}</span></div>
+    <div class="historyNameCell" role="cell"><span class="historyName" title="${esc(kart)}">${esc(kart)}</span><span class="historySub" title="빈도 · 모드 · 속도${job.build ? ` · 튜닝: ${esc(job.buildLabel || job.build)}` : ""}${job.pet ? ` · 플라잉 펫: ${esc(job.petLabel || `#${job.pet}`)}` : ""}">${esc(race.frequency)} · ${esc(race.mode)} · ${esc(race.speed)}${job.build ? ` · 튜닝 ${esc(buildShort(job.build))}` : ""}${job.pet ? ` · 플라잉 펫 ${esc(job.petLabel || `#${job.pet}`)}` : ""}${job.trainMode === "base" ? ` · 베이스(${esc(job.arch || "pro_137")})` : job.trainMode === "lora" ? ` · LoRA(${esc(job.baseModel || "베이스")})` : ""}</span></div>
     <div class="historyStatus" role="cell"><span class="state ${statusTone}"${job.error ? ` title="${esc(job.error)}"` : ""}>${esc(job.statusText || "완료")}</span></div>
     <div class="num historyTime" role="cell">${raceTime(job.best)}</div>
     <div class="num historyTime" role="cell">${last == null ? "—" : lastSeconds == null ? '<span class="dim">미완주</span>' : raceTime(lastSeconds)}</div>
@@ -1228,7 +1232,7 @@ function renderGlobalTasks() {
     : filtered.length
       ? `<div class="runCards">${filtered.map(job => jobCardHTML(job, false)
           .replace('<div class="runActions">', `<div class="runActions">${evolutionButton(job)}`)).join("")}</div>`
-      : `<div class="jobsEmpty">현재 필터에 해당하는 작업이 없습니다。</div>`;
+      : `<div class="jobsEmpty">현재 필터에 해당하는 작업이 없습니다.</div>`;
   put("globalTasksBody", `${toolbar}${body}`);
   if (openMenu) for (const menu of document.querySelectorAll("#globalTasksBody details.jobMore")) {
     if (menu.dataset.jobMore === openMenu) { menu.open = true; positionJobMenu(menu); }
@@ -1401,19 +1405,19 @@ function renderEvolutionDialog() {
   const recent = view.recent || [], total = view.total ?? view.fallbackTotal ?? 0;
   const many = Math.min(EVOLUTION_LIMIT, total);
   put("evolutionMeta", esc(view.error ? view.error
-    : view.loading ? `${view.job} · 正在读取录像…`
-    : `${view.job} · 这条训练链共有 ${total} 场破纪录的录像`));
+    : view.loading ? `${view.job} · 리플레이 불러오는 중…`
+    : `${view.job} · 이 훈련 체인에 총 ${total}개의 기록 경신 리플레이가 있습니다`));
   const newest = recent[0], oldest = recent[many - 1];
   const one = `<button type="button" class="nextChoice" data-act="evolution-watch" data-count="1" ${total < 1 || view.busy ? "disabled" : ""}>
-    <b>최근 1 场</b><small>${newest ? `只看最新的一场：${esc(evolutionTime(newest.seconds))}` : "只看最新的一场"}</small></button>`;
+    <b>최근 1회</b><small>${newest ? `가장 최근 1회만 보기: ${esc(evolutionTime(newest.seconds))}` : "가장 최근 1회만 보기"}</small></button>`;
   const several = `<button type="button" class="nextChoice" data-act="evolution-watch" data-count="${many}" ${many < 2 || view.busy ? "disabled" : ""}>
-    <b>최근 ${many < 2 ? EVOLUTION_LIMIT : many} 场同时看</b><small>${many < 2 ? "还只有 1 场录像，再새로고침几次成绩后可用"
-      : newest && oldest ? `同场出发：${esc(evolutionTime(oldest.seconds))} → ${esc(evolutionTime(newest.seconds))}`
-      : "最新的几场同场出发，看它一次比一次快"}</small></button>`;
+    <b>최근 ${many < 2 ? EVOLUTION_LIMIT : many}회 동시 비교</b><small>${many < 2 ? "아직 리플레이가 1개뿐입니다. 기록을 몇 차례 더 경신하면 사용할 수 있습니다"
+      : newest && oldest ? `동시 출발: ${esc(evolutionTime(oldest.seconds))} → ${esc(evolutionTime(newest.seconds))}`
+      : "최근 기록들을 동시에 출발시켜 발전 과정을 비교합니다"}</small></button>`;
   put("evolutionChoices", one + several);
-  $("#evolutionNote").textContent = view.busy ? "正在合成比赛，稍等几秒…"
-    : total > EVOLUTION_LIMIT ? `每次새로고침최고 기록都会留下一份录像。一场比赛最多放 ${EVOLUTION_LIMIT} 辆车，和游戏里一样，所以只取最新的 ${EVOLUTION_LIMIT} 场；同场的每辆车都按完整画面效果显示。`
-    : `每次새로고침최고 기록都会留下一份录像。一场比赛最多放 ${EVOLUTION_LIMIT} 辆车，和游戏里一样；同场的每辆车都按完整画面效果显示。`;
+  $("#evolutionNote").textContent = view.busy ? "경기 합성 중입니다. 잠시만 기다리세요…"
+    : total > EVOLUTION_LIMIT ? `최고 기록을 경신할 때마다 리플레이가 저장됩니다. 한 경기에 최대 ${EVOLUTION_LIMIT}대까지 출전할 수 있어 최신 ${EVOLUTION_LIMIT}개 기록만 사용하며, 모든 차량이 완전한 그래픽 효과로 표시됩니다.`
+    : `최고 기록을 경신할 때마다 리플레이가 저장됩니다. 한 경기에 최대 ${EVOLUTION_LIMIT}대까지 출전할 수 있으며, 모든 차량이 완전한 그래픽 효과로 표시됩니다.`;
 }
 async function openEvolution(jobName) {
   if (!jobName) return;
@@ -1425,7 +1429,7 @@ async function openEvolution(jobName) {
   try {
     const response = await fetch("/api/evolution?" + new URLSearchParams({ job: jobName }));
     const result = await response.json().catch(() => ({}));
-    if (!response.ok || !result.ok) throw new Error(result.error || `读取失败（${response.status}）`);
+    if (!response.ok || !result.ok) throw new Error(result.error || `불러오기 실패 (${response.status})`);
     if (S.evolution?.job === jobName) S.evolution = { job: jobName, total: result.total, recent: result.recent };
   } catch (error) {
     // The count on the button is enough to offer both choices; only the times are missing.
@@ -1441,7 +1445,7 @@ async function mergeEvolution(jobName, count = EVOLUTION_LIMIT) {
   if (!jobName) return;
   count = Math.max(1, Math.min(EVOLUTION_LIMIT, Number(count) || EVOLUTION_LIMIT));
   if (S.evolution) { S.evolution.busy = true; renderEvolutionDialog(); }
-  note(true, count === 1 ? `正在准备 ${jobName} 최근 1 场的回放…` : `正在合成 ${jobName} 최근 ${count} 场的同场比赛…`);
+  note(true, count === 1 ? `${jobName} 최근 1회 리플레이 준비 중…` : `${jobName} 최근 ${count}회 동시 출발 경기 합성 중…`);
   try {
     const response = await fetch("/api/evolution-merge", {
       method: "POST",
@@ -1449,16 +1453,16 @@ async function mergeEvolution(jobName, count = EVOLUTION_LIMIT) {
       body: JSON.stringify({ job: jobName, count }),
     });
     const result = await response.json().catch(() => ({}));
-    if (!response.ok || !result.ok) throw new Error(result.error || `合成失败（${response.status}）`);
+    if (!response.ok || !result.ok) throw new Error(result.error || `합성 실패 (${response.status})`);
     closeEvolution();
     await loadReplays(true);
     const item = S.replays.find(row => row.id === result.replay?.id && !row.error);
     if (item) openReplay(item.id);
     const shown = Number(result.summary?.output?.players || result.replay?.participants) || count;
-    note(true, shown === 1 ? `已打开 ${jobName} 최근 1 场的回放。` : `已合成 ${jobName} 최근 ${shown} 场：${shown} 辆车同场出发。`);
+    note(true, shown === 1 ? `${jobName} 최근 1회 리플레이를 열었습니다.` : `${jobName} 최근 ${shown}회 합성 완료: ${shown}대 동시 출발.`);
   } catch (error) {
     if (S.evolution) { S.evolution.busy = false; renderEvolutionDialog(); }
-    note(false, "训练记录没有合成成功：" + (error.message || String(error)));
+    note(false, "훈련 기록 합성 실패: " + (error.message || String(error)));
   }
 }
 
@@ -1493,21 +1497,21 @@ function closeAnalysis() {
 
 async function showAnalysisReplay(replay) {
   if (!replay?.id) {
-    note(false, "回放已经生成，但没有拿到可播放的文件。请稍后重新打开기록 분석。");
+    note(false, "리플레이는 생성되었으나 재생 가능한 파일을 받지 못했습니다. 잠시 후 기록 분석을 다시 열어보세요.");
     return;
   }
   closeAnalysis();
   await loadReplays(true);
   const item = S.replays.find(row => row.id === replay.id && !row.error);
   if (item) openReplay(item.id);
-  else note(false, "比赛回放已生成，但回放列表暂时没有读到它。请点“전체回放”새로고침后再试。");
+  else note(false, "경기 리플레이가 생성되었으나 목록에 아직 반영되지 않았습니다. '전체 리플레이'를 새로고침한 뒤 다시 시도하세요.");
 }
 
 async function watchAnalysisReplay(state, taskId) {
   const started = Date.now();
   let failures = 0;
   while (S.analysis === state && state.taskId === taskId) {
-    if (Date.now() - started > 15 * 60 * 1000) throw new Error("回放生成超过 15 분，请稍后다시 시도。");
+    if (Date.now() - started > 15 * 60 * 1000) throw new Error("리플레이 생성이 15분을 초과했습니다. 잠시 후 다시 시도하세요.");
     await new Promise(resolve => setTimeout(resolve, 1200));
     if (S.analysis !== state || state.taskId !== taskId) return;
     let task;
@@ -1516,10 +1520,10 @@ async function watchAnalysisReplay(state, taskId) {
       failures = 0;
     } catch (error) {
       if (++failures < 5) continue;
-      throw new Error("暂时读不到回放生成进度，请稍后다시 시도。");
+      throw new Error("리플레이 생성 진행 상황을 불러올 수 없습니다. 잠시 후 다시 시도하세요.");
     }
     if (task.state === "running") {
-      state.status = task.text || task.title || "正在生成单车计时回放…";
+      state.status = task.text || task.title || "단독 타임어택 리플레이 생성 중…";
       renderAnalysisDialog();
       continue;
     }
@@ -1527,7 +1531,7 @@ async function watchAnalysisReplay(state, taskId) {
       await showAnalysisReplay(task.replay);
       return;
     }
-    throw new Error(task.text || "比赛回放没有生成成功。");
+    throw new Error(task.text || "경기 리플레이 생성에 실패했습니다.");
   }
 }
 
@@ -1544,20 +1548,20 @@ async function startAnalysisReplay(force = false) {
     return;
   }
   state.generating = true;
-  state.status = "正在提交回放生成任务…";
+  state.status = "리플레이 생성 작업 요청 중…";
   state.statusTone = "";
   renderAnalysisDialog();
   try {
     const result = await postJsonResult("/api/do", { action: "job-replay", job: state.job, force });
     if (S.analysis !== state) return;
-    if (!result.ok) throw new Error(result.text || result.error || "回放生成没有开始。");
+    if (!result.ok) throw new Error(result.text || result.error || "리플레이 생성을 시작하지 못했습니다.");
     if (result.replay) {
       await showAnalysisReplay(result.replay);
       return;
     }
-    if (!result.task) throw new Error("回放生成没有返回任务编号。");
+    if (!result.task) throw new Error("리플레이 생성 작업 번호가 반환되지 않았습니다.");
     state.taskId = result.task;
-    state.status = result.text || "已开始生成单车计时回放…";
+    state.status = result.text || "단독 타임어택 리플레이 생성을 시작했습니다…";
     renderAnalysisDialog();
     await watchAnalysisReplay(state, result.task);
   } catch (error) {
@@ -1579,20 +1583,20 @@ async function startPartialReplay(source, force = false) {
     return;
   }
   state.generating = true;
-  state.status = source === "last" ? "正在提交最后一次回放生成任务…" : "正在提交最远一次回放生成任务…";
+  state.status = source === "last" ? "마지막 리플레이 생성 작업 요청 중…" : "최장 거리 리플레이 생성 작업 요청 중…";
   state.statusTone = "";
   renderAnalysisDialog();
   try {
     const result = await postJsonResult("/api/do", { action: "job-replay", job: state.job, source, force });
     if (S.analysis !== state) return;
-    if (!result.ok) throw new Error(result.text || result.error || "回放生成没有开始。");
+    if (!result.ok) throw new Error(result.text || result.error || "리플레이 생성을 시작하지 못했습니다.");
     if (result.replay) {
       await showAnalysisReplay(result.replay);
       return;
     }
-    if (!result.task) throw new Error("回放生成没有返回任务编号。");
+    if (!result.task) throw new Error("리플레이 생성 작업 번호가 반환되지 않았습니다.");
     state.taskId = result.task;
-    state.status = result.text || "已开始生成미완주 리플레이…";
+    state.status = result.text || "미완주 리플레이 생성을 시작했습니다…";
     renderAnalysisDialog();
     await watchAnalysisReplay(state, result.task);
   } catch (error) {
@@ -1612,35 +1616,35 @@ function collisionLabel(count) {
 
 function lineageValue(value, key) {
   if (value == null) return "미지정";
-  if (typeof value === "boolean") return value ? "开启" : "关闭";
+  if (typeof value === "boolean") return value ? "켜짐" : "꺼짐";
   if (["start_section", "local_section_start", "local_section_end"].includes(key) && value === -1) return key === "start_section" ? "랜덤 출발" : "미지정";
-  if (["torch_threads", "inference_threads"].includes(key) && value === 0) return "自动（0）";
+  if (["torch_threads", "inference_threads"].includes(key) && value === 0) return "자동 (0)";
   return typeof value === "object" ? JSON.stringify(value) : String(value);
 }
 
 function lineageHTML(data) {
-  const end = data.end, endText = end.kind === "scratch" ? "시작점：처음부터 시작。" : end.kind === "cycle"
-    ? `记录中的来源出现循环，중지됨追溯：${end.model}` : `追溯到기록模型文件：${end.model}。没有可关联的任务记录，更早的来源与参数未记录。`;
-  return `<p class="lineageIntro">${esc(data.job)} · 共 ${data.nodes.length} 个可关联任务。下方比较每代与其父任务的参数；父任务的参数不会自动继承，只有模型权重作为시작점。未留存的项显示“未记录”，不补用当前기본值。同名任务若多次续训，展示现存配置，없음法还原未存档的早期配置。</p>
+  const end = data.end, endText = end.kind === "scratch" ? "시작점: 처음부터 시작." : end.kind === "cycle"
+    ? `출처 기록에 순환이 감지되어 추적을 중단했습니다: ${end.model}` : `보존된 모델 파일까지 추적됨: ${end.model}. 연결된 작업 기록이 없어 이전 출처와 파라미터는 기록되지 않았습니다.`;
+  return `<p class="lineageIntro">${esc(data.job)} · 연결된 작업 총 ${data.nodes.length}개. 아래에서 각 세대와 상위 작업의 파라미터를 비교할 수 있습니다. 상위 작업의 파라미터는 자동 상속되지 않으며 모델 가중치만 시작점으로 사용됩니다. 저장되지 않은 항목은 "기록 없음"으로 표시되며 현재 기본값으로 대체하지 않습니다. 동일 이름 작업이 여러 번 이어서 훈련된 경우 현재 남은 설정만 표시됩니다.</p>
     <ol class="lineageList">${data.nodes.map((node, index) => {
       const changes = node.parameters.filter(p => p.changed), compared = node.parameters.some(p => p.known && p.parentKnown);
       const newlyRecorded = node.parameters.filter(p => p.known && !p.parentKnown);
-      const source = node.configSource === "config" ? "训练机保存的运行配置" : "派发参数（部分记录）";
-      const origin = node.parent ? `继承自 ${node.parent.name} · ${node.parent.which === "last" ? "最后的网络" : "최고模型"}` : node.init ? `시작점模型文件：${node.init}` : "처음부터 시작";
+      const source = node.configSource === "config" ? "훈련 머신에 저장된 실행 설정" : "전달된 파라미터 (일부 기록)";
+      const origin = node.parent ? `${node.parent.name}에서 계승 · ${node.parent.which === "last" ? "마지막 네트워크" : "최고 모델"}` : node.init ? `시작점 모델 파일: ${node.init}` : "처음부터 시작";
       const time = node.started || node.submitted;
-      return `<li class="lineageNode${index === 0 ? " selected" : ""}"><div class="row between"><h3>${index === 0 ? "현재 작업" : `上 ${index} 代`} · ${esc(node.name)}</h3><span class="state">${esc(node.status || "상태未记录")}</span></div>
-        <p class="lineageMeta">${esc(node.machine || "电脑未记录")}${time ? ` · ${esc(new Date(time * 1000).toLocaleString("zh-CN", {hour12:false}))}` : ""}${node.best == null ? "" : ` · 此任务최고 ${raceTime(node.best)}`} · ${source}</p>
+      return `<li class="lineageNode${index === 0 ? " selected" : ""}"><div class="row between"><h3>${index === 0 ? "현재 작업" : `${index}세대 이전`} · ${esc(node.name)}</h3><span class="state">${esc(node.status || "상태 기록 없음")}</span></div>
+        <p class="lineageMeta">${esc(node.machine || "머신 기록 없음")}${time ? ` · ${esc(new Date(time * 1000).toLocaleString("ko-KR", {hour12:false}))}` : ""}${node.best == null ? "" : ` · 이 작업 최고 ${raceTime(node.best)}`} · ${source}</p>
         <p class="lineageOrigin">${esc(origin)}</p>${node.warning ? `<p class="lineageMeta warnText">${esc(node.warning)}</p>` : ""}
-        ${index + 1 < data.nodes.length ? `<div class="lineageChanges">与父任务相比${changes.length ? `改了 ${changes.length} 项：<ul>${changes.map(p => `<li>${esc(p.label)}：${esc(lineageValue(p.parentValue, p.key))} → ${esc(lineageValue(p.value, p.key))}</li>`).join("")}</ul>` : compared ? "：双方都有记录的参数相同。" : "：缺少共同的参数记录，없음法比较。"}<span class="dim"> 仅比较双方都留存的项。</span>${newlyRecorded.length ? `<p class="lineageMeta">本代有记录、父代未记录：${newlyRecorded.map(p => `${esc(p.label)} ${esc(lineageValue(p.value, p.key))}`).join("；")}。없음法确认这些项是否发生变化。</p>` : ""}</div>` : ""}
-        <details${index === 0 ? " open" : ""}><summary>当时参数 · ${source}（已记录 ${node.parameters.filter(p => p.known).length} 项）</summary><dl class="lineageParams">${node.parameters.map(p => `<div class="${p.changed ? "changed" : !p.known ? "unknown" : ""}"><dt>${esc(p.label)}</dt><dd>${p.known ? esc(lineageValue(p.value, p.key)) : "未记录"}</dd></div>`).join("")}</dl>
-          <details><summary>查看完整原始记录</summary><pre class="lineageRaw">${esc(JSON.stringify(node.config, null, 2))}</pre></details></details></li>`;
+        ${index + 1 < data.nodes.length ? `<div class="lineageChanges">상위 작업 대비${changes.length ? ` ${changes.length}개 항목 변경:<ul>${changes.map(p => `<li>${esc(p.label)}: ${esc(lineageValue(p.parentValue, p.key))} → ${esc(lineageValue(p.value, p.key))}</li>`).join("")}</ul>` : compared ? ": 양쪽에 모두 기록된 파라미터가 동일합니다." : ": 공통 파라미터 기록이 없어 비교할 수 없습니다."}<span class="dim"> 양쪽에 모두 저장된 항목만 비교합니다.</span>${newlyRecorded.length ? `<p class="lineageMeta">현재 세대에만 기록됨: ${newlyRecorded.map(p => `${esc(p.label)} ${esc(lineageValue(p.value, p.key))}`).join("; ")}. 변경 여부는 확인할 수 없습니다.</p>` : ""}</div>` : ""}
+        <details${index === 0 ? " open" : ""}><summary>당시 파라미터 · ${source} (${node.parameters.filter(p => p.known).length}개 항목 기록)</summary><dl class="lineageParams">${node.parameters.map(p => `<div class="${p.changed ? "changed" : !p.known ? "unknown" : ""}"><dt>${esc(p.label)}</dt><dd>${p.known ? esc(lineageValue(p.value, p.key)) : "기록 없음"}</dd></div>`).join("")}</dl>
+          <details><summary>전체 원본 기록 보기</summary><pre class="lineageRaw">${esc(JSON.stringify(node.config, null, 2))}</pre></details></details></li>`;
     }).join("")}</ol><p class="lineageEnd">${esc(endText)}</p>`;
 }
 
 async function openLineage(job) {
   const dialog = $("#lineageDialog"), request = S.lineage = {job};
   for (const menu of document.querySelectorAll(".jobMore[open]")) menu.open = false;
-  put("lineageBody", `<p class="dim">正在读取 ${esc(job)} 的继承关系与当时参数…</p>`);
+  put("lineageBody", `<p class="dim">${esc(job)}의 계보와 당시 파라미터를 불러오는 중…</p>`);
   if (!dialog.open) dialog.showModal();
   dialog.scrollTop = 0;
   try {
@@ -1649,7 +1653,7 @@ async function openLineage(job) {
     put("lineageBody", lineageHTML(data));
   } catch (error) {
     if (S.lineage !== request || !dialog.open) return;
-    put("lineageBody", `<p class="warnText">继承记录没有读出来，请关闭后다시 시도。若刚更新过页面，请重新打开训练面板程序。</p>`);
+    put("lineageBody", `<p class="warnText">계보 기록을 불러오지 못했습니다. 닫은 뒤 다시 시도하세요. 페이지를 방금 업데이트했다면 훈련 패널 프로그램을 다시 열어주세요.</p>`);
   }
 }
 
@@ -1658,15 +1662,15 @@ function hoursText(value) {
   const hours = Math.max(0.05, Math.min(24, Number(value) || 0.05));
   const minutes = Math.round(hours * 60), whole = Math.floor(minutes / 60), rest = minutes % 60;
   const label = Number.isInteger(hours) ? `${hours} 시간` : `${Number(hours.toFixed(2))} 시간`;
-  return rest ? `${label}（${whole ? `${whole} 시간 ` : ""}${rest} 분）` : label;
+  return rest ? `${label} (${whole ? `${whole}시간 ` : ""}${rest}분)` : label;
 }
 
 const knownJob = name => (S.o?.jobs || []).find(row => row.name === name) || allDetailJobs().find(row => row.name === name);
 // The dialog itself (下一轮训练: which model, whose settings, how long) lives in panel-coach.js.
 
 function finishModeLabel(mode) {
-  if (mode?.source === "planned") return mode.enabled ? "计划启用결승선 정보 · 待确认" : "计划使用旧观测 · 待确认";
-  return mode?.enabled === true ? "결승선 정보已启用" : mode?.enabled === false ? "旧观测 · 없음결승선 정보" : "결승선 정보未记录";
+  if (mode?.source === "planned") return mode.enabled ? "결승선 정보 사용 예정 · 확인 대기" : "구 관측 사용 예정 · 확인 대기";
+  return mode?.enabled === true ? "결승선 정보 활성" : mode?.enabled === false ? "구 관측 · 결승선 정보 없음" : "결승선 정보 미기록";
 }
 
 function resourceSummary(row) {
@@ -1677,10 +1681,10 @@ function resourceSummary(row) {
 }
 
 function resourceDetails(resources) {
-  const metre = value => Number.isFinite(value) ? `距终点约 ${value.toFixed(1)} 米` : "未记录或未发生";
-  return `<div class="finishDetails"><b>用气评估</b>${[["최고一场", resources?.best], ["최근一场", resources?.last]].map(([label, row]) =>
-    `<p>${label}${row && row.outcome !== "finished" ? "（미완주）" : ""}${resourceSummary(row)}<small class="finishInfo">最后集气：${metre(row?.last_charge_remaining_m)}<br>最后用气：${metre(row?.last_use_remaining_m)}</small></p>`).join("")}
-    <small class="finishInfo">距离是赛道路段估计，事件精度为一个动作周期；未记录不代表零。零库存仅用于诊断，仍以整场用时判断进步。</small></div>`;
+  const metre = value => Number.isFinite(value) ? `결승선까지 약 ${value.toFixed(1)}m` : "기록 없음 또는 미발생";
+  return `<div class="finishDetails"><b>부스터 사용 분석</b>${[["최고 기록", resources?.best], ["최근 주행", resources?.last]].map(([label, row]) =>
+    `<p>${label}${row && row.outcome !== "finished" ? " (미완주)" : ""}${resourceSummary(row)}<small class="finishInfo">마지막 게이지 충전: ${metre(row?.last_charge_remaining_m)}<br>마지막 부스터 사용: ${metre(row?.last_use_remaining_m)}</small></p>`).join("")}
+    <small class="finishInfo">거리는 트랙 구간 추정치이며 이벤트 정밀도는 1 액션 주기입니다. 미기록은 0을 의미하지 않습니다. 잔여 0은 진단 참고용이며 실제 발전 여부는 전체 완주 기록으로 판단하세요.</small></div>`;
 }
 
 function renderJobs() {
@@ -1689,33 +1693,33 @@ function renderJobs() {
   S.colors = Object.fromEntries([...allDetailJobs()].sort((a, b) => a.name.localeCompare(b.name)).map((job, index) => [job.name, COLORS[index % COLORS.length]]));
   const openMenu = $("#jobs details[open]")?.dataset.jobMore;
   const openHistoryCurves = new Set([...document.querySelectorAll("#jobs [data-history-curve][open]")].map(details => details.dataset.historyCurve));
-  put("jobs", `<div class="jobsToolbar"><div class="viewFilters">${filterButtons()}<span>${jobs.length} 个任务 · ${jobs.filter(j => !S.hidden.has(j.name) && j.best != null).length} 条기록 곡선${S.jobFilter === "history" ? " · 按开始时间최신순" : ""}</span></div>
-    <div class="row"><button class="chip" data-hide-all="0">显示曲线</button><button class="chip" data-hide-all="1">隐藏曲线</button></div></div>` + (jobs.length ? `
-    <div class="tableWrap"><table class="jobTable"><thead><tr><th>카트</th><th>任务 / 电脑</th><th>시작점 / 훈련 파라미터</th><th>상태</th><th>已练 / 计划</th><th>최고 기록</th><th title="최근 ${S.d.recent} 场已완주成绩的중앙값数">近 ${S.d.recent} 场중앙값数</th><th>최근一场</th><th style="text-align:right">작업</th></tr></thead><tbody>${jobs.map(job => {
+  put("jobs", `<div class="jobsToolbar"><div class="viewFilters">${filterButtons()}<span>작업 ${jobs.length}개 · 기록 곡선 ${jobs.filter(j => !S.hidden.has(j.name) && j.best != null).length}개${S.jobFilter === "history" ? " · 시작 시간 최신순" : ""}</span></div>
+    <div class="row"><button class="chip" data-hide-all="0">곡선 표시</button><button class="chip" data-hide-all="1">곡선 숨기기</button></div></div>` + (jobs.length ? `
+    <div class="tableWrap"><table class="jobTable"><thead><tr><th>카트</th><th>작업 / 머신</th><th>시작점 / 훈련 파라미터</th><th>상태</th><th>진행 / 계획</th><th>최고 기록</th><th title="최근 ${S.d.recent}회 완주 기록의 중앙값">최근 ${S.d.recent}회 중앙값</th><th>최근 주행</th><th style="text-align:right">작업</th></tr></thead><tbody>${jobs.map(job => {
     const last = job.races[job.races.length - 1], hasBest = job.model && job.best != null, recent = job.recent;
-    const from = job.imported ? `导入模型：${job.imported.filename}` : job.start ? `从 ${job.start[0]} ${job.start[1] === "last" ? "最后的网络" : "최고那场"}起步` : job.init ? `从 ${job.init} 起步` : "처음부터 시작";
+    const from = job.imported ? `가져온 모델: ${job.imported.filename}` : job.start ? `${job.start[0]} (${job.start[1] === "last" ? "마지막 네트워크" : "최고 기록"})에서 시작` : job.init ? `${job.init}에서 시작` : "처음부터 시작";
     const tags = [from, ...(job.extras || []), finishModeLabel(job.finishMode)];
     const color = S.colors[job.name];
-    const swatch = job.best != null ? `<button class="swatch ${S.hidden.has(job.name) ? "off" : ""}" style="background:${color}" data-hide="${esc(job.name)}" aria-label="${S.hidden.has(job.name) ? "显示" : "隐藏"} ${esc(job.name)} 的曲线" aria-pressed="${!S.hidden.has(job.name)}" title="显示 / 隐藏기록 곡선"></button>` : `<i class="swatch" style="background:#39424e"></i>`;
+    const swatch = job.best != null ? `<button class="swatch ${S.hidden.has(job.name) ? "off" : ""}" style="background:${color}" data-hide="${esc(job.name)}" aria-label="${esc(job.name)} 곡선 ${S.hidden.has(job.name) ? "표시" : "숨기기"}" aria-pressed="${!S.hidden.has(job.name)}" title="기록 곡선 표시 / 숨기기"></button>` : `<i class="swatch" style="background:#39424e"></i>`;
     const exporting = S.o.tasks.some(task => task.state === "running" && ["replay", "probe"].includes(task.key[0]) && task.key[1] === S.d.track && task.key[2] === job.kart);
-    const more = S.d.outdated ? "" : `<details class="jobMore" data-job-more="${esc(job.name)}"><summary aria-label="${esc(job.name)} 的더보기작업">더보기 ⋯</summary><div class="jobMenu">
+    const more = S.d.outdated ? "" : `<details class="jobMore" data-job-more="${esc(job.name)}"><summary aria-label="${esc(job.name)} 추가 작업">더보기 ⋯</summary><div class="jobMenu">
       ${!job.active && (job.model || job.last) ? `<button class="small" data-act="continue-open" data-job="${esc(job.name)}" title="이번 작업의 최고 기록 또는 마지막 상태를 시작점으로 설정을 이어가거나 AI 코치 제안을 반영해 다음 라운드를 훈련합니다">다음 라운드 훈련…</button>` : ""}
-      <button class="small" data-act="lineage" data-job="${esc(job.name)}">查看계보 보기与参数</button>
+      <button class="small" data-act="lineage" data-job="${esc(job.name)}">계보 및 파라미터 보기</button>
       <button class="small" data-act="custom-like" data-job="${esc(job.name)}">훈련 설정 복사</button>
       ${hasBest ? `<button class="small" data-act="replay-job" data-job="${esc(job.name)}" data-kart="${job.kart}" data-which="best" ${exporting ? "disabled" : ""}>리플레이 · 최고 모델</button>` : ""}
       ${job.last ? `<button class="small" data-act="replay-job" data-job="${esc(job.name)}" data-kart="${job.kart}" data-which="last" ${exporting ? "disabled" : ""}>리플레이 · 마지막 모델</button>` : ""}
       ${resourceDetails(job.resources)}<div class="tags">${tags.map(esc).join("<br>")}${paceOf(job)}</div></div></details>`;
-    const historyCurve = !job.active && job.best != null ? `<tr class="jobCurveDetails"><td colspan="9"><details data-history-curve="${esc(job.name)}" ${openHistoryCurves.has(job.name) ? "open" : ""}><summary>查看这项任务的기록 곡선</summary><div class="jobCurveInline"><div class="curveCard"><div class="curveHead"><div class="curveName"><i class="swatch" style="background:${color}"></i><span title="${esc(job.name)}"><b>${esc(jobKartName(job))}</b><small class="dim"> · #${job.kart}</small><br>${esc(job.name)}</span></div><div class="curveResult"><b class="curveScore" style="color:${color}">${raceTime(job.best)}</b></div></div><div class="curveMeta">展开后绘制这项작업 기록的기록 곡선</div><canvas data-curve-job="${esc(job.name)}" role="img" aria-label="${esc(job.name)} 训练기록 곡선，최고 ${raceTime(job.best)}"></canvas></div></div></details></td></tr>` : "";
-    return `<tr><td><b>${esc(jobKartName(job))}</b><small class="dim">#${job.kart}</small></td><td class="jobIdentity"><div>${swatch}<span>${esc(job.name)}</span></div><small>${esc(job.machine || "未分配")} · 第 ${job.stage} 步</small>${!job.active ? `<small>开始 ${startedLabel(job)}</small>` : ""}</td>
-      <td class="jobParameters"><span class="jobOrigin">${esc(from)}</span><div class="jobParameterTags"><span class="seedBadge" title="${job.seed == null ? "任务参数기록 없음 --seed，训练程序使用기본值 1" : "训练랜덤 시드"}">${job.seed == null ? "기본 1" : `种子 ${job.seed}`}</span>${job.extras?.length ? job.extras.map(extra => `<span class="paramChip">${esc(extra)}</span>`).join("") : `<span class="paramDefault">표준参数</span>`}<span class="paramChip" title="以训练配置或启动日志为准；旧任务续训保留原观测，新建任务기본启用결승선 정보。">${esc(finishModeLabel(job.finishMode))}</span></div></td>
-      <td><span class="state ${jobStatusTone(job.status)}"${job.error ? ` title="${esc(job.error)}"` : ""}>${esc(job.statusText)}</span>${job.active && job.pace ? `<span class="pace" title="完整模拟进度在“더보기”里">${job.pace.speedup}× 시뮬 속도</span>` : ""}</td>
-      <td class="num">${job.hours.toFixed(2)} <span class="dim">/ ${job.planned} h</span><span class="bar" role="img" aria-label="训练计划完成 ${Math.round(Math.min(job.hours / (job.planned || 1) * 100, 100))}%"><i style="width:${Math.max(0, Math.min(job.hours / (job.planned || 1) * 100, 100))}%"></i></span></td>
-      <td class="num jobScore" title="${job.best == null ? "기록 없음" : sec(job.best) + " 秒"}">${raceTime(job.best)}${job.best == null ? "" : collisionLabel(job.collisions?.best) + resourceSummary(job.resources?.best)}${job.oldRules ? "<small>旧规则</small>" : ""}</td>
-      <td class="num">${raceTime(recent.median)}${recent.finished < recent.races ? `<small>${recent.races} 场완주 ${recent.finished}</small>` : ""}${job.resources?.recent?.recorded ? `<small class="finishInfo" title="只统计近 ${S.d.recent} 场评估中有库存记录的완주 횟수；缺失记录不计为零。">零库存 ${job.resources.recent.zero} / ${job.resources.recent.recorded} 场</small>` : ""}</td>
+    const historyCurve = !job.active && job.best != null ? `<tr class="jobCurveDetails"><td colspan="9"><details data-history-curve="${esc(job.name)}" ${openHistoryCurves.has(job.name) ? "open" : ""}><summary>이 작업의 기록 곡선 보기</summary><div class="jobCurveInline"><div class="curveCard"><div class="curveHead"><div class="curveName"><i class="swatch" style="background:${color}"></i><span title="${esc(job.name)}"><b>${esc(jobKartName(job))}</b><small class="dim"> · #${job.kart}</small><br>${esc(job.name)}</span></div><div class="curveResult"><b class="curveScore" style="color:${color}">${raceTime(job.best)}</b></div></div><div class="curveMeta">펼치면 이 작업의 기록 곡선을 그립니다</div><canvas data-curve-job="${esc(job.name)}" role="img" aria-label="${esc(job.name)} 훈련 기록 곡선, 최고 ${raceTime(job.best)}"></canvas></div></div></details></td></tr>` : "";
+    return `<tr><td><b>${esc(jobKartName(job))}</b><small class="dim">#${job.kart}</small></td><td class="jobIdentity"><div>${swatch}<span>${esc(job.name)}</span></div><small>${esc(job.machine || "미할당")} · ${job.stage}단계</small>${!job.active ? `<small>시작 ${startedLabel(job)}</small>` : ""}</td>
+      <td class="jobParameters"><span class="jobOrigin">${esc(from)}</span><div class="jobParameterTags"><span class="seedBadge" title="${job.seed == null ? "작업 파라미터에 --seed가 없어 기본값 1을 사용합니다" : "훈련 랜덤 시드"}">${job.seed == null ? "기본 1" : `시드 ${job.seed}`}</span>${job.extras?.length ? job.extras.map(extra => `<span class="paramChip">${esc(extra)}</span>`).join("") : `<span class="paramDefault">기본 파라미터</span>`}<span class="paramChip" title="훈련 설정 또는 실행 로그 기준입니다. 기존 작업 이어서 훈련 시 기존 관측을 유지하며, 새 작업은 기본적으로 결승선 정보를 활성화합니다.">${esc(finishModeLabel(job.finishMode))}</span></div></td>
+      <td><span class="state ${jobStatusTone(job.status)}"${job.error ? ` title="${esc(job.error)}"` : ""}>${esc(job.statusText)}</span>${job.active && job.pace ? `<span class="pace" title="상세 시뮬레이션 진행 상황은 '더보기'에서 확인하세요">${job.pace.speedup}× 시뮬 속도</span>` : ""}</td>
+      <td class="num">${job.hours.toFixed(2)} <span class="dim">/ ${job.planned} h</span><span class="bar" role="img" aria-label="훈련 계획 완료 ${Math.round(Math.min(job.hours / (job.planned || 1) * 100, 100))}%"><i style="width:${Math.max(0, Math.min(job.hours / (job.planned || 1) * 100, 100))}%"></i></span></td>
+      <td class="num jobScore" title="${job.best == null ? "기록 없음" : sec(job.best) + "초"}">${raceTime(job.best)}${job.best == null ? "" : collisionLabel(job.collisions?.best) + resourceSummary(job.resources?.best)}${job.oldRules ? "<small>구 규칙</small>" : ""}</td>
+      <td class="num">${raceTime(recent.median)}${recent.finished < recent.races ? `<small>${recent.races}회 중 ${recent.finished}회 완주</small>` : ""}${job.resources?.recent?.recorded ? `<small class="finishInfo" title="최근 ${S.d.recent}회 평가 중 부스터 잔량 기록이 있는 완주만 집계합니다 (미기록은 0으로 계산하지 않음).">잔여 0: ${job.resources.recent.zero} / ${job.resources.recent.recorded}회</small>` : ""}</td>
       <td class="num">${!last ? "—" : (last[1] === "finished" ? raceTime(last[2]) : `<span class="dim">미완주</span>`) + collisionLabel(job.collisions?.last) + resourceSummary(job.resources?.last)}</td>
-      <td><div class="jobActions">${!S.d.outdated && job.model ? `<button class="small" data-act="export-model" data-job="${esc(job.name)}" data-which="best" title="下载这个任务的최고模型 PT">최고 PT 내보내기</button>` : ""}${!S.d.outdated && job.last ? `<button class="small" data-act="export-model" data-job="${esc(job.name)}" data-which="last" title="이 작업의 마지막 모델 PT 다운로드">마지막 PT 내보내기</button>` : ""}${!S.d.outdated && job.model ? `<button class="small" data-act="export-keys" data-job="${esc(job.name)}" title="최고 모델로 로컬에서 1회 주행(수 초 소요)해 틱별 키 입력 및 차량 상태 JSON 다운로드">키 입력 내보내기</button>` : ""}${more}${job.active ? `<button class="small danger" data-act="stop" data-job="${esc(job.name)}" data-kart="${job.kart}">중지</button>` : ""}</div></td></tr>${historyCurve}`;
-  }).join("")}</tbody></table></div>${jobs.some(job => job.oldRules) ? `<p class="dim" style="margin-top:10px;font-size:12px">“旧规则”成绩来自旧训练规则，请与新规则成绩分开比较。</p>` : ""}`
-    : `<div class="jobsEmpty">${allDetailJobs().length ? S.jobFilter === "running" ? "当前赛道没有正在训练的任务，切换“전체”或“기록”查看已有成绩。" : "현재 필터에 해당하는 작업이 없습니다。" : "这张图还没有训练任务。"}</div>`));
+      <td><div class="jobActions">${!S.d.outdated && job.model ? `<button class="small" data-act="export-model" data-job="${esc(job.name)}" data-which="best" title="이 작업의 최고 모델 PT 다운로드">최고 PT 내보내기</button>` : ""}${!S.d.outdated && job.last ? `<button class="small" data-act="export-model" data-job="${esc(job.name)}" data-which="last" title="이 작업의 마지막 모델 PT 다운로드">마지막 PT 내보내기</button>` : ""}${!S.d.outdated && job.model ? `<button class="small" data-act="export-keys" data-job="${esc(job.name)}" title="최고 모델로 로컬에서 1회 주행(수 초 소요)해 틱별 키 입력 및 차량 상태 JSON 다운로드">키 입력 내보내기</button>` : ""}${more}${job.active ? `<button class="small danger" data-act="stop" data-job="${esc(job.name)}" data-kart="${job.kart}">중지</button>` : ""}</div></td></tr>${historyCurve}`;
+  }).join("")}</tbody></table></div>${jobs.some(job => job.oldRules) ? `<p class="dim" style="margin-top:10px;font-size:12px">"구 규칙" 기록은 이전 훈련 규칙의 결과이므로 새 규칙 기록과 구분해 비교하세요.</p>` : ""}`
+    : `<div class="jobsEmpty">${allDetailJobs().length ? S.jobFilter === "running" ? "현재 트랙에 진행 중인 작업이 없습니다. '전체' 또는 '기록'으로 전환해 기존 기록을 확인하세요." : "현재 필터에 해당하는 작업이 없습니다." : "이 트랙에는 아직 훈련 작업이 없습니다."}</div>`));
   if (openMenu) for (const menu of document.querySelectorAll("#jobs details")) if (menu.dataset.jobMore === openMenu) { menu.open = true; positionJobMenu(menu); }
 }
 
@@ -1736,13 +1740,13 @@ function renderCompareHead() {
   const probe = d.probe || { eligible: false, replays: [] };
   const laps = S.ai && S.ai.laps.length ? S.ai.laps.length + 1 : 0;
   if (S.lap > laps) S.lap = 0;
-  put("compareHead", `<div class="row between"><div><h2>주행 라인 비교</h2><p class="dim">从正上方看赛道。鼠标移到图上，看同一时刻 AI 和你各自在哪、车速多少。</p></div>
+  put("compareHead", `<div class="row between"><div><h2>주행 라인 비교</h2><p class="dim">트랙을 위에서 내려다봅니다. 그래프에 마우스를 올리면 같은 시점의 AI와 내 위치·속도를 비교할 수 있습니다.</p></div>
     <div class="row">
-      ${replays.length ? `<select id="replaySelect">${replays.map(replay => `<option value="${esc(replay.file)}" ${replay.file === S.replay ? "selected" : ""}>${replay.diagnostic ? "诊断回放" : "AI"} ${sec(replay.seconds)} 秒${replay.oldRules ? " · 旧配置" : ""}${replay.job ? " · " + esc(replay.job) : ""}</option>`).join("")}</select>` : ""}
-      ${laps ? ["全程", ...Array.from({ length: laps }, (_, index) => `第 ${index + 1} 圈`)].map((label, index) => `<button class="chip ${S.lap === index ? "on" : ""}" data-lap="${index}">${label}</button>`).join("") : ""}
-      <button class="chip" data-toggle="flip" title="如果图和游戏里的小트랙左右反了，点这里">좌우 반전</button>
-      <button class="primary" data-act="replay" ${d.jobs.some(job => jobAtSelection(job) && job.model && job.best != null) && !exporting ? "" : "disabled"}>${exporting && !probing ? "正在导出（约一분）…" : "리플레이 내보내기"}</button>
-      <button data-act="probe" ${probe.eligible && !exporting ? "" : "disabled"}>${probing ? "正在生成诊断回放…" : "최장 거리 진단 리플레이 생성"}</button>
+      ${replays.length ? `<select id="replaySelect">${replays.map(replay => `<option value="${esc(replay.file)}" ${replay.file === S.replay ? "selected" : ""}>${replay.diagnostic ? "진단 리플레이" : "AI"} ${sec(replay.seconds)}초${replay.oldRules ? " · 구 설정" : ""}${replay.job ? " · " + esc(replay.job) : ""}</option>`).join("")}</select>` : ""}
+      ${laps ? ["전체", ...Array.from({ length: laps }, (_, index) => `${index + 1}랩`)].map((label, index) => `<button class="chip ${S.lap === index ? "on" : ""}" data-lap="${index}">${label}</button>`).join("") : ""}
+      <button class="chip" data-toggle="flip" title="트랙 방향이 게임 미니맵과 좌우 반전되어 보이면 클릭하세요">좌우 반전</button>
+      <button class="primary" data-act="replay" ${d.jobs.some(job => jobAtSelection(job) && job.model && job.best != null) && !exporting ? "" : "disabled"}>${exporting && !probing ? "내보내는 중 (약 1분)…" : "리플레이 내보내기"}</button>
+      <button data-act="probe" ${probe.eligible && !exporting ? "" : "disabled"}>${probing ? "진단 리플레이 생성 중…" : "최장 거리 진단 리플레이 생성"}</button>
       <button class="danger" data-act="probe-delete" ${probe.replays.length && !exporting ? "" : "disabled"}>진단 리플레이 삭제</button>
     </div></div>`);
 }
@@ -1750,12 +1754,12 @@ function renderCompareHead() {
 function renderStats() {
   const ai = S.ai, own = S.own;
   if (!ai && !own) return put("stats", "");
-  const drops = trace => trace.drops.length ? `${trace.drops.length} 处（${trace.drops.map(drop => drop.t.toFixed(1) + " 秒").join("、")}）` : "没有";
-  const gaps = trace => trace.gaps.length ? `${trace.gaps.length} 段，最长 ${Math.max(...trace.gaps.map(gap => gap.seconds)).toFixed(1)} 秒` : "没有";
-  const cell = (label, read) => `<div class="stat"><span>${label}</span><b>${ai ? "AI：" + read(ai) : "—"}</b>${own ? `<em>你：${read(own)}</em>` : ""}</div>`;
-  put("stats", cell("全程有氮气的时间", trace => Math.round(trace.coverage * 100) + "%")
-    + cell("起步后多久用上第一个氮气", trace => trace.firstNitro == null ? "没用过" : trace.firstNitro.toFixed(1) + " 秒")
-    + cell("没有氮气的空档（超过 1 秒）", gaps) + cell("突然掉速（多半是撞墙）", drops));
+  const drops = trace => trace.drops.length ? `${trace.drops.length}회 (${trace.drops.map(drop => drop.t.toFixed(1) + "초").join(", ")})` : "없음";
+  const gaps = trace => trace.gaps.length ? `${trace.gaps.length}구간, 최장 ${Math.max(...trace.gaps.map(gap => gap.seconds)).toFixed(1)}초` : "없음";
+  const cell = (label, read) => `<div class="stat"><span>${label}</span><b>${ai ? "AI: " + read(ai) : "—"}</b>${own ? `<em>나: ${read(own)}</em>` : ""}</div>`;
+  put("stats", cell("전체 주행 중 부스터 유지 비율", trace => Math.round(trace.coverage * 100) + "%")
+    + cell("출발 후 첫 부스터 사용 시점", trace => trace.firstNitro == null ? "미사용" : trace.firstNitro.toFixed(1) + "초")
+    + cell("부스터 공백 구간 (1초 초과)", gaps) + cell("급감속 (주로 벽 충돌)", drops));
 }
 
 // ---- drawing ----
@@ -1788,15 +1792,15 @@ function drawProgress() {
   const runningJobs = visibleJobs().filter(job => job.active && job.best != null && !S.hidden.has(job.name));
   const own = S.d.game.own, fastest = bestOf(S.d);
   const cards = jobs => jobs.map((job, index) => {
-    const delta = own == null ? "" : ` · ${job.best < own ? "领先你" : "落后你"} ${sec(Math.abs(job.best - own))} 秒`;
+    const delta = own == null ? "" : ` · 나보다 ${sec(Math.abs(job.best - own))}초 ${job.best < own ? "빠름" : "느림"}`;
     const gap = Math.max(0, job.best - fastest);
-    return `<div class="curveCard"><div class="curveHead"><div class="curveName"><i class="swatch" style="background:${S.colors[job.name]}"></i><span title="${esc(job.name)}"><b>${esc(jobKartName(job))}</b><small class="dim"> · #${job.kart}</small><br>${esc(job.name)}</span></div><div class="curveResult"><b class="curveScore" style="color:${S.colors[job.name]}">${raceTime(job.best)}</b><small class="curveGap ${gap < .0005 ? "record" : ""}" title="距本트랙所有카트최단记录 ${raceTime(fastest)}（含전체작업 기록和普通回放）">(+${gap.toFixed(3)}s)</small></div></div>
-      <div class="curveMeta">已练 ${Math.round(job.hours * 60)} 분${delta}${job.oldRules ? " · 旧规则" : ""}</div>
-      <canvas id="progress-running-${index}" data-curve-job="${esc(job.name)}" role="img" aria-label="${esc(job.name)} 训练기록 곡선，최고 ${raceTime(job.best)}"></canvas></div>`;
+    return `<div class="curveCard"><div class="curveHead"><div class="curveName"><i class="swatch" style="background:${S.colors[job.name]}"></i><span title="${esc(job.name)}"><b>${esc(jobKartName(job))}</b><small class="dim"> · #${job.kart}</small><br>${esc(job.name)}</span></div><div class="curveResult"><b class="curveScore" style="color:${S.colors[job.name]}">${raceTime(job.best)}</b><small class="curveGap ${gap < .0005 ? "record" : ""}" title="이 트랙 전체 카트 최단 기록 ${raceTime(fastest)} 대비 차이 (전체 작업 기록 및 일반 리플레이 포함)">(+${gap.toFixed(3)}s)</small></div></div>
+      <div class="curveMeta">훈련 ${Math.round(job.hours * 60)}분${delta}${job.oldRules ? " · 구 규칙" : ""}</div>
+      <canvas id="progress-running-${index}" data-curve-job="${esc(job.name)}" role="img" aria-label="${esc(job.name)} 훈련 기록 곡선, 최고 ${raceTime(job.best)}"></canvas></div>`;
   });
   const runningMarkup = cards(runningJobs).join("");
   const anyCurves = visibleJobs().some(job => job.best != null);
-  put("progressCharts", runningMarkup || `<div class="curveEmpty">${anyCurves ? "작업 기록기록 곡선已收进任务列表，展开对应任务查看。" : "当前筛选下没有완주成绩，首场완주后将显示曲线。"}</div>`);
+  put("progressCharts", runningMarkup || `<div class="curveEmpty">${anyCurves ? "완료된 작업의 기록 곡선은 작업 목록에 접혀 있습니다. 해당 작업을 펼쳐 확인하세요." : "현재 필터에 완주 기록이 없습니다. 첫 완주 후 곡선이 표시됩니다."}</div>`);
   if (runningJobs.length) runningJobs.forEach((job, index) => drawJobCurve($("#progress-running-" + index), job, own));
 }
 
@@ -1812,7 +1816,7 @@ function drawJobCurve(canvas, job, own, zoom = S.progressZoom, rolling = false, 
   const [ctx, W, H] = setup(canvas, height);
   if (W < 100) return;
   const races = job.races.filter(race => race[1] === "finished" && Number.isFinite(race[2])).sort((a, b) => a[0] - b[0]);
-  if (!races.length) return empty(ctx, W, H, "暂없음单场成绩数据");
+  if (!races.length) return empty(ctx, W, H, "단일 경기 기록 데이터 없음");
   const focus = races.slice(-40).map(r => r[2]).sort((a, b) => a - b);
   const q90 = focus[Math.floor((focus.length - 1) * .9)];
   const best = Math.min(job.best, ...races.map(r => r[2]));
@@ -1835,9 +1839,9 @@ function drawJobCurve(canvas, job, own, zoom = S.progressZoom, rolling = false, 
     ctx.strokeStyle = "#25303d"; ctx.beginPath(); ctx.moveTo(L, py(score)); ctx.lineTo(W - R, py(score)); ctx.stroke();
     ctx.fillStyle = "#8a97a8"; ctx.fillText(raceTime(score), L - 6, py(score) + 3);
   }
-  ctx.fillStyle = "#718093"; ctx.textAlign = "left"; ctx.fillText("成绩 ↓", 0, 9);
+  ctx.fillStyle = "#718093"; ctx.textAlign = "left"; ctx.fillText("기록 ↓", 0, 9);
   ctx.textAlign = "left"; ctx.fillText("0", L, H - 6);
-  ctx.textAlign = "center"; ctx.fillText(`${Math.round(hours * 30)} 分`, px(hours / 2), H - 6);
+  ctx.textAlign = "center"; ctx.fillText(`${Math.round(hours * 30)}분`, px(hours / 2), H - 6);
   ctx.textAlign = "right"; ctx.fillText(`${Math.round(hours * 60)} 분`, px(hours), H - 6);
   ctx.save(); ctx.beginPath(); ctx.rect(L, T, W - L - R, H - T - B); ctx.clip();
   if (own != null && own >= low && own <= high) {
@@ -1912,7 +1916,7 @@ function indexAt(trace, t) {
 function drawMap() {
   const [ctx, W, H] = setup($("#mapView"), 460), ai = S.ai, own = S.own, traces = [ai, own].filter(Boolean);
   S.project = null;
-  if (!traces.length) return empty(ctx, W, H, S.d.replays.some(replayAtFrequency) || S.d.game.own != null ? "正在读取录像…" : "리플레이 내보내기后，这里会画出 AI 的跑法");
+  if (!traces.length) return empty(ctx, W, H, S.d.replays.some(replayAtFrequency) || S.d.game.own != null ? "리플레이 불러오는 중…" : "리플레이를 내보내면 여기에 AI 주행 경로가 표시됩니다");
   let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
   for (const trace of traces) for (let i = 0; i < trace.x.length; i++) {
     minX = Math.min(minX, trace.x[i]); maxX = Math.max(maxX, trace.x[i]); minY = Math.min(minY, trace.y[i]); maxY = Math.max(maxY, trace.y[i]);
@@ -1951,7 +1955,7 @@ function drawMap() {
       const at = [px(drop.x) + 15, py(drop.y) + 4];
       while (labels.some(([x, y]) => Math.abs(x - at[0]) < 190 && Math.abs(y - at[1]) < 14)) at[1] += 15;
       labels.push(at);
-      ctx.fillText(`${trace === ai ? "AI" : "你"} ${drop.t.toFixed(1)} 秒掉速 ${drop.from}→${drop.to}`, ...at);
+      ctx.fillText(`${trace === ai ? "AI" : "나"} ${drop.t.toFixed(1)}초 감속 ${drop.from}→${drop.to}`, ...at);
     }
   }
   const first = traces[0], home = indexAt(first, 0);
@@ -1979,13 +1983,13 @@ function drawSpeed() {
   const top = Math.ceil(Math.max(...traces.flatMap(trace => trace.v)) / 50) * 50 || 50, py = v => H - B - v / top * (H - T - B);
   ctx.strokeStyle = "#222c38"; ctx.fillStyle = "#8a97a8"; ctx.lineWidth = 1; ctx.textAlign = "right";
   for (let v = 0; v <= top; v += 50) { ctx.beginPath(); ctx.moveTo(L, py(v)); ctx.lineTo(W - R, py(v)); ctx.stroke(); ctx.fillText(v, L - 8, py(v) + 4); }
-  ctx.save(); ctx.translate(12, T + (H - T - B) / 2); ctx.rotate(-Math.PI / 2); ctx.textAlign = "center"; ctx.fillText("车速 km/h", 0, 0); ctx.restore();
+  ctx.save(); ctx.translate(12, T + (H - T - B) / 2); ctx.rotate(-Math.PI / 2); ctx.textAlign = "center"; ctx.fillText("속도 km/h", 0, 0); ctx.restore();
   ctx.textAlign = "center";
   const stepT = niceStep(end - start, 10);
-  for (let t = Math.ceil(start / stepT) * stepT; t <= end; t += stepT) ctx.fillText(t + " 秒", px(t), H - 8);
+  for (let t = Math.ceil(start / stepT) * stepT; t <= end; t += stepT) ctx.fillText(t + "초", px(t), H - 8);
   traces.forEach((trace, row) => {
     const y = 6 + row * 12;
-    ctx.fillStyle = "#8a97a8"; ctx.textAlign = "right"; ctx.fillText(trace === S.ai ? "AI" : "你", L - 8, y + 8);
+    ctx.fillStyle = "#8a97a8"; ctx.textAlign = "right"; ctx.fillText(trace === S.ai ? "AI" : "나", L - 8, y + 8);
     for (let i = 1; i < trace.t.length; i++) {
       if (trace.t[i] < start || trace.t[i - 1] > end || trace.t[i - 1] < 0) continue;
       ctx.fillStyle = KIND_STRIP[trace.kind[i]];
@@ -2002,9 +2006,9 @@ function drawSpeed() {
   ctx.restore();
   if (S.cursor != null && S.cursor >= start && S.cursor <= end) {
     ctx.strokeStyle = "#8a97a8"; ctx.setLineDash([3, 3]); ctx.beginPath(); ctx.moveTo(px(S.cursor), T - 4); ctx.lineTo(px(S.cursor), H - B); ctx.stroke(); ctx.setLineDash([]);
-    const parts = [`${S.cursor.toFixed(1)} 秒`];
-    for (const trace of traces) if (S.cursor <= trace.seconds) { const i = indexAt(trace, S.cursor); parts.push(`${trace === S.ai ? "AI" : "你"} ${trace.v[i]} km/h（${KIND[trace.kind[i]]}）`); }
-    const text = parts.join("　"), width = ctx.measureText(text).width + 16, x = Math.min(Math.max(px(S.cursor) - width / 2, L), W - R - width);
+    const parts = [`${S.cursor.toFixed(1)}초`];
+    for (const trace of traces) if (S.cursor <= trace.seconds) { const i = indexAt(trace, S.cursor); parts.push(`${trace === S.ai ? "AI" : "나"} ${trace.v[i]} km/h (${KIND[trace.kind[i]]})`); }
+    const text = parts.join("  "), width = ctx.measureText(text).width + 16, x = Math.min(Math.max(px(S.cursor) - width / 2, L), W - R - width);
     ctx.fillStyle = "#1f2a37"; ctx.fillRect(x, T + 2, width, 22); ctx.fillStyle = "#e8eef5"; ctx.textAlign = "left"; ctx.fillText(text, x + 8, T + 17);
   }
 }
@@ -2072,7 +2076,7 @@ async function refreshEnvironment() {
     if (data.state === "checking") setTimeout(refreshEnvironment, 800);
   } catch (error) {
     if (request !== environmentRequest) return;
-    S.environment = {state: "ready", items: [{name: "环境检查", status: "warn", detail: "暂时读不到检查结果，请稍后새로고침。", fix: false}]};
+    S.environment = {state: "ready", items: [{name: "환경 검사", status: "warn", detail: "검사 결과를 불러올 수 없습니다. 잠시 후 새로고침하세요.", fix: false}]};
     renderChecks();
   }
 }
@@ -2098,7 +2102,7 @@ function selectContext(track, kart) {
   S.custom = freshCustom(); S.hidden = new Set();  // another map or kart: its own jobs, and no setting carried over unseen
   if ($("#newTaskPage").contains(document.activeElement)) document.activeElement.blur();
   $("#train").classList.add("taskLoading");
-  put("train", `<div class="taskLoading" role="status">正在读取 ${esc(S.o?.maps.find(m => m.track === track)?.name || track)} · ${esc(kartName())}…</div>`);
+  put("train", `<div class="taskLoading" role="status">${esc(S.o?.maps.find(m => m.track === track)?.name || track)} · ${esc(kartName())} 불러오는 중…</div>`);
   put("custom", "");
   setView("new");
   refresh();
@@ -2121,7 +2125,7 @@ function maybeAlertWorkerUnavailable() {
   if (S.workerAlerted) return;
   S.workerAlerted = true;
   if (typeof alert === "function") {
-    alert("로컬 worker 当前不可用，训练任务없음法派发。\n\n请打开“服务诊断”，백그라운드 서비스 시작或检查로컬 worker。");
+    alert("로컬 워커를 현재 사용할 수 없어 훈련 작업을 시작할 수 없습니다.\n\n'서비스 진단'을 열어 백그라운드 서비스를 시작하거나 로컬 워커 상태를 확인하세요.");
   }
 }
 
@@ -2141,7 +2145,7 @@ async function refresh() {
     if (taskSetup && (!S.staticCatalog || S.staticCatalog.version !== o.staticVersion)) {
       const catalog = await get("/api/static");
       if (stale() || request < appliedOverview) return;
-      if (catalog.version !== o.staticVersion) throw new Error("트랙数据正在更新，请稍后새로고침");
+      if (catalog.version !== o.staticVersion) throw new Error("트랙 데이터를 업데이트 중입니다. 잠시 후 새로고침하세요");
       S.staticCatalog = catalog;
     }
     if (taskSetup) {
@@ -2189,7 +2193,7 @@ async function refresh() {
       for (const job of d.jobs) Object.assign(job, { recent: { median: null, finished: 0, races: 0 }, settings: {}, switches: [], init: "", start: null, last: false, ...job });
     }
     if (taskSetup) S.d = d;
-    if (taskSetup && !d) { $("#train").classList.add("taskLoading"); put("train", '<div class="taskLoading" role="status">没有可训练的赛道。</div>'); }
+    if (taskSetup && !d) { $("#train").classList.add("taskLoading"); put("train", '<div class="taskLoading" role="status">훈련 가능한 트랙이 없습니다.</div>'); }
     for (const task of [...o.tasks, ...(o.driverUpdates || [])]) if (task.state !== "running" && !S.told.has(task.id)) {
       S.told.add(task.id);
       if (Date.now() / 1000 - (task.ended || 0) < 60) {
@@ -2203,11 +2207,11 @@ async function refresh() {
     renderAll();
   } catch (error) {
     if (stale()) return;
-    if (taskSetup && !S.d) { $("#train").classList.add("taskLoading"); put("train", '<div class="taskLoading" role="status">赛道读取失败，正在自动다시 시도…</div>'); }
+    if (taskSetup && !S.d) { $("#train").classList.add("taskLoading"); put("train", '<div class="taskLoading" role="status">트랙 불러오기 실패, 자동으로 다시 시도하는 중…</div>'); }
     if (!$("#offline")) {
       const banner = document.createElement("div");
       banner.id = "offline"; banner.className = "toast bad";
-      banner.textContent = `面板数据读取失败：${error.message || error}。页面会自动다시 시도；若持续出现，请检查 start 窗口中的错误信息。`;
+      banner.textContent = `패널 데이터 불러오기 실패: ${error.message || error}. 페이지가 자동으로 다시 시도합니다. 문제가 계속되면 start 콘솔 창의 오류 메시지를 확인하세요.`;
       $("#toasts").append(banner);
     }
   }
@@ -2260,29 +2264,29 @@ document.addEventListener("click", event => {
     if (target.disabled || (target.closest("#detail") && !S.d)) return;
     const track = S.track, name = S.d ? S.d.name : track;
     const calls = {
-      "services-stop": () => act(target, { action: "services-stop" }, "중지派活程序和로컬 worker？로컬训练会先保存并回传结果，排队任务保留。面板和오프라인驾驶继续运行。"),
+      "services-stop": () => act(target, { action: "services-stop" }, "작업 분배기와 로컬 워커를 중지할까요? 진행 중인 로컬 훈련은 저장 후 결과를 회수하며 대기열 작업은 유지됩니다. 패널과 오프라인 주행은 계속 실행됩니다."),
       "services-start": () => act(target, { action: "services-start" }),
       launch: () => act(target, { action: "launch", what: data.what }),
-      "live-stop": () => act(target, { action: "live-stop" }, "关闭游戏本体和 AI 司机服务？当前游戏页会중지响应，未保存的驾驶记录会中断。"),
-      "live-restart": () => act(target, { action: "live-restart" }, "重启游戏本体和 AI 司机服务？当前游戏页会断开，服务会重新打包并加载最新 AI 司机。"),
+      "live-stop": () => act(target, { action: "live-stop" }, "게임 본체와 AI 드라이버 서비스를 종료할까요? 현재 게임 페이지가 응답을 중지하며 저장되지 않은 주행 기록이 중단됩니다."),
+      "live-restart": () => act(target, { action: "live-restart" }, "게임 본체와 AI 드라이버 서비스를 재시작할까요? 현재 게임 페이지 연결이 끊기며 최신 AI 드라이버를 다시 패키징해 불러옵니다."),
       "driver-update-all": () => updateDriver(),
       "worker-environment": () => act(target, { action: "worker-environment", machine: data.name }),
       start: () => act(target, { action: "start", track, machine: S.machine, hours: S.hours.start, kart: S.kart,
                                  repeat: taskRepeatNow(), ...taskRaceNow(),
                                  ...(S.singleArch && S.singleArch !== "mlp_82" ? { arch: S.singleArch } : {}) },
-        (S.d && S.d.jobs.some(job => jobAtSelection(job) && job.model && job.best != null) ? `${name}（这辆车）已经有成绩了，再做第一步会从零重来，一般直接用第二步就行。\n确定还要` : "") + `在로컬开始《${name}》用车 ${kartName()} 的第一步训练（${S.hours.start} 시간，${taskRaceLabel()}，${taskFrequencyNow()} Hz）？`),
+        (S.d && S.d.jobs.some(job => jobAtSelection(job) && job.model && job.best != null) ? `${name} (이 카트)는 이미 기록이 있습니다. 1단계를 다시 실행하면 처음부터 새로 훈련하므로 보통 2단계를 바로 실행하면 됩니다.\n그래도 ` : "") + `로컬에서 [${name}] · ${kartName()} 1단계 훈련을 시작할까요? (${S.hours.start}시간, ${taskRaceLabel()}, ${taskFrequencyNow()} Hz)`),
        next: () => act(target, { action: "next", track, machine: S.machine, hours: S.hours.next, kart: S.kart,
                                   borrow: S.borrow, fromFirst: S.fromFirst ? S.d.latestFirst.name : null, repeat: taskRepeatNow(), ...taskRaceNow() },
-        `在로컬接着练《${name}》用车 ${kartName()}（第二步，${S.hours.next} 시간，${taskRaceLabel()}，${taskFrequencyNow()} Hz）？`
-          + (S.fromFirst ? `\n使用本车최근一次第一步结果：${S.d.latestFirst.name}。` :
-             S.borrow !== null ? `\n借 ${S.d.borrowable.find(k => k.id === S.borrow)?.name || `카트 ${S.borrow}`} 的走线当시작점：只借跑法，成绩要用本车物理重新跑出来。` : "")),
-      stop: () => act(target, { action: "stop", job: data.job }, `停掉 ${data.job}？已经练出的模型会保留。`),
+        `로컬에서 [${name}] · ${kartName()} 2단계 이어서 훈련을 시작할까요? (${S.hours.next}시간, ${taskRaceLabel()}, ${taskFrequencyNow()} Hz)`
+          + (S.fromFirst ? `\n이 카트의 가장 최근 1단계 결과(${S.d.latestFirst.name})에서 이어갑니다.` :
+             S.borrow !== null ? `\n${S.d.borrowable.find(k => k.id === S.borrow)?.name || `카트 ${S.borrow}`}의 주행 라인을 시작점으로 참고합니다 (주행법만 참고하며 기록은 현재 카트 물리로 새로 훈련됩니다).` : "")),
+      stop: () => act(target, { action: "stop", job: data.job }, `${data.job} 작업을 중지할까요? 지금까지 훈련된 모델은 보존됩니다.`),
       replay: () => act(target, { action: "replay", track, kart: S.kart, repeat: taskRepeatNow(), ...taskRaceNow() }),
       probe: () => act(target, { action: "probe", track, kart: S.kart, repeat: taskRepeatNow(), ...taskRaceNow() },
-        `使用 ${kartName()} 在《${name}》최근一次第一步训练存档跑一场诊断赛？回放只用于观察最远进度，不计入최단成绩。`),
+        `${kartName()}(으)로 [${name}]의 최근 1단계 훈련 체크포인트 진단 주행을 실행할까요? 리플레이는 최장 진행 거리 확인용이며 최단 기록에는 반영되지 않습니다.`),
       "probe-delete": () => act(target, { action: "probe-delete", track, kart: S.kart, repeat: taskRepeatNow(), ...taskRaceNow() },
-        `删除 ${kartName()} 在《${name}》的诊断回放？不会影响普通 AI 回放或训练存档。`),
-      restore: () => act(target, { action: "restore", track }, `把游戏里的《${name}》换回你自己的记录？`),
+        `[${name}]의 ${kartName()} 진단 리플레이를 삭제할까요? 일반 AI 리플레이나 훈련 체크포인트에는 영향이 없습니다.`),
+      restore: () => act(target, { action: "restore", track }, `게임 내 [${name}] 기록을 내 원래 기록으로 복원할까요?`),
       custom: () => customSubmit(target, track, name),
       "task-custom": () => customSubmit(target, track, name),
       "custom-refresh": () => refreshTrainingLists(),
@@ -2308,7 +2312,7 @@ document.addEventListener("click", event => {
       "coach-close": () => $("#coachDialog").close(),
       "coach-save": () => saveCoachSettings(target),
       "coach-test": () => saveCoachSettings(target, { test: true }),
-      "coach-clear": () => confirm("从这台电脑上删掉这个 API Key？") && saveCoachSettings(target, { clearKey: true }),
+      "coach-clear": () => confirm("이 컴퓨터에서 API Key를 삭제할까요?") && saveCoachSettings(target, { clearKey: true }),
       "coach-ask": () => nextAskCoach(data.force === "1"),
       "novice-coach-toggle": () => toggleNoviceCoach(),
       "custom-like": () => customCopy(data.job, true),
@@ -2330,7 +2334,7 @@ document.addEventListener("click", event => {
       "transfer-close": () => $("#transferDialog").close(),
       "transfer-tab": () => transferTab(data.tab),
       diagnostics: () => { window.location.href = "/api/diagnostics"; },
-      "environment-repair": () => fetch("/api/environment-repair", {method: "POST"}).then(() => note(true, "已打开修复窗口；完成后새로고침环境检查。"), () => note(false, "修复窗口没能打开，请在项目目录运行 setup.bat。")),
+      "environment-repair": () => fetch("/api/environment-repair", {method: "POST"}).then(() => note(true, "복구 창을 열었습니다. 완료 후 환경 검사를 새로고침하세요."), () => note(false, "복구 창을 열지 못했습니다. 프로젝트 폴더에서 setup.bat을 직접 실행하세요.")),
       "export-model": () => downloadModel(target),
       "export-keys": () => downloadKeys(target),
       "import-model": () => $("#importModelFile").click(),

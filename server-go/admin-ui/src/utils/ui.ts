@@ -2,13 +2,13 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { ApiError, errorMessage } from '../api/client'
 
 /** An ElMessageBox confirmation; false when cancelled or closed. */
-export async function confirmAction(message: string, title = '请确认',
+export async function confirmAction(message: string, title = '확인',
   options: { type?: 'warning' | 'info' | 'error' | 'success'; confirmText?: string; danger?: boolean } = {}): Promise<boolean> {
   try {
     await ElMessageBox.confirm(message, title, {
       type: options.type ?? 'warning',
-      confirmButtonText: options.confirmText ?? '确定',
-      cancelButtonText: '取消',
+      confirmButtonText: options.confirmText ?? '확인',
+      cancelButtonText: '취소',
       confirmButtonClass: options.danger ? 'el-button--danger' : undefined,
       closeOnClickModal: false,
     })

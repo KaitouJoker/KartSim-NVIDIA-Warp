@@ -56,9 +56,9 @@ body.embed-mode .hud strong{font-size:24px}
 .mechanic-chip[data-kind="start"].is-active{background:#b8e98c;border-color:#e3ffc4}
 [data-provenance]::after{content:attr(data-provenance);display:inline-block;margin-left:3px;padding:0 3px;border-radius:3px;
   font:700 8px/12px "Microsoft YaHei",sans-serif;letter-spacing:0;vertical-align:1px}
-[data-provenance="实"]::after{color:#0c1a12;background:#8ce99a}
-[data-provenance="算"]::after{color:#08151f;background:#7fc8ff}
-[data-provenance="估"]::after{color:#261a02;background:#ffd166}
+[data-provenance="실"]::after{color:#0c1a12;background:#8ce99a}
+[data-provenance="산"]::after{color:#08151f;background:#7fc8ff}
+[data-provenance="추"]::after{color:#261a02;background:#ffd166}
 .mechanic-legend{display:flex;align-items:center;gap:11px;height:13px;margin:-3px 0 6px;
   color:#819599;font-size:8px;line-height:1;white-space:nowrap;overflow:hidden}
 .mechanic-legend span{display:inline-flex;align-items:center}

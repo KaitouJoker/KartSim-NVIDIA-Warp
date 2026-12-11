@@ -1,7 +1,7 @@
 import { computed, inject, onBeforeUnmount, onMounted, provide, ref, type ComputedRef, type InjectionKey, type Ref } from 'vue'
 
 // The console's tabs: which one is active (synced with location.hash) and
-// what the header's 刷新 button does for each.
+// what the header's 새로고침 button does for each.
 
 export interface TabDefinition {
   name: string
@@ -9,29 +9,29 @@ export interface TabDefinition {
 }
 
 export const TABS: TabDefinition[] = [
-  { name: 'overview', label: '概览' },
-  { name: 'users', label: '用户管理' },
-  { name: 'tracks', label: '地图管理' },
-  { name: 'vehicles', label: '车辆管理' },
-  { name: 'logins', label: '登录记录' },
-  { name: 'anti-cheat', label: '反作弊记录' },
-  { name: 'online', label: '在线玩家' },
-  { name: 'nodes', label: '服务器节点' },
-  { name: 'ledger', label: '货币流水' },
-  { name: 'grants', label: '发放记录' },
-  { name: 'races', label: '比赛记录' },
-  { name: 'purchases', label: '购买记录' },
-  { name: 'draws', label: '抽奖与开箱' },
-  { name: 'clubs', label: '俱乐部' },
-  { name: 'lottery', label: '抽奖活动' },
-  { name: 'economy', label: '经济设置' },
-  { name: 'translation', label: 'AI 聊天翻译' },
-  { name: 'lobby-promos', label: '大厅宣传' },
-  { name: 'reward-box', label: '奖励箱' },
-  { name: 'notices', label: '公告' },
-  { name: 'replays', label: '联赛回放' },
-  { name: 'maps', label: '自制地图' },
-  { name: 'invites', label: '邀请码' },
+  { name: 'overview', label: '개요' },
+  { name: 'users', label: '사용자 관리' },
+  { name: 'tracks', label: '맵 관리' },
+  { name: 'vehicles', label: '카트 관리' },
+  { name: 'logins', label: '로그인 기록' },
+  { name: 'anti-cheat', label: '안티치트 기록' },
+  { name: 'online', label: '접속 중인 플레이어' },
+  { name: 'nodes', label: '서버 노드' },
+  { name: 'ledger', label: '재화 내역' },
+  { name: 'grants', label: '지급 기록' },
+  { name: 'races', label: '경기 기록' },
+  { name: 'purchases', label: '구매 기록' },
+  { name: 'draws', label: '뽑기 및 상자' },
+  { name: 'clubs', label: '클럽' },
+  { name: 'lottery', label: '뽑기 이벤트' },
+  { name: 'economy', label: '경제 설정' },
+  { name: 'translation', label: 'AI 채팅 번역' },
+  { name: 'lobby-promos', label: '로비 홍보' },
+  { name: 'reward-box', label: '보상함' },
+  { name: 'notices', label: '공지사항' },
+  { name: 'replays', label: '리그 리플레이' },
+  { name: 'maps', label: '커스텀 맵' },
+  { name: 'invites', label: '초대 코드' },
 ]
 
 interface TabContext {
@@ -71,7 +71,7 @@ export function provideTabs() {
 }
 
 /**
- * Registers a view as the tab `name`: the header's 刷新 calls refresh while
+ * Registers a view as the tab `name`: the header's 새로고침 calls refresh while
  * it is active, and `active` tells the view whether it is on screen (tabs
  * stay mounted once opened, so they keep their search state).
  */

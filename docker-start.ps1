@@ -1,11 +1,11 @@
-﻿# KartSim 一键启动（Windows，Docker Desktop）：三个镜像 kartsim-client、kartsim-data、kartsim-node 加 MySQL、Redis。
+﻿# KartSim 원클릭 시작 (Windows, Docker Desktop): 3개 이미지(kartsim-client, kartsim-data, kartsim-node)와 MySQL, Redis를 함께 실행합니다.
 #
-#   docker-start.cmd             # 第一次：生成 .env（随机密码、密钥与管理员），构建镜像并启动
-#   docker-start.cmd -NoBuild    # 不重新构建镜像，直接启动
-#   docker-start.cmd -Pull       # 不在本机构建：拉取 Docker Hub 上的 kbl13350/kartsim-…（docker-push.sh 推送的）
-#   docker-stop.cmd              # 停止（数据保留在 Docker 卷里）
+#   docker-start.cmd             # 최초 실행: .env 생성(무작위 비밀번호, 키, 관리자), 이미지 빌드 후 시작
+#   docker-start.cmd -NoBuild    # 이미지를 다시 빌드하지 않고 바로 시작
+#   docker-start.cmd -Pull       # 로컬에서 빌드하지 않음: Docker Hub의 kbl13350/kartsim-... 이미지 가져오기(docker-push.sh로 푸시됨)
+#   docker-stop.cmd              # 중지 (데이터는 Docker 볼륨에 유지됨)
 #
-# 与 docker-start.sh 相同；端口、管理员、注册方式等写在 .env（第一次运行生成，之后不会覆盖）。
+# docker-start.sh와 동일하며, 포트·관리자·가입 방식 등은 .env에 기록됩니다(최초 실행 시 생성되며 이후 덮어쓰지 않음).
 param([switch]$NoBuild, [switch]$Pull)
 $ErrorActionPreference = 'Stop'
 Set-Location -LiteralPath $PSScriptRoot
@@ -13,7 +13,7 @@ try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}
 
 function Fail([string]$message) {
   Write-Host ""
-  Write-Host "错误：$message" -ForegroundColor Red
+  Write-Host "오류: $message" -ForegroundColor Red
   exit 1
 }
 
@@ -23,14 +23,14 @@ function Invoke-Quiet([scriptblock]$block) {
   try { & $block *> $null; return $LASTEXITCODE -eq 0 } catch { return $false } finally { $ErrorActionPreference = $previous }
 }
 
-if (-not (Get-Command docker -ErrorAction SilentlyContinue)) { Fail "没有找到 docker。请先安装并启动 Docker Desktop。" }
-if (-not (Invoke-Quiet { docker compose version })) { Fail "没有 docker compose（Compose v2），请更新 Docker Desktop。" }
-if (-not (Invoke-Quiet { docker info })) { Fail "Docker 没有运行。先启动 Docker Desktop，等它显示 Engine running。" }
+if (-not (Get-Command docker -ErrorAction SilentlyContinue)) { Fail "docker를 찾을 수 없습니다. 먼저 Docker Desktop을 설치하고 실행하세요." }
+if (-not (Invoke-Quiet { docker compose version })) { Fail "docker compose(Compose v2)가 없습니다. Docker Desktop을 업데이트하세요." }
+if (-not (Invoke-Quiet { docker info })) { Fail "Docker가 실행 중이 아닙니다. 먼저 Docker Desktop을 실행하고 Engine running 상태가 될 때까지 기다리세요." }
 
-# 游戏资源包在 git LFS 里；只拉了指针文件时页面能打开但进不了游戏。
+# 게임 리소스 팩은 git LFS에 있습니다. 포인터 파일만 받아진 경우 페이지는 열리지만 게임에 진입할 수 없습니다.
 $pack = Join-Path $PSScriptRoot 'mirror\p3553\DataPack1_00000.rho5'
-if (-not (Test-Path -LiteralPath $pack)) { Fail "缺少游戏资源 mirror\p3553。请先安装 git-lfs 后运行：git lfs pull" }
-if ((Get-Item -LiteralPath $pack).Length -lt 4096) { Fail "mirror\p3553 只有 LFS 指针文件。请先安装 git-lfs 后运行：git lfs install; git lfs pull" }
+if (-not (Test-Path -LiteralPath $pack)) { Fail "게임 리소스 mirror\p3553가 없습니다. 먼저 git-lfs를 설치한 뒤 실행하세요: git lfs pull" }
+if ((Get-Item -LiteralPath $pack).Length -lt 4096) { Fail "mirror\p3553에 LFS 포인터 파일만 있습니다. 먼저 git-lfs를 설치한 뒤 실행하세요: git lfs install; git lfs pull" }
 
 function New-Secret([int]$bytes) {
   $buffer = New-Object byte[] $bytes
@@ -39,7 +39,7 @@ function New-Secret([int]$bytes) {
   return -join ($buffer | ForEach-Object { $_.ToString('x2') })
 }
 
-# 本机的局域网 IPv4（默认路由所在网卡）。
+# 이 컴퓨터의 LAN IPv4 주소(기본 라우트가 연결된 네트워크 어댑터).
 function Get-LanIp {
   if (Get-Command Get-NetRoute -ErrorAction SilentlyContinue) {
     try {
@@ -48,7 +48,7 @@ function Get-LanIp {
       if ($address.IPAddress) { return [string]$address.IPAddress }
     } catch {}
   }
-  # 没有 NetTCPIP 模块时：有默认网关、已连接的网卡。
+  # NetTCPIP 모듈이 없을 때: 기본 게이트웨이가 있고 연결된 네트워크 어댑터를 사용합니다.
   try {
     foreach ($nic in [System.Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces()) {
       if ($nic.OperationalStatus -ne 'Up' -or $nic.NetworkInterfaceType -eq 'Loopback') { continue }
@@ -63,7 +63,7 @@ function Get-LanIp {
 }
 
 $envPath = Join-Path $PSScriptRoot '.env'
-# 读一个设置：环境变量优先（与 docker compose 相同），否则取 .env 里的值。
+# 설정값 읽기: 환경 변수가 우선이며(docker compose와 동일), 없으면 .env에서 가져옵니다.
 function Get-EnvValue([string]$key) {
   $fromEnvironment = [Environment]::GetEnvironmentVariable($key)
   if ($fromEnvironment) { return $fromEnvironment.Trim() }
@@ -76,36 +76,36 @@ function Get-EnvValue([string]$key) {
 }
 
 if (-not (Test-Path -LiteralPath $envPath)) {
-  Write-Host "第一次运行：生成 .env（随机密码与密钥）"
+  Write-Host "최초 실행: .env 생성 중 (무작위 비밀번호 및 키)"
   $content = @"
-# KartSim 一键启动的配置（docker-start 生成）。含密码与密钥：不要提交、不要发给别人。
-# 改完重新运行 docker-start.cmd 生效。MySQL 的两个密码只在第一次初始化数据库时使用，之后改它们
-# 要先在 MySQL 里改（见 server-go/README.md“修改密码”）。
+# KartSim 원클릭 시작 설정 (docker-start로 생성됨). 비밀번호와 키가 포함되어 있으니 커밋하거나 공유하지 마세요.
+# 수정 후 docker-start.cmd를 다시 실행하면 적용됩니다. MySQL 비밀번호 두 개는 최초 DB 초기화 시에만 사용되며,
+# 이후 변경하려면 먼저 MySQL에서 변경해야 합니다(server-go/README.md의 비밀번호 변경 안내 참고).
 
-# 对外端口：网页 http 与 https、游戏节点的 WebRTC（UDP）。
+# 외부 포트: 웹 http / https 및 게임 노드의 WebRTC(UDP).
 KART_HTTP_PORT=8780
 KART_HTTPS_PORT=8443
 KART_GAME_PORT=8788
-# 发布端口绑定的地址；0.0.0.0 让局域网的其他设备也能玩，127.0.0.1 只允许本机。
+# 포트 바인딩 주소: 0.0.0.0은 LAN의 다른 기기에서도 접속 가능, 127.0.0.1은 로컬만 허용.
 KART_BIND_ADDR=0.0.0.0
 
-# 玩家访问这台机器用的主机名或 IP（逗号分隔），写进自签名证书，也作为 WebRTC 的候选地址。
-# 留空时每次启动自动检测本机的局域网 IP。有域名或公网 IP 时写在这里。
+# 플레이어가 이 서버에 접속할 호스트명 또는 IP(쉼표로 구분). 자체 서명 인증서에 기록되며 WebRTC 후보 주소로도 사용됩니다.
+# 비워 두면 시작할 때마다 로컬 LAN IP를 자동 감지합니다. 도메인이나 공인 IP가 있으면 여기에 입력하세요.
 KART_HOST=
-# WebRTC（UDP）的候选地址只能是 IP：留空时用 127.0.0.1、局域网 IP 和 KART_HOST 里的 IP；
-# KART_HOST 写的是域名时，在这里写服务器的公网 IP。
+# WebRTC(UDP) 후보 주소는 IP만 가능합니다. 비워 두면 127.0.0.1, LAN IP, KART_HOST의 IP를 사용합니다.
+# KART_HOST에 도메인을 적은 경우 여기에 서버의 공인 IP를 입력하세요.
 KART_WEBRTC_PUBLIC_IPS=
 
-# ./docker-start.sh --pull 时拉取的镜像：留空为 Docker Hub 上的 kbl13350/kartsim-…:latest；
-# 标签可以固定成某个提交号（如 cc55ba69）。不加 --pull 时在本机构建 kartsim-…:local。
+# ./docker-start.sh --pull 시 가져올 이미지: 비워 두면 Docker Hub의 kbl13350/kartsim-...:latest를 사용합니다.
+# 태그를 특정 커밋 해시(예: cc55ba69)로 고정할 수 있습니다. --pull 없이 실행하면 로컬에서 kartsim-...:local을 빌드합니다.
 KART_IMAGE_PREFIX=
 KART_IMAGE_TAG=
 
-# 管理员：登录后打开 /multiplayer/admin。docker-start 第一次启动时自动注册这个账号。
+# 관리자: 로그인 후 /multiplayer/admin에 접속하세요. docker-start 최초 실행 시 이 계정을 자동 등록합니다.
 KART_ADMIN_USERNAMES=admin
 KART_ADMIN_PASSWORD=$(New-Secret 9)
 
-# 注册方式 open / invite / closed；新账号的初始货币与每局点券；经验与金币倍率。
+# 가입 방식 open / invite / closed; 신규 계정의 초기 재화와 경기당 쿠폰; 경험치 및 루찌 배율.
 KART_REGISTRATION=open
 KART_STARTING_LUCCI=20000
 KART_STARTING_COUPON=20000
@@ -114,24 +114,24 @@ KART_RACE_COUPON=100
 KART_EXP_RATE=1
 KART_LUCCI_RATE=1
 
-# 游戏节点：人数 auto 按容器分到的 CPU 与内存计算；上行带宽（Mbps）留空不限；反作弊 kick / log / off。
-KART_GAME_NAME=游戏服 1
+# 게임 노드: 인원 auto는 컨테이너에 할당된 CPU와 메모리에 따라 자동 계산; 업링크 대역폭(Mbps)은 비워 두면 무제한; 안티치트 kick / log / off.
+KART_GAME_NAME=게임 서버 1
 KART_MAX_PLAYERS=auto
 KART_UPLINK_MBPS=
 KART_ANTICHEAT=kick
 
-# 密钥（随机生成）。KART_CLUSTER_SECRET 是数据服务与本机游戏节点的共享密钥；其他机器上的节点
-# 用后台“游戏节点 → 添加节点”给出的节点密钥，不用它。
+# 키(무작위 생성). KART_CLUSTER_SECRET은 데이터 서비스와 로컬 게임 노드 간 공유 키입니다.
+# 다른 기기의 노드는 관리자 페이지 '게임 노드 → 노드 추가'에서 발급한 노드 키를 사용하세요.
 KART_CLUSTER_SECRET=$(New-Secret 32)
 KART_BOOTSTRAP_INVITE=$(New-Secret 12)
 MYSQL_ROOT_PASSWORD=$(New-Secret 24)
 KART_MYSQL_PASSWORD=$(New-Secret 24)
 KART_REDIS_PASSWORD=$(New-Secret 24)
 "@
-  # docker compose 读 .env 要 UTF-8（无 BOM）与 LF 换行。
+  # docker compose가 .env를 읽으려면 UTF-8(BOM 없음)과 LF 줄바꿈이 필요합니다.
   [System.IO.File]::WriteAllText($envPath, ($content -replace "`r`n", "`n") + "`n", (New-Object System.Text.UTF8Encoding $false))
   try {
-    # 只让当前用户可读。
+    # 현재 사용자만 읽을 수 있도록 권한을 제한합니다.
     $acl = Get-Acl -LiteralPath $envPath
     $acl.SetAccessRuleProtection($true, $false)
     $rule = New-Object System.Security.AccessControl.FileSystemAccessRule([System.Security.Principal.WindowsIdentity]::GetCurrent().Name, 'FullControl', 'Allow')
@@ -149,7 +149,7 @@ if (-not $hostNames) {
   $env:KART_HOST = $ip
 }
 if (-not (Get-EnvValue 'KART_WEBRTC_PUBLIC_IPS')) {
-  # WebRTC 候选地址只能是 IP：本机 + 局域网 IP（+ KART_HOST 里写的 IP）。
+  # WebRTC 후보 주소는 IP만 가능: 로컬 + LAN IP(+ KART_HOST에 적힌 IP).
   $ips = New-Object System.Collections.Generic.List[string]
   $ips.Add('127.0.0.1')
   foreach ($candidate in @($ip) + ($hostNames -split ',')) {
@@ -165,14 +165,14 @@ if ($Pull) {
   $imageTag = Get-EnvValue 'KART_IMAGE_TAG'; if (-not $imageTag) { $imageTag = 'latest' }
   $env:KART_IMAGE_PREFIX = $prefix
   $env:KART_IMAGE_TAG = $imageTag
-  Write-Host "拉取镜像 $prefix-{client,data,node}:$imageTag …"
+  Write-Host "이미지 가져오는 중: $prefix-{client,data,node}:$imageTag ..."
   & docker compose pull
-  if ($LASTEXITCODE -ne 0) { Fail "拉取镜像失败（网络，或镜像名 KART_IMAGE_PREFIX / 标签 KART_IMAGE_TAG 不对）" }
-  Write-Host "启动 KartSim…"
+  if ($LASTEXITCODE -ne 0) { Fail "이미지 가져오기 실패(네트워크 문제이거나 KART_IMAGE_PREFIX / KART_IMAGE_TAG가 잘못되었습니다)" }
+  Write-Host "KartSim 시작 중..."
 } else {
-  Write-Host "启动 KartSim（第一次构建镜像要几分钟）…"
+  Write-Host "KartSim 시작 중(최초 이미지 빌드에는 몇 분 정도 걸립니다)..."
 }
-# --wait：等所有容器健康；MySQL 第一次初始化约 1 分钟。
+# --wait: 모든 컨테이너가 정상(healthy) 상태가 될 때까지 대기. MySQL 최초 초기화는 약 1분 소요됩니다.
 $arguments = @('compose', 'up', '-d', '--wait', '--wait-timeout', '600')
 if (-not $NoBuild -and -not $Pull) { $arguments += '--build' }
 & docker @arguments
@@ -180,7 +180,7 @@ $code = $LASTEXITCODE
 $ErrorActionPreference = 'Stop'
 if ($code -ne 0) {
   & docker compose ps -a
-  Fail "启动失败。查看日志：docker compose logs --tail 100（端口被占用时在 .env 里换 KART_HTTP_PORT 等端口）"
+  Fail "시작에 실패했습니다. 로그 확인: docker compose logs --tail 100 (포트 충돌 시 .env에서 KART_HTTP_PORT 등을 변경하세요)"
 }
 
 $base = "http://127.0.0.1:$httpPort"
@@ -188,9 +188,9 @@ $ok = $false
 for ($i = 0; $i -lt 60; $i++) {
   try { Invoke-WebRequest -UseBasicParsing -TimeoutSec 3 -Uri "$base/multiplayer/healthz" | Out-Null; $ok = $true; break } catch { Start-Sleep -Seconds 2 }
 }
-if (-not $ok) { Fail "网页客户端 $base 没有响应：docker compose logs client kart-data" }
+if (-not $ok) { Fail "웹 클라이언트 $base 응답 없음: docker compose logs client kart-data" }
 
-# 镜像里的资源清单与挂载的 mirror/p3553 是否同一版本（-Pull 拉到的镜像可能比这份检出新或旧）。
+# 이미지 내 리소스 매니페스트와 마운트된 mirror/p3553의 버전 일치 여부 확인(-Pull 이미지가 현재 체크아웃과 다를 수 있음).
 $ErrorActionPreference = 'Continue'
 $check = '/docker-entrypoint.d/06-kart-resources.sh'
 $resourceWarning = (& docker compose exec -T client sh -c "[ ! -x $check ] || $check 2>&1" 2>$null | Out-String).Trim()
@@ -208,7 +208,7 @@ function Send-Json([string]$path, $body, [hashtable]$headers = @{}) {
   }
 }
 
-# 管理员账号：用后台登录（不会顶掉游戏里的会话）判断是否已注册，没有就用引导邀请码注册。
+# 관리자 계정: 콘솔 로그인(게임 내 세션을 끊지 않음)으로 등록 여부를 확인하고, 없으면 부트스트랩 초대 코드로 등록합니다.
 $admin = ((Get-EnvValue 'KART_ADMIN_USERNAMES') -split ',')[0].Trim()
 $adminPassword = Get-EnvValue 'KART_ADMIN_PASSWORD'
 $adminNote = ''
@@ -217,31 +217,31 @@ if ($admin -and $adminPassword) {
   if ($login.ok) {
     $token = ($login.text | ConvertFrom-Json).token
     Send-Json '/multiplayer/auth/logout' @{} @{ Authorization = "Bearer $token" } | Out-Null
-    $adminNote = "管理员 $admin（密码见 .env 的 KART_ADMIN_PASSWORD）"
+    $adminNote = "관리자 $admin (비밀번호는 .env의 KART_ADMIN_PASSWORD 참고)"
   } else {
-    $register = Send-Json '/multiplayer/auth/register' @{ username = $admin; nickname = '管理员'; password = $adminPassword; invite = (Get-EnvValue 'KART_BOOTSTRAP_INVITE') }
+    $register = Send-Json '/multiplayer/auth/register' @{ username = $admin; nickname = '관리자'; password = $adminPassword; invite = (Get-EnvValue 'KART_BOOTSTRAP_INVITE') }
     if ($register.ok) {
-      $adminNote = "已创建管理员 $admin，密码 $adminPassword（也在 .env 的 KART_ADMIN_PASSWORD）"
+      $adminNote = "관리자 $admin 생성됨, 비밀번호 $adminPassword (.env의 KART_ADMIN_PASSWORD에도 저장됨)"
     } elseif ($register.text -match 'USERNAME_TAKEN|INVALID_INVITE') {
-      $adminNote = "管理员 $admin 已存在（密码已不是 .env 里的 KART_ADMIN_PASSWORD）"
+      $adminNote = "관리자 $admin 계정이 이미 존재합니다(.env의 KART_ADMIN_PASSWORD와 비밀번호가 다릅니다)"
     } else {
-      $adminNote = "没能自动注册管理员 ${admin}：$($register.text)"
+      $adminNote = "관리자 ${admin} 자동 등록 실패: $($register.text)"
     }
   }
 }
 
 Write-Host ""
-Write-Host "KartSim 已启动" -ForegroundColor Green
-Write-Host "  本机：      http://localhost:$httpPort"
+Write-Host "KartSim이 시작되었습니다" -ForegroundColor Green
+Write-Host "  로컬:       http://localhost:$httpPort"
 foreach ($name in ($hostNames -split ',')) {
-  if ($name.Trim()) { Write-Host "  局域网：    https://$($name.Trim()):$httpsPort   （自签名证书，第一次打开要在浏览器里点「继续访问」）" }
+  if ($name.Trim()) { Write-Host "  LAN:        https://$($name.Trim()):$httpsPort   (자체 서명 인증서이므로 최초 접속 시 브라우저에서 '계속 진행'을 클릭하세요)" }
 }
-Write-Host "  管理后台：  http://localhost:$httpPort/multiplayer/admin"
+Write-Host "  관리자:     http://localhost:$httpPort/multiplayer/admin"
 if ($adminNote) { Write-Host "  $adminNote" }
 Write-Host ""
-Write-Host "  在其他机器加游戏节点：后台「游戏节点 → 添加节点」拿到密钥，再按 server-go/NODE.md 的「Docker」一节运行 kartsim-node"
-Write-Host "  停止：docker-stop.cmd    日志：docker compose logs -f"
-Write-Host "  局域网的其他设备连不上时，在 Windows 防火墙放行 TCP $httpPort、$httpsPort 与 UDP $(if (Get-EnvValue 'KART_GAME_PORT') { Get-EnvValue 'KART_GAME_PORT' } else { '8788' })。"
+Write-Host "  다른 기기에 게임 노드 추가: 관리자 페이지 '게임 노드 → 노드 추가'에서 키를 발급받은 뒤 server-go/NODE.md의 Docker 안내에 따라 kartsim-node를 실행하세요"
+Write-Host "  중지: docker-stop.cmd    로그: docker compose logs -f"
+Write-Host "  LAN의 다른 기기에서 접속되지 않으면 Windows 방화벽에서 TCP $httpPort, $httpsPort 및 UDP $(if (Get-EnvValue 'KART_GAME_PORT') { Get-EnvValue 'KART_GAME_PORT' } else { '8788' }) 포트를 허용하세요."
 if ($resourceWarning) {
   Write-Host ""
   Write-Host $resourceWarning -ForegroundColor Yellow

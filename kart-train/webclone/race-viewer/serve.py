@@ -145,21 +145,21 @@ def main():
     resource_root = args.resource_root.resolve()
     client = resource_root / 'webclone/KartSim-src/client'
     if not args.replay.is_file():
-        parser.error(f'找不到八车比赛轨迹：{args.replay}')
+        parser.error(f'8인 레이스 리플레이 파일을 찾을 수 없습니다: {args.replay}')
     if not (client / 'node_modules/esbuild').is_dir():
-        parser.error('游戏资源未安装；请指定 --resource-root')
+        parser.error('게임 리소스가 설치되지 않았습니다. --resource-root를 지정해 주세요')
     bundle = ROOT / '.cache/race-viewer/viewer.js'
     bundled_node = resource_root / '.tools/node/node.exe'
     node = str(bundled_node) if bundled_node.is_file() else shutil.which('node')
     if not node:
-        parser.error('找不到 Node.js')
+        parser.error('Node.js를 찾을 수 없습니다')
     subprocess.run([node, str(HERE / 'build.mjs'), str(client), str(bundle)], check=True)
     try:
         handler = make_handler(resource_root, bundle, args.replay, node)
     except ValueError as error:
         parser.error(str(error))
     server = ThreadingHTTPServer(('127.0.0.1', args.port), handler)
-    print(f'八个 AI 比赛观战：http://127.0.0.1:{args.port}/', flush=True)
+    print(f'AI 8인 레이스 관전: http://127.0.0.1:{args.port}/', flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

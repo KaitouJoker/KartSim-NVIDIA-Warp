@@ -44,7 +44,7 @@ let mechanicPulse = '', mechanicPulseUntil = 0;
 let mechanicChipElements = new Map();
 let mechanicElements;
 let keyHud;
-const racerName = slot => participants[slot]?.name ?? `车手 ${slot + 1}`;
+const racerName = slot => participants[slot]?.name ?? `라이더 ${slot + 1}`;
 const presentationTime = () => meta.presentationOffsetMs + Math.max(0, elapsed) * 1000;
 let cleanView = false, nativeFullscreen = false;
 const namePosition = new Vector3(), nameRay = new Vector3(), carPosition = new Vector3();
@@ -98,7 +98,7 @@ function setCleanView(enabled) {
   cleanView = enabled;
   document.body.classList.toggle('game-fullscreen', enabled);
   $('fullscreen').setAttribute('aria-pressed', String(enabled));
-  $('fullscreen').textContent = enabled ? '退出全屏' : '游戏全屏';
+  $('fullscreen').textContent = enabled ? '전체 화면 종료' : '전체 화면';
   $('race-stage').focus({ preventScroll: true });
 }
 
@@ -127,13 +127,13 @@ function ranking() {
 function watchedSlot() { return mode === 'leader' ? ranking()[0].slot : selected; }
 
 const MECHANIC_CHIPS = Object.freeze([
-  ['drift', '漂移'], ['miniOpportunity', '可小喷'], ['mini', '小喷中'], ['boost', '氮气'],
-  ['dualReady', '可双喷'], ['dual', '双喷中'], ['exceed', '超越'], ['draftCharge', '尾流蓄力'],
-  ['draftBurst', '尾流爆发'], ['wall', '撞墙'], ['catchup', '后追'], ['start', '起步'],
+  ['drift', '드리프트'], ['miniOpportunity', '순간 부스터 가능'], ['mini', '순간 부스터 중'], ['boost', '부스터'],
+  ['dualReady', '더블 부스터 가능'], ['dual', '더블 부스터 중'], ['exceed', '익시드'], ['draftCharge', '드래프트 충전'],
+  ['draftBurst', '드래프트 발동'], ['wall', '벽 충돌'], ['catchup', '추격'], ['start', '스타트'],
 ]);
 const MECHANIC_EVENT_LABELS = Object.freeze({
-  start: '起步喷', miniReady: '可小喷', mini: '小喷开始', dualReady: '可双喷',
-  dual: '双喷', exceed: '超越', draftCharge: '尾流蓄力', draft: '尾流爆发', wall: '撞墙',
+  start: '스타트 부스터', miniReady: '순간 부스터 가능', mini: '순간 부스터 시작', dualReady: '더블 부스터 가능',
+  dual: '더블 부스터', exceed: '익시드', draftCharge: '드래프트 충전', draft: '드래프트 발동', wall: '벽 충돌',
 });
 const clampPercent = value => Math.max(0, Math.min(100, value));
 
@@ -151,8 +151,8 @@ function setMechanicVisible(enabled) {
   mechanicElements.hud.hidden = !enabled || !available;
   mechanicElements.rail.hidden = !enabled || !available;
   mechanicElements.toggle.setAttribute('aria-pressed', String(enabled));
-  mechanicElements.toggle.textContent = enabled ? '隐藏机制' : '显示机制';
-  mechanicElements.toggle.title = `${enabled ? 'M 隐藏机制' : 'M 显示机制'} HUD 与时间轴`;
+  mechanicElements.toggle.textContent = enabled ? '메커니즘 숨기기' : '메커니즘 표시';
+  mechanicElements.toggle.title = `M 키로 숨겨진 메커니즘 HUD 및 타임라인 ${enabled ? '숨기기' : '표시'}`;
 }
 
 function renderMechanicRail() {
@@ -164,8 +164,8 @@ function renderMechanicRail() {
     const label = document.createElement('span');
     label.textContent = lane.label;
     label.title = lane.opportunity
-      ? `${lane.label}：机会/准备窗口`
-      : `${lane.label}出现区间`;
+      ? `${lane.label}: 기회/준비 구간`
+      : `${lane.label} 발생 구간`;
     labels.append(label);
   }
   mechanicElements.labels.replaceChildren(labels);
@@ -175,7 +175,7 @@ function renderMechanicRail() {
     const track = document.createElement('div');
     track.className = 'mechanic-rail-track';
     track.dataset.lane = lane.key;
-    track.title = `${lane.label}：${mechanicTrack.lanes[lane.key].length} 段${lane.opportunity ? '（机会窗）' : ''}`;
+    track.title = `${lane.label}: ${mechanicTrack.lanes[lane.key].length}구간${lane.opportunity ? ' (기회 창)' : ''}`;
     for (const segment of mechanicTrack.lanes[lane.key]) {
       const band = document.createElement('i');
       band.className = `mechanic-band${lane.opportunity ? ' is-opportunity' : ''}` +
@@ -186,7 +186,7 @@ function renderMechanicRail() {
       band.style.setProperty('--band-color', lane.color);
       if (!lane.opportunity) band.style.background = lane.color;
       const state = lane.key === 'miniOpportunity'
-        ? segment.triggered ? ' · 已触发' : ' · 未使用'
+        ? segment.triggered ? ' · 발동됨' : ' · 미사용'
         : '';
       band.title = `${lane.label}${state} ${formatTime(segment.start)} – ${formatTime(segment.end)}`;
       track.append(band);
@@ -202,12 +202,12 @@ function renderMechanicRail() {
     mark.dataset.kind = event.kind;
     mark.style.left = `${event.time / duration * 100}%`;
     const strength = event.kind === 'wall' && Number.isFinite(event.strength)
-      ? ` · 冲击 ${event.strength.toFixed(1)}` : '';
+      ? ` · 충격 ${event.strength.toFixed(1)}` : '';
     mark.title = `${MECHANIC_EVENT_LABELS[event.kind] ?? event.kind} ${formatTime(event.time)}${strength}`;
     marks.append(mark);
   }
   mechanicElements.marks.replaceChildren(marks);
-  mechanicElements.rail.title = '点击时间轴跳转 · 每行对应一种可观测机制';
+  mechanicElements.rail.title = '타임라인 클릭 시 이동 · 각 행은 관측 가능한 메커니즘을 나타냅니다';
 }
 
 function rebuildMechanicTrack(slot) {
@@ -217,10 +217,10 @@ function rebuildMechanicTrack(slot) {
   renderMechanicRail();
   if (mechanicElements) {
     const ksv = meta.replay?.source === 'dual-ksv';
-    mechanicElements.source.textContent = ksv ? 'KSV 状态 · 机会窗估算' : '原生状态 · 机会窗估算';
+    mechanicElements.source.textContent = ksv ? 'KSV 상태 · 기회 창 추정' : '원본 상태 · 기회 창 추정';
     mechanicElements.source.title = ksv
-      ? 'KSV 没有双喷准备字段；可小喷机会窗按 0.5 秒规则估算'
-      : '原生录像记录双喷准备；可小喷机会窗按 0.5 秒规则估算';
+      ? 'KSV에는 더블 부스터 준비 필드가 없으며, 순간 부스터 가능 구간은 0.5초 규칙으로 추정합니다'
+      : '원본 리플레이는 더블 부스터 준비를 기록하며, 순간 부스터 가능 구간은 0.5초 규칙으로 추정합니다';
   }
   setMechanicVisible(mechanicVisible);
 }
@@ -295,13 +295,13 @@ function updateMechanicHud(watched, data, catchup) {
   mechanicElements.speed.textContent = Math.max(0, Number(data[S.kmh]) || 0).toFixed(0);
   const acceleration = motion.acceleration;
   mechanicElements.accel.textContent = `${acceleration >= 0 ? '+' : ''}${acceleration.toFixed(1)}`;
-  mechanicElements.accel.title = `纵向速度变化 ${acceleration.toFixed(1)} km/h/s`;
+  mechanicElements.accel.title = `종방향 속도 변화 ${acceleration.toFixed(1)} km/h/s`;
   mechanicElements.accel.classList.toggle('is-up', acceleration > 1);
   mechanicElements.accel.classList.toggle('is-down', acceleration < -1);
   mechanicElements.slip.textContent = `${motion.slipAngle >= 0 ? '+' : ''}${motion.slipAngle.toFixed(1)}°`;
-  mechanicElements.slip.title = '实际行进方向与车头方向的夹角';
-  mechanicElements.steer.textContent = `转 ${motion.steering >= 0 ? '+' : ''}${motion.steering.toFixed(2)}`;
-  mechanicElements.steer.title = '回放中的归一化转向量，不直接等于前轮角度';
+  mechanicElements.slip.title = '실제 진행 방향과 차체 전방 방향 사이의 각도';
+  mechanicElements.steer.textContent = `조향 ${motion.steering >= 0 ? '+' : ''}${motion.steering.toFixed(2)}`;
+  mechanicElements.steer.title = '리플레이에 기록된 정규화 조향값(앞바퀴 각도와 직접 일치하지 않음)';
   const slipWidth = Math.min(50, Math.abs(motion.slipAngle) / 45 * 50);
   if (motion.slipAngle >= 0) {
     mechanicElements.slipFill.style.left = '50%';
@@ -314,12 +314,12 @@ function updateMechanicHud(watched, data, catchup) {
   if (drift) {
     const duration = seconds - drift.start;
     mechanicElements.driftFill.style.width = `${Math.min(100, duration / 3 * 100)}%`;
-    mechanicElements.driftValue.textContent = `${duration.toFixed(1)} 秒`;
-    mechanicElements.driftFill.parentElement.title = '漂移持续时间估算；回放未记录精确集气槽数值';
+    mechanicElements.driftValue.textContent = `${duration.toFixed(1)}초`;
+    mechanicElements.driftFill.parentElement.title = '드리프트 지속 시간 기반 추정(리플레이에 정확한 게이지 수치는 미기록)';
   } else {
     const last = latestSegmentBefore(track.lanes.drift, seconds);
     mechanicElements.driftFill.style.width = '0%';
-    mechanicElements.driftValue.textContent = last ? `上次 ${(last.end - last.start).toFixed(1)}s` : '—';
+    mechanicElements.driftValue.textContent = last ? `직전 ${(last.end - last.start).toFixed(1)}s` : '—';
   }
 
   const miniOpportunityTriggered = !!miniOpportunity?.triggered &&
@@ -330,57 +330,57 @@ function updateMechanicHud(watched, data, catchup) {
     const progress = (seconds - miniOpportunity.start) / Math.max(.001, miniOpportunity.end - miniOpportunity.start);
     mechanicElements.miniOpenFill.style.width = `${clampPercent(progress * 100)}%`;
     mechanicElements.miniOpenValue.textContent = miniOpportunityTriggered
-      ? '已触发' : `剩 ${remaining.toFixed(2)}s`;
+      ? '발동됨' : `남음 ${remaining.toFixed(2)}s`;
     mechanicElements.miniOpenValue.title = miniOpportunityTriggered
-      ? '0.5 秒可小喷机会窗已在本时刻触发；窗口按漂移结束时间估算'
-      : '0.5 秒可小喷机会窗，尚可按下前进键触发；窗口按漂移结束时间估算';
+      ? '0.5초 순간 부스터 가능 구간이 이 시점에 발동됨(드리프트 종료 시점 기준 추정)'
+      : '0.5초 순간 부스터 가능 구간, 전진 키 입력으로 발동 가능(드리프트 종료 시점 기준 추정)';
   } else {
     const recentOpen = latestSegmentBefore(track.lanes.miniOpportunity, seconds);
     const recent = recentOpen && seconds - recentOpen.end <= .35 ? recentOpen : undefined;
     mechanicElements.miniOpenFill.style.width = recent ? '100%' : '0%';
     mechanicElements.miniOpenValue.textContent = recent
-      ? (recent.triggered ? '已触发' : '未使用') : '—';
+      ? (recent.triggered ? '발동됨' : '미사용') : '—';
     mechanicElements.miniOpenValue.title = recent && !recent.triggered
-      ? '上一个可小喷机会窗已结束，没有观测到小喷' : '';
+      ? '직전 순간 부스터 가능 구간이 발동 없이 종료됨' : '';
   }
   mechanicElements.miniFill.classList.toggle('is-hit', !!miniActive || flags.mini);
   if (miniActive) {
     const progress = (seconds - miniActive.start) / Math.max(.001, miniActive.end - miniActive.start);
     mechanicElements.miniFill.style.width = `${clampPercent(progress * 100)}%`;
     mechanicElements.miniValue.textContent = `${Math.max(0, seconds - miniActive.start).toFixed(2)}s`;
-    mechanicElements.miniValue.title = '小喷进行中；录像记录的是激活状态，游戏内松开前进键可取消';
+    mechanicElements.miniValue.title = '순간 부스터 진행 중(리플레이 활성 상태 기준, 인게임에서 전진 키를 떼면 취소 가능)';
   } else {
     const recentMini = latestEventWithin(track.events, 'mini', seconds, .35);
     mechanicElements.miniFill.style.width = recentMini ? '100%' : '0%';
-    mechanicElements.miniValue.textContent = recentMini ? '刚触发' : '—';
+    mechanicElements.miniValue.textContent = recentMini ? '방금 발동' : '—';
     mechanicElements.miniValue.title = '';
   }
 
   const notes = [];
-  if (elapsed < 0) notes.push('倒计时中 · 起跑后开始统计机制');
-  else if (finished(watched)) notes.push('已完赛 · 机制状态定格');
+  if (elapsed < 0) notes.push('카운트다운 중 · 출발 후 메커니즘 집계 시작');
+  else if (finished(watched)) notes.push('완주 · 메커니즘 상태 고정');
   else {
     if (miniOpportunity) notes.push(miniOpportunityTriggered
-      ? '可小喷窗口已触发（估算）' : `可小喷 · 剩 ${(miniOpportunity.end - seconds).toFixed(2)} 秒（估算）`);
-    if (miniActive || flags.mini) notes.push('小喷进行中 · 松前进键可取消');
-    if (drift) notes.push(`漂移中 · 侧滑 ${motion.slipAngle.toFixed(1)}°`);
+      ? '순간 부스터 구간 발동됨 (추정)' : `순간 부스터 가능 · 남음 ${(miniOpportunity.end - seconds).toFixed(2)}초 (추정)`);
+    if (miniActive || flags.mini) notes.push('순간 부스터 중 · 전진 키 해제 시 취소');
+    if (drift) notes.push(`드리프트 중 · 슬립각 ${motion.slipAngle.toFixed(1)}°`);
     if (flags.boost) notes.push(boosterLabel(data[S.boosterState]));
-    if (flags.dualReady) notes.push('双喷已准备（录像）');
-    if (flags.dual) notes.push('双喷');
-    if (flags.exceed) notes.push('超越加速');
-    if (flags.draftBurst) notes.push('尾流爆发');
-    else if (flags.draftCharge) notes.push(`尾流蓄力 ${Math.round(data[S.draftCharge] * 100)}%`);
-    if (catchupActive) notes.push(`后追减阻 ${((1 - catchup.drag) * 100).toFixed(1)}% · 距领先 ${catchup.gap.toFixed(0)} m`);
-    if (wall) notes.push(`撞墙${Number.isFinite(wall.strength) ? ` · 冲击 ${wall.strength.toFixed(1)}` : ''}`);
-    if (!notes.length) notes.push('当前没有机制触发');
+    if (flags.dualReady) notes.push('더블 부스터 준비됨 (기록)');
+    if (flags.dual) notes.push('더블 부스터');
+    if (flags.exceed) notes.push('익시드 가속');
+    if (flags.draftBurst) notes.push('드래프트 발동');
+    else if (flags.draftCharge) notes.push(`드래프트 충전 ${Math.round(data[S.draftCharge] * 100)}%`);
+    if (catchupActive) notes.push(`추격 저항 감소 ${((1 - catchup.drag) * 100).toFixed(1)}% · 선두와 거리 ${catchup.gap.toFixed(0)} m`);
+    if (wall) notes.push(`벽 충돌${Number.isFinite(wall.strength) ? ` · 충격 ${wall.strength.toFixed(1)}` : ''}`);
+    if (!notes.length) notes.push('현재 발동된 메커니즘 없음');
   }
   mechanicElements.note.textContent = notes.join(' · ');
   mechanicElements.note.title = notes.join(' · ');
   const pulseLive = mechanicPulse && ((!playing && elapsed < totalSeconds) || performance.now() < mechanicPulseUntil);
   const upcoming = nextEvent(track.events, seconds);
-  mechanicElements.next.textContent = pulseLive ? `刚刚：${mechanicPulse}`
-    : upcoming ? `下一机制：${MECHANIC_EVENT_LABELS[upcoming.kind] ?? upcoming.kind} ${formatTime(upcoming.time)}`
-    : '暂无后续机制';
+  mechanicElements.next.textContent = pulseLive ? `방금: ${mechanicPulse}`
+    : upcoming ? `다음 메커니즘: ${MECHANIC_EVENT_LABELS[upcoming.kind] ?? upcoming.kind} ${formatTime(upcoming.time)}`
+    : '예정된 메커니즘 없음';
   mechanicElements.next.title = mechanicElements.next.textContent;
   mechanicElements.next.classList.toggle('is-pulse', !!pulseLive);
   mechanicElements.hud.hidden = !mechanicVisible;
@@ -392,13 +392,13 @@ function updateSoundUi() {
   redraw = true;
   const state = raceAudio.snapshot(), button = $('sound'), status = $('sound-status');
   button.textContent = embedded
-    ? state.loading ? '声音…' : state.enabled ? '声音：开' : '声音：关'
-    : state.loading ? '载入音效…' : state.enabled ? '关闭音效' : '开启音效';
+    ? state.loading ? '사운드…' : state.enabled ? '사운드: 켜짐' : '사운드: 꺼짐'
+    : state.loading ? '사운드 불러오는 중…' : state.enabled ? '사운드 끄기' : '사운드 켜기';
   button.setAttribute('aria-pressed', String(state.enabled));
-  status.textContent = state.error ? `音效未载入：${state.error}` : state.loading ? '正在读取原版声音…'
-    : !state.enabled ? '仅播放当前观看车辆' : !state.ready ? '点击开启原版音效'
-    : !playing ? '音效已暂停' : elapsed < 0 ? '等待起跑'
-    : finished(watchedSlot()) ? '当前赛车已完赛' : `仅收听 ${racerName(watchedSlot())}`;
+  status.textContent = state.error ? `사운드 로드 실패: ${state.error}` : state.loading ? '원작 사운드 불러오는 중…'
+    : !state.enabled ? '현재 관전 중인 카트만 재생' : !state.ready ? '클릭하여 원작 사운드 켜기'
+    : !playing ? '사운드 일시정지됨' : elapsed < 0 ? '출발 대기 중'
+    : finished(watchedSlot()) ? '현재 카트 완주함' : `${racerName(watchedSlot())} 사운드만 청취 중`;
   for (const [key, value] of Object.entries(state)) status.dataset[key] = String(value);
 }
 
@@ -424,18 +424,18 @@ function updateUi(force = false) {
   uiClock = bucket;
   $('clock').textContent = formatTime(elapsed);
   $('timeline').value = Math.max(0, elapsed);
-  $('play').textContent = playing ? '暂停' : elapsed >= totalSeconds ? '再看一遍' : '播放比赛';
+  $('play').textContent = playing ? '일시정지' : elapsed >= totalSeconds ? '다시 보기' : '레이스 재생';
   $('play').setAttribute('aria-pressed', String(playing));
   $('countdown').textContent = elapsed < 0 ? Math.ceil(-elapsed) : elapsed < .8 ? 'GO' : '';
   const order = ranking(), watched = watchedSlot();
   const rank = order.findIndex(row => row.slot === watched) + 1, data = current[watched];
   const switched = watched !== mechanicWatched;
-  $('camera-label').textContent = mode === 'leader' ? `跟随领跑 ${racerName(order[0].slot)}`
-    : mode === 'follow' ? `跟随 ${racerName(selected)}`
-    : mode === 'play' ? `游玩视角 ${racerName(selected)}` : { pack: '车群俯瞰', overview: '全赛道', free: '自由镜头' }[mode];
-  $('camera-play').textContent = mode === 'play' ? '观众视角' : '游玩视角';
+  $('camera-label').textContent = mode === 'leader' ? `선두 추적 ${racerName(order[0].slot)}`
+    : mode === 'follow' ? `${racerName(selected)} 추적`
+    : mode === 'play' ? `플레이 시점 ${racerName(selected)}` : { pack: '선두 그룹 조감', overview: '전체 트랙', free: '자유 카메라' }[mode];
+  $('camera-play').textContent = mode === 'play' ? '관전 시점' : '플레이 시점';
   $('camera-play').setAttribute('aria-pressed', String(mode === 'play'));
-  $('selected-stat').textContent = `${racerName(watched)} · 第 ${rank} 名\n${Math.max(0, data[S.kmh]).toFixed(0)} km/h · ${finished(watched) ? '已完赛' : `第 ${Math.max(1, Math.min(meta.laps, data[S.lap]))} / ${meta.laps} 圈`}`;
+  $('selected-stat').textContent = `${racerName(watched)} · ${rank}위\n${Math.max(0, data[S.kmh]).toFixed(0)} km/h · ${finished(watched) ? '완주' : `${Math.max(1, Math.min(meta.laps, data[S.lap]))} / ${meta.laps}랩`}`;
   const catchup = raceSource.catchupAt(watched, elapsed);
   mechanicWatched = watched;
   mechanicCatchup = catchup;
@@ -444,19 +444,19 @@ function updateUi(force = false) {
     updateMechanicHud(watched, data, catchup);
   }
   if (catchup && elapsed >= 0 && !finished(watched) && catchup.drag < 1)
-    $('selected-stat').textContent += `\n后追减阻 ${((1 - catchup.drag) * 100).toFixed(1)}% · 距领先 ${catchup.gap.toFixed(0)} m`;
+    $('selected-stat').textContent += `\n추격 저항 감소 ${((1 - catchup.drag) * 100).toFixed(1)}% · 선두와 거리 ${catchup.gap.toFixed(0)} m`;
   const burst = !!data[S.draftBurst] && elapsed >= 0, charging = !!data[S.draftCharging] && elapsed >= 0;
   const cooldown = elapsed >= 0 ? data[S.draftCooldownMs] : 0;
-  $('draft-label').textContent = !meta.rules.slipstream.enabled ? '尾流关闭（对照）'
-    : burst ? `${racerName(watched)} 尾流爆发 · 推进力 +${Math.round((data[S.draftMultiplier] - 1) * 100)}%`
-    : cooldown > 0 ? `${racerName(watched)} 尾流冷却 ${(cooldown / 1000).toFixed(1)} 秒 · 已爆发 ${data[S.draftCount]} 次`
-    : charging ? `${racerName(watched)} 跟车蓄力 ${Math.round(data[S.draftCharge] * 100)}%`
-    : `${racerName(watched)} 等待跟车 · 已爆发 ${data[S.draftCount]} 次`;
+  $('draft-label').textContent = !meta.rules.slipstream.enabled ? '드래프트 꺼짐 (대조군)'
+    : burst ? `${racerName(watched)} 드래프트 발동 · 추진력 +${Math.round((data[S.draftMultiplier] - 1) * 100)}%`
+    : cooldown > 0 ? `${racerName(watched)} 드래프트 쿨타임 ${(cooldown / 1000).toFixed(1)}초 · 발동 ${data[S.draftCount]}회`
+    : charging ? `${racerName(watched)} 추종 충전 ${Math.round(data[S.draftCharge] * 100)}%`
+    : `${racerName(watched)} 추종 대기 · 발동 ${data[S.draftCount]}회`;
   $('draft-charge').value = burst ? 1 : cooldown > 0 ? cooldown / meta.rules.slipstream.cooldownMs : charging ? data[S.draftCharge] : 0;
-  $('draft-charge').setAttribute('aria-label', cooldown > 0 ? '尾流冷却' : '尾流蓄力');
+  $('draft-charge').setAttribute('aria-label', cooldown > 0 ? '드래프트 쿨타임' : '드래프트 충전');
   $('draft-status').classList.toggle('burst', burst);
   $('draft-status').classList.toggle('cooldown', cooldown > 0);
-  $('finish-count').textContent = `${order.filter(row => row.finished).length} / ${participants.length} 完赛`;
+  $('finish-count').textContent = `${order.filter(row => row.finished).length} / ${participants.length} 완주`;
   updateSoundUi();
   for (let rankIndex = 0; rankIndex < order.length; rankIndex++) {
     const row = order[rankIndex], element = rows[row.slot];
@@ -465,10 +465,10 @@ function updateUi(force = false) {
     element.setAttribute('aria-pressed', String(row.slot === selected));
     element.querySelector('.rank').textContent = rankIndex + 1;
     element.querySelector('.result').textContent = row.finished ? formatTime(row.ms / 1000)
-      : elapsed < 0 ? '准备' : current[row.slot][S.draftBurst] ? '尾流爆发'
-      : current[row.slot][S.draftCooldownMs] > 0 ? `冷却 ${(current[row.slot][S.draftCooldownMs] / 1000).toFixed(1)}s`
-      : current[row.slot][S.draftCharging] ? `蓄力 ${Math.round(current[row.slot][S.draftCharge] * 100)}%`
-      : row.slot === order[0].slot ? '领跑' : `+${Math.max(0, order[0].distance - row.distance).toFixed(0)} m`;
+      : elapsed < 0 ? '준비' : current[row.slot][S.draftBurst] ? '드래프트 발동'
+      : current[row.slot][S.draftCooldownMs] > 0 ? `쿨타임 ${(current[row.slot][S.draftCooldownMs] / 1000).toFixed(1)}s`
+      : current[row.slot][S.draftCharging] ? `충전 ${Math.round(current[row.slot][S.draftCharge] * 100)}%`
+      : row.slot === order[0].slot ? '선두' : `+${Math.max(0, order[0].distance - row.distance).toFixed(0)} m`;
     element.classList.toggle('drafting', !!current[row.slot][S.draftBurst] && !row.finished);
   }
 }
@@ -606,7 +606,7 @@ function draw(now) {
       calls: renderer.info.render.calls, triangles: renderer.info.render.triangles });
   } catch (error) {
     renderError = String(error.stack || error); playing = false; raceAudio?.reset(); $('loading').hidden = false;
-    progress('观战画面遇到错误', error.message); console.error(error);
+    progress('관전 화면 오류 발생', error.message); console.error(error);
   }
 }
 
@@ -679,7 +679,7 @@ function wire() {
   rows = participants.map((participant, slot) => {
     const color = COLORS[slot];
     const button = document.createElement('button'); button.className = 'racer';
-    button.innerHTML = `<span class="rank">${slot + 1}</span><span class="swatch" style="background:${color}"></span><span class="name"></span><span class="result">准备</span>`;
+    button.innerHTML = `<span class="rank">${slot + 1}</span><span class="swatch" style="background:${color}"></span><span class="name"></span><span class="result">준비</span>`;
     button.querySelector('.name').textContent = participant.name;
     button.addEventListener('click', () => choose(slot)); $('leaderboard').append(button); return button;
   });
@@ -724,11 +724,11 @@ function wire() {
     $('draft-status').hidden = true;
     for (const value of ['leader', 'pack']) $('camera').querySelector(`option[value="${value}"]`)?.remove();
     const stageNote = document.querySelector('.stage-note');
-    if (stageNote) stageNote.textContent = '鼠标拖动环绕 · 滚轮拉近 · 空格暂停 · K 键位 · F 全屏 · Esc 返回';
+    if (stageNote) stageNote.textContent = '마우스 드래그 회전 · 휠 확대/축소 · Space 일시정지 · K 키 표시 · F 전체화면 · Esc 복귀';
   } else {
     const stageNote = document.querySelector('.stage-note');
-    const switchCars = participants.length > 9 ? '数字 1–9 或 [ / ] 换车' : `数字 1–${participants.length} 换车`;
-    if (stageNote) stageNote.textContent = `鼠标拖动环绕 · 滚轮拉近 · 空格暂停 · ${switchCars} · K 键位 · F 全屏 · Esc 返回`;
+    const switchCars = participants.length > 9 ? '숫자 1–9 또는 [ / ] 카트 전환' : `숫자 1–${participants.length} 카트 전환`;
+    if (stageNote) stageNote.textContent = `마우스 드래그 회전 · 휠 확대/축소 · Space 일시정지 · ${switchCars} · K 키 표시 · F 전체화면 · Esc 복귀`;
   }
   $('draft-highlight').addEventListener('click', () => {
     highlightIndex = (highlightIndex + 1) % highlights.length;
@@ -737,7 +737,7 @@ function wire() {
     speed = .5; $('speed').value = '0.5';
     resetPresentation(); choose(event.slot); updateCars(); updateUi(true);
   });
-  $('timeline').max = totalSeconds; $('duration').textContent = `全程 ${formatTime(totalSeconds)}`;
+  $('timeline').max = totalSeconds; $('duration').textContent = `전체 ${formatTime(totalSeconds)}`;
   $('play').addEventListener('click', () => { if (elapsed >= totalSeconds) { elapsed = -3; cameraSnap = true; resetPresentation(); } playing = !playing; if (!playing) raceAudio.reset(); updateUi(true); });
   $('restart').addEventListener('click', () => { elapsed = -3; playing = true; cameraSnap = true; resetPresentation(); updateUi(true); });
   $('speed').addEventListener('change', () => { speed = Number($('speed').value); });
@@ -785,13 +785,13 @@ function wire() {
   window.addEventListener('pagehide', () => { raceAudio.disable(); void raceAudio.context?.close(); });
   const finishCount = replay.standings.filter(row => row.raceMs !== null).length;
   const unfinished = replay.standings.find(row => row.raceMs === null);
-  const farthest = unfinished && Number.isFinite(unfinished.distance) ? ` · 未完赛 · 最远 ${Math.round(unfinished.distance)} 米` : "";
+  const farthest = unfinished && Number.isFinite(unfinished.distance) ? ` · 미완주 · 최장 ${Math.round(unfinished.distance)} m` : "";
   const mergedKsv = meta.replay?.source === 'dual-ksv';
   const ksvInputs = Math.max(0, Number(meta.replay?.inputs?.length) || 0);
-  const ksvLabel = ksvInputs === 1 ? 'KSV 回放' : 'KSV 合成回放';
+  const ksvLabel = ksvInputs === 1 ? 'KSV 리플레이' : 'KSV 합성 리플레이';
   $('race-summary').textContent = solo
-    ? `${mergedKsv ? ksvLabel : '单车计时回放'} · ${finishCount}/1 完赛${farthest} · 16 ms 物理步长 · 原版赛车与特效`
-    : `${mergedKsv ? ksvLabel : '真实比赛回放'} · ${finishCount}/${participants.length} 完赛 · 尾流${meta.rules.slipstream.enabled ? '开启' : '关闭'} · 落后补偿${meta.rules.catchup ? '开启' : '关闭'} · 全场爆发 ${highlights.length} 次 · 原版赛车与特效`;
+    ? `${mergedKsv ? ksvLabel : '단독 타임어택 리플레이'} · ${finishCount}/1 완주${farthest} · 16 ms 물리 스텝 · 원작 카트 및 이펙트`
+    : `${mergedKsv ? ksvLabel : '실제 레이스 리플레이'} · ${finishCount}/${participants.length} 완주 · 드래프트 ${meta.rules.slipstream.enabled ? '켜짐' : '꺼짐'} · 추격 보정 ${meta.rules.catchup ? '켜짐' : '꺼짐'} · 전체 발동 ${highlights.length}회 · 원작 카트 및 이펙트`;
 }
 
 async function boot() {
@@ -802,38 +802,38 @@ async function boot() {
   const solo = participants.length === 1;
   const mergedKsv = meta.replay?.source === 'dual-ksv';
   const ksvInputs = Math.max(0, Number(meta.replay?.inputs?.length) || 0);
-  const ksvLabel = ksvInputs === 1 ? 'KSV 回放' : 'KSV 合成回放';
-  const ksvSourceText = ksvInputs === 1 ? '本回放直接读取 1 份 KSV'
-    : ksvInputs > 1 ? `本回放由 ${ksvInputs} 份 KSV 合成` : '本回放由多份 KSV 合成';
-  document.title = mergedKsv ? `${meta.track.name} · ${ksvInputs === 1 ? ksvLabel : `${participants.length} 人同场回放`}`
-    : solo ? `${meta.track.name} · AI 单车计时` : `${meta.track.name} · AI 比赛观战`;
-  $('race-title').textContent = mergedKsv ? (ksvInputs === 1 ? ksvLabel : `${participants.length} 人同场回放`)
-    : solo ? 'AI 单车计时' : `${participants.length} 个 AI，同场竞速`;
+  const ksvLabel = ksvInputs === 1 ? 'KSV 리플레이' : 'KSV 합성 리플레이';
+  const ksvSourceText = ksvInputs === 1 ? '이 리플레이는 KSV 1개를 직접 불러왔습니다'
+    : ksvInputs > 1 ? `이 리플레이는 KSV ${ksvInputs}개를 합성했습니다` : '이 리플레이는 여러 KSV를 합성했습니다';
+  document.title = mergedKsv ? `${meta.track.name} · ${ksvInputs === 1 ? ksvLabel : `${participants.length}인 동시 리플레이`}`
+    : solo ? `${meta.track.name} · AI 단독 타임어택` : `${meta.track.name} · AI 레이스 관전`;
+  $('race-title').textContent = mergedKsv ? (ksvInputs === 1 ? ksvLabel : `${participants.length}인 동시 리플레이`)
+    : solo ? 'AI 단독 타임어택' : `AI ${participants.length}대 동시 레이스`;
   const winner = replay.standings.find(row => row.rank === 1) || replay.standings[0];
-  const finishText = Number.isFinite(winner?.raceMs) ? ` · 完赛 ${formatTime(winner.raceMs / 1000)}`
-    : Number.isFinite(winner?.distance) ? ` · 未完赛 · 最远 ${Math.round(winner.distance)} 米` : '';
+  const finishText = Number.isFinite(winner?.raceMs) ? ` · 완주 ${formatTime(winner.raceMs / 1000)}`
+    : Number.isFinite(winner?.distance) ? ` · 미완주 · 최장 ${Math.round(winner.distance)} m` : '';
   const kartNames = [...new Set(participants.map(row => row.kart?.name || meta.kart.name))];
-  const kartText = kartNames.length === 1 ? `${participants.length} 辆 ${kartNames[0]}`
-    : `${participants.length} 辆赛车（${kartNames.join(' / ')}）`;
-  $('race-meta').textContent = `${meta.track.name} · ${meta.laps} 圈 · ${kartText}${finishText}`;
+  const kartText = kartNames.length === 1 ? `${kartNames[0]} ${participants.length}대`
+    : `카트 ${participants.length}대 (${kartNames.join(' / ')})`;
+  $('race-meta').textContent = `${meta.track.name} · ${meta.laps}랩 · ${kartText}${finishText}`;
   const draft = meta.rules.slipstream;
   $('rules-note').textContent = mergedKsv
-    ? `${ksvSourceText}（${participants.length} 位车手）。点击车手切换跟随；位置与朝向来自录像，速度、圈数和完赛时间由录制帧推算，不更新模型。`
-    : solo ? '本回放只有这一辆车，单独计时，不更新模型。'
-    : `点击车手切换跟随。${draft.enabled ? `尾流：跟车蓄力 ${draft.chargeMs / 1000} 秒 → 爆发 → 冷却 ${draft.cooldownMs / 1000} 秒，再重新蓄力。` : '本局关闭尾流。'}每辆车独立计时。本局使用已有 AI，不更新模型。`;
+    ? `${ksvSourceText}(라이더 ${participants.length}명). 라이더를 클릭해 추적 대상을 전환할 수 있으며 위치·방향은 리플레이 기록, 속도·랩·완주 시간은 프레임 계산값입니다. 모델은 업데이트하지 않습니다.`
+    : solo ? '이 리플레이에는 카트 1대만 단독으로 계측되며 모델은 업데이트하지 않습니다.'
+    : `라이더를 클릭해 추적 대상을 전환합니다. ${draft.enabled ? `드래프트: 추종 충전 ${draft.chargeMs / 1000}초 → 발동 → 쿨타임 ${draft.cooldownMs / 1000}초 후 재충전.` : '이 레이스는 드래프트 꺼짐.'} 각 카트는 독립 계측되며 기존 AI를 사용해 모델은 업데이트하지 않습니다.`;
   installWorldOverrides(_L);
   const bundle = await loadLegacyResourceBundle('p3553', event => {
-    if (!event.background) progress('正在读取原始游戏场景', `${event.file} · ${(event.loadedBytes / 1048576).toFixed(1)} MB`);
+    if (!event.background) progress('원작 게임 맵 씬 불러오는 중', `${event.file} · ${(event.loadedBytes / 1048576).toFixed(1)} MB`);
   });
   const library = await Sw.load(bundle.sources, undefined, bundle.archiveIndexes);
   // Same bold font resource as the native multiplayer name/rank display.
   await f5('KartSim Spectator Names', await U1(library, ['gui_/font'], 'SourceHanSansCN-Bold', '.otf').bytes());
-  progress(`正在装配${meta.track.name}`, mergedKsv ? (ksvInputs === 1 ? '即将开始 KSV 回放…'
-    : `即将开始 ${participants.length} 位车手的 KSV 合成回放…`)
-    : solo ? '即将开始单车计时…' : `即将开始 ${participants.length} 个 AI 的同场比赛…`);
+  progress(`${meta.track.name} 구성 중`, mergedKsv ? (ksvInputs === 1 ? 'KSV 리플레이를 곧 시작합니다…'
+    : `라이더 ${participants.length}명의 KSV 합성 리플레이를 곧 시작합니다…`)
+    : solo ? '단독 타임어택을 곧 시작합니다…' : `AI ${participants.length}대 동시 레이스를 곧 시작합니다…`);
   const source = { importer: new Tr(), toonStageBinding: new ha(), getLibrary: () => library,
     generationValue: () => 1, isGenerationCurrent: () => true,
-    requireAsset: path => { const file = library.get(path); if (!file) throw Error(`缺少资源 ${path}`); return file; } };
+    requireAsset: path => { const file = library.get(path); if (!file) throw Error(`리소스 누락: ${path}`); return file; } };
   const builder = new ul(source);
   // A virtual map is collision-only; its artwork and audio come from the base track.
   // Reverse recordings use the same folder's track_rvs.1s, never an _rvs folder.
@@ -853,7 +853,7 @@ async function boot() {
   extras = participants.length > FULL_DETAIL_KARTS ? undefined
     : await RaceExtras.load(library, map, scenery, world, nativeCars,
       participants.map(row => row.kart?.id ?? meta.kart.id), progress)
-      .catch(error => { console.warn('回放的驾驶特效没有加载：', error); return undefined; });
+      .catch(error => { console.warn('리플레이 주행 이펙트가 로드되지 않았습니다:', error); return undefined; });
   raceAudio = new RaceAudio(library, { ...nativeCars[0].audioConfig,
     trackId: baseTrackId, presentationOffsetMs: meta.presentationOffsetMs }, meta.kart.chargeBoostBySpeed,
     updateSoundUi, raceSource);
@@ -876,7 +876,7 @@ async function boot() {
       height: Math.max(1, Math.round(entry.contentRect.height)) };
     redraw = true;
   }).observe(viewport);
-  progress('正在预热赛车与场景', '提前编译材质和上传贴图，减少比赛中的首次卡顿…');
+  progress('카트와 씬 예열 중', '머티리얼 사전 컴파일 및 텍스처 업로드로 첫 프레임 끊김을 줄입니다…');
   Hn(renderer, scenery);
   if (world.skydome) Hn(renderer, world.skydome);
   wire(); updateCars(); moveCamera(0); updateUi(true); $('loading').hidden = true;
@@ -899,4 +899,4 @@ async function boot() {
   requestAnimationFrame(draw);
 }
 
-boot().catch(error => { console.error(error); progress('比赛观战载入失败', error.message); window.__raceViewerError = String(error.stack || error); });
+boot().catch(error => { console.error(error); progress('레이스 관전 로드 실패', error.message); window.__raceViewerError = String(error.stack || error); });

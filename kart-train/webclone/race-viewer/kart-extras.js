@@ -30,7 +30,7 @@ function bodyOf(kartId) {
 /** One effect of one kart. A kart whose resources lack it races without it; the reason goes to the console once. */
 async function optional(label, load) {
   try { return await load(); }
-  catch (error) { console.warn(`回放特效未加载（${label}）：`, error); return undefined; }
+  catch (error) { console.warn(`리플레이 이펙트 로드 실패 (${label}):`, error); return undefined; }
 }
 
 export class RaceExtras {
@@ -43,19 +43,19 @@ export class RaceExtras {
     const random = new GameRandom();
     extras.shake = new CameraShake(random); extras.wave = new CameraWave();
     extras.route = new RouteFollower(world, extras.shake, extras.wave, routeTagFamily);
-    extras.air = await optional('气流线', () => ops.loadZetAir(library, random));
+    extras.air = await optional('기류선', () => ops.loadZetAir(library, random));
     if (extras.air) scene.add(extras.air.object);
     for (let slot = 0; slot < karts.length; slot++) {
-      report?.(`正在装配漂移、扬尘与碰撞特效 ${slot + 1} / ${karts.length}`, '读取原版的轮胎痕、漂移烟、沙尘、尾气和撞击特效…');
+      report?.(`드리프트·먼지·충돌 이펙트 장착 중 ${slot + 1} / ${karts.length}`, '원작 타이어 자국, 드리프트 연기, 먼지, 배기가스, 충돌 이펙트 불러오는 중…');
       const { asset } = karts[slot], kartScene = asset.imported.renderScene, body = bodyOf(kartIds[slot]);
       const own = { context: vehicleContext(), events: new KartEvents() };
-      own.drift = await optional('漂移', () => ops.loadDriftEffects(library, random,
+      own.drift = await optional('드리프트', () => ops.loadDriftEffects(library, random,
         ops.makeDriftSetup(asset.imported.model, kartScene, body.motorcycle, body.effectSetup), undefined));
-      own.dust = await optional('扬尘', async () => ops.createRoadDust(library, kartScene, map.environment, map.stageBinding));
-      own.exhaust = await optional('尾气', () => ops.loadExhaust(library, random, kartScene, asset.visual.attachments));
-      own.crash = await optional('撞击', () => ops.loadCrash(library, random, map.environment, map.stageBinding));
-      own.shockWave = await optional('冲击波', () => ops.loadShockWave(library, map.environment, map.stageBinding));
-      own.blur = await optional('加速模糊', () => ops.loadMotionBlur(library, asset.visual, body.boosterMs));
+      own.dust = await optional('먼지', async () => ops.createRoadDust(library, kartScene, map.environment, map.stageBinding));
+      own.exhaust = await optional('배기가스', () => ops.loadExhaust(library, random, kartScene, asset.visual.attachments));
+      own.crash = await optional('충돌', () => ops.loadCrash(library, random, map.environment, map.stageBinding));
+      own.shockWave = await optional('충격파', () => ops.loadShockWave(library, map.environment, map.stageBinding));
+      own.blur = await optional('가속 블러', () => ops.loadMotionBlur(library, asset.visual, body.boosterMs));
       for (const effect of [own.drift, own.exhaust, own.crash, own.shockWave]) if (effect?.object) scene.add(effect.object);
       extras.cars.push(own);
     }

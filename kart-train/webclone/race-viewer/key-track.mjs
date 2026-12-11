@@ -2,13 +2,13 @@ import { INPUT_KEYS } from '../race/race-format.mjs';
 
 /** Display order, labels (the game's default bindings, as on the live driving page) and lane colours. */
 export const KEY_LANES = Object.freeze([
-  { key: 'up', label: '↑', action: '前进', color: '#9be58f' },
-  { key: 'down', label: '↓', action: '刹车', color: '#ff8f8f' },
-  { key: 'left', label: '←', action: '左转', color: '#7fc8ff' },
-  { key: 'right', label: '→', action: '右转', color: '#a9b8ff' },
-  { key: 'drift', label: 'Shift', action: '漂移', color: '#ffd166' },
-  { key: 'boost', label: 'Ctrl', action: '加速器', color: '#ff9f43' },
-  { key: 'exceed', label: 'Space', action: '超越', color: '#c792ea' },
+  { key: 'up', label: '↑', action: '전진', color: '#9be58f' },
+  { key: 'down', label: '↓', action: '브레이크', color: '#ff8f8f' },
+  { key: 'left', label: '←', action: '좌회전', color: '#7fc8ff' },
+  { key: 'right', label: '→', action: '우회전', color: '#a9b8ff' },
+  { key: 'drift', label: 'Shift', action: '드리프트', color: '#ffd166' },
+  { key: 'boost', label: 'Ctrl', action: '부스터', color: '#ff9f43' },
+  { key: 'exceed', label: 'Space', action: '익시드', color: '#c792ea' },
 ].map(lane => Object.freeze({ ...lane, bit: 1 << INPUT_KEYS.indexOf(lane.key) })));
 
 /**
@@ -79,17 +79,17 @@ export function holdAfter(track, index) {
   return { mask: track.masks[next], index: next, start: track.starts[next] * track.tickMs / 1000 };
 }
 
-/** "前进 + 左转 + 漂移" for a key mask. */
-export function comboText(mask, empty = '不按键') {
+/** "전진 + 좌회전 + 드리프트" for a key mask. */
+export function comboText(mask, empty = '입력 없음') {
   const held = KEY_LANES.filter(lane => mask & lane.bit).map(lane => lane.action);
   return held.length ? held.join(' + ') : empty;
 }
 
-/** What the fingers do between two holds: "按 → Shift · 松 ←". */
+/** What the fingers do between two holds: "누름 → Shift · 뗌 ←". */
 export function changeText(from, to) {
   const labels = bits => KEY_LANES.filter(lane => bits & lane.bit).map(lane => lane.label).join(' ');
   const pressed = labels(to & ~from), released = labels(from & ~to);
-  return [pressed && `按 ${pressed}`, released && `松 ${released}`].filter(Boolean).join(' · ') || '按键不变';
+  return [pressed && `누름 ${pressed}`, released && `뗌 ${released}`].filter(Boolean).join(' · ') || '키 입력 유지';
 }
 
 /** Index of the first interval that ends after `seconds` (intervals are sorted and disjoint). */

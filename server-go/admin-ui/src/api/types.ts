@@ -65,7 +65,7 @@ export interface AccountRow {
   onboarded: boolean
   /**
    * leaving: kicked, banned or replaced by a newer login elsewhere; the node
-   * drops the session at its next heartbeat (断开中).
+   * drops the session at its next heartbeat (연결 해제 중).
    */
   online: { nodeId: string; nodeName: string; leaving?: boolean } | null
 }
@@ -73,7 +73,7 @@ export interface AccountRow {
 export interface LoginRow {
   id: number
   at: number
-  /** resume: the first activity of a Beijing day on a saved token (自动登录). */
+  /** resume: the first activity of a Beijing day on a saved token (자동 로그인). */
   kind: 'register' | 'login' | 'resume' | string
   accountId: string
   username: string
@@ -88,7 +88,7 @@ export interface AntiCheatRow {
   at: number
   /** The failed check: TELEPORT, SPEED, CLOCK, PROGRESS, LAP, FINISH_*, CUBE_RATE, BAD_FRAME. */
   code: string
-  /** The measured values, in Chinese. */
+  /** The measured values, localized. */
   detail: string
   /** kick: the racer was kicked; log: only recorded (KART_ANTICHEAT=log). */
   action: 'kick' | 'log' | string
@@ -112,7 +112,7 @@ export interface RaceParticipantRow {
   at: number
   gameplay: string
   trackId: string
-  /** The track's Chinese title ('' when unknown). */
+  /** The track's localized title ('' when unknown). */
   trackName: string
   rank: number | null
   name: string
@@ -173,7 +173,7 @@ export interface OnlineRow {
   room: string
   /**
    * Kicked, banned or replaced by a newer login elsewhere: the node drops
-   * the player at its next heartbeat (断开中).
+   * the player at its next heartbeat (연결 해제 중).
    */
   leaving?: boolean
 }
@@ -208,7 +208,7 @@ export interface NodeRow {
   /** offline: no longer registered but seen in the last 24 hours (seenAt is its last heartbeat). */
   status: 'ok' | 'stale' | 'full' | 'offline' | string
   stats: NodeStats | null
-  /** Players in its 卡丁城 (0 offline; absent from older data services). */
+  /** Players in its 카트 시티 (0 offline; absent from older data services). */
   cityPlayers?: number
 }
 
@@ -252,7 +252,7 @@ export interface NodeChoiceNode {
   capacity: number
   score: number | null
   excluded?: 'protocol' | 'full' | string
-  /** Players in its 卡丁城 at the time (city picks). */
+  /** Players in its 카트 시티 at the time (city picks). */
   cityPlayers?: number
 }
 
@@ -276,7 +276,7 @@ export interface NodeChoice {
 }
 
 /**
- * How the 卡丁城 node is chosen (GLOBAL_LOBBY.md 卡丁城): setting = the node set
+ * How the 카트 시티 node is chosen (GLOBAL_LOBBY.md 카트 시티): setting = the node set
  * here; crowd = the node most city players are on; last = the city is
  * empty, the node the last player went to; latency = the city is empty,
  * by the player's latency (by load without a report).
@@ -284,7 +284,7 @@ export interface NodeChoice {
 export type CityRule = 'setting' | 'crowd' | 'last' | 'latency' | string
 export type CityExcluded = 'offline' | 'protocol' | 'full' | string
 
-/** The 卡丁城服务器 setting (PUT /api/admin/city-server). */
+/** The 카트 시티 서버 setting (PUT /api/admin/city-server). */
 export interface CityServer {
   /** Empty: automatic. */
   nodeId: string
@@ -379,9 +379,9 @@ export interface LotteryDrawRow {
   username: string
   nickname: string
   kind: string
-  /** The 寻宝 board, or the 精品道具场 lottery's item id. */
+  /** The 보물찾기 board, or the 프리미엄 뽑기 lottery's item id. */
   ref: number
-  /** "寻宝" or the lottery's name. */
+  /** "보물찾기" or the lottery's name. */
   refName: string
   count: number
   summary: string
@@ -418,7 +418,7 @@ export interface ClubRow {
   autoJoin: boolean
   createdAt: number
   breakAt: number | null
-  /** active, breaking (解散倒计时中) or disbanded (break_at has passed). */
+  /** active, breaking (해산 카운트다운 중) or disbanded (break_at has passed). */
   state: 'active' | 'breaking' | 'disbanded' | string
 }
 
@@ -427,7 +427,7 @@ export interface ClubMemberRow {
   accountId: string
   username: string
   nickname: string
-  /** 1 会长 … (the club code's grades). */
+  /** 1 클럽장 … (the club code's grades). */
   grade: number | string
   joinedAt: number | null
   csWeek: number
@@ -619,12 +619,12 @@ export interface CurrencyGrant {
   koin: number
 }
 
-/** The shop's 点击获取点券 button (ECONOMY.md 2.5). */
+/** The shop's 쿠폰 받기 button (ECONOMY.md 2.5). */
 export interface ShopClaimSettings extends CurrencyGrant {
   enabled: boolean
 }
 
-/** 卡丁城加油 (FUEL.md 4): prices of fuel and of the tow, and the burn rate. */
+/** 카트 시티 주유 (FUEL.md 4): prices of fuel and of the tow, and the burn rate. */
 export interface CityFuelSettings {
   enabled: boolean
   pricePerLiter: number
@@ -644,7 +644,7 @@ export interface EconomySettings {
   serverTime: number
 }
 
-/** 大厅宣传 (ADMIN.md 10): one carousel picture or promotion board. */
+/** 로비 홍보 (ADMIN.md 10): one carousel picture or promotion board. */
 export interface LobbyPromo {
   /** The uploaded picture's id; '' for none (a board keeps its drawn look). */
   image: string
@@ -677,7 +677,7 @@ export interface UploadedPromoImage {
   size: number
 }
 
-/** 联赛回放 (TIMEATTACK.md 4): a published copy of a ranked replay. */
+/** 리그 리플레이 (TIMEATTACK.md 4): a published copy of a ranked replay. */
 export interface FeaturedReplay {
   id: number
   title: string
@@ -708,12 +708,12 @@ export interface TimeAttackReplayRow {
   bestMs: number
   byteSize: number
   updatedAt: number
-  /** How many 联赛回放 entries were published from it. */
+  /** How many 리그 리플레이 entries were published from it. */
   featured: number
 }
 
 /**
- * A published 地图工坊 map (GET /api/admin/maps, MAPS.md 3). author is the
+ * A published 맵 공방 map (GET /api/admin/maps, MAPS.md 3). author is the
  * author's nickname, username the account name; size is the track
  * container's bytes, files how many files it holds.
  */

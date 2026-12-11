@@ -1,34 +1,34 @@
 #!/usr/bin/env bash
-# 在本机构建并启动 Go 数据服务（kart-data）、KART_GAME_NODES 个游戏节点（kart-game）
-# 和 Vite 前端；Ctrl-C 或任一进程退出时停止全部。run-lan.sh 复用本脚本。
+# 로컬에서 Go 데이터 서비스(kart-data), KART_GAME_NODES개의 게임 노드(kart-game),
+# Vite 프론트엔드를 빌드하고 시작합니다. Ctrl-C를 누르거나 프로세스 중 하나가 종료되면 모두 중지합니다. run-lan.sh가 이 스크립트를 재사용합니다.
 #
-# 常用环境变量（其余 KART_* 变量原样传给服务，见 server-go/README.md）：
-#   KART_MYSQL_DSN        默认 kart:kart@tcp(127.0.0.1:3306)/kartsim?...（见 server-go/scripts/init-mysql.sql）
-#   KART_REDIS_ADDR       默认 127.0.0.1:6379
-#   KART_CLUSTER_SECRET   缺省时生成一次并保存在 server-go/data/cluster-secret（0600）
-#   KART_GAME_NODES       游戏节点数，默认 1；端口从 KART_GAME_BASE_PORT（默认 8788）依次递增
-#   KART_GAME_PUBLIC_ORIGIN  游戏节点对浏览器公布的 origin：缺省为 http://127.0.0.1:<端口>；
-#                         可用 {port} 占位。same-origin 表示经页面同源代理（只能有一个节点），
-#                         需要 run-lan.sh，或用 VITE_MULTIPLAYER_BACKEND_ORIGIN 指向把
-#                         /multiplayer/ws 转给游戏节点的反向代理
-#   KART_SKIP_DEPENDENCY_CHECK=1  跳过启动前的 MySQL/Redis 连通性检查
-#   KART_VITE_PORT        前端（Vite）端口，默认 8780
+# 자주 사용하는 환경 변수(나머지 KART_* 변수는 서비스에 그대로 전달됨, server-go/README.md 참고):
+#   KART_MYSQL_DSN        기본값 kart:kart@tcp(127.0.0.1:3306)/kartsim?... (server-go/scripts/init-mysql.sql 참고)
+#   KART_REDIS_ADDR       기본값 127.0.0.1:6379
+#   KART_CLUSTER_SECRET   미설정 시 1회 생성하여 server-go/data/cluster-secret(0600)에 저장
+#   KART_GAME_NODES       게임 노드 수, 기본값 1; 포트는 KART_GAME_BASE_PORT(기본값 8788)부터 순차 증가
+#   KART_GAME_PUBLIC_ORIGIN  게임 노드가 브라우저에 공개할 origin: 기본값 http://127.0.0.1:<포트>;
+#                         {port} 자리표시자 사용 가능. same-origin은 페이지 동일 출처 프록시를 뜻하며(노드 1개만 가능),
+#                         run-lan.sh를 사용하거나 /multiplayer/ws를 게임 노드로 전달하는 리버스 프록시를
+#                         VITE_MULTIPLAYER_BACKEND_ORIGIN으로 지정해야 함
+#   KART_SKIP_DEPENDENCY_CHECK=1  시작 전 MySQL/Redis 연결 확인 건너뛰기
+#   KART_VITE_PORT        프론트엔드(Vite) 포트, 기본값 8780
 #
-# 账号经济（见 server-go/ECONOMY.md、server-go/README.md）：
-#   KART_REGISTRATION     open（默认，开放注册）| invite（需要邀请码）| closed（关闭注册）
-#   KART_ADMIN_USERNAMES  管理员用户名，逗号分隔（例如 KART_ADMIN_USERNAMES=alice）；
-#                         管理页面在 <数据服务>/multiplayer/admin。名单中尚未注册的用户名在任何
-#                         注册模式下都要凭邀请码注册：数据服务启动时在 [data] 日志里打印引导邀请码
-#                         （“Bootstrap invitation … invite=…”），登录界面点“有邀请码？”填入
-#   KART_BOOTSTRAP_INVITE 引导邀请码（可选）：未设置或已被使用时数据服务随机生成并写入日志
-#   KART_ALLOW_GUESTS     默认 false（必须登录）；true 恢复游客票据（数据服务与游戏节点都会读取）
-#   KART_TRUSTED_PROXIES  信任其 X-Forwarded-For 的代理，默认回环地址（本机的 Vite 代理与测试脚本）
-#   KART_EXP_RATE / KART_LUCCI_RATE / KART_STARTING_LUCCI  奖励倍率与新账号初始金币（默认 1 / 1 / 20000；
-#                         另有 KART_STARTING_COUPON / KART_STARTING_KOIN（默认 20000）与 KART_RACE_COUPON（默认 100），
-#                         管理后台“经济设置”保存后以后台为准；
-#                         由数据服务读取，游戏节点经心跳响应得到倍率）
+# 계정 및 경제(server-go/ECONOMY.md, server-go/README.md 참고):
+#   KART_REGISTRATION     open(기본값, 자유 가입) | invite(초대 코드 필요) | closed(가입 중단)
+#   KART_ADMIN_USERNAMES  관리자 계정명, 쉼표 구분(예: KART_ADMIN_USERNAMES=alice);
+#                         관리자 페이지는 <데이터 서비스>/multiplayer/admin. 목록에 있지만 아직 가입하지 않은 계정명은
+#                         모든 가입 모드에서 초대 코드로 가입해야 함: 데이터 서비스 시작 시 [data] 로그에 출력되는
+#                         부트스트랩 초대 코드("Bootstrap invitation ... invite=...")를 로그인 화면의 '초대 코드가 있나요?'에 입력
+#   KART_BOOTSTRAP_INVITE 부트스트랩 초대 코드(선택): 미설정 또는 이미 사용된 경우 데이터 서비스가 무작위 생성해 로그에 출력
+#   KART_ALLOW_GUESTS     기본값 false(로그인 필수); true로 설정하면 게스트 티켓 복원(데이터 서비스와 게임 노드 모두 읽음)
+#   KART_TRUSTED_PROXIES  X-Forwarded-For를 신뢰할 프록시, 기본값 루프백 주소(로컬 Vite 프록시 및 테스트 스크립트)
+#   KART_EXP_RATE / KART_LUCCI_RATE / KART_STARTING_LUCCI  보상 배율 및 신규 계정 초기 루찌(기본값 1 / 1 / 20000;
+#                         그 외 KART_STARTING_COUPON / KART_STARTING_KOIN(기본값 20000)과 KART_RACE_COUPON(기본값 100)이 있으며,
+#                         관리자 페이지 '경제 설정' 저장 후에는 관리자 설정이 우선함;
+#                         데이터 서비스가 읽고 게임 노드는 하트비트 응답으로 배율을 수신)
 #
-# 只用 bash 3.2 语法（macOS 自带的 /bin/bash）。
+# bash 3.2 문법만 사용합니다(macOS 기본 /bin/bash 호환).
 set -euo pipefail
 
 root=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
@@ -36,13 +36,13 @@ server_dir="$root/server-go"
 state_dir="$server_dir/data"
 
 fail() {
-  printf '错误：%s\n' "$1" >&2
+  printf '오류: %s\n' "$1" >&2
   shift
   for line in ${1+"$@"}; do printf '  %s\n' "$line" >&2; done
   exit 1
 }
 
-# ---------------------------------------------------------------- 配置 --------
+# ---------------------------------------------------------------- 설정 --------
 
 data_addr=${KART_DATA_ADDR:-${SERVER_ADDRESS:-127.0.0.1}}
 data_port=${KART_DATA_PORT:-${KART_SERVER_PORT:-8787}}
@@ -61,46 +61,46 @@ internal_host=${internal_listen%:*}
 internal_port=${internal_listen##*:}
 
 is_port() { [[ $1 =~ ^[0-9]+$ ]] && [ "$1" -ge 1 ] && [ "$1" -le 65535 ]; }
-is_port "$data_port" || fail "KART_DATA_PORT 不是有效端口：$data_port"
-is_port "$internal_port" || fail "KART_INTERNAL_LISTEN 应为 主机:端口，当前为：$internal_listen"
-is_port "$game_base_port" || fail "KART_GAME_BASE_PORT 不是有效端口：$game_base_port"
-is_port "$vite_port" || fail "KART_VITE_PORT 不是有效端口：$vite_port"
+is_port "$data_port" || fail "KART_DATA_PORT가 올바른 포트가 아닙니다: $data_port"
+is_port "$internal_port" || fail "KART_INTERNAL_LISTEN은 호스트:포트 형식이어야 합니다. 현재 값: $internal_listen"
+is_port "$game_base_port" || fail "KART_GAME_BASE_PORT가 올바른 포트가 아닙니다: $game_base_port"
+is_port "$vite_port" || fail "KART_VITE_PORT가 올바른 포트가 아닙니다: $vite_port"
 [[ $game_nodes =~ ^[0-9]+$ ]] && [ "$game_nodes" -ge 1 ] && [ "$game_nodes" -le 20 ] ||
-  fail "KART_GAME_NODES 应为 1–20 的整数，当前为：$game_nodes"
+  fail "KART_GAME_NODES는 1~20 사이의 정수여야 합니다. 현재 값: $game_nodes"
 case $registration in
   open | invite | closed) ;;
-  *) fail "KART_REGISTRATION 只能是 open、invite 或 closed，当前为：$registration" \
-    "open：开放注册（默认）；invite：凭管理员生成的邀请码注册；closed：关闭注册" ;;
+  *) fail "KART_REGISTRATION은 open, invite, closed 중 하나여야 합니다. 현재 값: $registration" \
+    "open: 자유 가입(기본값); invite: 관리자가 생성한 초대 코드로 가입; closed: 가입 중단" ;;
 esac
-# 管理员用户名与注册规则相同：3–24 位字母、数字、下划线，逗号分隔（两侧空白忽略）。
+# 관리자 계정명은 가입 규칙과 동일합니다: 영문·숫자·밑줄 3~24자, 쉼표 구분(양쪽 공백 무시).
 if [ -n "$admin_usernames" ]; then
   IFS=, read -r -a admin_list <<<"$admin_usernames"
   for name in ${admin_list[@]+"${admin_list[@]}"}; do
     name=${name#"${name%%[![:space:]]*}"}
     name=${name%"${name##*[![:space:]]}"}
     [ -z "$name" ] || [[ $name =~ ^[A-Za-z0-9_]{3,24}$ ]] ||
-      fail "KART_ADMIN_USERNAMES 中的“$name”不是有效用户名（3–24 位字母、数字、下划线，逗号分隔）"
+      fail "KART_ADMIN_USERNAMES의 '$name'은(는) 올바른 계정명이 아닙니다(영문, 숫자, 밑줄 3~24자, 쉼표 구분)"
   done
 fi
 case $game_base_port in
   "$data_port" | "$internal_port" | "$vite_port")
-    fail "KART_GAME_BASE_PORT=$game_base_port 与数据服务或前端端口冲突" ;;
+    fail "KART_GAME_BASE_PORT=$game_base_port 포트가 데이터 서비스 또는 프론트엔드 포트와 충돌합니다" ;;
 esac
 if [ "$game_nodes" -gt 1 ] && [ -n "$game_public_origin" ] &&
   [[ $game_public_origin != *"{port}"* ]]; then
-  fail "多个游戏节点不能共用 KART_GAME_PUBLIC_ORIGIN=$game_public_origin" \
-    "same-origin 只能用于一个节点；多个节点请用 {port} 占位，例如 https://game.example.com:{port}"
+  fail "여러 게임 노드가 KART_GAME_PUBLIC_ORIGIN=$game_public_origin 을 공유할 수 없습니다" \
+    "same-origin은 노드 1개에만 사용할 수 있습니다. 여러 노드는 {port} 자리표시자를 사용하세요(예: https://game.example.com:{port})"
 fi
-# same-origin 节点在列表中的 origin 为 null，浏览器会向“数据服务 origin”/multiplayer/ws 发起
-# WebSocket；数据服务没有这个路由，只有 run-lan.sh 的 Vite 代理或外部反向代理能转给游戏节点。
+# same-origin 노드는 목록에서 origin이 null이므로 브라우저가 '<데이터 서비스 origin>/multiplayer/ws'로 WebSocket을 연결합니다.
+# 데이터 서비스에는 이 라우트가 없으므로 run-lan.sh의 Vite 프록시나 외부 리버스 프록시가 게임 노드로 전달해야 합니다.
 if [ "$game_public_origin" = same-origin ] && [ "${VITE_MULTIPLAYER_SAME_ORIGIN:-}" != 1 ] &&
   [ -z "${VITE_MULTIPLAYER_BACKEND_ORIGIN:-}" ]; then
-  fail "KART_GAME_PUBLIC_ORIGIN=same-origin 需要同源代理，否则浏览器会把 WebSocket 连到数据服务而无法进入大厅。" \
-    "局域网请直接运行 ./run-lan.sh（Vite 把 /multiplayer/ws 代理给游戏节点）；" \
-    "或设置 VITE_MULTIPLAYER_BACKEND_ORIGIN 为把 /multiplayer/ws 转给游戏节点、其余转给数据服务的反向代理 origin。"
+  fail "KART_GAME_PUBLIC_ORIGIN=same-origin에는 동일 출처 프록시가 필요합니다. 없으면 브라우저가 데이터 서비스로 WebSocket을 연결해 로비에 진입할 수 없습니다." \
+    "LAN 환경에서는 ./run-lan.sh를 바로 실행하세요(Vite가 /multiplayer/ws를 게임 노드로 프록시합니다)." \
+    "또는 /multiplayer/ws는 게임 노드로, 나머지는 데이터 서비스로 전달하는 리버스 프록시 origin을 VITE_MULTIPLAYER_BACKEND_ORIGIN에 설정하세요."
 fi
 
-# 游戏节点端口从基准端口递增，跳过数据服务、内部 API 和 Vite 占用的端口。
+# 게임 노드 포트는 기준 포트부터 증가하며 데이터 서비스·내부 API·Vite가 쓰는 포트는 건너뜁니다.
 game_ports=()
 port=$game_base_port
 while [ "${#game_ports[@]}" -lt "$game_nodes" ]; do
@@ -111,7 +111,7 @@ while [ "${#game_ports[@]}" -lt "$game_nodes" ]; do
   port=$((port + 1))
 done
 
-# 监听 0.0.0.0 等通配地址时，本机探测改用回环地址。
+# 0.0.0.0 같은 와일드카드 주소로 수신 대기할 때 로컬 연결 확인은 루프백 주소를 사용합니다.
 probe_host() {
   case $1 in
     "" | 0.0.0.0 | "::" | "[::]" | localhost) echo 127.0.0.1 ;;
@@ -130,9 +130,9 @@ game_origin_for() {
   esac
 }
 
-# --------------------------------------------------------- 端口与依赖检查 --------
+# --------------------------------------------------------- 포트 및 의존성 확인 --------
 
-# tcp_open HOST PORT：3 秒内能建立 TCP 连接则成功（不依赖 nc）。
+# tcp_open HOST PORT: 3초 내에 TCP 연결이 성립하면 성공(nc 없이 동작).
 tcp_open() {
   local host=$1 port=$2 ticks=0 pid
   (exec 3<>"/dev/tcp/$host/$port") 2>/dev/null &
@@ -151,12 +151,12 @@ tcp_open() {
 
 for port in "$data_port" "$internal_port" "${game_ports[@]}" "$vite_port"; do
   if tcp_open 127.0.0.1 "$port"; then
-    fail "端口 $port 已被占用（可能已有 kart-data、kart-game、旧 Java 服务或 Vite 在运行），请先停止它。" \
-      "查看占用者：lsof -nP -iTCP:$port -sTCP:LISTEN"
+    fail "포트 $port 이(가) 이미 사용 중입니다(kart-data, kart-game, 이전 Java 서버 또는 Vite가 실행 중일 수 있음). 먼저 중지해 주세요." \
+      "사용 중인 프로세스 확인: lsof -nP -iTCP:$port -sTCP:LISTEN"
   fi
 done
 
-# split_host_port ADDR DEFAULT_PORT：输出 "主机 端口"，支持 [IPv6]:端口。
+# split_host_port ADDR DEFAULT_PORT: "호스트 포트" 출력, [IPv6]:포트 지원.
 split_host_port() {
   local addr=$1 host port
   if [[ $addr =~ ^\[([^]]*)\](:([0-9]+))?$ ]]; then
@@ -172,8 +172,8 @@ split_host_port() {
   echo "${host:-127.0.0.1} ${port:-$2}"
 }
 
-# redact_dsn DSN：把 go-sql-driver DSN 中的密码换成 ***，供错误信息使用。与驱动的解析一致：
-# 凭据在最后一个 / 之前的最后一个 @ 之前，用户名到第一个 : 为止（密码本身可以含 @ 和 :）。
+# redact_dsn DSN: 오류 메시지 출력을 위해 go-sql-driver DSN의 비밀번호를 ***로 가립니다. 드라이버 파싱 규칙과 동일하게
+# 인증 정보는 마지막 / 앞의 마지막 @ 이전에 위치하며, 사용자명은 첫 번째 : 까지입니다(비밀번호 자체에 @와 : 포함 가능).
 redact_dsn() {
   local dsn=$1 head tail= cred
   head=$dsn
@@ -190,10 +190,10 @@ redact_dsn() {
 }
 
 check_mysql() {
-  # go-sql-driver DSN：[用户[:密码]@][协议[(地址)]]/库名[?参数]，库名在最后一个 / 之后。
+  # go-sql-driver DSN: [사용자[:비밀번호]@][프로토콜[(주소)]]/DB명[?매개변수], DB명은 마지막 / 뒤에 옵니다.
   local head=${mysql_dsn%/*} tail=${mysql_dsn##*/} cred= netaddr proto addr host port db user pass
   [[ $mysql_dsn == */* ]] ||
-    fail "KART_MYSQL_DSN 格式不正确（缺少 /库名）：$(redact_dsn "$mysql_dsn")"
+    fail "KART_MYSQL_DSN 형식이 올바르지 않습니다(/DB명 누락): $(redact_dsn "$mysql_dsn")"
   db=${tail%%\?*}
   if [[ $head == *@* ]]; then
     cred=${head%@*}
@@ -208,22 +208,22 @@ check_mysql() {
   addr=
   [[ $netaddr == *"("*")" ]] && { addr=${netaddr#*(}; addr=${addr%)}; }
   if [ "$proto" = unix ]; then
-    [ -S "$addr" ] || fail "MySQL 套接字不存在：${addr}（KART_MYSQL_DSN 使用 unix 协议）"
+    [ -S "$addr" ] || fail "MySQL 소켓이 존재하지 않습니다: ${addr} (KART_MYSQL_DSN이 unix 프로토콜 사용 중)"
     return 0
   fi
   read -r host port <<<"$(split_host_port "${addr:-127.0.0.1:3306}" 3306)"
 
   if ! tcp_open "$host" "$port"; then
-    fail "无法连接 MySQL（$host:${port}）。kart-data 需要 MySQL 8.0.19 以上（推荐 8.4）。" \
-      "Homebrew：brew install mysql@8.4 && brew services start mysql@8.4" \
-      "          然后建库建账号：mysql -h127.0.0.1 -P3306 -uroot -p < server-go/scripts/init-mysql.sql" \
-      "          （Homebrew 安装的 root 默认没有密码，提示输入密码时直接回车）" \
-      "Docker：  docker compose -f server-go/scripts/dev-deps.compose.yml up -d（同时启动 MySQL 与 Redis，库与账号已建好）" \
-      "如果 MySQL 不在默认地址，请设置 KART_MYSQL_DSN，例如：" \
+    fail "MySQL($host:${port})에 연결할 수 없습니다. kart-data에는 MySQL 8.0.19 이상(8.4 권장)이 필요합니다." \
+      "Homebrew: brew install mysql@8.4 && brew services start mysql@8.4" \
+      "          이후 DB 및 계정 생성: mysql -h127.0.0.1 -P3306 -uroot -p < server-go/scripts/init-mysql.sql" \
+      "          (Homebrew로 설치한 root는 기본적으로 비밀번호가 없으므로 비밀번호 입력 시 그냥 Enter를 누르세요)" \
+      "Docker:   docker compose -f server-go/scripts/dev-deps.compose.yml up -d (MySQL과 Redis를 함께 시작하며 DB/계정이 이미 준비됨)" \
+      "MySQL이 기본 주소에 없다면 KART_MYSQL_DSN을 설정하세요. 예:" \
       "  KART_MYSQL_DSN='kart:kart@tcp(127.0.0.1:3306)/kartsim?charset=utf8mb4&collation=utf8mb4_0900_as_ci'"
   fi
   if ! command -v mysql >/dev/null 2>&1; then
-    echo "提示：未安装 mysql 命令行客户端，只检查了 $host:$port 端口可达，跳过账号与库检查。" >&2
+    echo "안내: mysql CLI 클라이언트가 설치되어 있지 않아 $host:$port 포트 연결만 확인하고 계정 및 DB 확인은 건너뜁니다." >&2
     return 0
   fi
   local output collation
@@ -231,14 +231,14 @@ check_mysql() {
     --connect-timeout=5 --batch --skip-column-names \
     -e "SELECT DEFAULT_COLLATION_NAME FROM information_schema.SCHEMATA WHERE SCHEMA_NAME=DATABASE()" \
     "$db" 2>&1); then
-    fail "MySQL 可达，但无法用 KART_MYSQL_DSN 中的账号登录库 ${db}：" \
+    fail "MySQL 연결은 가능하지만 KART_MYSQL_DSN의 계정으로 DB ${db}에 로그인할 수 없습니다:" \
       "$output" \
-      "请用管理员执行：mysql -h$host -P$port -uroot -p < server-go/scripts/init-mysql.sql" \
-      "（它创建库 kartsim 与账号 kart/kart；若你用了别的账号或密码，请相应修改 KART_MYSQL_DSN）"
+      "관리자 권한으로 실행하세요: mysql -h$host -P$port -uroot -p < server-go/scripts/init-mysql.sql" \
+      "(kartsim DB와 kart/kart 계정을 생성합니다. 다른 계정이나 비밀번호를 사용 중이면 KART_MYSQL_DSN을 맞게 수정하세요)"
   fi
   collation=$(printf '%s' "$output" | tail -n 1)
   if [ "$collation" != utf8mb4_0900_as_ci ]; then
-    echo "提示：库 $db 的默认排序规则是 ${collation}，建议 utf8mb4_0900_as_ci（见 server-go/scripts/init-mysql.sql）。" >&2
+    echo "안내: DB $db의 기본 정렬 규칙(collation)이 ${collation}입니다. utf8mb4_0900_as_ci를 권장합니다(server-go/scripts/init-mysql.sql 참고)." >&2
   fi
 }
 
@@ -246,10 +246,10 @@ check_redis() {
   local host port reply
   read -r host port <<<"$(split_host_port "$redis_addr" 6379)"
   if ! tcp_open "$host" "$port"; then
-    fail "无法连接 Redis（$host:${port}）。kart-data 用它保存在线昵称和游戏节点注册，没有它无法进入联机大厅。" \
-      "Homebrew：brew install redis && brew services start redis" \
-      "Docker：  docker compose -f server-go/scripts/dev-deps.compose.yml up -d redis" \
-      "如果 Redis 不在默认地址，请设置 KART_REDIS_ADDR（以及 KART_REDIS_PASSWORD / KART_REDIS_DB）。"
+    fail "Redis($host:${port})에 연결할 수 없습니다. kart-data는 온라인 닉네임과 게임 노드 등록에 Redis를 사용하므로 없으면 멀티플레이 로비에 진입할 수 없습니다." \
+      "Homebrew: brew install redis && brew services start redis" \
+      "Docker:   docker compose -f server-go/scripts/dev-deps.compose.yml up -d redis" \
+      "Redis가 기본 주소에 없다면 KART_REDIS_ADDR(및 KART_REDIS_PASSWORD / KART_REDIS_DB)을 설정하세요."
   fi
   command -v redis-cli >/dev/null 2>&1 || return 0
   if [ -n "${KART_REDIS_PASSWORD:-}" ]; then
@@ -258,8 +258,8 @@ check_redis() {
   else
     reply=$(redis-cli -h "$host" -p "$port" -n "${KART_REDIS_DB:-0}" ping 2>&1 || true)
   fi
-  [ "$reply" = PONG ] || fail "Redis（$host:${port}）可达，但 PING 没有成功：$reply" \
-    "请检查 KART_REDIS_PASSWORD 与 KART_REDIS_DB。"
+  [ "$reply" = PONG ] || fail "Redis($host:${port})에 연결되었지만 PING에 실패했습니다: $reply" \
+    "KART_REDIS_PASSWORD와 KART_REDIS_DB를 확인하세요."
 }
 
 if [ "${KART_SKIP_DEPENDENCY_CHECK:-}" != 1 ]; then
@@ -268,26 +268,26 @@ if [ "${KART_SKIP_DEPENDENCY_CHECK:-}" != 1 ]; then
 fi
 
 command -v go >/dev/null 2>&1 ||
-  fail "找不到 go 命令。请安装 Go 1.26 或更高版本：brew install go（或 https://go.dev/dl/）"
-command -v curl >/dev/null 2>&1 || fail "找不到 curl 命令，无法检查服务是否就绪。"
+  fail "go 명령을 찾을 수 없습니다. Go 1.26 이상을 설치하세요: brew install go (또는 https://go.dev/dl/)"
+command -v curl >/dev/null 2>&1 || fail "curl 명령을 찾을 수 없어 서비스 준비 상태를 확인할 수 없습니다."
 
-# ------------------------------------------------------ 集群密钥与构建 --------
+# ------------------------------------------------------ 클러스터 키 및 빌드 --------
 
 if [ -z "${KART_CLUSTER_SECRET:-}" ]; then
-  # 开发用密钥：生成一次后复用，让重启前后签发的票据与节点身份保持一致。
+  # 개발용 키: 한 번 생성해 재사용하여 재시작 전후로 발급된 티켓과 노드 식별자가 유지되도록 합니다.
   secret_file="$state_dir/cluster-secret"
   mkdir -p "$state_dir"
   if [ ! -s "$secret_file" ]; then
     (umask 077 && od -An -tx1 -N32 /dev/urandom | tr -d ' \n' >"$secret_file.tmp" &&
       mv -f "$secret_file.tmp" "$secret_file")
-    echo "已生成开发用集群密钥：$secret_file"
+    echo "개발용 클러스터 키를 생성했습니다: $secret_file"
   fi
   chmod 600 "$secret_file"
   KART_CLUSTER_SECRET=$(cat "$secret_file")
 fi
 [ "${#KART_CLUSTER_SECRET}" -ge 32 ] ||
-  fail "KART_CLUSTER_SECRET 至少需要 32 个字符（可用 openssl rand -base64 48 生成）。"
-# 不 export：密钥只通过 start_service 传给 kart-data 与 kart-game，npm 与 Vite 拿不到它。
+  fail "KART_CLUSTER_SECRET은 최소 32자 이상이어야 합니다(openssl rand -base64 48로 생성 가능)."
+# export하지 않음: 키는 start_service를 통해 kart-data와 kart-game에만 전달되며 npm과 Vite에는 노출되지 않습니다.
 cluster_secret=$KART_CLUSTER_SECRET
 unset KART_CLUSTER_SECRET
 
@@ -295,26 +295,26 @@ if [[ ! -d "$root/client/node_modules" ]]; then
   (cd "$root/client" && npm ci)
 fi
 
-echo "构建 Go 服务…"
+echo "Go 서비스 빌드 중..."
 (cd "$server_dir" && go build -o bin/ ./cmd/kart-data ./cmd/kart-game)
 
-# 运行私有副本：之后在 server-go 里重新 go build 不会替换正在运行的可执行文件。
+# 별도 복사본 실행: 이후 server-go에서 다시 go build해도 실행 중인 바이너리를 덮어쓰지 않습니다.
 runtime_dir=$(mktemp -d "${TMPDIR:-/tmp}/kartsim-local.XXXXXX")
 cp "$server_dir/bin/kart-data" "$server_dir/bin/kart-game" "$runtime_dir/"
-# 反作弊插件（若已在本机打包）随游戏节点一起复制；kart-game 在自身旁边的 plugins/ 里找它。
+# 안티치트 플러그인(로컬에 빌드된 경우)을 게임 노드와 함께 복사합니다. kart-game은 같은 위치의 plugins/에서 이를 찾습니다.
 if compgen -G "$server_dir/plugins/*.wasm" >/dev/null; then
   mkdir -p "$runtime_dir/plugins"
   cp "$server_dir"/plugins/*.wasm "$runtime_dir/plugins/"
 fi
 
-# ------------------------------------------------------------ 进程管理 --------
+# ------------------------------------------------------------ 프로세스 관리 --------
 
 pids=()
 labels=()
 client_pid=
 stopping=0
 
-# descendants PID：列出 PID 的全部子孙进程（npm → vite 之类的进程树）。
+# descendants PID: PID의 모든 하위 프로세스를 나열합니다(npm → vite 등의 프로세스 트리).
 descendants() {
   local child
   for child in $(pgrep -P "$1" 2>/dev/null || true); do
@@ -323,7 +323,7 @@ descendants() {
   done
 }
 
-# stop_group SECONDS PID...：发送 SIGTERM，最多等待 SECONDS 秒，超时则 SIGKILL。
+# stop_group SECONDS PID...: SIGTERM 전송 후 최대 SECONDS초 대기, 초과 시 SIGKILL.
 stop_group() {
   local limit=$(($1 * 10)) ticks=0 pid alive
   shift
@@ -336,7 +336,7 @@ stop_group() {
     done
     [ -n "$alive" ] || break
     if [ "$ticks" -ge "$limit" ]; then
-      echo "进程$alive 未按时退出，强制结束。" >&2
+      echo "프로세스$alive 이(가) 제시간에 종료되지 않아 강제 종료합니다." >&2
       for pid in $alive; do kill -KILL "$pid" 2>/dev/null || true; done
       break
     fi
@@ -349,14 +349,14 @@ stop_group() {
 stop_services() {
   [ "$stopping" = 0 ] || return 0
   stopping=1
-  # 停止过程中再按 Ctrl-C 不打断清理；每一步都有超时。
+  # 종료 정리 중에 Ctrl-C를 다시 눌러도 정리가 중단되지 않도록 하며 각 단계에 제한 시간을 둡니다.
   trap '' INT TERM HUP
   local game_pids=() index=1
   if [ -n "$client_pid" ]; then
-    # shellcheck disable=SC2046 # 进程号列表按空白拆分
+    # shellcheck disable=SC2046 # PID 목록을 공백 기준으로 분리
     stop_group 5 "$client_pid" $(descendants "$client_pid")
   fi
-  # 先停游戏节点（会冲刷发件箱并通知数据服务下线），最后停数据服务。
+  # 게임 노드를 먼저 중지하고(아웃박스 플러시 및 데이터 서비스에 오프라인 통지), 마지막에 데이터 서비스를 중지합니다.
   while [ "$index" -lt "${#pids[@]}" ]; do
     game_pids+=("${pids[$index]}")
     index=$((index + 1))
@@ -368,14 +368,13 @@ stop_services() {
 trap stop_services EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
-# 服务在独立进程组中，关闭终端时收不到 SIGHUP，由这里转成正常清理。
+# 서비스가 별도 프로세스 그룹에서 실행되어 터미널 종료 시 SIGHUP을 받지 못하므로 여기서 정상 정리로 전환합니다.
 trap 'exit 129' HUP
 
-# start_service LABEL VAR=值... 程序：在 server-go 目录下启动，日志加上 [LABEL] 前缀。
-# 变量在子 shell 里 export 后再 exec，而不是作为 env 的参数：MySQL 密码与集群密钥
-# 不会出现在 ps 能看到的命令行里，也只传给这一个服务。
-# set -m 让服务进入独立的进程组：终端的 Ctrl-C 只送到本脚本（和 Vite），再由
-# stop_services 按“游戏节点 → 数据服务”的顺序停止，游戏节点下线时数据服务仍在运行。
+# start_service LABEL VAR=값... 프로그램: server-go 디렉터리에서 시작하고 로그에 [LABEL] 접두사를 붙입니다.
+# env 인수 대신 서브셸에서 export 후 exec하여 MySQL 비밀번호와 클러스터 키가 ps 명령줄에 노출되지 않고 해당 서비스에만 전달되게 합니다.
+# set -m으로 서비스를 별도 프로세스 그룹에 두어 터미널 Ctrl-C가 이 스크립트(와 Vite)에만 전달되도록 하고,
+# stop_services가 '게임 노드 → 데이터 서비스' 순서로 종료하여 게임 노드가 오프라인될 때 데이터 서비스가 살아 있게 합니다.
 start_service() {
   local label=$1
   shift
@@ -393,20 +392,20 @@ start_service() {
   labels+=("$label")
 }
 
-# wait_ready LABEL PID URL SECONDS：轮询 healthz 直到就绪。
+# wait_ready LABEL PID URL SECONDS: 준비될 때까지 healthz를 폴링합니다.
 wait_ready() {
   local label=$1 pid=$2 url=$3 ticks=0
   while [ "$ticks" -lt $(($4 * 2)) ]; do
     if curl -fsS --max-time 2 "$url/multiplayer/healthz" >/dev/null 2>&1; then return 0; fi
-    if ! kill -0 "$pid" 2>/dev/null; then fail "$label 启动时退出，请查看上面的日志。"; fi
+    if ! kill -0 "$pid" 2>/dev/null; then fail "$label 이(가) 시작 도중 종료되었습니다. 위 로그를 확인하세요."; fi
     sleep 0.5
     ticks=$((ticks + 1))
   done
-  fail "$label 在 $4 秒内没有就绪（$url/multiplayer/healthz）。"
+  fail "$label 이(가) $4초 내에 준비되지 않았습니다($url/multiplayer/healthz)."
 }
 
-# 其余账号经济变量（KART_ADMIN_USERNAMES、KART_ALLOW_GUESTS、KART_TRUSTED_PROXIES、
-# KART_EXP_RATE 等）若已设置，会随环境原样传给服务。
+# 나머지 계정·경제 변수(KART_ADMIN_USERNAMES, KART_ALLOW_GUESTS, KART_TRUSTED_PROXIES,
+# KART_EXP_RATE 등)가 설정되어 있으면 환경을 통해 서비스에 그대로 전달됩니다.
 start_service data \
   KART_DATA_ADDR="$data_addr" KART_DATA_PORT="$data_port" \
   KART_INTERNAL_LISTEN="$internal_listen" \
@@ -414,7 +413,7 @@ start_service data \
   KART_CLUSTER_SECRET="$cluster_secret" \
   KART_REGISTRATION="$registration" \
   "$runtime_dir/kart-data"
-# 首次连接 MySQL 时服务端最多重试 30 秒，再加上建表时间。
+# 최초 MySQL 연결 시 서버가 최대 30초 재시도하며 테이블 생성 시간도 포함됩니다.
 wait_ready kart-data "${pids[0]}" "$data_url" 60
 
 node_ids=()
@@ -425,7 +424,7 @@ for port in "${game_ports[@]}"; do
   node_ids+=("$node_id")
   start_service "$node_id" \
     KART_GAME_ADDR="$game_addr" KART_GAME_PORT="$port" \
-    KART_NODE_ID="$node_id" KART_NODE_NAME="本机游戏服 $index" \
+    KART_NODE_ID="$node_id" KART_NODE_NAME="로컬 게임 서버 $index" \
     KART_PUBLIC_ORIGIN="$(game_origin_for "$port")" \
     KART_DATA_INTERNAL_URL="$internal_url" \
     KART_OUTBOX_DIR="$state_dir/outbox-$node_id" \
@@ -438,7 +437,7 @@ for port in "${game_ports[@]}"; do
   index=$((index + 1))
 done
 
-# 游戏节点就绪后会立即向数据服务注册；确认它们出现在玩家看到的列表里。
+# 게임 노드는 준비 직후 데이터 서비스에 등록됩니다. 플레이어에게 보이는 목록에 나타나는지 확인합니다.
 missing=
 for attempt in {1..20}; do
   servers=$(curl -fsS --max-time 2 "$data_url/multiplayer/game-servers" 2>/dev/null || true)
@@ -453,49 +452,49 @@ for attempt in {1..20}; do
   sleep 0.5
 done
 if [ -n "$missing" ]; then
-  echo "警告：游戏节点$missing 没有出现在 $data_url/multiplayer/game-servers 中；" \
-    "请检查上面的心跳日志（KART_CLUSTER_SECRET、KART_DATA_INTERNAL_URL 与 Redis）。" >&2
+  echo "경고: 게임 노드$missing 이(가) $data_url/multiplayer/game-servers 목록에 나타나지 않았습니다." \
+    "위 하트비트 로그(KART_CLUSTER_SECRET, KART_DATA_INTERNAL_URL, Redis)를 확인하세요." >&2
 fi
 
 echo
-echo "数据服务：${data_url}（内部 API ${internal_listen}，仅供游戏节点访问）"
+echo "데이터 서비스: ${data_url} (내부 API ${internal_listen}, 게임 노드 전용)"
 index=0
 for port in "${game_ports[@]}"; do
-  echo "游戏服 ${node_ids[$index]}：http://$game_probe:${port}（公布地址 $(game_origin_for "$port")）"
+  echo "게임 서버 ${node_ids[$index]}: http://$game_probe:${port} (공개 주소 $(game_origin_for "$port"))"
   index=$((index + 1))
 done
 case $registration in
-  open) echo "注册：开放注册（KART_REGISTRATION=open），玩家在游戏登录界面自行注册。" ;;
-  invite) echo "注册：需要邀请码（KART_REGISTRATION=invite），首个邀请码见上面 [data] 日志或 KART_BOOTSTRAP_INVITE。" ;;
-  closed) echo "注册：已关闭（KART_REGISTRATION=closed），只能登录已有账号。" ;;
+  open) echo "가입: 자유 가입(KART_REGISTRATION=open), 플레이어가 게임 로그인 화면에서 직접 가입합니다." ;;
+  invite) echo "가입: 초대 코드 필요(KART_REGISTRATION=invite), 첫 초대 코드는 위 [data] 로그 또는 KART_BOOTSTRAP_INVITE를 확인하세요." ;;
+  closed) echo "가입: 가입 중단(KART_REGISTRATION=closed), 기존 계정으로만 로그인할 수 있습니다." ;;
 esac
-echo "管理页面：${data_url}/multiplayer/admin"
+echo "관리자 페이지: ${data_url}/multiplayer/admin"
 if [ -n "$admin_usernames" ]; then
-  echo "  管理员账号：${admin_usernames}（登录管理页面发放点券/金币/K币/经验）"
-  echo "  尚未注册的管理员用户名必须凭引导邀请码注册（任何注册模式）：邀请码见上面 [data] 日志中" \
-    "“Bootstrap invitation for KART_ADMIN_USERNAMES” 一行的 invite=…" \
-    "${KART_BOOTSTRAP_INVITE:+（即 KART_BOOTSTRAP_INVITE；已被使用时日志里是新生成的邀请码）}；" \
-    "在游戏登录界面注册时点“有邀请码？”填入。"
+  echo "  관리자 계정: ${admin_usernames} (관리자 페이지에 로그인해 쿠폰/루찌/코인/경험치 지급 가능)"
+  echo "  아직 가입하지 않은 관리자 계정명은 모든 가입 모드에서 부트스트랩 초대 코드로 가입해야 합니다: 초대 코드는 위 [data] 로그의" \
+    "'Bootstrap invitation for KART_ADMIN_USERNAMES' 줄에 있는 invite=..." \
+    "${KART_BOOTSTRAP_INVITE:+(즉 KART_BOOTSTRAP_INVITE; 이미 사용된 경우 로그에 새로 생성된 초대 코드가 표시됨)}이며," \
+    "게임 로그인 화면 가입 시 '초대 코드가 있나요?'를 눌러 입력하세요."
 else
-  echo "  提示：未设置 KART_ADMIN_USERNAMES，只有数据库中原本标记为管理员的账号能使用管理页面；" \
-    "指定管理员：KART_ADMIN_USERNAMES=你的用户名 ./run-full-local.sh（或 ./run-lan.sh）"
+  echo "  안내: KART_ADMIN_USERNAMES가 설정되지 않아 DB에 이미 관리자로 지정된 계정만 관리자 페이지를 사용할 수 있습니다." \
+    "관리자 지정 방법: KART_ADMIN_USERNAMES=계정명 ./run-full-local.sh (또는 ./run-lan.sh)"
 fi
 
-# Vite 的局域网代理：/multiplayer/ws 转给第一个游戏节点，其余 /multiplayer/、/api/ 转给数据服务。
+# Vite LAN 프록시: /multiplayer/ws는 첫 번째 게임 노드로, 나머지 /multiplayer/ 및 /api/는 데이터 서비스로 전달합니다.
 export KART_LAN_BACKEND=${KART_LAN_BACKEND:-$data_url}
 export KART_LAN_GAME_BACKEND=${KART_LAN_GAME_BACKEND:-http://$game_probe:${game_ports[0]}}
-# 前端默认连接 http://127.0.0.1:8787；数据服务换了地址或端口时要告诉它（同源代理模式除外）。
+# 프론트엔드는 기본적으로 http://127.0.0.1:8787에 연결합니다. 데이터 서비스 주소나 포트가 바뀐 경우 알려 줍니다(동일 출처 프록시 모드 제외).
 if [ "${VITE_MULTIPLAYER_SAME_ORIGIN:-}" != 1 ]; then
   export VITE_MULTIPLAYER_BACKEND_ORIGIN=${VITE_MULTIPLAYER_BACKEND_ORIGIN:-$data_url}
 fi
 
-echo "启动前端（地址由 Vite 打印）…"
-# KART_VITE_HOST（由 run-lan.sh 设置）覆盖 `npm run dev` 中的回环地址。
-# 后写的 --port/--host 覆盖 dev 脚本里的值（Vite 对重复选项取最后一个）。
+echo "프론트엔드 시작 중(접속 주소는 Vite가 출력합니다)..."
+# KART_VITE_HOST(run-lan.sh가 설정)가 `npm run dev`의 루프백 주소를 덮어씁니다.
+# 뒤에 적은 --port/--host가 dev 스크립트의 값을 덮어씁니다(Vite는 중복 옵션 중 마지막 값을 사용).
 (cd "$root/client" && exec npm run dev -- --port "$vite_port" ${KART_VITE_HOST:+--host "$KART_VITE_HOST"}) &
 client_pid=$!
 
-# 任一进程退出就结束整个会话（EXIT 时统一清理）。
+# 프로세스 중 하나라도 종료되면 전체 세션을 종료합니다(EXIT 시 일괄 정리).
 while :; do
   if ! kill -0 "$client_pid" 2>/dev/null; then
     status=0
@@ -506,7 +505,7 @@ while :; do
   index=0
   while [ "$index" -lt "${#pids[@]}" ]; do
     if ! kill -0 "${pids[$index]}" 2>/dev/null; then
-      echo "错误：${labels[$index]} 意外退出，正在停止其余进程。" >&2
+      echo "오류: ${labels[$index]} 이(가) 예기치 않게 종료되어 나머지 프로세스를 중지합니다." >&2
       exit 1
     fi
     index=$((index + 1))

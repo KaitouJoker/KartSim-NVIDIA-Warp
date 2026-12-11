@@ -83,14 +83,14 @@ function progress(title, detail = '') {
 
 function renderDiagnostics() {
   const issues = diagnostics.snapshot();
-  $('diagnostics-summary').textContent = `加载诊断 · ${viewerCatalog?.tracks.length ?? 0} 个可选地图 · ` +
-    `${issues.filter(i => i.severity === 'warning').length} 类提示 · ${issues.filter(i => i.severity === 'skip').length} 类跳过` +
-    (issues.some(i => i.severity === 'fatal') ? ' · 载入错误' : '');
+  $('diagnostics-summary').textContent = `로드 진단 · 선택 가능 트랙 ${viewerCatalog?.tracks.length ?? 0}개 · ` +
+    `안내 ${issues.filter(i => i.severity === 'warning').length}건 · 건너뜀 ${issues.filter(i => i.severity === 'skip').length}건` +
+    (issues.some(i => i.severity === 'fatal') ? ' · 로드 오류' : '');
   const list = $('diagnostics-list');
   list.replaceChildren();
   for (const issue of issues) {
     const item = document.createElement('li');
-    const label = { fatal: '错误', skip: '跳过', warning: '提示', info: '说明' }[issue.severity];
+    const label = { fatal: '오류', skip: '건너뜀', warning: '안내', info: '설명' }[issue.severity];
     const text = document.createElement('span');
     text.textContent = `${label} [${issue.code}] ${issue.message}`;
     item.append(text);
@@ -101,7 +101,7 @@ function renderDiagnostics() {
       button.addEventListener('click', () => selectSegment(id, true, 'diagnostic'));
       item.append(button);
     }
-    if (issue.sections.length > 12) item.append(` 等 ${issue.sections.length} 段（完整列表见只读报告）`);
+    if (issue.sections.length > 12) item.append(` 외 총 ${issue.sections.length}개 구간 (전체 목록은 읽기 전용 리포트 참고)`);
     list.append(item);
   }
   emit('diagnostics', { stage: loadingStage, issues });
@@ -174,7 +174,7 @@ async function buildRoadOverlay() {
     surfaceCache.set(segment.id, surface);
     if (livePartition) groups.set(segment.id, surface.points);
   }, { assertActive, maxBatch: 8, onProgress: (done, total) =>
-    progress('正在估算分段路面', `${done} / ${total} · 不确定部分将列入加载诊断`) });
+    progress('구간 노면 추정 중', `${done} / ${total} · 불확실한 항목은 로드 진단에 기록됩니다`) });
   reference.surfacePartition.patches.forEach((patch, index) => {
     const id = patch.segmentId ?? null;
     if (!groups.has(id)) groups.set(id, []);
@@ -238,10 +238,10 @@ async function prepareWallSurfaces() {
       }
       if (surface.wallConstraintSkipped) diagnostics.add({ code: surface.wallConstraintSkipped,
         severity: 'skip', stage: 'walls', sections: [segment.id],
-        message: '本段墙体约束跳过，保留原覆盖；不将计算失败解释为没有可走道路。' });
+        message: '이 구간의 벽 제약 계산을 건너뛰고 기존 커버리지를 유지했습니다. 계산 실패를 주행 불가 도로로 해석하지 않습니다.' });
       if (surface.wallNarrowConnections) diagnostics.add({ code: 'WALL_NARROW_CONNECTION',
         severity: 'warning', stage: 'walls', sections: [segment.id],
-        message: '存在仅靠窄面片连接的区域：墙体模式以 0.25 m 面片支撑阈值保留细条边缘但不经其扩散；窄连接通行未确认，阈值不是车辆净宽。' });
+        message: '좁은 면으로만 연결된 영역이 있습니다. 벽 모드에서는 0.25 m 지지 임계값으로 좁은 가장자리를 유지하되 이를 통해 확장하지 않습니다. 좁은 연결부의 통행 가능 여부는 미확인이며 임계값은 카트 통과 폭이 아닙니다.' });
       if (!surface.wallConstraintSkipped) {
         const layout=sectionGateLayout(segment,map.data.sections[segment.sectionIds[0]],
           {afterFinal:routeTopology.afterFinal.has(segment.sectionIds[0])});
@@ -249,8 +249,8 @@ async function prepareWallSurfaces() {
         for (const code of surface.wallCoverageAudit.issues) diagnostics.add({code,
           severity:code==='WALL_AUDIT_SAMPLE_BUDGET'?'skip':'warning',stage:'walls',sections:[segment.id],
           message:code==='WALL_GUIDE_COVERAGE_LOSS'
-            ? `墙体约束后有 ${surface.wallCoverageAudit.lost.length} 个原导引线采样失去路面支撑；需要复核，未自动越过障碍补面。`
-            : '墙体覆盖自检发现异常或超过采样预算；本段需要复核，不据此认定可通行。'});
+            ? `벽 제약 적용 후 기존 가이드라인 샘플 ${surface.wallCoverageAudit.lost.length}개가 노면 지지를 잃었습니다. 재확인이 필요하며 장애물을 넘어 자동 보정하지 않았습니다.`
+            : '벽 커버리지 자체 점검에서 이상이 발견되었거나 샘플 예산을 초과했습니다. 재확인이 필요하며 이를 근거로 통행 가능을 단정하지 않습니다.'});
       }
       wallSurfaceCache.set(segment.id, surface);
       const geometry = surface.points === original.points || surface.wallConstraintSkipped
@@ -259,7 +259,7 @@ async function prepareWallSurfaces() {
       mesh.userData.segmentId = segment.id;
       wallPickMeshes.set(segment.id, mesh);
     }, { assertActive, onProgress: (done, total) =>
-      progress('正在计算墙体约束（试验）', `${done} / ${total} · 原始覆盖保留，可关闭开关恢复`) });
+      progress('벽 제약 계산 중 (실험)', `${done} / ${total} · 원본 커버리지는 유지되며 스위치를 꺼 복구할 수 있습니다`) });
     assertActive(); wallReady = true;
   })().catch(error => {
     // A failed/aborted batch must not retain a rejected promise or partial GPU
@@ -355,8 +355,8 @@ function selectSegment(id, focus = true, source = 'api') {
     if (selectedJumps.skipped || selectedJumps.routes.length) {
       diagnostics.add({ code: selectedJumps.skipped ?? 'CROSS_SECTION_JUMP_CANDIDATE',
         severity: selectedJumps.skipped ? 'skip' : 'warning', stage: 'jumps', sections: [id],
-        message: selectedJumps.skipped ? `跨段飞跃搜索跳过，保留原覆盖。${selectedJumps.error ?? ''}` :
-          '真实坡道与下游路面满足简化点弹道候选；有限点轨迹未碰到静态碰撞面，未验证车辆、速度、检查门通过或游戏物理。' });
+        message: selectedJumps.skipped ? `구간 점프 탐색을 건너뛰고 기존 커버리지를 유지했습니다. ${selectedJumps.error ?? ''}` :
+          '실제 경사로와 하류 노면이 단순 점 탄도 후보 조건을 충족합니다. 유한 점 궤적이 정적 충돌면에 닿지 않았으나 카트, 속도, 체크포인트 통과 및 게임 물리는 검증되지 않았습니다.' });
       renderDiagnostics();
     }
   }
@@ -391,43 +391,43 @@ function selectSegment(id, focus = true, source = 'api') {
   $('selected-id').textContent = segmentLabel(id);
   $('engine-id').textContent = String(selected.sectionIds[0]);
   $('length').textContent = `${selected.length.toFixed(1)} m`;
-  $('height-label').textContent = surfaceHeights.length ? candidateMesh.visible ? '路面 / 候选高度范围' : '路面高度范围' : '中心线采样高度';
+  $('height-label').textContent = surfaceHeights.length ? candidateMesh.visible ? '노면 / 후보 높이 범위' : '노면 높이 범위' : '중심선 샘플 높이';
   $('height').textContent = `${Math.min(...measuredHeights).toFixed(1)} – ${Math.max(...measuredHeights).toFixed(1)} m`;
   $('triangles').textContent = String(selectedSurface.sourceTriangleCount);
   $('selection-note').hidden = selectedSurface.sourceTriangleCount > 0 &&
     !selectedSurface.guideExtended && !selectedSurface.endpointCapped && !selectedSurface.alternateIslands;
   $('selection-note').textContent = selectedSurface.skipped
-    ? `本段路面估算已跳过（${selectedSurface.skipped}）；原因见“加载诊断”，可查看原生场景与路线。`
+    ? `이 구간의 노면 추정을 건너뛰었습니다(${selectedSurface.skipped}). 사유는 "로드 진단"에서 확인하며 원본 씬과 경로는 볼 수 있습니다.`
     : selectedSurface.candidateRoutes?.length
-    ? `发现 ${selectedSurface.alternateIslands} 组候选旁路，其中 ${selectedSurface.candidateRoutes.length} 组包含断口` +
-      `（最大约 ${Math.max(...selectedSurface.candidateRoutes.flatMap(r => r.gaps.map(g => g.horizontalDistance))).toFixed(1)} m）。` +
-      '橙色网格为真实碰撞面，虚线仅标出断口关系；跳跃可达性未确认，不添加虚构路面或拓扑边。'
+    ? `후보 우회로 ${selectedSurface.alternateIslands}개를 발견했으며, 그중 ${selectedSurface.candidateRoutes.length}개에 단절 구간이 있습니다` +
+      ` (최대 약 ${Math.max(...selectedSurface.candidateRoutes.flatMap(r => r.gaps.map(g => g.horizontalDistance))).toFixed(1)} m). ` +
+      '주황색 메시가 실제 충돌면이며 점선은 단절 관계만 표시합니다. 점프 도달 가능 여부는 미확인이며 가상의 노면이나 토폴로지 엣지를 추가하지 않습니다.'
     : selectedSurface.alternateIslands
-    ? `发现 ${selectedSurface.alternateIslands} 组独立碰撞面跨过本段进出口，橙色网格为候选旁路；尚未确认跳跃可达性或唯一分段归属，不添加虚构拓扑边。`
+    ? `이 구간 입출구를 가로지르는 독립 충돌면 ${selectedSurface.alternateIslands}개를 발견했습니다(주황색 메시가 후보 우회로). 점프 도달 여부나 단일 구간 귀속은 미확인이며 가상 토폴로지 엣지를 추가하지 않습니다.`
     : selectedSurface.sourceTriangleCount === 0
-    ? !reachable ? '原始路线图中的不可达残留节点；保留采样与检查门，不分配可驾驶路面。'
-      : '当前进出口与局部路线没有围出可确认的路面，已显示真实中心线与进出口。'
+    ? !reachable ? '원본 경로 그래프에서 도달 불가능한 잔여 노드입니다. 샘플과 체크포인트는 유지하되 주행 노면은 할당하지 않습니다.'
+      : '현재 입출구와 국소 경로로 확정 가능한 노면이 형성되지 않아 실제 중심선과 입출구만 표시했습니다.'
     : selectedSurface.endpointCapped
-    ? '终点后路面按入口与原始采样末端裁切估算；远端拓扑门不参与本地高亮，未生成跨层连接。'
-    : '原始中心线采样未延伸到出口；黄色高亮按进出口和现有路面补全估算，段长仍保留原始采样值。';
+    ? '결승선 이후 노면은 입구와 원본 샘플 끝단을 기준으로 절단 추정했습니다. 원거리 토폴로지 게이트는 로컬 강조에서 제외되며 층간 연결을 생성하지 않았습니다.'
+    : '원본 중심선 샘플이 출구까지 이어지지 않아 노란색 강조는 입출구와 기존 노면 기준으로 보완 추정했으며, 구간 길이는 원본 샘플 값을 유지합니다.';
   const sampleBreak = selectedGateLayout.sampleBreak;
   $('sample-note').hidden = !sampleBreak;
   $('sample-note').textContent = sampleBreak
-    ? `REMOTE_SAMPLE_JUMP：第 ${sampleBreak.index + 1} 个原始采样突跳 ${sampleBreak.distance.toFixed(1)} m，远离本段两端检查门；默认跳过此后 ${sampleBreak.omitted} 个点的连线与聚焦。原始段长未改，可勾选查看完整采样。` : '';
+    ? `REMOTE_SAMPLE_JUMP: ${sampleBreak.index + 1}번째 원본 샘플이 ${sampleBreak.distance.toFixed(1)} m 급점프해 구간 양단 체크포인트에서 멀어졌습니다. 기본으로 이후 ${sampleBreak.omitted}개 점의 연결과 포커스를 건너뜁니다. 원본 구간 길이는 유지되며 체크하여 전체 샘플을 볼 수 있습니다.` : '';
   $('raw-samples-control').hidden = !sampleBreak;
   $('side-surfaces-control').hidden = !selectedSurface.alternateIslands && !selectedJumps.routes.length;
   const jumpNote = $('jump-note');
   jumpNote.replaceChildren();
   jumpNote.hidden = !$('jumps').checked;
   if ($('jumps').checked) {
-    jumpNote.append(selectedJumps.skipped ? `跨段飞跃搜索已跳过 [${selectedJumps.skipped}]。` :
-      selectedJumps.routes.length ? '跨段飞跃候选：橙色标出真实坡道和落点，虚线为简化弹道；未验证车辆物理或检查门通过。' :
-      '本段未找到满足当前坡道、落点和静态碰撞条件的跨段飞跃候选；不代表没有近路。');
+    jumpNote.append(selectedJumps.skipped ? `구간 점프 탐색을 건너뛰었습니다 [${selectedJumps.skipped}].` :
+      selectedJumps.routes.length ? '구간 점프 후보: 주황색은 실제 경사로와 착지 지점, 점선은 단순 탄도입니다. 카트 물리나 체크포인트 통과는 미검증입니다.' :
+      '이 구간에서는 현재 경사로·착지 지점·정적 충돌 조건을 충족하는 구간 점프 후보를 찾지 못했습니다(지름길이 없다는 뜻은 아닙니다).');
     for (const route of selectedJumps.routes) {
       const button = document.createElement('button');
       button.type = 'button'; button.dataset.jumpTarget = route.targetSegment;
-      button.textContent = `落点 ${segmentLabel(route.targetSegment)} · ${route.horizontalDistance.toFixed(1)} m`;
-      button.title = `仅计算假设：重力 ${route.assumedGravity} m/s²，沿坡切线起跳，水平速度约 ${(route.assumedHorizontalSpeed*3.6).toFixed(0)} km/h，无推进/空气阻力；未运行游戏车辆。`;
+      button.textContent = `착지 ${segmentLabel(route.targetSegment)} · ${route.horizontalDistance.toFixed(1)} m`;
+      button.title = `계산 가정: 중력 ${route.assumedGravity} m/s², 경사 접선 방향 도약, 수평 속도 약 ${(route.assumedHorizontalSpeed*3.6).toFixed(0)} km/h, 추진력/공기저항 없음(실제 게임 카트 미시뮬레이션).`;
       button.addEventListener('click', () => selectSegment(route.targetSegment, true, 'jump-candidate'));
       jumpNote.append(' ',button);
     }
@@ -437,30 +437,30 @@ function selectSegment(id, focus = true, source = 'api') {
   const finishOut = selectedGateLayout.exits.find(e => e.edge.gate.final);
   const afterFinal = routeTopology.afterFinal.has(index);
   const branched = selected.entryGates.length > 1 || selected.exitGates.length > 1;
-  $('route-role').textContent = !reachable ? '不可达残留节点' : finishIn ? '末圈终点后区段' : afterFinal ? '终点后 / 起跑前衔接段'
-    : branched ? '分流 / 汇流区段'
-    : finishOut ? '终点前区段' : '比赛路线段';
+  $('route-role').textContent = !reachable ? '도달 불가 잔여 노드' : finishIn ? '마지막 랩 결승선 이후 구간' : afterFinal ? '결승선 후 / 출발선 전 연결 구간'
+    : branched ? '분기 / 합류 구간'
+    : finishOut ? '결승선 직전 구간' : '레이스 경로 구간';
   $('route-note').hidden = !finishIn && !finishOut && !afterFinal && !branched;
   $('route-note').textContent = selectedGateLayout.finishTail
-    ? `${finishIn ? `入口 ${finishIn.edge.gate.name} 带 final=true，是末圈终点。` : '本段位于显式 final 终点之后。'}远端出口 ${selectedGateLayout.exits[0].edge.gate.name} 的高度与本段相隔 ${selectedGateLayout.exits[0].heightGap.toFixed(1)} m，属于原始路线拓扑衔接。`
-    : finishIn ? `入口 ${finishIn.edge.gate.name} 带 final=true；末圈正向通过时触发完赛。`
-    : finishOut ? `出口 ${finishOut.edge.gate.name} 带 final=true；末圈正向通过时触发完赛。`
-    : branched ? '此处包含多个原始检查门；高亮按可选门区域并集与本段采样估算，前后继可分别选择。'
-    : '原始图保留终点后至起点前的衔接区段；拓扑相邻不保证实际路面连续。';
+    ? `${finishIn ? `입구 ${finishIn.edge.gate.name}에 final=true가 지정되어 있으며 마지막 랩 결승선입니다.` : '이 구간은 명시적 final 결승선 이후에 위치합니다.'} 원거리 출구 ${selectedGateLayout.exits[0].edge.gate.name}와 높이 차이는 ${selectedGateLayout.exits[0].heightGap.toFixed(1)} m로, 원본 경로 토폴로지 연결에 해당합니다.`
+    : finishIn ? `입구 ${finishIn.edge.gate.name}에 final=true가 지정되어 있어 마지막 랩 정방향 통과 시 완주가 트리거됩니다.`
+    : finishOut ? `출구 ${finishOut.edge.gate.name}에 final=true가 지정되어 있어 마지막 랩 정방향 통과 시 완주가 트리거됩니다.`
+    : branched ? '이 구간에는 원본 체크포인트가 여러 개 포함되어 있습니다. 강조 영역은 선택 가능한 게이트 영역 합집합과 구간 샘플로 추정하며, 이전/다음 구간을 개별 선택할 수 있습니다.'
+    : '원본 그래프에 결승선 이후부터 출발선 이전까지의 연결 구간이 보존되어 있습니다. 토폴로지 인접이 실제 노면 연속을 보장하지는 않습니다.';
   $('remote-control').hidden = !selectedGateLayout.finishTail;
   // Remote topology inspection needs both height levels visible. Keep the user's
   // slice preference for normal section inspection, and restore it on return.
   $('slice').disabled = selectedGateLayout.finishTail && $('remote-gates').checked;
-  $('entry-key').textContent = finishIn ? `入口 ${finishIn.edge.gate.name} · 终点` : '入口 gate';
-  $('exit-key').textContent = selectedGateLayout.finishTail ? `远端 ${selectedGateLayout.exits[0].edge.gate.name} · 拓扑出口` :
-    finishOut ? `出口 ${finishOut.edge.gate.name} · 终点` : '出口 gate';
+  $('entry-key').textContent = finishIn ? `입구 ${finishIn.edge.gate.name} · 결승선` : '입구 gate';
+  $('exit-key').textContent = selectedGateLayout.finishTail ? `원거리 ${selectedGateLayout.exits[0].edge.gate.name} · 토폴로지 출구` :
+    finishOut ? `출구 ${finishOut.edge.gate.name} · 결승선` : '출구 gate';
   $('connections').textContent = `${selected.predecessors.map(segmentLabel).join(', ')} → ${segmentLabel(id)} → ${selected.successors.map(segmentLabel).join(', ')}`;
   $('previous').disabled = !selected.predecessors.length;
   $('next').disabled = !selected.successors.length;
   const branches = $('branch-choices');
   branches.replaceChildren();
   branches.hidden = !branched;
-  for (const [label, targets] of [['前驱', selected.predecessors], ['后继', selected.successors]]) {
+  for (const [label, targets] of [['이전 구간', selected.predecessors], ['다음 구간', selected.successors]]) {
     if (targets.length < 2) continue;
     for (const target of targets) {
       const button = document.createElement('button');
@@ -492,16 +492,16 @@ function selectSegment(id, focus = true, source = 'api') {
   if (wallsActive()) {
     const before = surfaceCache.get(id).area, removed = Math.max(0, before-selectedSurface.area);
     $('wall-note').textContent = selectedSurface.wallConstraintSkipped
-      ? `墙体约束已跳过 [${selectedSurface.wallConstraintSkipped}]，显示原估算。`
-      : `墙体约束试验：${before.toFixed(1)} → ${selectedSurface.area.toFixed(1)} m²，减少 ${removed.toFixed(1)} m²` +
-        `（${before ? (removed/before*100).toFixed(1) : '0.0'}%）。紫线为离地 0.05–0.70 m 碰撞障碍带的投影边界（含倾斜面）；非车宽安全区，橙色候选判定保持原样。`;
+      ? `벽 제약을 건너뛰어 [${selectedSurface.wallConstraintSkipped}] 기존 추정치를 표시합니다.`
+      : `벽 제약 실험: ${before.toFixed(1)} → ${selectedSurface.area.toFixed(1)} m² (${removed.toFixed(1)} m² 감소, ` +
+        `${before ? (removed/before*100).toFixed(1) : '0.0'}%). 보라색 선은 지면 0.05–0.70 m 충돌 장애물 대역(경사면 포함)의 투영 경계이며 카트 폭 안전 구역이 아닙니다. 주황색 후보 판정은 기존과 동일합니다.`;
     if (!selectedSurface.wallConstraintSkipped && selectedSurface.wallSupportWidth) {
-      $('wall-note').textContent += ` 连通面片支撑阈值 ${selectedSurface.wallSupportWidth.toFixed(2)} m：细条只作边缘，不作中转。` +
-        (selectedSurface.wallNarrowConnections ? '存在未确认的窄连接。' : '');
+      $('wall-note').textContent += ` 연결 면 지지 임계값 ${selectedSurface.wallSupportWidth.toFixed(2)} m: 좁은 띠는 가장자리로만 유지하고 경유지로 사용하지 않습니다.` +
+        (selectedSurface.wallNarrowConnections ? ' 미확인 좁은 연결부가 존재합니다.' : '');
     }
     const audit=selectedSurface.wallCoverageAudit;
-    if (audit?.lost.length) $('wall-note').textContent+=` 警告：${audit.lost.length}/${audit.samples} 个导引线采样失去支撑，需复核。`;
-    if (audit?.heightAdjusted.length) $('wall-note').textContent+=' 局部导引线下的重叠底面已移除，支撑转到真实小坡面（高差不超过 0.70 m）。';
+    if (audit?.lost.length) $('wall-note').textContent+=` 경고: 가이드라인 샘플 ${audit.lost.length}/${audit.samples}개가 지지를 잃어 재확인이 필요합니다.`;
+    if (audit?.heightAdjusted.length) $('wall-note').textContent+=' 국소 가이드라인 아래 중첩 바닥면을 제거하고 실제 소경사면(높이차 0.70 m 이하)으로 지지를 전환했습니다.';
     if (selectedSurface.wallSegments?.length) {
       const lines = new LineSegments(geometryFor(selectedSurface.wallSegments.flat()),
         new LineBasicMaterial({ color: '#9344b8', transparent: true, opacity: .9, depthTest: false, depthWrite: false }));
@@ -521,7 +521,7 @@ function selectSegment(id, focus = true, source = 'api') {
   if (focus) focusSelected();
   else {
     cancelCameraTransition();
-    if (view === 'section') $('view-name').textContent = `${segmentLabel(selected.id)} · 当前视角`;
+    if (view === 'section') $('view-name').textContent = `${segmentLabel(selected.id)} · 현재 시점`;
   }
   if (previousId !== id) emit('sectionchange', { sectionId: id, previousId, source });
   return true;
@@ -603,7 +603,7 @@ function overview(animate = true) {
   }
   fitBounds({ min: bounds.min.toArray(), max: bounds.max.toArray() }, new Vector3(1.05, 0.9, 1.25), animate);
   view = 'overview';
-  $('view-name').textContent = `全图视角 · ${TRACK}`;
+  $('view-name').textContent = `전체 맵 시점 · ${TRACK}`;
 }
 
 function focusSelected() {
@@ -618,7 +618,7 @@ function focusSelected() {
   const direction = forward.multiplyScalar(-0.9).addScaledVector(side, 0.7).add(new Vector3(0, 1, 0));
   fitBounds(selectedBounds, direction);
   view = 'section';
-  $('view-name').textContent = `${segmentLabel(selected.id)} · 分段视角`;
+  $('view-name').textContent = `${segmentLabel(selected.id)} · 구간 시점`;
 }
 
 function renderList() {
@@ -632,7 +632,7 @@ function renderList() {
     button.dataset.segment = segment.id;
     if (!routeTopology.reachable.has(segment.sectionIds[0])) {
       button.classList.add('unreachable');
-      button.title = '原始图中从起点不可达的残留节点，仅供检查';
+      button.title = '원본 그래프에서 출발선으로부터 도달 불가능한 잔여 노드(점검용)';
     }
     const swatch = document.createElement('span');
     swatch.className = 'swatch';
@@ -647,7 +647,7 @@ function renderList() {
     buttons.set(segment.id, button);
   });
   $('sections').append(fragment);
-  $('count').textContent = `${reference.segments.length} 段`;
+  $('count').textContent = `${reference.segments.length}구간`;
   listen($('search'), 'input', () => {
     const query = $('search').value.trim().toUpperCase();
     for (const [id, button] of buttons) button.hidden = !id.toUpperCase().includes(query);
@@ -753,26 +753,26 @@ async function boot(library) {
   loadingStage = 'catalog';
   for (const issue of viewerCatalog.issues) diagnostics.add({ ...issue, stage: 'catalog' });
   diagnostics.add({ code: 'CATALOG_SCOPE', severity: 'info', stage: 'catalog',
-    message: '仅列出当前挂载资源中原生目录允许选择的竞速/道具地图；其他游戏模式、缺失模型及元数据未闭合的资源不猜测加载。' });
+    message: '현재 마운트된 리소스 중 원본 카탈로그에서 선택 가능한 스피드/아이템 트랙만 표시합니다. 기타 게임 모드, 모델 누락 및 메타데이터가 불완전한 리소스는 추측 로드하지 않습니다.' });
   renderDiagnostics();
   const choice = resolveViewerTrack(viewerCatalog, TRACK);
   TRACK = choice.id;
   const response = await fetch(`api/sections?track=${encodeURIComponent(TRACK)}`, { signal });
-  if (!response.ok) throw new Error(`读取分段数据失败：HTTP ${response.status}`);
+  if (!response.ok) throw new Error(`구간 데이터 로드 실패: HTTP ${response.status}`);
   reference = await response.json();
   assertActive();
   loadingStage = 'model';
-  progress(`正在装配 ${TRACK}`, '使用游戏原始模型、贴图及渲染流程…');
+  progress(`${TRACK} 구성 중`, '게임 원본 모델, 텍스처 및 렌더링 파이프라인 사용 중…');
   const source = {
     importer: new Tr(), toonStageBinding: new ha(), getLibrary: () => library,
     generationValue: () => 1, isGenerationCurrent: () => !stopped && !signal?.aborted,
-    requireAsset: path => { const file = library.get(path); if (!file) throw new Error(`缺少资源 ${path}`); return file; },
+    requireAsset: path => { const file = library.get(path); if (!file) throw new Error(`리소스 누락: ${path}`); return file; },
   };
   map = await new ul(source).loadAssetMap(choice.path, TRACK);
   assertActive();
   loadingStage = 'route';
   if (reference.source === 'runtime') {
-    if (reference.track !== TRACK) throw new Error('地图与运行时数据请求不匹配。');
+    if (reference.track !== TRACK) throw new Error('트랙과 런타임 데이터 요청이 일치하지 않습니다.');
     const digest = await crypto.subtle.digest('SHA-256', await source.requireAsset(map.path).bytes());
     assertActive();
     reference = createRuntimeReference(map.data, { modelPath: map.path,
@@ -787,8 +787,8 @@ async function boot(library) {
   }
   $('slice').checked = false;
   const runtimeSource = reference.provenance.source === 'runtime';
-  $('model-source').textContent = ` · ${map.data.xmas ? '圣诞版' : '默认版'} · ${runtimeSource ? '运行时分段' : '校验 2D 导出'}`;
-  $('model-source').title = `实际模型：${map.path}\n${runtimeSource ? '模型' : '分段导出'} SHA-256：${reference.provenance.sha256}`;
+  $('model-source').textContent = ` · ${map.data.xmas ? '크리스마스 버전' : '기본 버전'} · ${runtimeSource ? '런타임 구간' : '검증 2D 내보내기'}`;
+  $('model-source').title = `실제 모델: ${map.path}\n${runtimeSource ? '모델' : '구간 내보내기'} SHA-256: ${reference.provenance.sha256}`;
   routeTopology = analyzeRouteTopology(map.data.sections, map.data.firstSection);
   loadingStage = 'render';
   world = new _L(map.data, map.scene, map.renderScene, map.skydome);
@@ -942,12 +942,12 @@ async function boot(library) {
   renderList();
   topologyView = { select() {}, locate() {} };
   try {
-    if (reference.segments.length > 1500 || reference.edges.length > 6000) throw new Error('拓扑图超过 1500 节点 / 6000 条边的显示预算。');
+    if (reference.segments.length > 1500 || reference.edges.length > 6000) throw new Error('토폴로지 그래프가 1500개 노드 / 6000개 엣지 표시 예산을 초과했습니다.');
     topologyView = mountSectionTopology($('topology-scroll'), $('topology-summary'), reference,
       routeTopology, id => selectSegment(id, true, 'topology'));
   } catch (error) {
     diagnostics.add({ code: 'TOPOLOGY_DISPLAY_SKIPPED', severity: 'skip', stage: 'topology', message: error.message });
-    $('topology-summary').textContent = '拓扑图已跳过，仍可使用分段列表。';
+    $('topology-summary').textContent = '토폴로지 그래프를 건너뛰었습니다. 구간 목록은 계속 사용할 수 있습니다.';
   }
   $('topology-locate').disabled = false;
   listen($('topology-locate'), 'click', () => topologyView.locate());
@@ -1087,13 +1087,13 @@ function dispose() {
   for (const id of ['remote-gates', 'raw-samples']) $(id).checked = false;
   $('slice').disabled = false;
   $('search').value = ''; $('connections').textContent = ''; $('model-source').textContent = '';
-  $('selected-id').textContent = '尚未选择'; $('route-role').textContent = '当前分段';
-  $('view-name').textContent = '等待选择地图'; $('metrics').textContent = '等待载入';
-  $('topology-summary').textContent = '选图后显示连接';
-  $('diagnostics-summary').textContent = '尚未加载地图'; $('diagnostics').open = false;
+  $('selected-id').textContent = '선택 안 됨'; $('route-role').textContent = '현재 구간';
+  $('view-name').textContent = '트랙 선택 대기 중'; $('metrics').textContent = '로드 대기 중';
+  $('topology-summary').textContent = '트랙 선택 후 연결 표시';
+  $('diagnostics-summary').textContent = '로드된 트랙 없음'; $('diagnostics').open = false;
   $('loading').hidden = false; $('loading').classList.remove('error'); $('loading').classList.add('waiting');
-  $('load-title').textContent = '请选择要查看的赛道'; $('load-detail').textContent = '选择地图后加载场景。';
-  $('choose-map').hidden = false; $('choose-map').textContent = '选择赛道';
+  $('load-title').textContent = '확인할 트랙을 선택해 주세요'; $('load-detail').textContent = '트랙을 선택하면 씬이 로드됩니다.';
+  $('choose-map').hidden = false; $('choose-map').textContent = '트랙 선택';
   if (errors.length) emit('cleanupwarning', { messages: errors });
 }
 

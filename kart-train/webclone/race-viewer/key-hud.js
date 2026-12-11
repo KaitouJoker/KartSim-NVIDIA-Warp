@@ -69,7 +69,7 @@ export class KeyHud {
     this.elements.caps.replaceChildren(modifiers, arrows);
   }
 
-  /** The panel's "键位指示风格" also shapes the keycaps here; the standalone viewer (served at /) has no such setting. */
+  /** The panel's "키 표시 스타일" also shapes the keycaps here; the standalone viewer (served at /) has no such setting. */
   async loadStyle() {
     if (!location.pathname.startsWith('/race/')) return;
     try {
@@ -107,8 +107,8 @@ export class KeyHud {
     rail.hidden = !this.visible || !available;
     document.body.classList.toggle('has-key-rail', this.visible && available);
     toggle.setAttribute('aria-pressed', String(this.visible));
-    toggle.textContent = this.embedded ? `键位：${this.visible ? '开' : '关'}` : this.visible ? '隐藏键位' : '显示键位';
-    toggle.title = `K ${this.visible ? '隐藏' : '显示'}实时按键与指法时间轴`;
+    toggle.textContent = this.embedded ? `키 표시: ${this.visible ? '켜짐' : '꺼짐'}` : this.visible ? '키 입력 숨기기' : '키 입력 표시';
+    toggle.title = `K 키로 실시간 키 입력 및 조작 타임라인 ${this.visible ? '숨기기' : '표시'}`;
   }
 
   setSlot(slot) {
@@ -119,21 +119,21 @@ export class KeyHud {
     live.hidden = !track.available; empty.hidden = track.available;
     if (track.available) {
       const hertz = track.repeat ? 1000 / (track.repeat * track.tickMs) : undefined;
-      rate.textContent = hertz ? `决策 ${Number(hertz.toFixed(2))} Hz` : '';
-      rate.title = hertz ? `每 ${track.repeat} 拍（${track.repeat * track.tickMs} 毫秒）决定一次按键` : '';
-      source.dataset.provenance = '实';
-      source.title = '生成回放时逐拍记录的实际按键';
+      rate.textContent = hertz ? `판단 ${Number(hertz.toFixed(2))} Hz` : '';
+      rate.title = hertz ? `${track.repeat}틱(${track.repeat * track.tickMs}ms)마다 키 입력을 1회 결정` : '';
+      source.dataset.provenance = '실';
+      source.title = '리플레이 생성 시 틱마다 기록된 실제 키 입력';
       for (const label of railLabels.children) {
         const item = lane(label.dataset.key), total = track.stats[item.key];
-        label.title = `${item.label} ${item.action}：按下 ${total.presses} 次，共 ${total.seconds.toFixed(1)} 秒`;
+        label.title = `${item.label} ${item.action}: ${total.presses}회 입력, 총 ${total.seconds.toFixed(1)}초`;
       }
     } else {
       rate.textContent = '';
       delete source.dataset.provenance;
       source.title = '';
       empty.textContent = this.race.metadata?.replay?.source === 'dual-ksv'
-        ? 'KSV 录像只保存车辆的位置和状态，没有按键，所以这里显示不了指法。'
-        : '这份回放生成时还没有记录按键。回到训练面板重新生成一次回放，就能看到指法。';
+        ? 'KSV 리플레이에는 카트 위치와 상태만 저장되며 키 입력이 없어 조작을 표시할 수 없습니다.'
+        : '이 리플레이에는 키 입력이 기록되어 있지 않습니다. 학습 패널에서 리플레이를 다시 생성하면 키 입력을 확인할 수 있습니다.';
     }
     this.mask = -1; this.holdIndex = -2;
     this.applyVisibility();
@@ -165,23 +165,23 @@ export class KeyHud {
     if (elapsed < 0) {
       let first = holdAfter(track, -1);
       if (first && !first.mask) first = holdAfter(track, first.index);
-      set(combo, '倒计时'); set(held, '');
-      set(next, !first ? '全程没有按键'
-        : `${first.start < .005 ? '起跑时' : `起跑后 ${first.start.toFixed(2)} 秒`} · ${changeText(0, first.mask)}`);
-      set(tick, `共 ${track.ticks} 拍`);
+      set(combo, '카운트다운'); set(held, '');
+      set(next, !first ? '전체 구간 키 입력 없음'
+        : `${first.start < .005 ? '출발 시' : `출발 후 ${first.start.toFixed(2)}초`} · ${changeText(0, first.mask)}`);
+      set(tick, `총 ${track.ticks}틱`);
       return;
     }
     if (elapsed >= track.duration) {
-      set(combo, '回放结束'); set(held, '');
-      set(next, `全程换键 ${track.changes} 次`); set(tick, `共 ${track.ticks} 拍`);
+      set(combo, '리플레이 종료'); set(held, '');
+      set(next, `전체 키 전환 ${track.changes}회`); set(tick, `총 ${track.ticks}틱`);
       return;
     }
     const following = holdAfter(track, hold.index);
     set(combo, comboText(hold.mask));
-    set(held, `${hold.mask ? '已按' : '已松开'} ${Math.max(0, elapsed - hold.start).toFixed(2)} 秒`);
-    set(next, following ? `${Math.max(0, following.start - elapsed).toFixed(2)} 秒后 · ${changeText(hold.mask, following.mask)}`
-      : '之后按键不再变化');
-    set(tick, `第 ${Math.min(track.ticks, Math.floor(elapsed * 1000 / track.tickMs + 1e-6))} 拍`);
+    set(held, `${hold.mask ? '누름' : '뗌'} ${Math.max(0, elapsed - hold.start).toFixed(2)}초`);
+    set(next, following ? `${Math.max(0, following.start - elapsed).toFixed(2)}초 후 · ${changeText(hold.mask, following.mask)}`
+      : '이후 키 입력 변화 없음');
+    set(tick, `${Math.min(track.ticks, Math.floor(elapsed * 1000 / track.tickMs + 1e-6))}틱`);
   }
 
   drawRoll(elapsed) {

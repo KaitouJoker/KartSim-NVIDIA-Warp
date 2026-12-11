@@ -103,7 +103,7 @@ class Handler(serve_ai.Handler):
             try:
                 return self._json(200, {"settings": appearance.load()})
             except (OSError, ValueError) as error:
-                return self._json(500, {"error": f"外观设置读取失败：{error}"})
+                return self._json(500, {"error": f"외형 설정을 불러오지 못했습니다: {error}"})
         if path in ("/ai/race-export", "/ai/status"):
             with EXPORT_LOCK:
                 payload = LATEST_EXPORT
@@ -189,9 +189,9 @@ def main() -> None:
     parser.add_argument("--host", default="127.0.0.1")
     args = parser.parse_args()
     if not (PAGE / "index.html").is_file():
-        raise SystemExit("AI 页面还没打包，改用：python live.py page（它会先打包再开）")
-    print(f"AI 页面服务已启动（AI 司机 {len(drivers())} 个），下面是访问记录，不用管。", flush=True)
-    print(f"地址：http://{args.host}:{args.port}/", flush=True)
+        raise SystemExit("AI 페이지가 아직 빌드되지 않았습니다. 대신 `python live.py page`를 실행하세요(빌드 후 자동으로 시작됩니다).")
+    print(f"AI 페이지 서버가 시작되었습니다(AI 드라이버 {len(drivers())}개). 아래는 접속 로그이므로 신경 쓰지 않으셔도 됩니다.", flush=True)
+    print(f"주소: http://{args.host}:{args.port}/", flush=True)
     ThreadingHTTPServer((args.host, args.port), Handler).serve_forever()
 
 

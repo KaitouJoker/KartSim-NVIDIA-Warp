@@ -1,8 +1,8 @@
 #!/bin/sh
-# 证书：/etc/nginx/tls 下有 cert.pem 与 key.pem（自己的证书）就直接用；没有时生成一张
-# 自签名证书，覆盖 localhost、127.0.0.1 与 KART_HOST，KART_HOST 改变后重新生成。
+# 인증서: /etc/nginx/tls에 cert.pem과 key.pem(직접 준비한 인증서)이 있으면 그대로 사용합니다.
+# 없으면 localhost, 127.0.0.1 및 KART_HOST를 포함하는 자체 서명 인증서를 생성하며 KART_HOST가 바뀌면 다시 생성합니다.
 set -eu
-# 私钥只给 root（Nginx 的主进程以 root 读取证书）。
+# 개인 키는 root만 읽을 수 있게 제한합니다(Nginx 마스터 프로세스가 root 권한으로 인증서를 읽음).
 umask 077
 dir=/etc/nginx/tls
 mkdir -p "$dir"

@@ -40,13 +40,13 @@ interface DriverFile extends PolicyFile {
   /** The training environment's collision box and transform clip lengths in that race. */
   rules?: Rules;
   profileDigest?: string;
-  /** The race settings the model was trained with. Missing values are the original solo 国服 standard race. */
+  /** The race settings the model was trained with. Missing values are the original solo CN-server standard race. */
   mode?: string;
   speedVersion?: string;
   speedTier?: string;
   speed?: number;
   booster?: number;
-  /** The kart's garage build (改装) the model was trained with, as a kart-build.ts code; absent for the stock kart. */
+  /** The kart's garage build (튜닝) the model was trained with, as a kart-build.ts code; absent for the stock kart. */
   build?: string;
   buildLabel?: string;
 }
@@ -69,7 +69,7 @@ interface Race {
   environment: { tuning: Record<string, number | boolean>; rules: Rules };
   firstDifference?: string;
   v: any;
-  /** 双喷: whether the kart armed its dual booster by itself in this race (the export says so), and how to put the player's setting back. */
+  /** 더블 부스터: whether the kart armed its dual booster by itself in this race (the export says so), and how to put the player's setting back. */
   dualBoostAuto: boolean; restoreDualBoost?: () => void;
   /** The page time of the last frame the driver acted in. */
   nowMs?: number;
@@ -79,7 +79,7 @@ interface Race {
   /** The kart after every physics tick (live-ref.ts writes the same columns), and before the first one. */
   trace: number[][]; start: number[];
   tickKeys: Record<string, boolean>[];
-  /** The key events really dispatched before every physics tick, in order (指法标准: ticks[].edges). */
+  /** The key events really dispatched before every physics tick, in order (키 입력 표준: ticks[].edges). */
   tickEdges: ReplayEdge[][]; pendingEdges: ReplayEdge[];
   /** Every change of the actual held-key set, with the physics tick it first applied to. */
   keyChanges: { tick: number; timeMs: number; keys: Record<string, boolean> }[];
@@ -98,7 +98,7 @@ interface Race {
 const drivers = new Map<string, DriverFile>();
 // A driver chosen from the roster is pinned for its track/kart. Automatic
 // takeover may fall back to another rhythm, but never silently replace a row
-// the player explicitly pressed "进入并观看" on.
+// the player explicitly pressed "입장 후 관전" on.
 let pinnedDriver: DriverFile | undefined;
 // One driver per map/kart/race/rhythm; every default keeps the old key so a page with only original drivers
 // behaves exactly as before.
@@ -130,18 +130,25 @@ const driverKey = (track: string, kart: number, repeat?: number, file?: DriverFi
   return base + raceSuffix(file) + (rhythm !== DEFAULT_REPEAT ? `-rpt${rhythm}` : "");
 };
 const driverHz = (repeat?: number) => `${1000 / (16 * (repeat ?? DEFAULT_REPEAT))}`;
+const RACE_DISPLAY_LABELS: Record<string, string> = {
+  "个人": "개인전", "组队": "팀전",
+  "国服": "중국 서버", "国服复古": "중국 서버 클래식", "韩服复古": "한국 서버 클래식",
+  "标准": "표준", "无限": "무한", "真无限": "진무한", "新手": "루키", "初级": "초보",
+  "竞速": "스피드전", "道具": "아이템전",
+};
+const raceText = (value: string) => RACE_DISPLAY_LABELS[value] ?? value;
 const driverRace = (file: DriverFile) => {
   const race = raceOf(file);
-  return `${race.mode} · ${race.speedTier}` + (race.speedVersion === "国服" ? "" : ` · ${race.speedVersion}`)
-    + (file.build ? ` · 改装 ${file.buildLabel ?? file.build}` : "");
+  return `${raceText(race.mode)} · ${raceText(race.speedTier)}` + (race.speedVersion === "国服" ? "" : ` · ${raceText(race.speedVersion)}`)
+    + (file.build ? ` · 튜닝 ${file.buildLabel ?? file.build}` : "");
 };
 const selectedKart = (host: any): number => host.session.selection?.vehicleItemId ?? 0;
-const kartName = (file: DriverFile | Trajectory) => file.kartName ?? "练习用卡丁车 V1";
-let loading = "正在读 AI 司机…";
+const kartName = (file: DriverFile | Trajectory) => file.kartName ?? "연습용 카트 V1";
+let loading = "AI 드라이버 불러오는 중…";
 type DriveMode = "manual" | "ai" | "replay";
 /**
- * Whether the page was opened for AI driving: the training panel's "AI 驾驶" link adds ?ai to the address.
- * Only then are the 驾驶模式 panel and the AI driver list on the page, and only then may a driver or a recording
+ * Whether the page was opened for AI driving: the training panel's "AI 주행" link adds ?ai to the address.
+ * Only then are the 주행 모드 panel and the AI driver list on the page, and only then may a driver or a recording
  * take the wheel. Opened plainly, the page is the game: nothing is drawn over it and the player drives.
  */
 const AI_PAGE = typeof location !== "undefined" && /(?:^\?|&)ai(?:=|&|$)/.test(location.search ?? "");
@@ -161,7 +168,7 @@ let seenLifecycle: unknown, seenStartAtMs = 0;
 /** The race the driver took last (it may have been left since). */
 let touched: { lifecycle: unknown; startAtMs: number } | undefined;
 
-const seconds = (ms: number) => `${(ms / 1000).toFixed(3)} 秒`;
+const seconds = (ms: number) => `${(ms / 1000).toFixed(3)}초`;
 const raceTime = (value: number) => {
   const ticks = Math.round(Math.max(0, value) * 100);
   return `${Math.floor(ticks / 6000)}:${String(Math.floor(ticks / 100) % 60).padStart(2, "0")}:${String(ticks % 100).padStart(2, "0")}`;
@@ -225,19 +232,19 @@ function showKeys(keys?: Partial<DriverKeys>): void {
     keyBox.className = "ks-ai-keys";
     keyBox.dataset.style = keyStyle;
     keyBox.setAttribute("role", "group");
-    keyBox.setAttribute("aria-label", "AI 实时按键");
+    keyBox.setAttribute("aria-label", "AI 실시간 키 입력");
     const title = document.createElement("div");
     title.className = "ks-ai-keys-title";
-    title.textContent = "AI 按键";
+    title.textContent = "AI 키 입력";
     const layoutBox = document.createElement("div");
     layoutBox.className = "ks-ai-keys-layout";
     const modifiers = document.createElement("div"), arrows = document.createElement("div");
     modifiers.className = "ks-ai-keys-group";
     arrows.className = "ks-ai-keys-group ks-ai-keys-arrows";
     const layout: [keyof DriverKeys, string, string, number, number][] = [
-      ["drift", "Shift", "漂移", 1, 1], ["boost", "Ctrl", "加速器", 1, 2],
-      ["exceed", "Space", "超越", 2, 2], ["up", "↑", "前进", 2, 1],
-      ["left", "←", "左转", 1, 2], ["down", "↓", "刹车 / 后退", 2, 2], ["right", "→", "右转", 3, 2],
+      ["drift", "Shift", "드리프트", 1, 1], ["boost", "Ctrl", "부스터", 1, 2],
+      ["exceed", "Space", "익시드", 2, 2], ["up", "↑", "전진", 2, 1],
+      ["left", "←", "좌회전", 1, 2], ["down", "↓", "브레이크 / 후진", 2, 2], ["right", "→", "우회전", 3, 2],
     ];
     for (const [name, label, action, column, row] of layout) {
       const light = document.createElement("span");
@@ -313,28 +320,28 @@ function show(text: string, files?: DriverFile[]): void {
       const element = document.createElement(tag); element.textContent = text; element.className = className; return element;
     };
     const header = node("div", "", "ks-ai-list-head");
-    header.append(node("b", "可用 AI 司机"), node("span", `${new Set(files.map(file => file.track.toLowerCase())).size} 张地图 · ${files.length} 个模型`, "ks-ai-list-count"));
+    header.append(node("b", "사용 가능한 AI 드라이버"), node("span", `트랙 ${new Set(files.map(file => file.track.toLowerCase())).size}개 · 모델 ${files.length}개`, "ks-ai-list-count"));
     const scroll = node("div", "", "ks-ai-list-scroll");
-    scroll.tabIndex = 0; scroll.setAttribute("aria-label", "AI 司机列表，按地图分组，同图用时升序");
+    scroll.tabIndex = 0; scroll.setAttribute("aria-label", "AI 드라이버 목록(트랙별 그룹, 같은 트랙은 기록 오름차순)");
     const table = node("table", "", "ks-ai-list"), head = node("thead"), labels = node("tr"), body = node("tbody");
-    for (const label of ["地图", "车型", "比赛", "频率", "用时 ↑", "观看"]) { const th = node("th", label); th.setAttribute("scope", "col"); labels.append(th); }
+    for (const label of ["트랙", "카트", "경기", "주기", "기록 ↑", "관전"]) { const th = node("th", label); th.setAttribute("scope", "col"); labels.append(th); }
     head.append(labels);
     let previous = "";
     for (const file of files) {
       const track = file.track.toLowerCase(), row = node("tr", "", previous && previous !== track ? "ks-ai-map-start" : "");
-      const rhythm = `${driverHz(file.repeat)} Hz${repeatOf(file) === DEFAULT_REPEAT ? " · 默认" : ""}`;
+      const rhythm = `${driverHz(file.repeat)} Hz${repeatOf(file) === DEFAULT_REPEAT ? " · 기본" : ""}`;
       row.append(node("td", file.name), node("td", kartName(file)), node("td", driverRace(file)),
         node("td", rhythm), node("td", raceTime(file.seconds)));
-      const action = node("td"), button = node("button", launching === file ? "正在准备…" : "进入并观看", "ks-ai-watch") as HTMLButtonElement;
+      const action = node("td"), button = node("button", launching === file ? "준비 중…" : "입장 후 관전", "ks-ai-watch") as HTMLButtonElement;
       button.type = "button"; button.disabled = Boolean(launching) || !readyController;
       button.dataset.aiWatch = driverKey(file.track, file.kart ?? 0, file.repeat, file);
-      button.setAttribute("aria-label", `进入并观看 ${file.name} · ${kartName(file)}`);
+      button.setAttribute("aria-label", `입장 후 관전 ${file.name} · ${kartName(file)}`);
       button.addEventListener("click", () => { void watchDriver(file); });
       action.append(button); row.append(action);
       body.append(row); previous = track;
     }
     table.append(head, body); scroll.append(table);
-    const footer = node("div", `${last ? `上一场：${last.track} ${last.state}\n` : ""}${readyController ? "点击进入并观看，自动选图、选车并发车" : "登录并进入大厅后，即可一键观看"} · F8 切换手动`, "ks-ai-list-foot");
+    const footer = node("div", `${last ? `이전 경기: ${last.track} ${last.state}\n` : ""}${readyController ? "입장 후 관전을 클릭하면 트랙과 카트를 자동 선택하고 출발합니다" : "로그인 후 로비에 입장하면 원클릭으로 관전할 수 있습니다"} · F8 수동 전환`, "ks-ai-list-foot");
     const status = node("div", launchMessage, "ks-ai-launch-status"); status.hidden = !launchMessage;
     status.setAttribute("role", "status"); status.setAttribute("aria-live", "polite");
     box.replaceChildren(header, scroll, status, footer);
@@ -346,22 +353,22 @@ function showIdle(): void {
   show(idleText(), enabled && driveMode === "ai" && !loading ? sortedDrivers() : undefined);
 }
 function idleText(): string {
-  if (!enabled) return "自己开：由你控制车辆，正常保存个人成绩。F8 可切换 AI / 手动。";
-  if (driveMode === "replay" && !imported) return "指法重放：先选择 JSON 文件，再点击“一键开始重放”。";
-  if (driveMode === "replay" && imported) return `按键重放：${imported.name} · ${kartName(imported)} · #${imported.kart}\n` +
-    `${imported.ticks.length} 拍 · ${imported.laps} 圈 · 飞宠 ${imported.flyingPet.equipped ? imported.flyingPet.itemId : "无"}` +
-    ` · ${imported.problems.length ? "旧版指法（按按住状态重放）" : "标准指法"}${imported.warnings.length ? `\n注意：${imported.warnings.join("；")}` : ""}\n` +
-    `${launchMessage || "点击“一键开始重放”，自动选择记录中的地图、车型和飞宠并发车。"}\n${last ? `上一场：${last.state}\n` : ""}按 F8 松手。`;
-  if (loading) return `AI 司机：${loading}`;
+  if (!enabled) return "직접 주행: 플레이어가 직접 카트를 조종하며 개인 기록이 정상 저장됩니다. F8 키로 AI / 수동 전환.";
+  if (driveMode === "replay" && !imported) return "키 입력 리플레이: 먼저 JSON 파일을 선택한 뒤 ‘원클릭 리플레이 시작’을 클릭하세요.";
+  if (driveMode === "replay" && imported) return `키 입력 리플레이: ${imported.name} · ${kartName(imported)} · #${imported.kart}\n` +
+    `${imported.ticks.length}틱 · ${imported.laps}랩 · 플라잉 펫 ${imported.flyingPet.equipped ? imported.flyingPet.itemId : "없음"}` +
+    ` · ${imported.problems.length ? "구버전 키 입력(키 유지 상태 기준 재생)" : "표준 키 입력"}${imported.warnings.length ? `\n주의: ${imported.warnings.join("; ")}` : ""}\n` +
+    `${launchMessage || "‘원클릭 리플레이 시작’을 클릭하면 기록된 트랙, 카트, 플라잉 펫을 자동 선택하고 출발합니다."}\n${last ? `이전 경기: ${last.state}\n` : ""}F8 키로 제어 해제.`;
+  if (loading) return `AI 드라이버: ${loading}`;
   const list = sortedDrivers().map(file => `${file.name} · ${kartName(file)} · ${driverRace(file)} · ${driverHz(repeatOf(file))} Hz · ${raceTime(file.seconds)}`).join("\n");
-  const before = last ? `上一场：${last.track} ${last.state}\n` : "";
-  return `${before}可用 AI 司机（按地图分组，同图用时升序）\n${list}\n${launchMessage}\n按 F8 关掉 AI、自己开`;
+  const before = last ? `이전 경기: ${last.track} ${last.state}\n` : "";
+  return `${before}사용 가능한 AI 드라이버(트랙별 그룹, 같은 트랙은 기록 오름차순)\n${list}\n${launchMessage}\nF8 키로 AI 해제 및 직접 주행`;
 }
 
 /** Download the record the live server saved for the race that just finished. */
 async function downloadLast(): Promise<void> {
   if (!last || exportBusy) return;
-  exportBusy = true; exportMessage = "正在准备上一场指法…"; updateControls();
+  exportBusy = true; exportMessage = "이전 경기 키 입력 파일 준비 중…"; updateControls();
   try {
     let response: Response | undefined;
     for (let attempt = 0; attempt < 8; attempt++) {
@@ -369,16 +376,16 @@ async function downloadLast(): Promise<void> {
       if (response.ok) break;
       if (attempt < 7) await new Promise(resolve => setTimeout(resolve, 250));
     }
-    if (!response?.ok) throw new Error(`服务器还没有保存这场指法（HTTP ${response?.status ?? "?"}）`);
+    if (!response?.ok) throw new Error(`서버에 이 경기의 키 입력 파일이 아직 저장되지 않았습니다(HTTP ${response?.status ?? "?"})`);
     const blob = await response.blob();
     const name = response.headers.get("Content-Disposition")?.match(/filename="([^"]+)"/)?.[1] || "kart-ai-trajectory.json";
     const url = URL.createObjectURL(blob), link = document.createElement("a");
     link.href = url; link.download = name;
     document.body.append(link); link.click(); link.remove();
     setTimeout(() => URL.revokeObjectURL(url), 60000);
-    exportMessage = `已开始下载：${name}`;
+    exportMessage = `다운로드 시작: ${name}`;
   } catch (error) {
-    exportMessage = `导出失败：${error instanceof Error ? error.message : String(error)}`;
+    exportMessage = `내보내기 실패: ${error instanceof Error ? error.message : String(error)}`;
   } finally {
     exportBusy = false; updateControls();
   }
@@ -395,9 +402,9 @@ async function watchDriver(file: DriverFile | Trajectory): Promise<void> {
     host.shell.started || host.shell.current !== "Ready" || host.shell.isReadyStageOpening ||
     host.shell.modal || controller.readyModalBusy() || controller.multiplayer || controller.activeGarage || controller.activeHouse;
   if (unavailable()) {
-    launchMessage = "请先回到大厅或计时赛准备界面，关闭其他窗口后再开始。"; updateControls(); showIdle(); return;
+    launchMessage = "먼저 로비 또는 타임어택 준비 화면으로 돌아가 다른 창을 닫은 뒤 시작해 주세요."; updateControls(); showIdle(); return;
   }
-  launching = file; launchMessage = `正在准备：${file.name} · ${kartName(file)}…`;
+  launching = file; launchMessage = `준비 중: ${file.name} · ${kartName(file)}…`;
   updateControls(); showIdle();
   const previous = host.getSelection(), previousOptions = host.getReadyOptions();
   const previousProfile = replay ? host.getProfile() : undefined;
@@ -406,16 +413,16 @@ async function watchDriver(file: DriverFile | Trajectory): Promise<void> {
   try {
     const library = host.getLibrary();
     const [tracks, garage] = await Promise.all([library.timeAttackTrackCatalog(), library.timeAttackGarageCatalog()]);
-    if (unavailable()) throw new Error("游戏界面已变化，请回到大厅或计时赛准备界面重试。");
+    if (unavailable()) throw new Error("게임 화면이 변경되었습니다. 로비 또는 타임어택 준비 화면으로 돌아가 다시 시도해 주세요.");
     const track = tracks.find((entry: any) => String(entry.id).toLowerCase() === file.track.toLowerCase());
     const kart = garage.karts.find((entry: any) => entry.itemId === (file.kart ?? 0) &&
       (file.kart ? true : entry.systemKey === "practiceKart"));
-    if (!track) throw new Error(`找不到地图：${file.name}`);
-    if (!kart) throw new Error(`找不到车型：${kartName(file)}`);
-    if (!previous?.characterPath || !previous.characterItemId) throw new Error("角色尚未准备好，请登录后重试。");
+    if (!track) throw new Error(`트랙을 찾을 수 없습니다: ${file.name}`);
+    if (!kart) throw new Error(`카트를 찾을 수 없습니다: ${kartName(file)}`);
+    if (!previous?.characterPath || !previous.characterItemId) throw new Error("캐릭터가 아직 준비되지 않았습니다. 로그인 후 다시 시도해 주세요.");
     if (replay?.flyingPet.equipped && !garage.equipment.some((entry: any) =>
       entry.category === 52 && entry.itemId === replay.flyingPet.itemId))
-      throw new Error(`找不到记录中的飞宠：${replay.flyingPet.itemId}`);
+      throw new Error(`기록에 있는 플라잉 펫을 찾을 수 없습니다: ${replay.flyingPet.itemId}`);
     const selection = { ...previous, mapPath: track.path, trackId: track.id,
       vehiclePath: kart.path, vehicleItemId: kart.itemId, vehicleSystemKey: kart.systemKey,
       story: undefined, ranked: undefined };
@@ -438,7 +445,7 @@ async function watchDriver(file: DriverFile | Trajectory): Promise<void> {
     if (!replay) pinnedDriver = file as DriverFile;
     await controller.startRaceFromReady(selection, options);
     // The shared starter reports load errors itself and resolves; require a published race.
-    if (!host.shell.started || host.shell.current === "Ready") throw new Error("比赛未能开始，请检查游戏提示后重试。");
+    if (!host.shell.started || host.shell.current === "Ready") throw new Error("경기를 시작하지 못했습니다. 게임 안내를 확인한 후 다시 시도해 주세요.");
     launchMessage = "";
   } catch (error) {
     if (!replay) pinnedDriver = previousDriver;
@@ -448,7 +455,7 @@ async function watchDriver(file: DriverFile | Trajectory): Promise<void> {
       controller.activeRandomGroup = previousGroup;
       controller.randomTrackSession.selectGroup(previousGroup?.id);
     }
-    launchMessage = `进入失败：${error instanceof Error ? error.message : String(error)}`;
+    launchMessage = `입장 실패: ${error instanceof Error ? error.message : String(error)}`;
   } finally {
     launching = undefined; updateControls();
     if (!race) showIdle();
@@ -464,7 +471,7 @@ export async function aiStartRace(host: any, selection: any): Promise<void> {
 function selectMode(mode: DriveMode): void {
   if (launching) return;
   if (mode === driveMode) { updateControls(); showIdle(); return; }
-  if (race) leave("已切换驾驶模式，自动驾驶已松手；本场不计个人成绩");
+  if (race) leave("주행 모드가 전환되어 자동 주행을 해제했습니다. 이번 경기는 개인 기록에 반영되지 않습니다");
   driveMode = mode;
   enabled = mode !== "manual";
   if (enabled) lastAutoMode = mode;
@@ -500,15 +507,15 @@ function mountImport(): void {
   `;
   document.head.appendChild(style);
   const controls = document.createElement("div"); controls.className = "ks-ai-import";
-  controls.setAttribute("aria-label", "驾驶模式");
+  controls.setAttribute("aria-label", "주행 모드");
   const heading = document.createElement("div"); heading.className = "ks-drive-head";
-  const title = document.createElement("b"); title.textContent = "驾驶模式";
+  const title = document.createElement("b"); title.textContent = "주행 모드";
   const toggle = document.createElement("button"); toggle.type = "button";
   heading.append(title, toggle);
   const modes = document.createElement("div"); modes.className = "ks-drive-modes";
-  modes.setAttribute("role", "group"); modes.setAttribute("aria-label", "选择驾驶方式");
+  modes.setAttribute("role", "group"); modes.setAttribute("aria-label", "주행 방식 선택");
   const buttons = new Map<DriveMode, HTMLButtonElement>();
-  for (const [mode, label] of [["ai", "AI 开"], ["replay", "指法重放"], ["manual", "自己开"]] as const) {
+  for (const [mode, label] of [["ai", "AI 주행"], ["replay", "키 입력 리플레이"], ["manual", "직접 주행"]] as const) {
     const button = document.createElement("button"); button.type = "button"; button.textContent = label;
     button.dataset.driveMode = mode; button.addEventListener("click", () => { importError = ""; selectMode(mode); });
     modes.appendChild(button); buttons.set(mode, button);
@@ -516,14 +523,14 @@ function mountImport(): void {
   const result = document.createElement("div"); result.className = "ks-drive-result";
   const resultText = document.createElement("span");
   const exportLast = document.createElement("button");
-  exportLast.type = "button"; exportLast.textContent = "导出上一场指法 · JSON"; exportLast.dataset.exportLast = "";
+  exportLast.type = "button"; exportLast.textContent = "이전 경기 키 입력 내보내기 · JSON"; exportLast.dataset.exportLast = "";
   exportLast.addEventListener("click", () => { void downloadLast(); });
   result.append(resultText, exportLast);
   const details = document.createElement("div"); details.className = "ks-drive-details";
   const keySetting = document.createElement("label"); keySetting.className = "ks-drive-key-setting";
   const keyCheckbox = document.createElement("input"); keyCheckbox.type = "checkbox"; keyCheckbox.checked = keysVisible;
   keyCheckbox.dataset.showKeys = ""; keyCheckbox.setAttribute("role", "switch");
-  const keyLabel = document.createElement("span"); keyLabel.textContent = "显示键位";
+  const keyLabel = document.createElement("span"); keyLabel.textContent = "키 표시";
   keySetting.append(keyCheckbox, keyLabel);
   keyCheckbox.addEventListener("change", () => {
     keysVisible = keyCheckbox.checked;
@@ -533,10 +540,10 @@ function mountImport(): void {
   const files = document.createElement("div"); files.className = "ks-drive-files";
   const pick = document.createElement("button"), clear = document.createElement("button"), start = document.createElement("button"), status = document.createElement("div");
   const input = document.createElement("input");
-  pick.type = clear.type = "button"; pick.textContent = "选择指法 JSON"; clear.textContent = "清除文件";
+  pick.type = clear.type = "button"; pick.textContent = "키 입력 JSON 선택"; clear.textContent = "파일 지우기";
   start.type = "button"; start.className = "ks-replay-start"; start.dataset.replayStart = "";
   input.type = "file"; input.accept = ".json,application/json"; input.hidden = true;
-  input.setAttribute("aria-label", "导入逐 tick 按键 JSON");
+  input.setAttribute("aria-label", "틱별 키 입력 JSON 가져오기");
   status.className = "ks-drive-status"; status.setAttribute("role", "status");
   files.append(pick, clear, start); details.append(keySetting, files, status);
   let collapsed = false, importError = "";
@@ -549,19 +556,19 @@ function mountImport(): void {
     result.hidden = !finished;
     if (finished) {
       const ms = Number(last.ms);
-      resultText.textContent = exportMessage || `上一场：${Number.isFinite(ms) ? seconds(ms) : last.state}`;
+      resultText.textContent = exportMessage || `이전 경기: ${Number.isFinite(ms) ? seconds(ms) : last.state}`;
       exportLast.disabled = exportBusy;
-      exportLast.textContent = exportBusy ? "正在准备…" : "导出上一场指法 · JSON";
+      exportLast.textContent = exportBusy ? "준비 중…" : "이전 경기 키 입력 내보내기 · JSON";
     }
     clear.hidden = !imported; pick.disabled = clear.disabled = Boolean(race || launching);
     start.hidden = !imported; start.disabled = !imported || Boolean(race || launching);
-    start.textContent = launching ? "正在准备…" : "一键开始重放";
-    toggle.textContent = collapsed ? "展开" : "收起";
+    start.textContent = launching ? "준비 중…" : "원클릭 리플레이 시작";
+    toggle.textContent = collapsed ? "펼치기" : "접기";
     toggle.setAttribute("aria-expanded", String(!collapsed));
-    status.textContent = importError || (driveMode === "manual" ? "方向键驾驶，Shift 漂移，Ctrl 氮气，Space 超越。个人成绩与回放正常保存。"
-      : driveMode === "ai" ? `${launchMessage || loading || `已准备 ${drivers.size} 个 AI 司机。点击左下角“进入并观看”，自动选图、选车并开始计时赛。`}\nAI 从下一场发车接管；按 F8 随时松手。本场由 AI 开过则不计个人成绩。`
-      : imported ? `已载入：${imported.name} / ${imported.track} / k${imported.kart} / ${imported.laps} 圈 / 飞宠 ${imported.flyingPet.equipped ? imported.flyingPet.itemId : "无"}。\n${launchMessage || "点击“一键开始重放”，自动选图、选车并开始计时赛。"}${imported.environment ? "" : "旧记录无车辆参数，将检查起步状态和轨迹偏差。"}`
-      : "选择本地逐 tick 指法 JSON，导入后可一键开始重放。未导入文件时不会自动驾驶。");
+    status.textContent = importError || (driveMode === "manual" ? "방향키로 주행, Shift 드리프트, Ctrl 부스터, Space 익시드. 개인 기록과 리플레이가 정상 저장됩니다."
+      : driveMode === "ai" ? `${launchMessage || loading || `AI 드라이버 ${drivers.size}개가 준비되었습니다. 왼쪽 아래 ‘입장 후 관전’을 클릭하면 트랙과 카트를 자동 선택하고 타임어택을 시작합니다.`}\nAI는 다음 경기 출발 시 제어권을 넘겨받으며 F8 키로 언제든 해제할 수 있습니다. AI가 주행한 경기는 개인 기록에 반영되지 않습니다.`
+      : imported ? `불러옴: ${imported.name} / ${imported.track} / k${imported.kart} / ${imported.laps}랩 / 플라잉 펫 ${imported.flyingPet.equipped ? imported.flyingPet.itemId : "없음"}.\n${launchMessage || "‘원클릭 리플레이 시작’을 클릭하면 트랙과 카트를 자동 선택하고 타임어택을 시작합니다."}${imported.environment ? "" : "구버전 기록에는 차량 파라미터가 없어 출발 상태와 궤적 편차를 점검합니다."}`
+      : "로컬 틱별 키 입력 JSON을 선택하면 원클릭으로 리플레이를 시작할 수 있습니다. 파일을 불러오지 않으면 자동 주행하지 않습니다.");
   };
   toggle.addEventListener("click", () => { collapsed = !collapsed; updateControls(); });
   start.addEventListener("click", () => { if (imported) { importError = ""; void watchDriver(imported); } });
@@ -571,14 +578,14 @@ function mountImport(): void {
     if (!file || race || launching) return;
     try {
       if (!/\.json$/i.test(file.name) || /[<>:"/\\|?*\x00-\x1f]/.test(file.name) || /[. ]$/.test(file.name) ||
-          /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(file.name)) throw new Error("文件名不合法，请选择有效的 .json 文件。");
-      if (file.size > 32 * 1024 * 1024) throw new Error("JSON 不能超过 32 MB。");
+          /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(file.name)) throw new Error("파일 이름이 올바르지 않습니다. 유효한 .json 파일을 선택해 주세요.");
+      if (file.size > 32 * 1024 * 1024) throw new Error("JSON 파일 크기는 32 MB를 초과할 수 없습니다.");
       const recording = parseTrajectory(JSON.parse(await file.text()));
-      if (race || launching) throw new Error("请先结束当前比赛或等待准备完成，再导入记录。");
+      if (race || launching) throw new Error("현재 경기를 종료하거나 준비가 완료된 후 기록을 가져와 주세요.");
       imported = recording; last = undefined; importError = ""; launchMessage = "";
       exportMessage = "";
       selectMode("replay");
-    } catch (error) { importError = "导入失败：" + (error instanceof Error ? error.message : String(error)); updateControls(); }
+    } catch (error) { importError = "가져오기 실패: " + (error instanceof Error ? error.message : String(error)); updateControls(); }
     finally { input.value = ""; }
   });
   clear.addEventListener("click", () => {
@@ -593,7 +600,7 @@ export function aiReadyShown(controller?: any): void {
   if (typeof document === "undefined") return;
   if (controller) readyController = controller;
   void refreshKeyStyle();
-  if (race) leave("已返回准备界面，AI 已松手（不计个人成绩）");
+  if (race) leave("준비 화면으로 돌아가 AI 제어를 해제했습니다(개인 기록 미반영)");
   showKeys();
   shown = "";
   showIdle();
@@ -611,9 +618,9 @@ async function loadDrivers(): Promise<void> {
       new Policy(file);  // throws on a damaged file
       drivers.set(driverKey(file.track, file.kart ?? 0, file.repeat, file), file);
     }
-    loading = drivers.size ? "" : "还没有做好的 AI 司机（先执行 python webclone\\live\\live.py driver 图）";
+    loading = drivers.size ? "" : "준비된 AI 드라이버가 없습니다(먼저 `python webclone\\live\\live.py driver <트랙>`을 실행하세요)";
   } catch (error) {
-    loading = `读 AI 司机失败：${error instanceof Error ? error.message : error}`;
+    loading = `AI 드라이버 불러오기 실패: ${error instanceof Error ? error.message : error}`;
   }
   updateControls();
   if (!race) showIdle();
@@ -656,11 +663,11 @@ function pageRules(host: any, v: any): Rules {
 
 function ruleDifferences(trained: Rules, page: Rules): string[] {
   const differing: string[] = [];
-  if (Object.entries(trained.shape).some(([name, value]) => (page.shape as any)[name] !== value)) differing.push("车身尺寸");
+  if (Object.entries(trained.shape).some(([name, value]) => (page.shape as any)[name] !== value)) differing.push("차체 크기");
   if (Object.keys(trained.clipMs).length !== Object.keys(page.clipMs).length ||
-      Object.entries(trained.clipMs).some(([state, ms]) => page.clipMs[state] !== ms)) differing.push("变形动画的时长");
+      Object.entries(trained.clipMs).some(([state, ms]) => page.clipMs[state] !== ms)) differing.push("변신 애니메이션 길이");
   if (trained.visual && Object.entries(trained.visual).some(([name, value]) => (page.visual as any)?.[name] !== value))
-    differing.push("变形触发配置");
+    differing.push("변신 트리거 설정");
   return differing;
 }
 
@@ -669,46 +676,46 @@ function begin(host: any, lifecycle: any, file: DriverFile | Trajectory, nowMs: 
   const notes: string[] = [];
   const replay = (file as any).mode === "replay" ? file as Trajectory : undefined;
   if (String(track.data.trackId).toLowerCase() !== file.track.toLowerCase() || selectedKart(host) !== (file.kart ?? 0))
-    throw new Error(`按键记录需要赛道 ${file.track}、车型 #${file.kart ?? 0}，请返回准备界面选择后按 F8 打开`);
+    throw new Error(`키 입력 기록에는 트랙 ${file.track}, 카트 #${file.kart ?? 0}이(가) 필요합니다. 준비 화면에서 선택한 뒤 F8 키로 활성화해 주세요`);
   if (replay) {
     const pet = Number(host.userProfile?.equipment?.itemIds?.[52] ?? 0);
-    if (pet !== (replay.flyingPet.itemId ?? 0)) throw new Error(`飞宠不匹配：记录需要 ${replay.flyingPet.equipped ? replay.flyingPet.itemId : "无飞宠"}`);
-    if (!replay.environment) notes.push("旧记录没有车辆参数，重放将监测轨迹偏差");
+    if (pet !== (replay.flyingPet.itemId ?? 0)) throw new Error(`플라잉 펫 불일치: 기록에는 ${replay.flyingPet.equipped ? replay.flyingPet.itemId : "플라잉 펫 없음"}이(가) 필요합니다`);
+    if (!replay.environment) notes.push("구버전 기록에는 차량 파라미터가 없어 리플레이 중 궤적 편차를 모니터링합니다");
   }
   const model = replay ? undefined : file as DriverFile;
-  if (model && model.driverVersion !== 8) throw new Error("AI 司机使用旧版训练环境，请在训练面板点“更新所有未更新司机”后刷新本页面");
+  if (model && model.driverVersion !== 8) throw new Error("AI 드라이버가 구버전 학습 환경을 사용하고 있습니다. 학습 패널에서 ‘미업데이트 드라이버 전체 업데이트’를 클릭한 후 이 페이지를 새로고침하세요");
   const differing = tuningDifferences(replay?.environment ?? model ?? {}, v);
   if (differing.length) throw new Error(replay
-    ? `车辆参数和按键记录不一致（${differing.slice(0, 3).join("、")}），请使用录制时的车辆配置`
+    ? `차량 파라미터가 키 입력 기록과 일치하지 않습니다(${differing.slice(0, 3).join(", ")}). 녹화 당시의 차량 설정을 사용해 주세요`
     : model?.build
-      ? `车辆参数和 AI 基准不一致（${differing.slice(0, 3).join("、")}），AI 未接管：这个司机是带改装训练的（${model.buildLabel ?? model.build}），请先在车库把这辆车改成同样的改装`
-      : `车辆参数和 AI 基准不一致（${differing.slice(0, 3).join("、")}），AI 未接管，请在训练面板点“更新所有未更新司机”后刷新本页面；如果这辆车在车库里改装过，请在训练面板选车时填上同样的改装再训练`);
-  if (track.data.lapTarget !== file.laps) throw new Error(`圈数和${replay ? "按键记录" : "AI 基准"}不一致：网页 ${track.data.lapTarget} 圈、需要 ${file.laps} 圈`);
+      ? `차량 파라미터가 AI 기준과 일치하지 않아(${differing.slice(0, 3).join(", ")}) AI가 제어권을 넘겨받지 않았습니다. 이 드라이버는 튜닝 상태로 학습되었습니다(${model.buildLabel ?? model.build}). 먼저 차고에서 동일한 튜닝으로 맞춰 주세요`
+      : `차량 파라미터가 AI 기준과 일치하지 않아(${differing.slice(0, 3).join(", ")}) AI가 제어권을 넘겨받지 않았습니다. 학습 패널에서 ‘미업데이트 드라이버 전체 업데이트’를 클릭한 후 새로고침하세요. 차고에서 카트를 튜닝했다면 학습 패널에서 동일한 튜닝을 입력해 다시 학습해 주세요`);
+  if (track.data.lapTarget !== file.laps) throw new Error(`랩 수가 ${replay ? "키 입력 기록" : "AI 기준"}과 일치하지 않습니다: 현재 ${track.data.lapTarget}랩, 필요 ${file.laps}랩`);
   kart = pageRules(host, v);
-  if (model && (!model.rules?.visual || !model.tuning || !model.profileDigest)) throw new Error("AI 司机缺少实车资源配置，请在训练面板点“更新所有未更新司机”后刷新本页面");
+  if (model && (!model.rules?.visual || !model.tuning || !model.profileDigest)) throw new Error("AI 드라이버에 실제 카트 리소스 설정이 없습니다. 학습 패널에서 ‘미업데이트 드라이버 전체 업데이트’를 클릭한 후 이 페이지를 새로고침하세요");
   const rulesToCheck = replay?.environment?.rules ?? model?.rules;
   if (rulesToCheck) {
     const rules = ruleDifferences(rulesToCheck, kart);
     if (rules.length) throw new Error(replay
-      ? `车辆资源和按键记录不一致（${rules.join("、")}），请使用录制时的游戏版本和车辆配置`
-      : `车辆资源和 AI 基准不一致（${rules.join("、")}），AI 未接管，请在训练面板点“更新所有未更新司机”后刷新本页面`);
+      ? `차량 리소스가 키 입력 기록과 일치하지 않습니다(${rules.join(", ")}). 녹화 당시의 게임 버전과 차량 설정을 사용해 주세요`
+      : `차량 리소스가 AI 기준과 일치하지 않아(${rules.join(", ")}) AI가 제어권을 넘겨받지 않았습니다. 학습 패널에서 ‘미업데이트 드라이버 전체 업데이트’를 클릭한 후 이 페이지를 새로고침하세요`);
   }
   // Options of the touch layout that change what a key press does; the training environment has neither.
-  if (host.autoForward?.enabled) { host.autoForward.setEnabled(false); notes.push("已关掉“自动前进”"); }
-  if (host.nitroSeamless && host.nitroSeamless.mode !== "off") { host.nitroSeamless.setMode("off"); notes.push("已关掉“氮气连喷”"); }
-  // 双喷: a recording is replayed under the rule it was driven with: the AI 榜's (only the file's own booster-key
+  if (host.autoForward?.enabled) { host.autoForward.setEnabled(false); notes.push("‘자동 전진’을 껐습니다"); }
+  if (host.nitroSeamless && host.nitroSeamless.mode !== "off") { host.nitroSeamless.setMode("off"); notes.push("‘연속 부스터’를 껐습니다"); }
+  // 더블 부스터: a recording is replayed under the rule it was driven with: the AI 랭킹's (only the file's own booster-key
   // taps arm the dual booster) or the automatic one. A driver keeps the player's setting, and the export names it.
   const playerDualBoost = !!v.dualBoostAuto;
   let restoreDualBoost: (() => void) | undefined;
   if (replay && replay.dualBoostAuto !== playerDualBoost && typeof v.setDualBoostAuto === "function") {
     v.setDualBoostAuto(replay.dualBoostAuto, selectedKart(host));
     restoreDualBoost = () => v.setDualBoostAuto(playerDualBoost, selectedKart(host));
-    notes.push(replay.dualBoostAuto ? "这份指法依赖自动双喷，本场按开着自动双喷重放" : "这份指法按 AI 榜的规则记录，本场关闭自动双喷重放");
+    notes.push(replay.dualBoostAuto ? "이 키 입력 파일은 자동 더블 부스터에 의존하므로 이번 경기에서는 자동 더블 부스터를 켠 채 리플레이합니다" : "이 키 입력 파일은 AI 랭킹 규칙으로 기록되어 이번 경기에서는 자동 더블 부스터를 끄고 리플레이합니다");
   }
   // Keys the player was holding are let go, so the driver starts from nothing pressed like in training.
   host.input.cancelGameplayInput();
   exportMessage = "";
-  clock.hold(file.tickMs, () => { if (race && !race.host.paused && ++race.idle > 120) leave("比赛中断，AI 已松手"); }, nowMs);
+  clock.hold(file.tickMs, () => { if (race && !race.host.paused && ++race.idle > 120) leave("경기가 중단되어 AI 제어를 해제했습니다"); }, nowMs);
   const driver = replay ? new TrajectoryDriver(replay) : new Driver(new Policy(model!),
     new Observer(track.surface, buildLiveTrack(track.data.sections, track.surface, track.data.trackId, track.data.firstSection),
       model!.obsDim, file.laps, model!.finishDriftGuard === true));
@@ -790,10 +797,10 @@ function leave(why: string, ms = 0): void {
     decisions: current.driver instanceof Driver ? current.driver.decisions : undefined,
     keyChanges: current.keyChanges.length, keyFlips: current.keyFlips };
   if (current.replay) {
-    const summary = `按键重放 ${current.trace.length}/${current.replay.ticks.length} 拍`;
-    why += `；${summary}；${current.firstDifference ?? (current.replay.start ? "已播放部分未检测到轨迹偏差" : "这份指法只有按键事件，没有可核对的车辆状态")}`;
+    const summary = `키 입력 리플레이 ${current.trace.length}/${current.replay.ticks.length}틱`;
+    why += `; ${summary}; ${current.firstDifference ?? (current.replay.start ? "재생 구간에서 궤적 편차가 감지되지 않았습니다" : "이 키 입력 파일에는 키 이벤트만 있고 대조할 차량 상태가 없습니다")}`;
   }
-  // A 指法标准 file (FINGERING_STANDARD.md): the race it was driven in and every tick's ordered key events are
+  // A 키 입력 표준 file (FINGERING_STANDARD.md): the race it was driven in and every tick's ordered key events are
   // the core; held keys, the trainer's action id and the kart's state are diagnostic extensions.
   const raced = current.metadata, built = (raced as { build?: string }).build;
   last = { format: "kart-ai-live-trajectory-v1", source: "web-live", exportedAt: new Date().toISOString(),
@@ -801,12 +808,12 @@ function leave(why: string, ms = 0): void {
       region: raced.speedVersion, speed: raced.speed, booster: raced.booster, startSlot: 0 }) },
     environment: current.environment, playback: current.replay ? { firstDifference: current.firstDifference ?? null, expectedTicks: current.replay.ticks.length } : undefined,
     // dualBoostAuto true: the kart armed its dual boosters by itself and the file has no key presses for them. The
-    // game's AI 榜 turns that off; the panel writes the taps into such a file before it hands it out (指法标准, 双喷).
+    // game's AI 랭킹 turns that off; the panel writes the taps into such a file before it hands it out (키 입력 표준, 더블 부스터).
     race: { ...current.metadata, dualBoostAuto: current.dualBoostAuto, state: why, raceMs: ms, ticks: current.trace.length,
-      // The garage build (改装) travels as race.build; the game's AI 榜 drives stock karts only.
-      notes: built ? [...current.notes, `用改装后的车辆跑出（改装码 ${built}）：游戏的 AI 榜只用原厂车，上榜后走线和成绩会不同`] : current.notes }, timing,
+      // The garage build (튜닝) travels as race.build; the game's AI 랭킹 drives stock karts only.
+      notes: built ? [...current.notes, `튜닝 카트로 주행한 기록(튜닝 코드 ${built}): 게임 AI 랭킹은 순정 카트만 사용하므로 등록 시 주행 라인과 기록이 달라질 수 있습니다`] : current.notes }, timing,
     keyChanges: current.keyChanges,
-    keys: { order: KEYS.map(([name]) => name), labels: { up: "前进", down: "刹车/后退", left: "左转", right: "右转", drift: "漂移", boost: "加速器", exceed: "超越" } },
+    keys: { order: KEYS.map(([name]) => name), labels: { up: "전진", down: "브레이크/후진", left: "좌회전", right: "우회전", drift: "드리프트", boost: "부스터", exceed: "익시드" } },
     ticks: current.trace.map((state, tick) => ({ tick, timeMs: tick * timing.tickMs, action: state[10], keys: current.tickKeys[tick] ?? {}, state,
       edges: current.tickEdges[tick] ?? [] })),
     track: current.file.name, state: why, ms, tickCount: current.trace.length, trace: current.trace, start: current.start, notes: current.notes };
@@ -850,7 +857,7 @@ function beforeInput(stage: any, nowMs: number): void {
   const host = stage.host, lifecycle = host.session.lifecycle, phase: number = lifecycle.phase;
   if (typeof document !== "undefined" && (phase === COUNTDOWN || phase === RACING))
     document.documentElement.classList.add("ks-ai-race-screen");
-  if (race && (race.lifecycle !== lifecycle || race.startAtMs !== lifecycle.startAtMs)) leave("换了一场比赛，AI 已松手");
+  if (race && (race.lifecycle !== lifecycle || race.startAtMs !== lifecycle.startAtMs)) leave("경기가 변경되어 AI 제어를 해제했습니다");
   if (!race) {
     // A race is taken from its countdown only, once.
     if (phase !== COUNTDOWN || (seenLifecycle === lifecycle && seenStartAtMs === lifecycle.startAtMs)) return;
@@ -862,7 +869,7 @@ function beforeInput(stage: any, nowMs: number): void {
       : driverFor(id, kartId, host.getReadyOptions?.(), host.getPhysics?.());
     if (driveMode === "replay" && !file) { showIdle(); return; }
     if (!file) {
-      show(`AI 司机：${loading || `这张图（${id}）没有当前车型（${kartId || "练习用卡丁车 V1"}）的 AI 司机`}，这场你自己开`);
+      show(`AI 드라이버: ${loading || `이 트랙(${id})에 현재 카트(${kartId || "연습용 카트 V1"})용 AI 드라이버가 없습니다`}. 이번 경기는 직접 주행해 주세요`);
       return;
     }
     race = begin(host, lifecycle, file, nowMs);
@@ -874,7 +881,7 @@ function beforeInput(stage: any, nowMs: number): void {
   const current = race, v = host.getPhysics(), { driver, file } = current;
   current.idle = 0;
   dropPlayerKeys(host.input);
-  const head = current.replay ? `按键重放：${file.name} · ${kartName(file)}` : `AI 司机：${file.name} · ${kartName(file)}（基准成绩 ${seconds(file.seconds * 1000)}）`, notes = current.notes.length ? `\n注意：${current.notes.join("；")}` : "";
+  const head = current.replay ? `키 입력 리플레이: ${file.name} · ${kartName(file)}` : `AI 드라이버: ${file.name} · ${kartName(file)} (기준 기록 ${seconds(file.seconds * 1000)})`, notes = current.notes.length ? `\n주의: ${current.notes.join("; ")}` : "";
   if (phase === COUNTDOWN) {
     current.nowMs = nowMs;
     // One step has to land exactly on the start instant: the 7 s countdown is not a whole number of steps.
@@ -888,7 +895,7 @@ function beforeInput(stage: any, nowMs: number): void {
       v.synchronizeClock(nowMs);
       if (nowMs >= warmupAt) current.warmupStarted = true;
     }
-    show(`${head}\n倒计时结束后 AI 开车（按 F8 改成自己开）${notes}`);
+    show(`${head}\n카운트다운 종료 후 AI가 주행합니다(F8 키로 직접 주행 전환)${notes}`);
     return;
   }
   // A frame in which the page clock stood still (the display refreshes faster than the steps): no physics step came
@@ -906,7 +913,7 @@ function beforeInput(stage: any, nowMs: number): void {
     if (expected && !current.firstDifference) {
       const i = current.trace.length - 1;
       const difference = trajectoryDifference(current.trace[i]!, expected);
-      if (difference) { current.firstDifference = `第 ${i + 1} 拍开始偏离：${difference}`; current.notes.push(current.firstDifference); }
+      if (difference) { current.firstDifference = `${i + 1}번째 틱부터 편차 발생: ${difference}`; current.notes.push(current.firstDifference); }
     }
   }
   if (phase !== RACING) {
@@ -914,10 +921,10 @@ function beforeInput(stage: any, nowMs: number): void {
     // The page's race clock is at 0 on the tick of the start instant, training's at 16 ms: one tick less here.
     const expected = current.replay ? current.replay.raceMs : Math.round(file.seconds * 1000) - file.tickMs;
     const same = current.replay
-      ? !current.replay.timed ? "" : ms === expected ? "，用时与原记录一致" : `，原记录用时 ${seconds(expected)}`
-      : ms === expected ? "，和训练时一模一样，网页的表比训练端少记一拍"
-      : `，和训练时不完全一样（照训练时的跑法应是 ${seconds(expected)}）`;
-    leave(lifecycle.finishAtMs ? `${current.replay ? "按键重放" : "AI"}跑完：${seconds(ms)}${same}（不记入你的成绩）` : "比赛结束", ms);
+      ? !current.replay.timed ? "" : ms === expected ? ", 원본 기록과 동일한 완주 시간" : `, 원본 기록 ${seconds(expected)}`
+      : ms === expected ? ", 학습 시와 완전히 동일하며 웹 타이머가 학습 환경보다 1틱 적게 기록됩니다"
+      : `, 학습 시와 다소 다릅니다(학습 기준 예상 기록: ${seconds(expected)})`;
+    leave(lifecycle.finishAtMs ? `${current.replay ? "키 입력 리플레이" : "AI"} 완주: ${seconds(ms)}${same} (개인 기록 미반영)` : "경기 종료", ms);
     return;
   }
   if (host.shell.halted) return;
@@ -925,11 +932,11 @@ function beforeInput(stage: any, nowMs: number): void {
     current.state = "driving"; current.start = row(v, 0);
     if (current.replay?.start) {
       const difference = trajectoryDifference(current.start, current.replay.start);
-      if (difference) { leave(`起步状态不匹配，已取消按键重放：${difference}`); return; }
+      if (difference) { leave(`출발 상태가 일치하지 않아 키 입력 리플레이를 취소했습니다: ${difference}`); return; }
     }
   }
   if (current.replay && driver.ticks >= current.replay.ticks.length) {
-    leave("按键记录播放完毕，已松手（未到终点）"); return;
+    leave("키 입력 기록 재생이 끝나 제어를 해제했습니다(결승선 미도달)"); return;
   }
   const forward = !!current.held.up;
   const route = host.getTrack().getRouteState(v);
@@ -937,10 +944,10 @@ function beforeInput(stage: any, nowMs: number): void {
   // The game's start-boost window is one frame longer than the training environment's: the frame 112 ms after the
   // start still counts here. A driver that first presses forward on exactly that frame gets a boost only here.
   if (!current.replay && driver.ticks === 7 && keys.up !== forward && v.runtime.physicsState === 0)
-    current.notes.push("起步喷火的时机落在网页和训练环境判定不同的那一帧，成绩可能和训练端不同");
+    current.notes.push("스타트 부스터 타이밍이 웹과 학습 환경의 판정이 갈리는 프레임에 걸려 기록이 학습 환경과 다를 수 있습니다");
   press(current, keys, driver instanceof TrajectoryDriver ? driver.edges : undefined);
   current.pending = true;
-  if (driver.ticks % 8 === 1) show(`${head}\nAI 正在开车 · ${seconds((nowMs - lifecycle.startAtMs))}（按 F8 改成自己开）${notes}`);
+  if (driver.ticks % 8 === 1) show(`${head}\nAI 주행 중 · ${seconds((nowMs - lifecycle.startAtMs))} (F8 키로 직접 주행 전환)${notes}`);
 }
 
 /** Called by the game where a race puts the kart on the start grid, before it works out the slot's place. */
@@ -965,8 +972,8 @@ export function aiBeforeInput(stage: any, nowMs: number): void {
     enabled = false; driveMode = "manual"; updateControls();
     const text = error instanceof Error ? error.stack ?? error.message : String(error);
     console.error("AI driver stopped:", error);
-    leave(`AI 出错，已松手：${text.split("\n")[0]}`);
-    show(`AI 司机：出错，已关闭（${text.split("\n")[0]}）`);
+    leave(`AI 오류로 제어를 해제했습니다: ${text.split("\n")[0]}`);
+    show(`AI 드라이버: 오류 발생으로 종료됨(${text.split("\n")[0]})`);
   }
 }
 

@@ -22,7 +22,7 @@ function trackName(track) {
 }
 export function trackDisplayName(track) {
   const name = trackName(track);
-  return isReverse(track) ? `[R]${name.replace(/^\[(?:反|R)\]\s*|[\s·]*反向\s*$/g, '').trim()}` : name;
+  return isReverse(track) ? `[R]${name.replace(/^\[(?:\u53cd|R)\]\s*|[\s·]*\u53cd\u5411\s*$/g, '').trim()}` : name;
 }
 export function trackCategory(track) {
   const key = baseId(track);
@@ -30,9 +30,9 @@ export function trackCategory(track) {
   return TRACK_THEME_LABELS[theme] || TRACK_THEME_LABELS[track.theme?.toLowerCase()] ||
     trackName(track).split(/[\s·]+/)[0] || '기타';
 }
-export function filterPickerTracks(tracks, { category = '全部赛道', query = '', item = true, speed = true } = {}) {
+export function filterPickerTracks(tracks, { category = '전체 트랙', query = '', item = true, speed = true } = {}) {
   const text = query.trim().toLowerCase();
-  return tracks.filter(track => (category === '全部赛道' || trackCategory(track) === category) &&
+  return tracks.filter(track => (category === '전체 트랙' || trackCategory(track) === category) &&
     (track.gameType !== 'item' || item) && (track.gameType !== 'speed' || speed) &&
     (!text || `${trackName(track)} ${trackDisplayName(track)} ${track.id}`.toLowerCase().includes(text)));
 }
@@ -59,8 +59,8 @@ export function mountTrackPicker({ document = globalThis.document, root = docume
   };
   const dialog = $('mapPickerDialog'), list = $('mapPickerList'), opener = $('mapPickerOpen');
   const all = [...tracks].sort((a, b) => Number(isReverse(a)) - Number(isReverse(b)));
-  const categories = ['全部赛道', ...new Set(all.map(trackCategory))];
-  let category = '全部赛道', draft = currentTrack, page = 0, metrics;
+  const categories = ['전체 트랙', ...new Set(all.map(trackCategory))];
+  let category = '전체 트랙', draft = currentTrack, page = 0, metrics;
   const element = (tag, className, text) => {
     const node = document.createElement(tag);
     if (className) node.className = className;
@@ -68,10 +68,10 @@ export function mountTrackPicker({ document = globalThis.document, root = docume
     return node;
   };
   for (const name of categories) {
-    const label = name === '全部赛道' ? '전체 트랙' : name;
+    const label = name === '전체 트랙' ? '전체 트랙' : name;
     const button = element('button', '', undefined);
     button.type = 'button'; button.dataset.mapCategory = name;
-    button.append(element('i', '', name === '全部赛道' ? '전' : label.slice(0, 1)), label);
+    button.append(element('i', '', name === '전체 트랙' ? '전' : label.slice(0, 1)), label);
     button.addEventListener('click', () => { category = name; page = 0; render(); });
     $('mapPickerCategories').append(button);
   }
@@ -146,7 +146,7 @@ export function mountTrackPicker({ document = globalThis.document, root = docume
   }
   function open() {
     if (disposed || dialog.open) return;
-    category = '全部赛道'; draft = current?.id || currentTrack; page = 0;
+    category = '전체 트랙'; draft = current?.id || currentTrack; page = 0;
     $('mapPickerSearch').value = '';
     $('mapPickerItem').checked = $('mapPickerSpeed').checked = true;
     dialog.showModal(); render(); $('mapPickerSearch').focus({ preventScroll: true });

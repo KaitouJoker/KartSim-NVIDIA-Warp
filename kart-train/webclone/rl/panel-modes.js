@@ -13,7 +13,7 @@ const DEFAULT_BACKBONES = [
 const DEFAULT_BUILD_PRESETS = [
   { id: "stock", label: "순정 카트", description: "튜닝 없이 기본 출고 물리 유지" },
   { id: "max_parts", label: "최고급 파츠", description: "세대별 최고 수치 엔진/핸들/바퀴/부스터 자동 장착" },
-  { id: "max_strengthen", label: "풀 강화", description: "1~9세대 10/10/10/5, 迅 15pt 핵심 스킬" },
+  { id: "max_strengthen", label: "풀 강화", description: "1~9세대 10/10/10/5, XUN 15pt 핵심 스킬" },
   { id: "cube_speed", label: "스피드 큐브", description: "최고속도3 + 가속도3 + 드리프트 최적화3 (c132393)" },
   { id: "cube_boost", label: "게이지 큐브", description: "최고속도3 + 개인 부스터3 + 게이지 충전3 (c135383)" },
   { id: "full_max", label: "풀 튜닝 세트", description: "최고급 파츠 + 풀 강화 + 스피드 큐브 자동 적용" },
@@ -205,7 +205,7 @@ function openCliPreview() {
   const info = storagePathsPreview(S.trainMode);
   put("cliPreviewBody", `
     <div class="cliBlock">
-      <div class="cliBlockHead"><b>1. 터미널 직접 실행 (패널/farm 없이 독립 실행, 저장 경로: <code>${esc(info.modelDir)}/</code>）</b><button type="button" class="small primary" data-act="cli-copy-text" data-cli="${esc(cmd)}">명령어 복사</button></div>
+      <div class="cliBlockHead"><b>1. 터미널 직접 실행 (패널/farm 없이 독립 실행, 저장 경로: <code>${esc(info.modelDir)}/</code>)</b><button type="button" class="small primary" data-act="cli-copy-text" data-cli="${esc(cmd)}">명령어 복사</button></div>
       <pre class="cliCode">${esc(cmd)}</pre>
     </div>
     <div class="cliBlock">
@@ -332,7 +332,7 @@ async function requestCohortPreview() {
 function modeWorkerSelectHTML(id, currentMachine) {
   const machines = panelMachines(S.o || { machines: [] }).filter(m => m.approved && m.online);
   const picked = machines.some(m => m.name === currentMachine) ? currentMachine : (machines.find(m => freeSlots(m) > 0) || machines[0])?.name || "";
-  const opts = machines.map(m => `<option value="${esc(m.name)}"${m.name === picked ? " selected" : ""}>${esc(workerAddress(m) || "로컬")} · ${esc(m.name)}（${freeSlots(m) > 0 ? `${freeSlots(m)} 슬롯 여유` : "대기열"}）</option>`).join("")
+  const opts = machines.map(m => `<option value="${esc(m.name)}"${m.name === picked ? " selected" : ""}>${esc(workerAddress(m) || "로컬")} · ${esc(m.name)} (${freeSlots(m) > 0 ? `${freeSlots(m)} 슬롯 여유` : "대기열"})</option>`).join("")
     || '<option value="">로컬 워커 오프라인 (우측 상단 CLI로 터미널 실행 가능)</option>';
   return { picked, html: `<select id="${id}">${opts}</select>` };
 }
@@ -553,8 +553,8 @@ function renderBaseStudio() {
           <button type="button" class="small" data-act="base-preview-refresh" ${S.cohortPreviewBusy ? "disabled" : ""}>${S.cohortPreviewBusy ? "계산 중…" : "미리보기 새로고침"}</button>
         </div>
       </div>
-      ${(preview.warnings || []).length ? `<p class="warnText" style="margin:0 0 8px">${esc(preview.warnings.join("；"))}</p>` : ""}
-      ${sampleRows ? `<div class="cohortTableWrap"><table class="cohortTable"><thead><tr><th>트랙</th><th>카트</th><th>튜닝</th><th>플라잉 펫</th><th class="num">샘플링 비중</th><th>작업</th></tr></thead><tbody>${sampleRows}</tbody></table></div>` : '<p class="dim">点击“미리보기 새로고침”或选择赛道/车型后查看完整展开列表。</p>'}
+      ${(preview.warnings || []).length ? `<p class="warnText" style="margin:0 0 8px">${esc(preview.warnings.join("; "))}</p>` : ""}
+      ${sampleRows ? `<div class="cohortTableWrap"><table class="cohortTable"><thead><tr><th>트랙</th><th>카트</th><th>튜닝</th><th>플라잉 펫</th><th class="num">샘플링 비중</th><th>작업</th></tr></thead><tbody>${sampleRows}</tbody></table></div>` : '<p class="dim">"미리보기 새로고침"을 누르거나 트랙/카트를 선택하면 전체 목록이 표시됩니다.</p>'}
       <div class="modeSubmitBar">
         <div class="dim">출력 경로: <code>${esc(storage.modelDir)}/</code> (가중치) · <code>${esc(storage.outputDir)}/</code> (로그/곡선/매트릭스)</div>
         <div class="row">

@@ -74,7 +74,7 @@ export async function loadRaceKarts(builder, library, map, scene, entries, repor
     catalog.karts.some(row => row.itemId === spec.kartId))?.kartId;
   const dao = catalog.characters.find(row => row.internalId?.toLowerCase() === 'dao')
     ?? catalog.characters.find(row => /character_\/dao\//i.test(row.path)) ?? catalog.characters[0];
-  if (!dao) throw Error('游戏资源缺少车手');
+  if (!dao) throw Error('게임 리소스에 라이더가 없습니다');
   const characterItems = new Map();
   const linkedItems = new Map();
   const cars = [];
@@ -82,14 +82,14 @@ export async function loadRaceKarts(builder, library, map, scene, entries, repor
     const spec = specs[slot];
     const kartId = spec.kartId;
     const identity = raceKartIdentity(catalog, kartId, fallbackKartId);
-    if (!identity) throw Error(`游戏资源缺少比赛车型 ${kartId}`);
+    if (!identity) throw Error(`게임 리소스에 레이스 카트 모델(${kartId})이 없습니다`);
     // Karts with a hidden rider carry the body in the kart asset. A linked kart
-    // (for example 呆萌狗 9, or the 奔跑 series) renders the linked actor as the
+    // (for example Damoeng Dog 9, or the Running series) renders the linked actor as the
     // vehicle itself, so no ordinary rider may be mounted on top of it.
     let linked;
     if (identity.linkCharacterId) {
       if (identity.characterAniType !== 0)
-        throw Error(`ItemKart ${identity.itemId} 出现未分析的 linked character flag 组合。`);
+        throw Error(`ItemKart ${identity.itemId}에 분석되지 않은 linked character flag 조합이 있습니다.`);
       if (!linkedItems.has(identity.linkCharacterId))
         linkedItems.set(identity.linkCharacterId,
           await library.timeAttackLinkedCharacterItem(identity.linkCharacterId));
@@ -107,7 +107,7 @@ export async function loadRaceKarts(builder, library, map, scene, entries, repor
       characterItem = characterItems.get(rider.itemId);
     }
     const linkMode = linked ? identity.alwaysLinkCharacter ? 'always' : 'conditional' : undefined;
-    report(`正在装配原版赛车与车手 ${slot + 1} / ${count}`, '读取赛车贴图、骨骼动作、车轮和氮气特效…');
+    report(`원작 카트와 라이더 장착 중 ${slot + 1} / ${count}`, '카트 텍스처, 스켈레톤 모션, 바퀴 및 부스터 이펙트 불러오는 중…');
     const dye = spectatorRiderDyes[slot % spectatorRiderDyes.length];
     const profile = { initial: '', equipment: { kartSerial: 0,
       itemIds: { ...Object.fromEntries(Array.from({ length: 80 }, (_, index) => [index, 0])),
@@ -121,7 +121,7 @@ export async function loadRaceKarts(builder, library, map, scene, entries, repor
     const serializedRoot = J5(asset.imported.model);
     const mount = asset.imported.renderScene.bySource.get(serializedRoot.children[6]?.value);
     if (riderAsset) {
-      if (!mount) throw Error('原版赛车缺少车手挂点');
+      if (!mount) throw Error('원작 카트에 라이더 탑승 마운트가 없습니다');
       mount.clear(); mount.add(riderAsset.scene.object);
       riderAsset.scene.object.scale.setScalar(asset.visual.onCharacterSize);
     }
@@ -139,7 +139,7 @@ export async function loadRaceKarts(builder, library, map, scene, entries, repor
     const slipstream = await loadSlipstreamVisual(library, asset.imported.renderScene,
       map.environment, map.stageBinding, { decodeModel: y9, loadModel: c5 },
       (trail, burst) => new SlipstreamVisual(trail, burst));
-    if (!slipstream?.burst) throw Error('游戏资源缺少原版尾流与爆发特效');
+    if (!slipstream?.burst) throw Error('게임 리소스에 원작 드래프트 및 발동 이펙트가 없습니다');
     // Three's normal scene walk visits hidden effects too. Each owner below updates
     // its visible matrices before drawing; suppress that redundant renderer walk.
     view.root.matrixWorldAutoUpdate = false;

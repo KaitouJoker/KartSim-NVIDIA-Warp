@@ -1,17 +1,17 @@
 #!/usr/bin/env bash
-# KartSim 一键启动（macOS / Linux）：三个镜像 kartsim-client、kartsim-data、kartsim-node 加 MySQL、Redis。
+# KartSim 원클릭 시작 (macOS / Linux): 3개 이미지(kartsim-client, kartsim-data, kartsim-node)와 MySQL, Redis.
 #
-#   ./docker-start.sh             # 第一次：生成 .env（随机密码、密钥与管理员），构建镜像并启动
-#   ./docker-start.sh --no-build  # 不重新构建镜像，直接启动
-#   ./docker-start.sh --pull      # 不在本机构建：拉取 Docker Hub 上的 kbl13350/kartsim-…（docker-push.sh 推送的）
-#   ./docker-stop.sh              # 停止（数据保留在 Docker 卷里）
+#   ./docker-start.sh             # 최초 실행: .env 생성(무작위 비밀번호, 키, 관리자), 이미지 빌드 후 시작
+#   ./docker-start.sh --no-build  # 이미지를 다시 빌드하지 않고 바로 시작
+#   ./docker-start.sh --pull      # 로컬 빌드 생략: Docker Hub의 kbl13350/kartsim-... 가져오기(docker-push.sh로 푸시됨)
+#   ./docker-stop.sh              # 중지 (데이터는 Docker 볼륨에 유지됨)
 #
-# 端口、管理员用户名、注册方式、经济倍率等写在 .env（第一次运行生成，之后不会覆盖）。
-# 需要 Docker（Docker Desktop 或 Docker Engine + compose 插件）与 curl。
+# 포트, 관리자 계정명, 가입 방식, 경제 배율 등은 .env에 기록됩니다(최초 실행 시 생성되며 이후 덮어쓰지 않음).
+# Docker(Docker Desktop 또는 Docker Engine + compose 플러그인)와 curl이 필요합니다.
 set -euo pipefail
 cd "$(dirname "$0")"
 
-die() { printf '\n错误：%s\n' "$*" >&2; exit 1; }
+die() { printf '\n오류: %s\n' "$*" >&2; exit 1; }
 say() { printf '%s\n' "$*"; }
 
 build=--build
@@ -21,22 +21,22 @@ for arg in "$@"; do
     --no-build) build= ;;
     --pull) pull=1; build= ;;
     -h|--help) sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
-    *) die "不认识的参数 $arg（可用 --no-build、--pull）" ;;
+    *) die "알 수 없는 인수: $arg (사용 가능: --no-build, --pull)" ;;
   esac
 done
 
-command -v docker >/dev/null 2>&1 || die "没有找到 docker。请先安装 Docker Desktop（macOS）或 Docker Engine（Linux）。"
-docker compose version >/dev/null 2>&1 || die "没有 docker compose 插件（Compose v2）。Linux 上安装 docker-compose-plugin。"
-docker info >/dev/null 2>&1 || die "Docker 没有运行（或当前用户无权访问它）。先启动 Docker Desktop / systemctl start docker。"
-command -v curl >/dev/null 2>&1 || die "没有找到 curl。"
+command -v docker >/dev/null 2>&1 || die "docker를 찾을 수 없습니다. 먼저 Docker Desktop(macOS) 또는 Docker Engine(Linux)을 설치하세요."
+docker compose version >/dev/null 2>&1 || die "docker compose 플러그인(Compose v2)이 없습니다. Linux에서는 docker-compose-plugin을 설치하세요."
+docker info >/dev/null 2>&1 || die "Docker가 실행 중이 아니거나 현재 사용자에게 접근 권한이 없습니다. 먼저 Docker Desktop 또는 systemctl start docker를 실행하세요."
+command -v curl >/dev/null 2>&1 || die "curl을 찾을 수 없습니다."
 
-# 游戏资源包在 git LFS 里；只拉了指针文件时页面能打开但进不了游戏。
+# 게임 리소스 팩은 git LFS에 있습니다. 포인터 파일만 받아진 경우 페이지는 열리지만 게임에 진입할 수 없습니다.
 pack=mirror/p3553/DataPack1_00000.rho5
 if [ ! -f "$pack" ]; then
-  die "缺少游戏资源 mirror/p3553。请先安装 git-lfs 后运行：git lfs pull"
+  die "게임 리소스 mirror/p3553가 없습니다. 먼저 git-lfs를 설치한 뒤 실행하세요: git lfs pull"
 fi
 if [ "$(wc -c <"$pack" | tr -d ' ')" -lt 4096 ] && head -c 64 "$pack" | grep -q 'git-lfs'; then
-  die "mirror/p3553 只有 LFS 指针文件。请先安装 git-lfs 后运行：git lfs install && git lfs pull"
+  die "mirror/p3553에 LFS 포인터 파일만 있습니다. 먼저 git-lfs를 설치한 뒤 실행하세요: git lfs install && git lfs pull"
 fi
 
 random_secret() {
@@ -47,7 +47,7 @@ random_secret() {
   fi
 }
 
-# 本机的局域网 IPv4（默认路由所在网卡）。
+# 이 컴퓨터의 LAN IPv4 주소(기본 라우트가 연결된 네트워크 인터페이스).
 lan_ip() {
   local ip=""
   if command -v ip >/dev/null 2>&1; then
@@ -57,7 +57,7 @@ lan_ip() {
     local dev
     dev=$(route -n get default 2>/dev/null | awk '/interface:/ { print $2; exit }')
     [ -n "$dev" ] && ip=$(ipconfig getifaddr "$dev" 2>/dev/null || true)
-    # 默认路由走 VPN（utun）时它没有 IPv4：改用有线或 Wi-Fi 网卡。
+    # 기본 라우트가 VPN(utun)을 타서 IPv4가 없을 때는 유선 또는 Wi-Fi 인터페이스를 사용합니다.
     for dev in en0 en1 en2 en3 en4 en5 en6 en7 en8; do
       [ -z "$ip" ] || break
       ip=$(ipconfig getifaddr "$dev" 2>/dev/null || true)
@@ -69,7 +69,7 @@ lan_ip() {
   printf '%s' "$ip"
 }
 
-# 读一个设置：环境变量优先（与 docker compose 相同），否则取 .env 里的值（不 source：值里可能有 shell 特殊字符）。
+# 설정값 읽기: 환경 변수가 우선이며(docker compose와 동일), 없으면 .env에서 가져옵니다(값에 셸 특수 문자가 있을 수 있어 source하지 않음).
 env_value() {
   if [ -n "$(printenv "$1" 2>/dev/null)" ]; then printenv "$1"; return 0; fi
   [ -f .env ] || return 0
@@ -77,38 +77,38 @@ env_value() {
 }
 
 if [ ! -f .env ]; then
-  say "第一次运行：生成 .env（随机密码与密钥，只有你自己可读）"
+  say "최초 실행: .env 생성 중 (무작위 비밀번호 및 키, 본인만 읽기 가능)"
   (
     umask 077
     cat >.env <<EOF
-# KartSim 一键启动的配置（docker-start.sh 生成）。含密码与密钥：不要提交、不要发给别人。
-# 改完重新运行 ./docker-start.sh 生效。MySQL 的两个密码只在第一次初始化数据库时使用，之后改它们
-# 要先在 MySQL 里改（见 server-go/README.md“修改密码”）。
+# KartSim 원클릭 시작 설정 (docker-start.sh로 생성됨). 비밀번호와 키가 포함되어 있으니 커밋하거나 공유하지 마세요.
+# 수정 후 ./docker-start.sh를 다시 실행하면 적용됩니다. MySQL 비밀번호 두 개는 최초 DB 초기화 시에만 사용되며,
+# 이후 변경하려면 먼저 MySQL에서 변경해야 합니다(server-go/README.md의 비밀번호 변경 안내 참고).
 
-# 对外端口：网页 http 与 https、游戏节点的 WebRTC（UDP）。
+# 외부 포트: 웹 http / https 및 게임 노드의 WebRTC(UDP).
 KART_HTTP_PORT=8780
 KART_HTTPS_PORT=8443
 KART_GAME_PORT=8788
-# 发布端口绑定的地址；0.0.0.0 让局域网的其他设备也能玩，127.0.0.1 只允许本机。
+# 포트 바인딩 주소: 0.0.0.0은 LAN의 다른 기기에서도 접속 가능, 127.0.0.1은 로컬만 허용.
 KART_BIND_ADDR=0.0.0.0
 
-# 玩家访问这台机器用的主机名或 IP（逗号分隔），写进自签名证书，也作为 WebRTC 的候选地址。
-# 留空时每次启动自动检测本机的局域网 IP。有域名或公网 IP 时写在这里。
+# 플레이어가 이 서버에 접속할 호스트명 또는 IP(쉼표로 구분). 자체 서명 인증서에 기록되며 WebRTC 후보 주소로도 사용됩니다.
+# 비워 두면 시작할 때마다 로컬 LAN IP를 자동 감지합니다. 도메인이나 공인 IP가 있으면 여기에 입력하세요.
 KART_HOST=
-# WebRTC（UDP）的候选地址只能是 IP：留空时用 127.0.0.1、局域网 IP 和 KART_HOST 里的 IP；
-# KART_HOST 写的是域名时，在这里写服务器的公网 IP。
+# WebRTC(UDP) 후보 주소는 IP만 가능합니다. 비워 두면 127.0.0.1, LAN IP, KART_HOST의 IP를 사용합니다.
+# KART_HOST에 도메인을 적은 경우 여기에 서버의 공인 IP를 입력하세요.
 KART_WEBRTC_PUBLIC_IPS=
 
-# ./docker-start.sh --pull 时拉取的镜像：留空为 Docker Hub 上的 kbl13350/kartsim-…:latest；
-# 标签可以固定成某个提交号（如 cc55ba69）。不加 --pull 时在本机构建 kartsim-…:local。
+# ./docker-start.sh --pull 시 가져올 이미지: 비워 두면 Docker Hub의 kbl13350/kartsim-...:latest를 사용합니다.
+# 태그를 특정 커밋 해시(예: cc55ba69)로 고정할 수 있습니다. --pull 없이 실행하면 로컬에서 kartsim-...:local을 빌드합니다.
 KART_IMAGE_PREFIX=
 KART_IMAGE_TAG=
 
-# 管理员：登录后打开 /multiplayer/admin。docker-start.sh 第一次启动时自动注册这个账号。
+# 관리자: 로그인 후 /multiplayer/admin에 접속하세요. docker-start.sh 최초 실행 시 이 계정을 자동 등록합니다.
 KART_ADMIN_USERNAMES=admin
 KART_ADMIN_PASSWORD=$(random_secret 9)
 
-# 注册方式 open / invite / closed；新账号的初始货币与每局点券；经验与金币倍率。
+# 가입 방식 open / invite / closed; 신규 계정의 초기 재화와 경기당 쿠폰; 경험치 및 루찌 배율.
 KART_REGISTRATION=open
 KART_STARTING_LUCCI=20000
 KART_STARTING_COUPON=20000
@@ -117,14 +117,14 @@ KART_RACE_COUPON=100
 KART_EXP_RATE=1
 KART_LUCCI_RATE=1
 
-# 游戏节点：人数 auto 按容器分到的 CPU 与内存计算；上行带宽（Mbps）留空不限；反作弊 kick / log / off。
-KART_GAME_NAME=游戏服 1
+# 게임 노드: 인원 auto는 컨테이너에 할당된 CPU와 메모리에 따라 자동 계산; 업링크 대역폭(Mbps)은 비워 두면 무제한; 안티치트 kick / log / off.
+KART_GAME_NAME=게임 서버 1
 KART_MAX_PLAYERS=auto
 KART_UPLINK_MBPS=
 KART_ANTICHEAT=kick
 
-# 密钥（随机生成）。KART_CLUSTER_SECRET 是数据服务与本机游戏节点的共享密钥；其他机器上的节点
-# 用后台“游戏节点 → 添加节点”给出的节点密钥，不用它。
+# 키(무작위 생성). KART_CLUSTER_SECRET은 데이터 서비스와 로컬 게임 노드 간 공유 키입니다.
+# 다른 기기의 노드는 관리자 페이지 '게임 노드 → 노드 추가'에서 발급한 노드 키를 사용하세요.
 KART_CLUSTER_SECRET=$(random_secret 32)
 KART_BOOTSTRAP_INVITE=$(random_secret 12)
 MYSQL_ROOT_PASSWORD=$(random_secret 24)
@@ -145,7 +145,7 @@ if [ -z "$host" ]; then
   export KART_HOST="$ip"
 fi
 if [ -z "$(env_value KART_WEBRTC_PUBLIC_IPS)" ]; then
-  # WebRTC 候选地址只能是 IP：本机 + 局域网 IP（+ KART_HOST 里写的 IP）。
+  # WebRTC 후보 주소는 IP만 가능: 로컬 + LAN IP(+ KART_HOST에 적힌 IP).
   ips=127.0.0.1
   for candidate in $ip $(printf '%s' "$host" | tr ',' ' '); do
     case "$candidate" in
@@ -159,17 +159,17 @@ fi
 if [ -n "$pull" ]; then
   prefix=$(env_value KART_IMAGE_PREFIX); export KART_IMAGE_PREFIX="${prefix:-kbl13350/kartsim}"
   image_tag=$(env_value KART_IMAGE_TAG); export KART_IMAGE_TAG="${image_tag:-latest}"
-  say "拉取镜像 $KART_IMAGE_PREFIX-{client,data,node}:$KART_IMAGE_TAG …"
-  docker compose pull || die "拉取镜像失败（网络，或镜像名 KART_IMAGE_PREFIX / 标签 KART_IMAGE_TAG 不对）"
-  say "启动 KartSim…"
+  say "이미지 가져오는 중: $KART_IMAGE_PREFIX-{client,data,node}:$KART_IMAGE_TAG ..."
+  docker compose pull || die "이미지 가져오기 실패(네트워크 문제이거나 KART_IMAGE_PREFIX / KART_IMAGE_TAG가 잘못되었습니다)"
+  say "KartSim 시작 중..."
 else
-  say "启动 KartSim（第一次构建镜像要几分钟）…"
+  say "KartSim 시작 중(최초 이미지 빌드에는 몇 분 정도 걸립니다)..."
 fi
-# --wait：等所有容器健康；MySQL 第一次初始化约 1 分钟。
+# --wait: 모든 컨테이너가 정상(healthy) 상태가 될 때까지 대기. MySQL 최초 초기화는 약 1분 소요됩니다.
 if ! docker compose up -d $build --wait --wait-timeout 600; then
   say ""
   docker compose ps -a || true
-  die "启动失败。查看日志：docker compose logs --tail 100（端口被占用时在 .env 里换 KART_HTTP_PORT 等端口）"
+  die "시작에 실패했습니다. 로그 확인: docker compose logs --tail 100 (포트 충돌 시 .env에서 KART_HTTP_PORT 등을 변경하세요)"
 fi
 
 base="http://127.0.0.1:$http_port"
@@ -178,13 +178,13 @@ for _ in $(seq 1 60); do
   if curl -fsS -o /dev/null "$base/multiplayer/healthz" 2>/dev/null; then ok=1; break; fi
   sleep 2
 done
-[ -n "$ok" ] || die "网页客户端 $base 没有响应：docker compose logs client kart-data"
+[ -n "$ok" ] || die "웹 클라이언트 $base 응답 없음: docker compose logs client kart-data"
 
-# 镜像里的资源清单与挂载的 mirror/p3553 是否同一版本（--pull 拉到的镜像可能比这份检出新或旧）。
+# 이미지 내 리소스 매니페스트와 마운트된 mirror/p3553의 버전 일치 여부 확인(--pull 이미지가 현재 체크아웃과 다를 수 있음).
 check=/docker-entrypoint.d/06-kart-resources.sh
 resource_warning=$(docker compose exec -T client sh -c "[ ! -x $check ] || $check 2>&1" 2>/dev/null || true)
 
-# 管理员账号：用后台登录（不会顶掉游戏里的会话）判断是否已注册，没有就用引导邀请码注册。
+# 관리자 계정: 콘솔 로그인(게임 내 세션을 끊지 않음)으로 등록 여부를 확인하고, 없으면 부트스트랩 초대 코드로 등록합니다.
 admin=$(env_value KART_ADMIN_USERNAMES | cut -d, -f1 | tr -d ' ')
 admin_password=$(env_value KART_ADMIN_PASSWORD)
 invite=$(env_value KART_BOOTSTRAP_INVITE)
@@ -196,34 +196,34 @@ if [ -n "$admin" ] && [ -n "$admin_password" ]; then
   token=$(printf '%s' "$reply" | sed -n 's/.*"token":"\([^"]*\)".*/\1/p')
   if [ -n "$token" ]; then
     curl -sS -o /dev/null -X POST -H "Authorization: Bearer $token" "$base/multiplayer/auth/logout" || true
-    admin_note="管理员 $admin（密码见 .env 的 KART_ADMIN_PASSWORD）"
+    admin_note="관리자 $admin (비밀번호는 .env의 KART_ADMIN_PASSWORD 참고)"
   else
-    body=$(printf '{"username":"%s","nickname":"管理员","password":"%s","invite":"%s"}' \
+    body=$(printf '{"username":"%s","nickname":"관리자","password":"%s","invite":"%s"}' \
       "$(json_escape "$admin")" "$(json_escape "$admin_password")" "$(json_escape "$invite")")
     reply=$(curl -sS -X POST -H 'Content-Type: application/json' -d "$body" "$base/multiplayer/auth/register" || true)
     if printf '%s' "$reply" | grep -q '"token"'; then
-      admin_note="已创建管理员 $admin，密码 $admin_password（也在 .env 的 KART_ADMIN_PASSWORD）"
+      admin_note="관리자 $admin 생성됨, 비밀번호 $admin_password (.env의 KART_ADMIN_PASSWORD에도 저장됨)"
     elif printf '%s' "$reply" | grep -q 'USERNAME_TAKEN\|INVALID_INVITE'; then
-      admin_note="管理员 $admin 已存在（密码已不是 .env 里的 KART_ADMIN_PASSWORD）"
+      admin_note="관리자 $admin 계정이 이미 존재합니다(.env의 KART_ADMIN_PASSWORD와 비밀번호가 다릅니다)"
     else
-      admin_note="没能自动注册管理员 $admin：$reply"
+      admin_note="관리자 $admin 자동 등록 실패: $reply"
     fi
   fi
 fi
 
 say ""
-say "KartSim 已启动"
-say "  本机：      http://localhost:$http_port"
+say "KartSim이 시작되었습니다"
+say "  로컬:       http://localhost:$http_port"
 if [ -n "$host" ]; then
   for name in $(printf '%s' "$host" | tr ',' ' '); do
-    say "  局域网：    https://$name:$https_port   （自签名证书，第一次打开要在浏览器里点“继续访问”）"
+    say "  LAN:        https://$name:$https_port   (자체 서명 인증서이므로 최초 접속 시 브라우저에서 '계속 진행'을 클릭하세요)"
   done
 fi
-say "  管理后台：  http://localhost:$http_port/multiplayer/admin"
+say "  관리자:     http://localhost:$http_port/multiplayer/admin"
 [ -z "$admin_note" ] || say "  $admin_note"
 say ""
-say "  在其他机器加游戏节点：后台“游戏节点 → 添加节点”拿到密钥，再按 server-go/NODE.md 的“Docker”一节运行 kartsim-node"
-say "  停止：./docker-stop.sh    日志：docker compose logs -f"
+say "  다른 기기에 게임 노드 추가: 관리자 페이지 '게임 노드 → 노드 추가'에서 키를 발급받은 뒤 server-go/NODE.md의 Docker 안내에 따라 kartsim-node를 실행하세요"
+say "  중지: ./docker-stop.sh    로그: docker compose logs -f"
 if [ -n "$resource_warning" ]; then
   say ""
   say "$resource_warning"

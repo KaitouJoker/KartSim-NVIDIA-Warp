@@ -48,7 +48,7 @@ export class RaceAudio {
             (context, charging, burst) => new SlipstreamAudio(context, charging, burst,
               { loop: w4, connect: (ctx, source) => route(ctx, source) })),
         ]).then(([kart, draft]) => {
-          if (!draft.chargingBuffer || !draft.draftBuffer) throw Error('缺少原版尾流音效资源');
+          if (!draft.chargingBuffer || !draft.draftBuffer) throw Error('원작 드래프트 효과음 리소스가 없습니다');
           this.kart = kart; this.draft = draft;
         }).finally(() => { this.loading = undefined; });
       }
@@ -58,7 +58,7 @@ export class RaceAudio {
       this.error = error.message;
       this.enabled = false;
       this.reset();
-      console.error('比赛音效载入失败', error);
+      console.error('레이스 사운드 로드 실패', error);
     }
     this.onChange();
   }

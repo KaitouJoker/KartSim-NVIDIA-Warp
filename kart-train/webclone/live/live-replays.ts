@@ -1,4 +1,4 @@
-/** Local league recordings: the same delete control as 我的回放, backed by the offline server. */
+/** Local league recordings: the same delete control as 내 리플레이, backed by the offline server. */
 import { activeBrowserSession } from "./src/account/account-runtime";
 import { featuredEntries, type ReadyReplayController } from "./src/timeattack/ready-replays";
 import { parseFeaturedReplays } from "./src/timeattack/timeattack-api";
@@ -7,7 +7,7 @@ import { openMessengerMessage } from "./src/ui/messenger-dialogs";
 
 export async function loadLocalFeaturedMenu(): Promise<ReplayMenuEntry[]> {
   const session = activeBrowserSession();
-  if (!session) throw new Error("请先登录后再查看联赛回放。");
+  if (!session) throw new Error("리그 리플레이를 보려면 먼저 로그인해 주세요.");
   const payload = await session.requestJson("/api/timeattack/featured");
   const rows = parseFeaturedReplays(payload);
   const raw = (payload as { replays?: Array<{ id?: unknown; deletable?: unknown }> }).replays ?? [];
@@ -22,12 +22,12 @@ export async function deleteLeagueReplay(controller: ReadyReplayController, entr
       || !entry.deletable || !entry.featuredId) return false;
   controller.replayBusy = true;
   try {
-    const agreed = await openMessengerMessage(library as never, controller.host.root, "联赛回放",
-      `要删除这条回放吗？|${entry.title}|删除后可重新导出，训练模型会保留。`, { yes: "删除", no: "取消" });
+    const agreed = await openMessengerMessage(library as never, controller.host.root, "리그 리플레이",
+      `이 리플레이를 삭제할까요?|${entry.title}|삭제 후에도 다시 내보낼 수 있으며 학습 모델은 유지됩니다.`, { yes: "삭제", no: "취소" });
     if (!agreed || controller.disposed) return false;
     const result = await session.requestJson("/api/timeattack/featured/delete",
       { method: "POST", body: JSON.stringify({ id: entry.featuredId }) }) as { deleted?: boolean };
-    if (result.deleted !== true) throw new Error("删除没有完成，请刷新列表后重试。");
+    if (result.deleted !== true) throw new Error("삭제가 완료되지 않았습니다. 목록을 새로고침한 후 다시 시도해 주세요.");
     return true;
   } finally {
     controller.replayBusy = false;

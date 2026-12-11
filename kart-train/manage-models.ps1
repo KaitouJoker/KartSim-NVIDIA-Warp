@@ -3,7 +3,7 @@
 
   - webclone\farm\state\runs 아래의 학습 작업과, farm/pack 및 local-worker 사본을 보여 줍니다.
   - 선택한 작업의 학습 폴더, pack 사본, worker 사본, hub.json 기록을 함께 삭제합니다.
-  - 게임 개인 기록(Documents\跑跑卡丁车\玩家资料)과 리플레이/KSV 파일은 건드리지 않습니다.
+  - 게임 개인 기록(Documents\카트라이더\플레이어 자료)과 리플레이/KSV 파일은 건드리지 않습니다.
   - 패널/학습 서비스가 실행 중이면 안전을 위해 거부합니다. (고급: -Force)
   - 미리보기만 하려면 -DryRun
 #>

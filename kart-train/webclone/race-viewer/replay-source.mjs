@@ -14,7 +14,7 @@ export class ReplaySource {
 
   static async load(url = '/api/race', fetcher = fetch) {
     const response = await fetcher(url);
-    if (!response.ok) throw Error(`读取比赛失败：HTTP ${response.status}`);
+    if (!response.ok) throw Error(`레이스 데이터 로드 실패: HTTP ${response.status}`);
     return new ReplaySource(await response.json());
   }
 

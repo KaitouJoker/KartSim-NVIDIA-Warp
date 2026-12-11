@@ -2,15 +2,15 @@ import { S } from '../race/race-format.mjs';
 
 /** Timeline lanes. A lane is a horizontal strip of active intervals. */
 export const MECHANIC_LANES = Object.freeze([
-  { key: 'drift', label: '漂移', color: '#7fc8ff' },
-  { key: 'miniOpportunity', label: '可小喷', color: '#ffd166', derived: true, opportunity: true },
-  { key: 'mini', label: '小喷中', color: '#ffb02e' },
-  { key: 'boost', label: '氮气', color: '#ff9f43' },
-  { key: 'dualReady', label: '可双喷', color: '#c792ea', opportunity: true },
-  { key: 'dual', label: '双喷中', color: '#b46ae9' },
-  { key: 'exceed', label: '超越', color: '#ff6b6b' },
-  { key: 'draftCharge', label: '尾流蓄力', color: '#4dd0b1' },
-  { key: 'draftBurst', label: '尾流爆发', color: '#ffcf5a' },
+  { key: 'drift', label: '드리프트', color: '#7fc8ff' },
+  { key: 'miniOpportunity', label: '순간 부스터 가능', color: '#ffd166', derived: true, opportunity: true },
+  { key: 'mini', label: '순간 부스터 중', color: '#ffb02e' },
+  { key: 'boost', label: '부스터', color: '#ff9f43' },
+  { key: 'dualReady', label: '더블 부스터 가능', color: '#c792ea', opportunity: true },
+  { key: 'dual', label: '더블 부스터 중', color: '#b46ae9' },
+  { key: 'exceed', label: '익시드', color: '#ff6b6b' },
+  { key: 'draftCharge', label: '드래프트 충전', color: '#4dd0b1' },
+  { key: 'draftBurst', label: '드래프트 발동', color: '#ffcf5a' },
 ]);
 
 const BOOST_STATES = new Set([1, 3, 4, 13, 14, 18]);
@@ -249,14 +249,14 @@ export function miniWindowAt(track, seconds) {
 /** Human-readable boost state for the HUD and timeline tooltips. */
 export function boosterLabel(state) {
   switch (Number(state) || 0) {
-    case 1: return '起步喷';
-    case 2: return '小喷';
-    case 3: return '氮气';
-    case 4: return '组队氮气';
-    case 10: return '双喷';
-    case 13: return '加速带';
-    case 14: return '跳台';
-    case 18: return '游玩喷';
-    default: return '无';
+    case 1: return '스타트 부스터';
+    case 2: return '순간 부스터';
+    case 3: return '부스터';
+    case 4: return '팀 부스터';
+    case 10: return '더블 부스터';
+    case 13: return '가속 발판';
+    case 14: return '점프대';
+    case 18: return '주행 부스터';
+    default: return '없음';
   }
 }

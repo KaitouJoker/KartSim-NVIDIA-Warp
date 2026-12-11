@@ -2,7 +2,7 @@
 const TASK_KART_PREVIEW = `<svg class="kartGlyph" viewBox="0 0 96 52" aria-hidden="true"><path d="M8 35h12l7-13h27l8 8h12l9 6v7H62l-5 7H43l-5-7H20l-4 5H8z" fill="currentColor" opacity=".84"/><circle cx="24" cy="41" r="6" fill="none" stroke="currentColor" stroke-width="3.2"/><circle cx="71" cy="41" r="7" fill="none" stroke="currentColor" stroke-width="3.2"/><path d="M34 22h18M51 22l7 8" fill="none" stroke="#0b1016" stroke-width="2.2" opacity=".75"/></svg>`;
 // engineGrade is the game's own generation marker: 2 SR, 3 Z7, 4 HT, 5 HT+, 6 9, 7 X, 8 V1, 9 迅, and 1 covers C1..PRO.
 // Names are only used for what the catalog lumps together: the C1..PRO split, the SR-R special series, and Z7+.
-const KART_GRADE_LABELS = { 9: "12세대 迅", 8: "11세대 V1", 7: "10세대 X", 6: "9세대 JIU(9)", 5: "8.5세대 HT+", 4: "8세대 HT", 3: "7세대 Z7", 2: "6세대 SR" };
+const KART_GRADE_LABELS = { 9: "12세대 XUN", 8: "11세대 V1", 7: "10세대 X", 6: "9세대 JIU(9)", 5: "8.5세대 HT+", 4: "8세대 HT", 3: "7세대 Z7", 2: "6세대 SR" };
 const KART_EARLY_RULES = [
   ["1세대 C1", /(?:^|[^A-Za-z0-9])C1(?:$|[^0-9])/i],
   ["2세대 E2", /(?:^|[^A-Za-z0-9])E2(?:$|[^0-9])/i],
@@ -13,7 +13,7 @@ const KART_EARLY_RULES = [
 // Fallback for rows served without grade (older payloads): match order is by specificity.
 const KART_GENERATION_RULES = [
   ["SR-R 특수", /SR\s*[-–—]\s*R/i],
-  ["12세대 迅", /(?:^|[\s\-（(·])迅(?:$|[\s\-）)·])/],
+  ["12세대 XUN", /(?:^|[\s\-（(·])迅(?:$|[\s\-）)·])/],
   ["11세대 V1", /(?:^|[^A-Za-z0-9])V1(?:$|[^A-Za-z0-9])/],
   ["8.5세대 HT+", /HT\+/i],
   ["8세대 HT", /(?:^|[^A-Za-z])HT(?:$|[^A-Za-z+])/i],
@@ -28,10 +28,10 @@ const KART_GENERATION_RULES = [
   ["2세대 E2", /(?:^|[^A-Za-z0-9])E2(?:$|[^A-Za-z0-9])/i],
   ["1세대 C1", /(?:^|[^A-Za-z0-9])C1(?:$|[^0-9])/i],
 ];
-const KART_GENERATION_ORDER = ["12세대 迅", "11세대 V1", "10세대 X", "9세대 JIU(9)", "8.5세대 HT+", "8세대 HT", "7.5세대 Z7+", "7세대 Z7", "6세대 SR", "SR-R 특수", "5세대 PRO", "4세대 R4", "3세대 G3", "2세대 E2", "1세대 C1"];
+const KART_GENERATION_ORDER = ["12세대 XUN", "11세대 V1", "10세대 X", "9세대 JIU(9)", "8.5세대 HT+", "8세대 HT", "7.5세대 Z7+", "7세대 Z7", "6세대 SR", "SR-R 특수", "5세대 PRO", "4세대 R4", "3세대 G3", "2세대 E2", "1세대 C1"];
 const KART_CATEGORY_BADGES = { "全部车型": "전", "SR-R 특수": "특", "기타": "기" };
 const KART_GENERATION_META = {
-  "12세대 迅": ["迅", "#ff6b9d"], "11세대 V1": ["V1", "#60a5fa"], "10세대 X": ["X", "#facc15"],
+  "12세대 XUN": ["XUN", "#ff6b9d"], "11세대 V1": ["V1", "#60a5fa"], "10세대 X": ["X", "#facc15"],
   "9세대 JIU(9)": ["9", "#c084fc"], "8.5세대 HT+": ["HT+", "#22d3ee"], "8세대 HT": ["HT", "#2dd4bf"],
   "7.5세대 Z7+": ["Z7+", "#a3e635"], "7세대 Z7": ["Z7", "#4ade80"], "6세대 SR": ["SR", "#fb923c"],
   "SR-R 특수": ["SR-R", "#fb7185"], "5세대 PRO": ["PRO", "#a78bfa"], "4세대 R4": ["R4", "#38bdf8"],
