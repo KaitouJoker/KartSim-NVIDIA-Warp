@@ -36,7 +36,7 @@ function Speed($url) {
 function Ranked($bases, $file) {
     $scored = @(foreach ($base in $bases) { [pscustomobject]@{ Base = $base; Speed = (Speed ($base + $file)) } })
     $order = @($scored | Sort-Object Speed -Descending)
-    Say '测' (($order | ForEach-Object { '{0} {1:n1} MB/s' -f (HostOf $_.Base), ($_.Speed / 1MB) }) -join '，')
+    Say '측정' (($order | ForEach-Object { '{0} {1:n1} MB/s' -f (HostOf $_.Base), ($_.Speed / 1MB) }) -join ', ')
     return @($order | ForEach-Object { $_.Base })
 }
 
@@ -47,20 +47,20 @@ function Fetch($bases, $file, [scriptblock]$check) {
     $part = "$target.part"
     $sources = if ($bases.Count -gt 1) { Ranked $bases $file } else { $bases }
     foreach ($base in $sources) {
-        Say '做' "下载 $file（$(HostOf $base)）"
+        Say '진행' "$file 다운로드 중 ($(HostOf $base))"
         & curl.exe -L --fail --retry 3 --connect-timeout 15 -C - -# -o $part ($base + $file)
         $code = $LASTEXITCODE
         if ($code -eq 0) {
             if (& $check $part) { Move-Item -Force $part $target; return $target }
-            Say '换' "$(HostOf $base) 下到的文件校验不对，换下一个"
+            Say '전환' "$(HostOf $base)에서 내려받은 파일의 해시가 일치하지 않아 다음 소스로 전환합니다"
             Remove-Item $part -ErrorAction SilentlyContinue
         } else {
             # a broken connection keeps the part for the next source; a refused range or an HTTP error does not
             if ($code -eq 22 -or $code -eq 33) { Remove-Item $part -ErrorAction SilentlyContinue }
-            Say '换' "$(HostOf $base) 没下完（curl $code），换下一个"
+            Say '전환' "$(HostOf $base) 다운로드 미완료 (curl $code), 다음 소스로 전환합니다"
         }
     }
-    throw "$file 所有下载地址都没成功。网络好了再双击 start.bat，下到一半的会接着下。"
+    throw "$file 다운로드에 모두 실패했습니다. 네트워크 연결을 확인한 뒤 start.bat을 다시 실행하면 이어서 다운로드합니다."
 }
 
 function PythonOk($exe) {
@@ -91,18 +91,18 @@ function FindPython {
 
 function InstallPython {
     $exe = Fetch $PyMirrors $PyFile { param($path) (Get-FileHash $path -Algorithm SHA256).Hash -eq $PySha }
-    Say '好' "$PyFile 校验通过"
+    Say '완료' "$PyFile 무결성 검증 통과"
     if ($Fresh) { return $null }
-    Say '做' "安装 Python $PyVersion（只装给当前用户，不需要管理员，约 1 分钟）"
+    Say '진행' "Python $PyVersion 설치 중 (현재 사용자 전용, 관리자 권한 불필요, 약 1분 소요)"
     $log = Join-Path $Cache 'python-install.log'
     $process = Start-Process $exe -Wait -PassThru -ArgumentList @('/quiet', 'InstallAllUsers=0', 'PrependPath=1', 'Include_test=0',
         'Include_launcher=1', 'InstallLauncherAllUsers=0', '/log', "`"$log`"")
     if ($process.ExitCode -ne 0 -and $process.ExitCode -ne 3010) {
-        throw "Python 安装程序失败（退出码 $($process.ExitCode)），日志：$log"
+        throw "Python 설치 프로그램 실패 (종료 코드 $($process.ExitCode)), 로그: $log"
     }
     $found = PythonOk "$env:LOCALAPPDATA\Programs\Python\Python311\python.exe"
     if (-not $found) { $found = FindPython }
-    if (-not $found) { throw "Python 装完了但找不到 python.exe，日志：$log" }
+    if (-not $found) { throw "Python 설치는 끝났지만 python.exe를 찾을 수 없습니다. 로그: $log" }
     return $found
 }
 
@@ -135,7 +135,7 @@ function InstallNode {
         $pick = $list | Where-Object { $_.version -like "v$NodeMajor.*" -and $_.files -contains "win-$arch-zip" } | Select-Object -First 1
         if ($pick) { break }
     }
-    if (-not $pick) { throw '拿不到 Node.js 的版本列表（官网没连上）。' }
+    if (-not $pick) { throw 'Node.js 버전 목록을 가져오지 못했습니다 (공식 사이트 연결 실패).' }
     $version = $pick.version
     $file = "node-$version-win-$arch.zip"
     $sha = $null
@@ -145,9 +145,9 @@ function InstallNode {
         $line = $sums -split "`n" | Where-Object { $_ -match ('^[0-9a-f]{64}\s+' + [regex]::Escape($file) + '$') } | Select-Object -First 1
         if ($line -and $line -match '^([0-9a-f]{64})') { $sha = $Matches[1].ToUpper(); break }
     }
-    if (-not $sha) { throw "拿不到 $file 的校验值。" }
+    if (-not $sha) { throw "$file의 해시(SHA256) 값을 가져오지 못했습니다." }
     $zip = Fetch @($NodeMirrors | ForEach-Object { $_ + "$version/" }) $file { param($path) (Get-FileHash $path -Algorithm SHA256).Hash -eq $sha }
-    Say '好' "$file 校验通过，解压到 .tools\node"
+    Say '완료' "$file 무결성 검증 통과, .tools\node에 압축 해제 중"
     New-Item -ItemType Directory -Force $Tools | Out-Null
     $staging = Join-Path $Tools 'node.unpacking'
     Remove-Item -Recurse -Force $staging -ErrorAction SilentlyContinue
@@ -161,28 +161,28 @@ function InstallNode {
     Move-Item $inner.FullName $dest
     Remove-Item -Recurse -Force $staging -ErrorAction SilentlyContinue
     $exe = Join-Path $dest 'node.exe'
-    if ((NodeMajorOf $exe) -lt 22) { throw 'Node.js 解压后运行不了。' }
+    if ((NodeMajorOf $exe) -lt 22) { throw 'Node.js 압축 해제 후 실행할 수 없습니다.' }
     return $exe
 }
 
 try {
-    if (-not (Get-Command curl.exe -ErrorAction SilentlyContinue)) { throw '系统里没有 curl.exe（Windows 10 1803 以后自带）。请先升级 Windows。' }
+    if (-not (Get-Command curl.exe -ErrorAction SilentlyContinue)) { throw '시스템에 curl.exe가 없습니다 (Windows 10 1803 이후 기본 포함). Windows를 업데이트해 주세요.' }
     $python = if ($Fresh) { $null } else { FindPython }
-    if ($python) { Say '好' "Python：$python" } else {
-        Say '缺' 'Python 3.10 或更新的版本：自动下载安装'
+    if ($python) { Say '완료' "Python: $python" } else {
+        Say '부족' 'Python 3.10 이상 없음: 자동 다운로드 및 설치 진행'
         $python = InstallPython
-        if ($python) { Say '好' "Python 已装好：$python" }
+        if ($python) { Say '완료' "Python 설치 완료: $python" }
     }
     if ($python) { [IO.File]::WriteAllText((Join-Path $Cache 'python-path.txt'), $python) }
     $node = if ($Fresh) { $null } else { FindNode }
-    if ($node) { Say '好' "Node.js：$node" } else {
-        Say '缺' 'Node.js 22 或更新的版本：自动下载'
+    if ($node) { Say '완료' "Node.js: $node" } else {
+        Say '부족' 'Node.js 22 이상 없음: 자동 다운로드 진행'
         $node = InstallNode
-        Say '好' "Node.js 已装好：$node"
+        Say '완료' "Node.js 설치 완료: $node"
     }
     [IO.File]::WriteAllText((Join-Path $Cache 'node-path.txt'), $node)
 } catch {
-    Say '缺' $_.Exception.Message
+    Say '부족' $_.Exception.Message
     exit 1
 }
 exit 0

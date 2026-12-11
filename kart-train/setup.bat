@@ -14,6 +14,6 @@ exit /b
 
 :failed
 echo.
-echo Python or Node.js could not be installed: see the line above. Open this file again to retry.
+echo Python 또는 Node.js를 설치하지 못했습니다. 위 오류 메시지를 확인한 뒤 이 파일을 다시 실행해 재시도하세요.
 pause
 exit /b 1

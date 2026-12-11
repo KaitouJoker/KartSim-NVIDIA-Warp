@@ -56,7 +56,7 @@ def say(mark, text):
 
 def problem(text):
     PROBLEMS.append(text)
-    say("缺", text)
+    say("부족", text)
 
 
 def quiet(command, cwd=None):
@@ -71,26 +71,26 @@ def quiet(command, cwd=None):
 
 def shown(command, cwd=None):
     """Runs a long command with its own output on the screen. True when it worked."""
-    say("做", command if isinstance(command, str) else " ".join(str(part) for part in command))
+    say("진행", command if isinstance(command, str) else " ".join(str(part) for part in command))
     # the pointer files of the 4.5 GB resource packs are enough here: git-lfs must not download the packs themselves
     return subprocess.run(command, cwd=cwd, shell=isinstance(command, str), env={**os.environ, "GIT_LFS_SKIP_SMUDGE": "1"}).returncode == 0
 
 
 def tools():
     if sys.version_info < (3, 10):
-        problem(f"Python 太旧（{sys.version.split()[0]}）：请装 Python 3.11（python.org）。")
+        problem(f"Python 버전이 너무 낮습니다 ({sys.version.split()[0]}): Python 3.11(python.org)을 설치해 주세요.")
     else:
-        say("好", f"Python {sys.version.split()[0]}")
-    hints = {"node": "Node.js：到 nodejs.org 下载 LTS 版安装（22 或更新），装完重新开一个窗口。",
-             "npm": "npm：随 Node.js 一起安装。"}
+        say("완료", f"Python {sys.version.split()[0]}")
+    hints = {"node": "Node.js: nodejs.org에서 LTS 버전(22 이상)을 설치한 뒤 터미널 창을 다시 열어 주세요.",
+             "npm": "npm: Node.js와 함께 설치됩니다."}
     for name, hint in hints.items():
         if not shutil.which(name):
-            problem(f"没找到 {hint}")
+            problem(f"찾을 수 없음 — {hint}")
             continue
         code, out = quiet(f"{name} --version")
-        say("好", f"{name} {out.splitlines()[0] if code == 0 and out else ''}")
+        say("완료", f"{name} {out.splitlines()[0] if code == 0 and out else ''}")
         if name == "node" and code == 0 and out.lstrip("v").split(".")[0].isdigit() and int(out.lstrip("v").split(".")[0]) < 22:
-            problem(f"Node.js 太旧（{out}）：请装 22 或更新的 LTS 版。")
+            problem(f"Node.js 버전이 너무 낮습니다 ({out}): 22 이상 LTS 버전을 설치해 주세요.")
     return all(shutil.which(name) for name in hints)
 
 
@@ -102,13 +102,13 @@ def packages():
     if CHECK_ONLY:
         info = runtime.probe_python(target) if target.exists() else None
         if not info or (runtime.cuda_supported() and info["device"] != "cuda"):
-            return problem("训练环境尚未通过设备校验，请运行 setup 自动安装/修复。")
+            return problem("학습 환경이 장치 검증을 통과하지 못했습니다. setup을 실행해 자동 설치/복구해 주세요.")
     else:
         try:
             info = runtime.prepare_python(ROOT, in_place=in_place, reuse_current=False)
         except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
-            return problem(f"训练环境安装失败：{error}；处理后重新运行 setup 即可。")
-    say("好", f"训练环境：{info['device']} · Torch {info['torch']} · {info.get('gpu') or 'CPU'}（{info['python']}）")
+            return problem(f"학습 환경 설치 실패: {error}; 문제 해결 후 setup을 다시 실행해 주세요.")
+    say("완료", f"학습 환경: {info['device']} · Torch {info['torch']} · {info.get('gpu') or 'CPU'} ({info['python']})")
     return Path(info["python"])
 
 
@@ -124,41 +124,41 @@ def upstream():
     for patch in sorted((HERE / "upstream").glob("*.patch")):
         state = upstream_src.apply_patch(SRC, patch.read_text("utf-8"), check_only=CHECK_ONLY)
         if state == "applied":
-            say("好", f"改动 {patch.name} 已经打上")
+            say("완료", f"패치 {patch.name} 이미 적용됨")
         elif state == "missing":
-            problem(f"改动 {patch.name} 还没打上。")
+            problem(f"패치 {patch.name}가 아직 적용되지 않았습니다.")
         elif state == "done":
-            say("好", f"改动 {patch.name} 已打上")
+            say("완료", f"패치 {patch.name} 적용 완료")
         elif source is not None:
-            return problem(f"改动 {patch.name} 打不上：同仓库 client/ 里对应的代码变了，需要把 webclone/upstream/{patch.name} 改到能套在现在的 client/ 上。")
+            return problem(f"패치 {patch.name} 적용 실패: 저장소 client/의 해당 코드가 변경되어 webclone/upstream/{patch.name}을 현재 client/에 맞게 수정해야 합니다.")
         else:
-            return problem(f"改动 {patch.name} 打不上：KartSim-src/client 里对应的代码被改过。删掉 webclone/KartSim-src 再运行一次即可重新下载。")
+            return problem(f"패치 {patch.name} 적용 실패: KartSim-src/client의 해당 코드가 수정되었습니다. webclone/KartSim-src를 삭제한 뒤 다시 실행하면 새로 내려받습니다.")
     return True
 
 
 def upstream_repository(source):
     """KartSim-src/client as an up-to-date build copy of the checkout's own client folder."""
     if upstream_src.present(SRC, source):
-        return say("好", "游戏前端源码：同仓库 client/（构建副本 webclone/KartSim-src 是最新的）") or True
+        return say("완료", "게임 클라이언트 소스: 저장소 client/ (빌드 사본 webclone/KartSim-src 최신 상태)") or True
     if CHECK_ONLY:
-        return problem("同仓库 client/ 的源码有变化，训练用的构建副本 webclone/KartSim-src 还没同步。")
+        return problem("저장소 client/ 소스가 변경되었으나 학습용 빌드 사본 webclone/KartSim-src가 아직 동기화되지 않았습니다.")
     modules = None
     if CLIENT.is_dir() and not (SRC / upstream_src.SYNCED).is_file():
         # A copy that did not come from this checkout (the stand-alone package's download, say): keep it aside
         # rather than mixing files. Its npm packages move over when both want exactly the same ones.
         aside = SRC / f"client.old-{int(time.time())}"
         CLIENT.rename(aside)
-        say("做", f"KartSim-src/client 不是从同仓库 client/ 同步来的，已改名为 {aside.name}")
+        say("진행", f"KartSim-src/client가 저장소 client/에서 동기화된 사본이 아니어서 {aside.name}(으)로 백업했습니다")
         lock = aside / "package-lock.json"
         if (aside / "node_modules").is_dir() and lock.is_file() and lock.read_bytes() == (source / "package-lock.json").read_bytes():
             modules = aside / "node_modules"
     try:
         mark, written, removed = upstream_src.sync(source, SRC)
     except OSError as error:
-        return problem(f"从同仓库 client/ 同步游戏前端源码没成功（{error}）。")
+        return problem(f"저장소 client/에서 게임 클라이언트 소스 동기화 실패 ({error}).")
     if modules is not None and not (CLIENT / "node_modules").exists():
         modules.rename(CLIENT / "node_modules")
-    say("好", f"游戏前端源码：已从同仓库 client/ 同步到 webclone/KartSim-src（{written} 个文件有变化，{removed} 个已删除，版本 {mark[:7]}）")
+    say("완료", f"게임 클라이언트 소스: 저장소 client/에서 webclone/KartSim-src로 동기화 완료 (변경 {written}개, 삭제 {removed}개, 버전 {mark[:7]})")
     return True
 
 
@@ -167,38 +167,38 @@ def upstream_pinned():
     commit = upstream_src.COMMIT[:7]
     if not upstream_src.present(SRC):
         if (SRC / ".git" / "HEAD").is_file() and CLIENT.is_dir():
-            return problem(f"webclone/KartSim-src 是一份别的版本的 git 仓库（应为 {commit}），没有动它。")
+            return problem(f"webclone/KartSim-src가 다른 버전의 git 저장소(필요 버전: {commit})여서 건드리지 않았습니다.")
         if CHECK_ONLY:
-            return problem("游戏前端源码 webclone/KartSim-src 还没下载。")
+            return problem("게임 클라이언트 소스 webclone/KartSim-src가 아직 다운로드되지 않았습니다.")
         if CLIENT.is_dir():  # a copy of unknown version: keep it aside rather than mixing files
             aside = SRC / f"client.old-{int(time.time())}"
             CLIENT.rename(aside)
-            say("做", f"KartSim-src/client 版本不明，已改名为 {aside.name}")
+            say("진행", f"KartSim-src/client 버전을 알 수 없어 {aside.name}(으)로 백업했습니다")
         try:
-            upstream_src.fetch(SRC, CACHE, say=lambda text: say("做", text))
+            upstream_src.fetch(SRC, CACHE, say=lambda text: say("진행", text))
         except OSError as error:
-            return problem(f"游戏前端源码没下载成（{error}）。网络好了再运行一次即可，下载到一半的会接着下。")
-    say("好", f"游戏前端源码 KartSim-src @ {commit}（已核对内容）")
+            return problem(f"게임 클라이언트 소스 다운로드 실패 ({error}). 네트워크가 복구되면 다시 실행해 주세요. 중단된 지점부터 이어받습니다.")
+    say("완료", f"게임 클라이언트 소스 KartSim-src @ {commit} (무결성 확인 완료)")
     return True
 
 
 def npm_packages():
     if (CLIENT / "node_modules" / "esbuild" / "package.json").exists() and (CLIENT / "node_modules" / "vite" / "package.json").exists():
-        return say("好", "npm 包已装（KartSim-src/client/node_modules）") or True
+        return say("완료", "npm 패키지 설치됨 (KartSim-src/client/node_modules)") or True
     if CHECK_ONLY:
-        return problem("npm 包还没装（KartSim-src/client）。")
+        return problem("npm 패키지가 아직 설치되지 않았습니다 (KartSim-src/client).")
     if not (shown("npm ci", CLIENT) or shown("npm install", CLIENT)) or not (CLIENT / "node_modules" / "esbuild" / "package.json").exists():
-        return problem("npm 包没装成，看上面 npm 的报错（多半是网络）。")
-    say("好", "npm 包已装")
+        return problem("npm 패키지 설치 실패. 위 npm 오류를 확인해 주세요 (대부분 네트워크 문제입니다).")
+    say("완료", "npm 패키지 설치 완료")
     return True
 
 
 def placed():
     for name in placed_files(CLIENT):
         if CHECK_ONLY:
-            return problem(f"KartSim-src/client 里还没有 {name}。")
+            return problem(f"KartSim-src/client에 {name} 파일이 아직 없습니다.")
         shutil.copyfile(PLACED[name], CLIENT / name)
-    say("好", "打包脚本、练习车参数和回放外观模板已放进 KartSim-src/client")
+    say("완료", "번들 스크립트, 연습 카트 파라미터, 리플레이 외형 템플릿을 KartSim-src/client에 배치 완료")
     return True
 
 
@@ -246,9 +246,9 @@ def mirror():
     assets = missing_assets()
     if (wrong or page or assets) and not CHECK_ONLY:
         size = sum(f["size"] for f in wanted if f["name"] in set(wrong)) / 1073741824
-        say("做", f"下载游戏资源：网页文件{'' if page else '（已有）'}"
-                  f"{f'、页面资源 {len(assets)} 个' if assets else ''}，资源包 {len(wrong)} 个约 {size:.1f} GB。"
-                  "可以随时关掉窗口，再运行一次会接着下。")
+        say("진행", f"게임 리소스 다운로드: 웹 파일{'' if page else ' (이미 있음)'}"
+                  f"{f', 페이지 에셋 {len(assets)}개' if assets else ''}, 리소스 팩 {len(wrong)}개 약 {size:.1f} GB. "
+                  "언제든 창을 닫아도 되며 다시 실행하면 이어서 다운로드합니다.")
         if page or assets:
             shown([sys.executable, str(HERE / "mirror.py"), "sync"], HERE)
             shown([sys.executable, str(HERE / "mirror.py"), "binaries"], HERE)
@@ -257,12 +257,12 @@ def mirror():
         wrong, page = missing()
         assets = missing_assets()
     if not wrong and not page and not assets:
-        say("好", f"资源镜像 webclone/site：{len(wanted)} 个资源包都在，大小都对（本工具下载的已逐个校验内容；从别处复制来的，要逐个校验请运行 python webclone/verify.py）")
+        say("완료", f"리소스 미러 webclone/site: 리소스 팩 {len(wanted)}개 모두 존재 및 크기 정상 (이 도구로 받은 파일은 개별 검증 완료; 복사해 온 경우 python webclone/verify.py로 검증 가능)")
         return True
-    problem(f"资源镜像 webclone/site 不完整：缺 {len(wrong)}/{len(wanted)} 个资源包"
-            + (f"，缺网页文件 {'、'.join(page)}" if page else "")
-            + (f"，缺页面资源 {len(assets)} 个" if assets else "") + "。"
-            + ("运行 setup 会自动下载。" if CHECK_ONLY else "多半是网络断了：再运行一次 setup，已下好的会跳过，下到一半的会接着下。"))
+    problem(f"리소스 미러 webclone/site 불완전: 리소스 팩 {len(wrong)}/{len(wanted)}개 누락"
+            + (f", 웹 파일 {', '.join(page)} 누락" if page else "")
+            + (f", 페이지 에셋 {len(assets)}개 누락" if assets else "") + ". "
+            + ("setup을 실행하면 자동으로 다운로드합니다." if CHECK_ONLY else "네트워크가 끊겼을 가능성이 높습니다. setup을 다시 실행하면 완료된 파일은 건너뛰고 이어받습니다."))
 
 
 def exercise(python):
@@ -270,14 +270,14 @@ def exercise(python):
     code, out = quiet([str(python), "-c", "import sys; sys.path.insert(0, sys.argv[1]); import train; print('TRACK', train.prepare('village_R01')[0])",
                        str(HERE / "rl")])
     if code == 0 and "TRACK village_R01-track.1s" in out:
-        return say("好", "试跑：训练环境已打包，赛道“城镇 高速公路”取出来了")
-    problem("试跑没通过（打包训练环境并取一条赛道）：\n" + out[-800:])
+        return say("완료", "시범 실행: 학습 환경 번들링 완료, 트랙 '빌리지 고가의 질주' 추출 성공")
+    problem("시범 실행 실패 (학습 환경 번들링 및 트랙 추출):\n" + out[-800:])
 
 
 def main():
     for stream in (sys.stdout, sys.stderr):
         stream.reconfigure(errors="replace")
-    print(f"项目目录：{ROOT}\n" + ("（只检查，不改任何东西）\n" if CHECK_ONLY else ""), flush=True)
+    print(f"프로젝트 폴더: {ROOT}\n" + ("(점검 전용 — 변경 사항 없음)\n" if CHECK_ONLY else ""), flush=True)
     marker = ROOT / '.cache' / 'setup-ok'
     if not CHECK_ONLY:
         marker.unlink(missing_ok=True)  # start.bat keeps installing until a run finishes cleanly
@@ -292,12 +292,12 @@ def main():
             path.chmod(path.stat().st_mode | 0o111)
     print()
     if PROBLEMS:
-        print(f"还有 {len(PROBLEMS)} 项没好（上面标着 [缺] 的）。处理完再运行一次本脚本，做过的步骤会跳过。")
+        print(f"아직 {len(PROBLEMS)}개 항목이 완료되지 않았습니다 (위 [부족] 표시 확인). 해결 후 다시 실행하면 완료된 단계는 건너뜁니다.")
         raise SystemExit(1)
     if not CHECK_ONLY:
         marker.parent.mkdir(exist_ok=True)
         marker.write_text("ok", "utf-8")
-    print("都好了。" + ("" if CHECK_ONLY else "以后双击 start（Mac：start.command）打开训练面板；离线驾驶在面板右上角启动。"))
+    print("모든 준비가 완료되었습니다." + ("" if CHECK_ONLY else " 앞으로 start.bat(Mac: start.command)을 실행해 학습 패널을 열 수 있으며, 오프라인 주행은 패널 오른쪽 상단에서 시작합니다."))
 
 
 if __name__ == "__main__":

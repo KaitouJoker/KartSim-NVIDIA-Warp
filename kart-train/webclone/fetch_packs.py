@@ -74,7 +74,7 @@ def ranked(first: str | None = None) -> list[tuple[str, str]]:
     for thread in threads:
         thread.join(25)
     order = sorted(SOURCES, key=lambda name: (name != first, -speeds.get(name, 0.0)))
-    log("测速：" + "，".join(f"{name} {speeds.get(name, 0.0) / 1048576:.1f} MB/s" for name in order))
+    log("속도 측정: " + ", ".join(f"{name} {speeds.get(name, 0.0) / 1048576:.1f} MB/s" for name in order))
     return [(name, SOURCES[name]) for name in order]
 
 
@@ -117,7 +117,7 @@ def main():
     if "--limit" in sys.argv:
         limit = int(sys.argv[sys.argv.index("--limit") + 1])
     if workers < 1:
-        raise SystemExit("--workers 必须至少为 1")
+        raise SystemExit("--workers 값은 최소 1 이상이어야 합니다")
 
     with open(MANIFEST, encoding="utf-8") as manifest:
         files = json.load(manifest)["files"]
@@ -135,7 +135,7 @@ def main():
     if limit:
         todo = todo[:limit]
     total = sum(f["size"] for f in todo)
-    log(f"要下载：{len(todo)} 个文件，{total / 1048576:.0f} MB，同时 {workers} 个")
+    log(f"다운로드 대상: {len(todo)}개 파일, {total / 1048576:.0f} MB (동시 {workers}개)")
     if not todo:
         return 0
     sources = ranked(first)
@@ -156,8 +156,8 @@ def main():
                     except OSError:
                         pass
             elapsed = max(time.time() - t_start, 0.01)
-            log(f"  … {on_disk / 1048576:.0f}/{total / 1048576:.0f} MB（{on_disk * 100 / max(total, 1):.0f}%），"
-                f"{state['ok']}/{len(todo)} 个文件完成，平均 {on_disk / 1048576 / elapsed:.1f} MB/s")
+            log(f"  … {on_disk / 1048576:.0f}/{total / 1048576:.0f} MB ({on_disk * 100 / max(total, 1):.0f}%), "
+                f"{state['ok']}/{len(todo)}개 완료, 평균 {on_disk / 1048576 / elapsed:.1f} MB/s")
 
     def fetch_one(f):
         dest = os.path.join(TARGET, f["name"])
@@ -186,7 +186,7 @@ def main():
                     good = True
                     break
                 os.remove(dest)  # right size, wrong content: never resume from it
-                log(f"  !! {f['name']}：{name} 给的内容校验不对，换下一个来源")
+                log(f"  !! {f['name']}: {name}에서 받은 파일의 해시가 일치하지 않아 다음 소스로 전환합니다")
         with lock:
             if good:
                 state["bytes"] += f["size"]
@@ -196,7 +196,7 @@ def main():
                     f"[{state['ok']}/{len(todo)}, {state['bytes'] / 1048576:.0f} MB, "
                     f"{state['bytes'] / 1048576 / max(el, 0.01):.2f} MB/s]")
             else:
-                state["fail"].append((f["name"], "所有来源都没下成"))
+                state["fail"].append((f["name"], "모든 소스 다운로드 실패"))
                 log(f"  !! {f['name']}")
 
     # Default KeyboardInterrupt unwinds the executor context, whose __exit__ waits for every queued
@@ -224,7 +224,7 @@ def main():
     finally:
         try:
             if stop.is_set():
-                log("\n正在停止下载，保留已下载的文件…")
+                log("\n다운로드를 중단하고 있습니다. 이미 받은 파일은 유지됩니다…")
                 for future in futs:
                     future.cancel()
             ex.shutdown(wait=True, cancel_futures=True)
@@ -233,7 +233,7 @@ def main():
                 signal.signal(sig, handler)
 
     if stop.is_set():
-        log("已中断下载。重新运行同一命令可继续下载；已完成的文件会跳过，未完成的文件会尝试续传。")
+        log("다운로드가 중단되었습니다. 같은 명령을 다시 실행하면 완료된 파일은 건너뛰고 미완료 파일은 이어받습니다.")
         return 130
     stop.set()  # ends the ticker
 
@@ -241,9 +241,9 @@ def main():
     fail = state["fail"]
     done_bytes = state["bytes"]
 
-    log(f"\n完成：{okc} 个文件，{done_bytes / 1048576:.0f} MB，用时 {(time.time() - t_start) / 60:.1f} 分钟")
+    log(f"\n완료: {okc}개 파일, {done_bytes / 1048576:.0f} MB, 소요 시간 {(time.time() - t_start) / 60:.1f}분")
     if fail:
-        log(f"没下成 {len(fail)} 个（再运行一次会接着下）：")
+        log(f"다운로드 실패 {len(fail)}개 (다시 실행하면 이어서 다운로드합니다):")
         for n, why in fail[:20]:
             log("  !", n, why)
     return 1 if fail else 0

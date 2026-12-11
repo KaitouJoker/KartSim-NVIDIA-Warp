@@ -202,7 +202,7 @@ def ranked(sources: list[str], say=print) -> list[str]:
     for thread in threads:
         thread.join(12)
     order = sorted(sources, key=lambda url: -speeds.get(url, 0.0))
-    say("测速：" + "，".join(f"{_name(url)} {speeds.get(url, 0.0) / 1048576:.1f} MB/s" for url in order))
+    say("속도 측정: " + ", ".join(f"{_name(url)} {speeds.get(url, 0.0) / 1048576:.1f} MB/s" for url in order))
     return order
 
 
@@ -237,10 +237,10 @@ def download(url: str, target: Path, say=print) -> None:
     except http.client.HTTPException as error:
         # IncompleteRead and its kin are not OSError. What arrived stays in the .part file for the next go.
         print()
-        raise OSError(f"连接中断（{type(error).__name__}）") from error
+        raise OSError(f"연결 중단 ({type(error).__name__})") from error
     print()
     if total and done != total:
-        raise OSError(f"只下载到 {done}/{total} 字节")
+        raise OSError(f"{done}/{total} 바이트만 다운로드됨")
     part.replace(target)
     origin.unlink(missing_ok=True)
 
@@ -251,7 +251,7 @@ def unpack(archive_path: Path, src: Path) -> None:
         files = client_files(archive)
     tree = git_tree(files)
     if tree != CLIENT_TREE:
-        raise ValueError(f"内容和项目用的版本不一致（client tree {tree[:7]}，应为 {CLIENT_TREE[:7]}）")
+        raise ValueError(f"내용이 프로젝트 기준 버전과 일치하지 않습니다 (client tree {tree[:7]}, 필요: {CLIENT_TREE[:7]})")
     staging = src / "client.unpacking"
     shutil.rmtree(staging, ignore_errors=True)
     for path, (mode, data) in files.items():
@@ -274,11 +274,11 @@ def fetch(src: Path, cache: Path, say=print, sources: list[str] | None = None) -
         try:
             return unpack(archive, src)
         except (OSError, ValueError, zipfile.BadZipFile) as error:
-            errors.append(f"已下载的压缩包：{error}")
+            errors.append(f"이미 받은 압축 파일: {error}")
             archive.unlink(missing_ok=True)
     part = archive.with_name(archive.name + ".part")
     for url in ranked(sources or SOURCES, say):
-        say(f"从 {_name(url)} 下载游戏前端源码（约 250 MB，只取其中 client 文件夹）")
+        say(f"{_name(url)}에서 게임 클라이언트 소스 다운로드 중 (약 250 MB, client 폴더만 추출)")
         for attempt in range(RESUMES):
             had = part.stat().st_size if part.exists() else 0
             try:
@@ -292,13 +292,13 @@ def fetch(src: Path, cache: Path, say=print, sources: list[str] | None = None) -
                 problem = error
                 # A connection that dropped mid-file: carry on from where it stopped, as long as that gets further.
                 if attempt + 1 < RESUMES and (part.stat().st_size if part.exists() else 0) > had:
-                    say(f"{_name(url)} 的连接断了（{error}），从断点接着下")
+                    say(f"{_name(url)} 연결이 끊겼습니다 ({error}). 중단 지점부터 이어받습니다")
                     continue
-            errors.append(f"{_name(url)}：{problem}")
-            say(f"{_name(url)} 没成功（{problem}），换下一个")
+            errors.append(f"{_name(url)}: {problem}")
+            say(f"{_name(url)} 실패 ({problem}), 다음 소스로 전환합니다")
             archive.unlink(missing_ok=True)
             break
-    raise OSError("；".join(errors))
+    raise OSError("; ".join(errors))
 
 
 HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
