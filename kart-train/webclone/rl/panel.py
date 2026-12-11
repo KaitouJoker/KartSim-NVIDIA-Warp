@@ -59,6 +59,7 @@ import panel_updates
 import process_lifetime
 import spectate
 import ksv_library
+import ksv_reference
 from replay_library import ReplayLibrary
 from viewer_build import build as build_viewers
 sys.path.append(str(HERE.parent / "live"))
@@ -97,7 +98,7 @@ MAP_BUNDLE = config.CACHE / "workspace" / "maps" / "viewer.js"
 OWN_ORIGINS = {f"http://127.0.0.1:{PORT}", f"http://localhost:{PORT}"}
 KNOB_NAMES = {flag: label for flag, label, *_ in newmap.KNOBS}
 HIDDEN_SETTINGS = {"--shortcut-reward", "--shortcut-penalty", "--shortcut-practice", "--shortcut-walls",
-                   "--equal-branch-progress", "--ksv-time-reward", "--ksv-route-reward"}
+                   "--equal-branch-progress"}
 
 
 def visible_setting(flag):
@@ -2137,6 +2138,58 @@ def summarise(stamps, seconds, laps):
             "laps": passes if len(passes) == laps - 1 else []}
 
 
+def import_ksv_reference(track, filename, payload):
+    """Parse an uploaded .ksv replay into a compact reference JSON stored under farm.STATE/ksv-references/."""
+    row = next((r for r in tracks() if r["track"] == track), None)
+    if not row:
+        raise ValueError("赛道不存在，请刷新面板后重试。")
+    if not payload or len(payload) > 16 * 1024 * 1024:
+        raise ValueError("KSV 录像为空或超过 16 MB 限制。")
+    base_track = newmap.virtual_walls.base_track(track)
+    node = ksv_node()
+    if not node:
+        raise RuntimeError("找不到 Node.js，请重新运行项目安装程序。")
+    sections = track_sections(track)["sections"]
+    source_name = Path(filename or f"{base_track}.ksv").name
+    with tempfile.TemporaryDirectory() as scratch:
+        ksv_path = Path(scratch) / "upload.ksv"
+        stamps_path = Path(scratch) / "stamps.json"
+        ksv_path.write_bytes(payload)
+        proc = subprocess.run(
+            [node, "ksv-info.mjs", str(ksv_path), base_track, str(stamps_path)],
+            cwd=newmap.CLIENT,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=60,
+        )
+        found = re.search(r"time=([\d.]+) s", proc.stdout)
+        if proc.returncode != 0 or not found or not stamps_path.exists():
+            detail = (proc.stderr or proc.stdout or "").strip().splitlines()
+            reason = f"（{detail[-1][:120]}）" if detail else ""
+            raise ValueError(f"这个 KSV 录像无法解析，请确认是完整且属于当前赛道的计时赛录像{reason}。")
+        best_ms = int(round(float(found[1]) * 1000))
+        stamps = json.loads(stamps_path.read_text("utf-8"))
+    ref = ksv_reference.build(base_track, source_name, best_ms, stamps, sections)
+    encoded = json.dumps(ref, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    ref_id = hashlib.sha256(encoded).hexdigest()[:12]
+    target = farm.STATE / "ksv-references" / f"{ref_id}.json"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(encoded)
+    return {
+        "ok": True,
+        "id": ref_id,
+        "track": base_track,
+        "source": source_name,
+        "timeMs": ref["timeMs"],
+        "seconds": round(ref["timeMs"] / 1000.0, 3),
+        "finishProgress": ref["finishProgress"],
+        "samples": len(ref["samples"]),
+        "linePoints": len(ref["line"]),
+    }
+
+
 def trace(track, which, kart=0):
     """One of a map's AI replays by file name, or the player's own recording for "own"."""
     row = next(row for row in tracks() if row["track"] == track)
@@ -2975,8 +3028,18 @@ def act(body):
                     or (kinds[flag] is int and value != int(value))):
                 return {"ok": False, "text": "有一项设置面板不认识，或者填的不是数，刷新网页再填一次。"}
             args += [flag, str(int(value)) if kinds[flag] is int else repr(float(value))]
-        if body.get("ksvReference"):
-            return {"ok": False, "text": "KSV 参考奖励已关闭，请刷新网页后再派单。"}
+        ksv_ref = str(body.get("ksvReference") or "").strip()
+        ksv_weights = float(settings.get("--ksv-time-reward") or 0) + float(settings.get("--ksv-route-reward") or 0)
+        if ksv_weights > 0 and not ksv_ref:
+            return {"ok": False, "text": "已填写 KSV 速度/路线奖励，请先上传一份当前赛道的参考 KSV 录像。"}
+        if ksv_ref and ksv_weights <= 0:
+            return {"ok": False, "text": "已上传参考 KSV，请将 KSV 速度奖励或 KSV 路线奖励至少一项设为大于 0。"}
+        if ksv_ref:
+            if not re.fullmatch(r"[0-9a-f]{12}", ksv_ref):
+                return {"ok": False, "text": "参考 KSV 编号无效，请重新上传。"}
+            if not (farm.STATE / "ksv-references" / f"{ksv_ref}.json").is_file():
+                return {"ok": False, "text": "参考 KSV 文件已不存在，请重新上传。"}
+            args += ["--ksv-reference", ksv_ref]
         for flag in body.get("switches") or []:
             if flag not in {name for name, *_ in newmap.SWITCHES} or not visible_setting(flag):
                 return {"ok": False, "text": "有一个开关面板不认识，刷新网页再选一次。"}
@@ -3444,7 +3507,21 @@ class Handler(BaseHTTPRequestHandler):
             if self.path == "/api/ksv-reference":
                 if origin and origin not in OWN_ORIGINS:
                     return self.reply(403, {"error": "请求来源不正确，请从本机面板重试。"})
-                return self.reply(400, {"error": "KSV 参考奖励已关闭，不再接受上传。"})
+                try:
+                    size = int(self.headers.get("Content-Length", 0))
+                    if not 0 < size <= 16 * 1024 * 1024:
+                        raise ValueError("KSV 录像为空或超过 16 MB 限制。")
+                    payload = self.rfile.read(size)
+                    track = unquote(self.headers.get("X-KSV-Track", "")).strip()
+                    filename = unquote(self.headers.get("X-KSV-Filename", "")).strip()
+                    result = import_ksv_reference(track, filename, payload)
+                except ValueError as error:
+                    return self.reply(400, {"error": str(error)})
+                except subprocess.TimeoutExpired:
+                    return self.reply(504, {"error": "解析 KSV 录像超时，请重试。"})
+                except (OSError, RuntimeError) as error:
+                    return self.reply(500, {"error": str(error)})
+                return self.reply(200, result)
             if self.path == "/api/replay-delete":
                 if origin and origin not in OWN_ORIGINS:
                     return self.reply(403, {"error": "请求来源不正确，请从本机面板重试。"})

@@ -1,3 +1,5 @@
+import { aiRaceOf } from "./ai-race";
+
 /** Publish a built solo race into the application after its assets have loaded. */
 export interface RaceDisposable {
   dispose(argument?: boolean): void;
@@ -343,9 +345,11 @@ export async function publishSoloRace(
   session.physics = nextPhysics;
   session.selection = { ...selection };
   session.vehicleTitle = selectedVehicle.title;
-  const previousRecord = host.library.record(
-    dependencies.recordKey(selection, host.getReadyOptions()),
-  )?.elapsedMs ?? null;
+  const previousRecord = aiRaceOf(selection)
+    ? null
+    : (host.library.record(
+      dependencies.recordKey(selection, host.getReadyOptions()),
+    )?.elapsedMs ?? null);
   session.lifecycle = dependencies.createLifecycle(previousRecord);
   session.formula = nextFormula;
 

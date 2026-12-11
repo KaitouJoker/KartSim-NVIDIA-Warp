@@ -65,30 +65,30 @@ RULES = 5  # every kart reads its own localized resources, bounds, engine grade 
 # (train.py option, its name on the panel, type, train.py's default, lowest, highest, what it does). The two standard
 # steps leave every one of them at that default, except the gauge reward: GAUGE_REWARD from scratch, 0 when continuing.
 KNOBS = [
-    ("--gauge-reward", "攻气奖励", float, 0.0, 0, 1000, "攻满一管气记多少米进度。标准做法：从零练给 100，接着练给 0"),
-    ("--mini-boost-reward", "小喷奖励", float, 0.0, 0, 50, "每次小喷刚触发记多少米进度。最多 50，0 是不启用"),
-    ("--low-speed-exceed-reward", "三段加速提速奖励", float, 0.0, 0, 100, "成功启动后观察约 0.4 秒；比启动前至少提速 8 km/h 才按超出部分计奖，提速按每秒最多 80 km/h 封顶，奖励最多每秒结算一次。0 是不启用"),
-    ("--wall-penalty", "撞墙扣分", float, 0.4, 0, 50, "车每有一拍（0.032 秒）碰着墙，扣多少米进度。蹭一下和猛撞一下扣得一样多"),
-    ("--wall-speed-penalty", "撞墙掉速扣分", float, 0.0, 0, 20, "撞墙每掉 1 km/h 扣多少米进度，撞得越狠扣得越多。0 是不扣"),
-    ("--shortcut-reward", "近道奖励", float, 0.0, 0, 50, "在岔路口走进较短的那条分支时，一次性记多少米进度。0 是不启用；建议和“岔路同等计分”一起用"),
-    ("--ksv-time-reward", "KSV 速度奖励", float, 0.0, 0, 5, "每比参考 KSV 在同一比赛时间多推进 1 米，额外记多少米进度。参考跑完后仍按它的平均速度继续比较，所以超过它以后还能继续学；练习局在车速超过 50 km/h 后按参考经过同一位置的时间对齐比较。0 是不启用"),
-    ("--ksv-route-reward", "KSV 路线奖励", float, 0.0, 0, 5, "每前进 1 米按离参考 KSV 走线的距离加减进度：贴线加满这个值，偏离约 4.7 米为 0，再远最多扣这个值；只奖励前进，停在线上不刷分。0 是不启用"),
-    ("--entropy", "探索力度", float, 0.01, 0, 0.2, "越大越爱试新按法，成绩也越飘"),
-    ("--seed", "随机种子", int, 1, 0, 999999, "别的都不动只换种子再跑一次，用来看结果是不是碰巧"),
-    ("--lr", "学习率", float, 3e-4, 1e-6, 0.01, "每轮改动网络的步子。小了稳但慢，大了快但容易练坏"),
-    ("--official", "正式起点发车的比例", float, 0.25, 0, 1, "练习局里有多少从正式起点发车，其余从赛道中途起步"),
-    ("--start-section", "中途练习起点", int, -1, -1, 9999, "在赛道图上选位置；不指定时随机选择。只影响中途起步的练习局，计时赛始终从正式起点跑"),
-    ("--local-wall-penalty", "选中范围内撞墙额外扣分", float, 0.0, 0, 50, "只在赛道图高亮的范围内，每碰墙一拍再多扣多少米进度。0 是不启用"),
-    ("--local-section-start", "加罚范围起点", int, -1, -1, 9999, "在赛道图上选择范围的起始位置，以橙色高亮为准"),
-    ("--local-section-end", "加罚范围终点", int, -1, -1, 9999, "在赛道图上选择范围的结束位置，以橙色高亮为准"),
+    ("--gauge-reward", "부스터 게이지 보상", float, 0.0, 0, 1000, "게이지 1칸 충전 시 부여하는 진행도(m). 기본값: 1단계 100, 이어서 훈련 0"),
+    ("--mini-boost-reward", "순간 부스터 보상", float, 0.0, 0, 50, "순간 부스터 발동 시 부여하는 진행도(m). 최대 50, 0은 미사용"),
+    ("--low-speed-exceed-reward", "익시드 가속 보상", float, 0.0, 0, 100, "발동 후 약 0.4초간 8 km/h 이상 가속 시 초과분 보상(초당 최대 80 km/h 상한). 0은 미사용"),
+    ("--wall-penalty", "벽 충돌 페널티", float, 0.4, 0, 50, "벽에 닿아 있는 틱(0.032초)마다 차감하는 진행도(m). 스치거나 세게 박아도 동일하게 차감"),
+    ("--wall-speed-penalty", "벽 충돌 감속 페널티", float, 0.0, 0, 20, "벽 충돌로 1 km/h 감속될 때마다 차감하는 진행도(m). 강하게 충돌할수록 크게 차감, 0은 미사용"),
+    ("--shortcut-reward", "지름길 보상", float, 0.0, 0, 50, "분기점에서 짧은 지름길 진입 시 1회 부여하는 진행도(m). 0은 미사용"),
+    ("--ksv-time-reward", "KSV 속도 보상", float, 0.0, 0, 5, "참고 KSV와 동일 시간 대비 1m 앞설 때마다 추가 부여하는 진행도(m). 50 km/h 이상에서 동일 위치 기준으로 시간 정렬 비교, 0은 미사용"),
+    ("--ksv-route-reward", "KSV 경로 보상", float, 0.0, 0, 5, "전진 1m당 참고 KSV 라인과의 거리에 따라 가감(밀착 시 최대, 약 4.7m 이탈 시 0, 그 이상 감점). 0은 미사용"),
+    ("--entropy", "탐색 강도 (Entropy)", float, 0.01, 0, 0.2, "클수록 새로운 조작을 더 자주 시도하지만 기록 변동이 커집니다"),
+    ("--seed", "랜덤 시드", int, 1, 0, 999999, "다른 설정은 유지하고 시드만 바꿔 재현성을 확인할 때 사용합니다"),
+    ("--lr", "학습률 (LR)", float, 3e-4, 1e-6, 0.01, "매 업데이트의 가중치 변화 폭. 작으면 안정적이지만 느리고, 크면 빠르지만 불안정해질 수 있습니다"),
+    ("--official", "정식 출발선 시작 비율", float, 0.25, 0, 1, "연습 주행 중 정식 출발선에서 시작하는 비율(나머지는 트랙 중간 구간에서 시작)"),
+    ("--start-section", "중간 연습 시작점", int, -1, -1, 9999, "트랙 맵에서 시작 구간 선택(미지정 시 랜덤). 연습 주행에만 적용되며 타임어택은 항상 정식 출발선에서 시작"),
+    ("--local-wall-penalty", "선택 구간 추가 벽 페널티", float, 0.0, 0, 50, "트랙 맵에서 강조된 구간 내에서만 벽 충돌 시 틱당 추가로 차감하는 진행도(m). 0은 미사용"),
+    ("--local-section-start", "페널티 구간 시작", int, -1, -1, 9999, "트랙 맵에서 주황색으로 강조되는 추가 페널티 구간의 시작점"),
+    ("--local-section-end", "페널티 구간 끝", int, -1, -1, 9999, "트랙 맵에서 주황색으로 강조되는 추가 페널티 구간의 끝점"),
 ]
 # On/off options of a custom run: (train.py option, name, what it does, the only map it works on or None).
 SWITCHES = [
-    ("--explore", "探索模式", "允许成绩暂时变差，继续寻找新的跑法；关闭自动回滚并放宽策略变化限制，增加随机尝试。历史最佳成绩仍会保留。", None),
-    ("--reverse-start", "倒车专项训练", "默认关闭。开启后，中途练习局先把车头掉转，再学习倒车沿赛道正向跑；正式发车和计时赛不替它掉头。从零开始还会提高初始倒车偏好；接着练保留原模型偏好。正式起点发车比例仍由上面的参数控制。", None),
-    ("--finish-drift-guard", "禁止终点前漂移", "最后一圈接近终点时，禁止再用漂移积攒氮气；训练和 AI 现场开车按同一设置运行", None),
-    ("--flying-start", "带速起步", "中途起步的练习局从行进中开始：有车速，带着一些气和氮气", None),
-    ("--equal-branch-progress", "岔路同等计分（实验）", "并行的几条路在汇合处记同样的进度", "village_I02"),
+    ("--explore", "탐색 모드", "기록이 일시적으로 하락해도 새로운 주행 라인을 탐색합니다(자동 롤백 해제, 최고 기록 모델은 유지).", None),
+    ("--reverse-start", "후진 주행 특화 훈련", "기본 꺼짐. 켜면 중간 연습 시 차체를 뒤집어 후진으로 트랙을 주행하는 법을 학습합니다.", None),
+    ("--finish-drift-guard", "결승선 직전 드리프트 금지", "마지막 랩 결승선 부근에서 불필요한 게이지 충전 드리프트를 금지합니다.", None),
+    ("--flying-start", "주행 중 출발 (Flying Start)", "중간 구간 연습 시 일정 속도와 게이지·부스터를 가진 상태로 시작합니다.", None),
+    ("--equal-branch-progress", "분기 경로 동일 진행도 (실험)", "병렬 분기 경로가 합류 지점에서 동일한 진행도를 갖도록 계산합니다.", "village_I02"),
 ]
 TAG = re.compile(r"[A-Za-z][A-Za-z0-9]{0,15}")
 BLOCKERS = {"moving-road": "有会动的路面", "road-descriptor": "路面数据里有训练环境读不懂的部分", "runtime-object": "有机关",
@@ -99,8 +99,8 @@ BLOCKERS = {"moving-road": "有会动的路面", "road-descriptor": "路面数�
 # Not races: BOSS fights and the "奔跑车手" variants are never trained or offered (name carries the mode as a prefix).
 HIDDEN_GAME_TYPES = {"bossGame"}
 HIDDEN_NAME_PREFIXES = ("[奔跑车手]",)
-STATUS = {"queued": "排队中", "running": "训练中", "stopping": "正在停止", "stopped": "终止",
-          "killed": "强制终止", "done": "完成", "failed": "报错"}
+STATUS = {"queued": "대기 중", "running": "훈련 중", "stopping": "중지 중", "stopped": "중지됨",
+          "killed": "강제 종료", "done": "완료", "failed": "오류"}
 
 
 def status_of(job: dict) -> str:

@@ -1,17 +1,17 @@
 // Adapted from the read-only rl/panel.html map picker: themed cards, draft
 // selection, filters and one viewport per page. No training actions or state.
 const TRACK_NAME_ALIASES = {
-  xyy_i01: '喜羊羊 青青草原', xyy_r01: '喜羊羊 狼堡', xyy_r02: '喜羊羊 羊村',
-  transformer_i01: '变形金刚 博派基地', transformer_r01: '变形金刚 惊破天逆袭',
-  transformer_r02: '变形金刚 赛博坦星球之谜',
+  xyy_i01: '시양양 푸른 초원', xyy_r01: '시양양 늑대 성', xyy_r02: '시양양 양 마을',
+  transformer_i01: '트랜스포머 오토봇 기지', transformer_r01: '트랜스포머 갈바트론의 역습',
+  transformer_r02: '트랜스포머 사이버트론의 비밀',
 };
 const TRACK_THEME_LABELS = {
-  forest: '森林', desert: '沙漠', village: '城镇', ice: '冰河', tomb: '墓地', mine: '矿山', northeu: '太空',
-  factory: '工厂', pirate: '海盗', fairy: '童话世界', moonhill: '月光之城', gold: '黄金文明', china: '龙行华夏',
-  castle: '大城堡', nymph: '精灵', mechanic: '机械', wkc: 'WKC', brodi: '未来工厂', park: '跑跑游乐场',
-  beach: '滨海大道', steam: '1920', jurassic: '侏罗纪', world: '环游世界', nemo: '像素世界', sword: '刀剑',
-  god: '神之国度', abyss: '深渊之都', camelot: '亚瑟传说', olympos: '奥林匹斯', mabi: '洛奇', maple: '冒险岛',
-  fengshen: '封神传说', transformer: '变形金刚', xyy: '喜羊羊', korea: '韩国',
+  forest: '포레스트', desert: '사막', village: '빌리지', ice: '아이스', tomb: '공동묘지', mine: '광산', northeu: '노르테유',
+  factory: '팩토리', pirate: '해적', fairy: '동화', moonhill: '문힐시티', gold: '황금문명', china: '차이나',
+  castle: '캐슬', nymph: '요정', mechanic: '메카닉', wkc: 'WKC', brodi: '브로디', park: '테마파크',
+  beach: '비치', steam: '1920', jurassic: '쥐라기', world: '월드', nemo: '네모', sword: '도검',
+  god: '신화', abyss: '어비스', camelot: '카멜롯', olympos: '올림포스', mabi: '마비노기', maple: '메이플스토리',
+  fengshen: '봉신연의', transformer: '트랜스포머', xyy: '시양양', korea: '코리아',
 };
 const baseId = track => track.id.toLowerCase().replace(/_rvs$/, '');
 const isReverse = track => track.reverse || /_rvs$/i.test(track.id);
@@ -22,13 +22,13 @@ function trackName(track) {
 }
 export function trackDisplayName(track) {
   const name = trackName(track);
-  return isReverse(track) ? `[反]${name.replace(/^\[反\]\s*|[\s·]*反向\s*$/g, '').trim()}` : name;
+  return isReverse(track) ? `[R]${name.replace(/^\[(?:反|R)\]\s*|[\s·]*反向\s*$/g, '').trim()}` : name;
 }
 export function trackCategory(track) {
   const key = baseId(track);
   const theme = /^tw_(?:facelift_)?([a-z]+)_/.exec(key)?.[1] || key.split('_')[0];
   return TRACK_THEME_LABELS[theme] || TRACK_THEME_LABELS[track.theme?.toLowerCase()] ||
-    trackName(track).split(/[\s·]+/)[0] || '其他';
+    trackName(track).split(/[\s·]+/)[0] || '기타';
 }
 export function filterPickerTracks(tracks, { category = '全部赛道', query = '', item = true, speed = true } = {}) {
   const text = query.trim().toLowerCase();
@@ -68,9 +68,10 @@ export function mountTrackPicker({ document = globalThis.document, root = docume
     return node;
   };
   for (const name of categories) {
+    const label = name === '全部赛道' ? '전체 트랙' : name;
     const button = element('button', '', undefined);
     button.type = 'button'; button.dataset.mapCategory = name;
-    button.append(element('i', '', name === '全部赛道' ? '全' : name.slice(0, 1)), name);
+    button.append(element('i', '', name === '全部赛道' ? '전' : label.slice(0, 1)), label);
     button.addEventListener('click', () => { category = name; page = 0; render(); });
     $('mapPickerCategories').append(button);
   }
@@ -79,10 +80,10 @@ export function mountTrackPicker({ document = globalThis.document, root = docume
     if (disposed) return;
     currentTrack = id;
     current = tracks.find(t => t.id.toLowerCase() === id.toLowerCase());
-    $('mapCurrentName').textContent = current ? trackDisplayName(current) : id || '选择赛道';
-    $('mapCurrentMeta').textContent = id ? `${current?.id || id} · 选择赛道 ▾` : '尚未加载地图 · 点击选择 ▾';
+    $('mapCurrentName').textContent = current ? trackDisplayName(current) : id || '트랙 선택';
+    $('mapCurrentMeta').textContent = id ? `${current?.id || id} · 트랙 선택 ▾` : '맵 미로드 · 클릭해 선택 ▾';
     opener.dataset.track = current?.id || id;
-    opener.title = `发现 ${tracks.length} 个目录 ID，按需加载；不代表全部逐图验证。`;
+    opener.title = `목록 ID ${tracks.length}개 발견 (선택 시 로드되며 전체 검증을 의미하지는 않습니다).`;
     $('mapCurrentImage').hidden = !current;
     if (current) $('mapCurrentImage').src = `img/${encodeURIComponent(current.id)}`;
   }
@@ -99,7 +100,7 @@ export function mountTrackPicker({ document = globalThis.document, root = docume
     page = metrics.page;
     for (const button of $('mapPickerCategories').children)
       button.setAttribute('aria-pressed', String(button.dataset.mapCategory === category));
-    $('mapPickerPage').textContent = `第 ${page + 1} / ${metrics.pages} 页 · ${rows.length} 条`;
+    $('mapPickerPage').textContent = `${page + 1} / ${metrics.pages} 페이지 · ${rows.length}개`;
     $('mapPickerConfirm').disabled = !tracks.some(t => t.id === draft);
     list.style.setProperty('--map-image-height', `${metrics.imageHeight}px`);
     const pages = element('div', 'pickerPages'), grid = element('div', 'pickerPageGrid');
@@ -115,9 +116,9 @@ export function mountTrackPicker({ document = globalThis.document, root = docume
       image.alt = ''; image.loading = 'lazy'; image.draggable = false;
       image.addEventListener('error', () => { image.hidden = true; });
       art.append(image, element('span', 'mapTileKind',
-        track.gameType === 'item' ? '道具' : track.gameType === 'speed' ? '竞速' : '赛道'));
+        track.gameType === 'item' ? '아이템' : track.gameType === 'speed' ? '스피드' : '트랙'));
       if (isReverse(track)) {
-        const reverse = element('i', 'reverseMark'); reverse.setAttribute('aria-label', '反向地图'); art.append(reverse);
+        const reverse = element('i', 'reverseMark'); reverse.setAttribute('aria-label', '리버스 맵'); art.append(reverse);
       }
       if (track.id === draft) {
         const check = element('span', 'mapTileSelected', '✓'); check.setAttribute('aria-hidden', 'true'); art.append(check);
@@ -128,7 +129,7 @@ export function mountTrackPicker({ document = globalThis.document, root = docume
       button.addEventListener('click', () => { draft = track.id; render(); });
       grid.append(button);
     }
-    if (!rows.length) grid.append(element('p', 'pickerEmpty', '没有符合的赛道，试试其他分类或关键词。'));
+    if (!rows.length) grid.append(element('p', 'pickerEmpty', '조건에 맞는 트랙이 없습니다. 다른 카테고리나 검색어를 입력해 보세요.'));
     pages.append(grid); list.replaceChildren(pages);
     const top = page * metrics.pageHeight;
     if (Math.abs(list.scrollTop - top) > .5) list.scrollTop = top;

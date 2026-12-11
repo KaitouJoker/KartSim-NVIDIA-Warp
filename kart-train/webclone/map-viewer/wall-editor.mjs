@@ -220,10 +220,10 @@ export function createWallEditor({ root, camera, renderer, overlay, pickMeshes, 
       const button = document.createElement("button");
       button.type = "button";
       button.className = "wall-row" + (index === selectedIndex ? " selected" : "");
-      button.textContent = `${index + 1}. ${wallLength(wall).toFixed(1)} m · 高 ${wall.height.toFixed(1)}`;
+      button.textContent = `${index + 1}. ${wallLength(wall).toFixed(1)} m · 높이 ${wall.height.toFixed(1)}`;
       button.addEventListener("click", () => { selectedIndex = index; rebuild(); });
       const remove = document.createElement("button");
-      remove.type = "button"; remove.className = "wall-delete"; remove.textContent = "删除";
+      remove.type = "button"; remove.className = "wall-delete"; remove.textContent = "삭제";
       remove.addEventListener("click", event => {
         event.stopPropagation();
         walls.splice(index, 1);
@@ -233,7 +233,7 @@ export function createWallEditor({ root, camera, renderer, overlay, pickMeshes, 
       item.append(button, remove);
       list.append(item);
     });
-    $("wallCount").textContent = walls.length ? `${walls.length} 段` : "还没有墙";
+    $("wallCount").textContent = walls.length ? `${walls.length}개` : "배치된 벽 없음";
   }
 
   function changed() {
@@ -278,7 +278,7 @@ export function createWallEditor({ root, camera, renderer, overlay, pickMeshes, 
   function placeAt(point) {
     if (!pending) {
       pending = point;
-      $("wallHint").textContent = "已定第一点。再点一次完成这段墙；断口处按当前高度补点，Esc 取消。";
+      $("wallHint").textContent = "시작점이 지정되었습니다. 끝점을 클릭해 벽을 완성하세요 (빈 구간은 현재 높이로 보간, Esc: 취소).";
       updatePreview(point);
       return;
     }
@@ -296,8 +296,8 @@ export function createWallEditor({ root, camera, renderer, overlay, pickMeshes, 
     pending = null;
     preview.visible = false;
     selectedIndex = walls.length - 1;
-    $("wallHint").textContent = "再点一次放下一段；选中后可拖 XYZ 控制杆，Esc 取消当前起点。";
-    status(`已放第 ${walls.length} 段，记得保存到地图库。`, "ok");
+    $("wallHint").textContent = "다시 클릭하면 다음 벽을 배치합니다. 벽을 선택해 XYZ 화살표로 이동할 수 있습니다 (Esc: 취소).";
+    status(`${walls.length}번째 벽을 배치했습니다. 완료 후 '맵 라이브러리에 저장'을 눌러주세요.`, "ok");
     changed();
   }
 
@@ -328,7 +328,7 @@ export function createWallEditor({ root, camera, renderer, overlay, pickMeshes, 
     }
     const point = groundPoint(event);
     if (!point) {
-      status("请点在路面或当前高度的平面上；路段断口会按已定高度补点。", "error");
+      status("노면 또는 현재 높이 평면 위를 클릭하세요. 빈 구간은 지정된 높이로 자동 보간됩니다.", "error");
       return true;
     }
     placeAt(point);
@@ -339,7 +339,7 @@ export function createWallEditor({ root, camera, renderer, overlay, pickMeshes, 
     if (!enabled) return false;
     if (event.key === "Escape") {
       pending = null; preview.visible = false;
-      $("wallHint").textContent = "点路面放点；选中墙后拖 XYZ 控制杆移动，断口处按当前高度补点。";
+      $("wallHint").textContent = "노면을 클릭해 점을 찍으세요. 벽을 선택한 뒤 XYZ 화살표를 끌어 이동할 수 있으며, 빈 구간은 현재 높이로 보간됩니다.";
       requestRender();
       return true;
     }
@@ -361,12 +361,12 @@ export function createWallEditor({ root, camera, renderer, overlay, pickMeshes, 
     const select = $("wallVariants");
     select.replaceChildren();
     const blank = document.createElement("option");
-    blank.value = ""; blank.textContent = entries.length ? "选择已保存的虚拟地图…" : "还没有保存过虚拟地图";
+    blank.value = ""; blank.textContent = entries.length ? "저장된 가상 맵 선택…" : "저장된 가상 맵이 없습니다";
     select.append(blank);
     for (const entry of entries) {
       const option = document.createElement("option");
       option.value = entry.id;
-      option.textContent = `${entry.name || entry.slug} · ${entry.count ?? entry.walls?.length ?? 0} 段`;
+      option.textContent = `${entry.name || entry.slug} · ${entry.count ?? entry.walls?.length ?? 0}개`;
       select.append(option);
     }
     if (selectId) select.value = selectId;
@@ -378,15 +378,15 @@ export function createWallEditor({ root, camera, renderer, overlay, pickMeshes, 
     try {
       const response = await fetch(`api/virtual-walls?track=${encodeURIComponent(track)}&id=${encodeURIComponent(id)}`,
         { cache: "no-store" });
-      if (!response.ok) throw new Error(`读取失败：HTTP ${response.status}`);
+      if (!response.ok) throw new Error(`불러오기 실패: HTTP ${response.status}`);
       const entry = await response.json();
       const loaded = normalizeWallDocument(entry, { track });
       walls = loaded.walls;
       selectedIndex = walls.length - 1;
       $("wallName").value = entry.name || entry.slug || "walls";
       pending = null; preview.visible = false;
-      $("wallHint").textContent = `已打开 ${entry.name || entry.slug}。修改后“保存”会覆盖同一虚拟地图。`;
-      status(`已打开 ${entry.id}`, "ok");
+      $("wallHint").textContent = `${entry.name || entry.slug} 맵을 열었습니다. 수정 후 저장하면 같은 가상 맵에 덮어씁니다.`;
+      status(`${entry.id} 불러오기 완료`, "ok");
       changed();
       await refreshVariants(entry.id);
     } catch (error) {
@@ -396,15 +396,15 @@ export function createWallEditor({ root, camera, renderer, overlay, pickMeshes, 
 
   async function save() {
     const name = $("wallName").value.trim();
-    if (!name) { status("先给这张虚拟地图起个名字。", "error"); return; }
+    if (!name) { status("먼저 가상 맵 이름을 입력하세요.", "error"); return; }
     try {
       const payload = normalizeWallDocument({ track, name, walls }, { track });
       const response = await fetch(`api/virtual-walls?track=${encodeURIComponent(track)}`, {
         method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload),
       });
       const answer = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(answer.error || `保存失败：HTTP ${response.status}`);
-      status(`已保存。训练面板里选“${answer.mapId}”即可用这张带墙的图。`, "ok");
+      if (!response.ok) throw new Error(answer.error || `저장 실패: HTTP ${response.status}`);
+      status(`저장 완료! 훈련 패널에서 '${answer.mapId}' 맵을 선택해 학습할 수 있습니다.`, "ok");
       await refreshVariants(answer.id);
     } catch (error) {
       status(error.message, "error");
@@ -414,8 +414,8 @@ export function createWallEditor({ root, camera, renderer, overlay, pickMeshes, 
   function newSet() {
     walls = []; selectedIndex = -1; pending = null; preview.visible = false;
     $("wallName").value = "walls";
-    $("wallHint").textContent = "点路面放点；选中墙后拖 XYZ 控制杆移动，断口处按当前高度补点。";
-    status("已清空编辑区。原已保存的虚拟地图不会被改动。", "ok");
+    $("wallHint").textContent = "노면을 클릭해 점을 찍으세요. 벽을 선택한 뒤 XYZ 화살표를 끌어 이동할 수 있으며, 빈 구간은 현재 높이로 보간됩니다.";
+    status("편집 영역을 비웠습니다. 기존에 저장된 가상 맵은 변경되지 않습니다.", "ok");
     changed();
   }
 
@@ -423,7 +423,7 @@ export function createWallEditor({ root, camera, renderer, overlay, pickMeshes, 
     const name = $("wallName").value.trim() || "walls";
     const payload = normalizeWallDocument({ track, name, walls }, { track });
     download(payload, `${virtualMapId(track, name)}.json`);
-    status("已导出 JSON。", "ok");
+    status("JSON으로 내보냈습니다.", "ok");
   }
 
   async function importJson(file) {
@@ -432,10 +432,10 @@ export function createWallEditor({ root, camera, renderer, overlay, pickMeshes, 
       walls = payload.walls; selectedIndex = walls.length - 1;
       if (payload.name) $("wallName").value = payload.name;
       pending = null; preview.visible = false;
-      status(`已导入 ${walls.length} 段墙。`, "ok");
+      status(`벽 ${walls.length}개를 가져왔습니다.`, "ok");
       changed();
     } catch (error) {
-      status(`导入失败：${error.message}`, "error");
+      status(`가져오기 실패: ${error.message}`, "error");
     }
   }
 
@@ -447,7 +447,7 @@ export function createWallEditor({ root, camera, renderer, overlay, pickMeshes, 
       pending = null; preview.visible = false; selectedIndex = -1;
       rebuild();
     } else {
-      $("wallHint").textContent = "点路面放点；选中墙后拖 XYZ 控制杆移动，断口处按当前高度补点。";
+      $("wallHint").textContent = "노면을 클릭해 점을 찍으세요. 벽을 선택한 뒤 XYZ 화살표를 끌어 이동할 수 있으며, 빈 구간은 현재 높이로 보간됩니다.";
       rebuild();
     }
   }
@@ -461,8 +461,8 @@ export function createWallEditor({ root, camera, renderer, overlay, pickMeshes, 
     $("wallName").value = draft?.name || "walls";
     $("wallHeight").value = "1.6";
     $("wallThickness").value = "0.2";
-    $("wallHint").textContent = "点路面放点；选中墙后拖 XYZ 控制杆移动，断口处按当前高度补点。";
-    status(draft?.walls?.length ? `已恢复 ${draft.walls.length} 段未保存草稿。` : "还没有放墙。", draft?.walls?.length ? "ok" : "");
+    $("wallHint").textContent = "노면을 클릭해 점을 찍으세요. 벽을 선택한 뒤 XYZ 화살표를 끌어 이동할 수 있으며, 빈 구간은 현재 높이로 보간됩니다.";
+    status(draft?.walls?.length ? `저장되지 않은 임시 벽 ${draft.walls.length}개를 복구했습니다.` : "아직 배치된 벽이 없습니다.", draft?.walls?.length ? "ok" : "");
     rebuild();
     refreshVariants();
   }

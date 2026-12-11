@@ -11,8 +11,8 @@ function note(ok, text, tone) {
 }
 
 function renderNotes() {
-  put("notes", `<h2>操作记录</h2>` + (S.notes.map(item => `<div class="note ${item.ok ? "" : "bad"}"><time>${item.at}</time><pre>${esc(item.text)}</pre></div>`).join("")
-    || `<p class="dim">你点过的按钮和它们的结果会记在这里。</p>`));
+  put("notes", `<h2>작업 로그</h2>` + (S.notes.map(item => `<div class="note ${item.ok ? "" : "bad"}"><time>${item.at}</time><pre>${esc(item.text)}</pre></div>`).join("")
+    || `<p class="dim">클릭한 버튼과 실행 결과가 여기에 기록됩니다.</p>`));
 }
 
 // A task the page was watching stopped being active: say 报错 / 终止 in the corner.
@@ -28,9 +28,9 @@ function notifyJobChanges(jobs) {
     const arrived = first && now - (job.ended || 0) < 60;
     if (!changed && !arrived) continue;
     if (job.status === "failed") {
-      note(false, `任务 ${job.name} 报错退出。${job.error ? "原因：" + job.error : "打开历史任务的“...”可以看到详情。"}`);
+      note(false, `작업 ${job.name}이(가) 오류로 종료되었습니다. ${job.error ? "원인: " + job.error : "작업 기록의 '...' 메뉴에서 상세 내용을 확인하세요."}`);
     } else if (job.status === "stopped") {
-      note(true, `任务 ${job.name} 已被停止，已经保存的模型和成绩都还在。`, "warn");
+      note(true, `작업 ${job.name}이(가) 중지되었습니다. 이미 저장된 모델과 기록은 유지됩니다.`, "warn");
     }
   }
 }

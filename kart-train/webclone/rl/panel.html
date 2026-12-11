@@ -1,170 +1,170 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="ko">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>卡丁车 AI 训练面板</title>
+<title>카트라이더 AI 훈련 패널</title>
 <link rel="stylesheet" href="/panel.css">
 </head>
 <body>
 <header class="top">
-  <div class="brand"><div class="logo">AI</div><div><h1>卡丁车 AI 训练面板</h1><p>选图 → 训练 → 看跑法，全程点按钮</p></div></div>
-  <section class="hero loading" id="hero" aria-label="当前赛道与成绩" aria-busy="true" hidden></section>
+  <div class="brand"><div class="logo">AI</div><div><h1>카트라이더 AI 훈련 패널</h1><p>트랙 선택 → 훈련 → 주행 확인, 버튼으로 한 번에</p></div></div>
+  <section class="hero loading" id="hero" aria-label="현재 트랙 및 기록" aria-busy="true" hidden></section>
 </header>
 <div class="pageBar">
-  <nav class="pageNav" role="tablist" aria-label="面板模块">
-    <button type="button" role="tab" data-view="new" aria-selected="true">新建任务</button>
-    <button type="button" role="tab" data-view="current" aria-selected="false">当前任务</button>
-    <button type="button" role="tab" data-view="history" aria-selected="false">历史任务</button>
-    <button type="button" role="tab" data-view="spectate" aria-selected="false">赛事观看</button>
-    <button type="button" role="tab" data-view="dimensions" aria-selected="false">当前维度</button>
+  <nav class="pageNav" role="tablist" aria-label="패널 메뉴">
+    <button type="button" role="tab" data-view="new" aria-selected="true">새 작업</button>
+    <button type="button" role="tab" data-view="current" aria-selected="false">현재 작업</button>
+    <button type="button" role="tab" data-view="history" aria-selected="false">작업 기록</button>
+    <button type="button" role="tab" data-view="spectate" aria-selected="false">경기 관전</button>
+    <button type="button" role="tab" data-view="dimensions" aria-selected="false">관측 차원</button>
   </nav>
-  <div class="pageTools"><div class="liveTop" id="liveTop" aria-label="游戏本体与 AI 司机"><div class="liveTopControls off"><span class="liveTopState"><i></i><b>游戏本体 / AI 司机</b><span>读取中…</span></span></div></div><button type="button" class="pageTool coachTool" id="coachTool" data-act="coach-open" title="接入 DeepSeek / OpenAI，让 AI 分析训练成绩、安排下一轮">AI 教练</button><button type="button" class="pageTool" data-act="maps-open">地图分段</button><button type="button" class="pageTool" data-act="diagnostics-open">服务诊断</button><button type="button" class="pageTool" data-act="appearance-open">外观设置</button></div>
+  <div class="pageTools"><div class="liveTop" id="liveTop" aria-label="게임 본체 및 AI 드라이버"><div class="liveTopControls off"><span class="liveTopState"><i></i><b>게임 본체 / AI 드라이버</b><span>불러오는 중…</span></span></div></div><button type="button" class="pageTool coachTool" id="coachTool" data-act="coach-open" title="DeepSeek / OpenAI를 연동해 AI가 기록을 분석하고 다음 라운드를 제안합니다">AI 코치</button><button type="button" class="pageTool" data-act="maps-open">맵 구간 / 가상 벽</button><button type="button" class="pageTool" data-act="diagnostics-open">서비스 진단</button><button type="button" class="pageTool" data-act="appearance-open">외형 설정</button></div>
 </div>
 <div class="layout">
   <main id="main">
     <section class="card newTaskPage" id="newTaskPage" aria-labelledby="newTaskTitle">
-      <div class="newTaskHead"><div><h2 id="newTaskTitle">新建训练任务</h2><p id="newTaskLead">选好地图和车型后，直接在这里开始训练。</p></div><div class="newTaskTools"><button type="button" class="small" id="copyCliButton" data-act="cli-open" title="查看并复制当前模式对应的命令行后端训练命令">命令行 · CLI</button><button type="button" class="small" id="importModelButton" data-act="import-model">导入模型 · PT</button><button type="button" class="small" id="importBaseModelButton" data-act="import-base-model" hidden>导入底模 · PT</button><span class="newTaskHint">默认入口 · 所有训练只在本机运行</span></div></div>
+      <div class="newTaskHead"><div><h2 id="newTaskTitle">새 훈련 작업</h2><p id="newTaskLead">트랙과 카트를 선택한 뒤 바로 훈련을 시작하세요.</p></div><div class="newTaskTools"><button type="button" class="small" id="copyCliButton" data-act="cli-open" title="현재 모드에 맞는 CLI 백엔드 훈련 명령어를 확인 및 복사합니다">명령줄 · CLI</button><button type="button" class="small" id="importModelButton" data-act="import-model">모델 가져오기 · PT</button><button type="button" class="small" id="importBaseModelButton" data-act="import-base-model" hidden>베이스 모델 가져오기 · PT</button><span class="newTaskHint">기본 진입점 · 모든 훈련은 로컬 PC에서 실행됩니다</span></div></div>
       <div class="trainModeBar" id="trainModeBar">
-        <div class="segmented trainModeSwitch" id="trainModeSwitch" role="group" aria-label="训练模式">
-          <button type="button" class="on" data-train-mode="single" aria-pressed="true" title="单张赛道 + 指定车辆、改装与飞宠的专项训练">单图专训</button>
-          <button type="button" data-train-mode="base" aria-pressed="false" title="批量多赛道、多车型、多改装预设与多飞宠联合预训练通用底模">底模训练（批量）</button>
-          <button type="button" data-train-mode="lora" aria-pressed="false" title="基于已训练或导入的底模，针对特定赛道/车辆/改装/飞宠做轻量 LoRA 微调">LoRA 微调</button>
+        <div class="segmented trainModeSwitch" id="trainModeSwitch" role="group" aria-label="훈련 모드">
+          <button type="button" class="on" data-train-mode="single" aria-pressed="true" title="단일 트랙 + 지정 카트, 튜닝 및 플라잉 펫 전용 훈련">단일 트랙 훈련</button>
+          <button type="button" data-train-mode="base" aria-pressed="false" title="다중 트랙, 다중 카트, 튜닝 프리셋 및 플라잉 펫 통합 사전학습 베이스 모델">베이스 모델 (배치)</button>
+          <button type="button" data-train-mode="lora" aria-pressed="false" title="훈련되었거나 가져온 베이스 모델을 기반으로 특정 트랙/카트/튜닝/플라잉 펫 경량 LoRA 미세조정">LoRA 미세조정</button>
         </div>
         <div class="modelStorageHint" id="modelStorageHint" aria-live="polite"></div>
       </div>
       <details class="modeStrategyBar" id="modeStrategyBar">
-        <summary><span><b>选型指南</b> · 单图专训 vs 底模训练 vs LoRA 微调怎么选？</span><small>点击展开完整策略建议</small></summary>
+        <summary><span><b>선택 가이드</b> · 단일 트랙 vs 베이스 모델 vs LoRA 미세조정 선택 기준</span><small>클릭하여 전략 가이드 펼치기</small></summary>
         <div class="strategyGrid three">
           <div class="strategyCard">
-            <div class="strategyHead"><span class="modeBadge">单图专训</span><b>零基础直练 / 离线网页 AI 司机</b></div>
-            <p>适合<b>尚无同规则底模</b>时单独攻克 1 张图，或需要导出 <code>mlp_82</code> / <code>mlp_82_wide</code> 到网页端“游戏本体 / AI 司机”实时开跑。从零学起一般需 1.5–4 小时。</p>
+            <div class="strategyHead"><span class="modeBadge">단일 트랙</span><b>처음부터 직접 훈련 / 오프라인 웹 AI 드라이버</b></div>
+            <p><b>동일 규칙의 베이스 모델이 없을 때</b> 1개 트랙을 집중 공략하거나, <code>mlp_82</code> / <code>mlp_82_wide</code>를 웹 '게임 본체 / AI 드라이버'로 내보내 실시간 주행할 때 적합합니다. 처음부터 학습 시 보통 1.5~4시간 소요됩니다.</p>
           </div>
           <div class="strategyCard">
-            <div class="strategyHead"><span class="modeBadge base">底模训练</span><b>跨赛道 · 跨世代车 · 飞宠通用先验</b></div>
-            <p>推荐选用 <b>Foundation Base (18.1M · 9464维原生双层 BEV)</b>（8GB 显存流畅运行；≥16GB 大规模选 <b>Foundation XL 56.6M</b>）。配 <b>6–16 张机制互补赛道 × 跨代代表车 × 原装+满改双锚点 × 无飞宠+3–5只代表飞宠</b> 联合预训练 4–24 小时，一次练成可复用底座。</p>
+            <div class="strategyHead"><span class="modeBadge base">베이스 모델</span><b>다중 트랙 · 세대별 카트 · 플라잉 펫 범용 사전학습</b></div>
+            <p><b>Foundation Base (18.1M · 9464차원 이중 BEV)</b> 권장 (8GB VRAM 원활 실행, 16GB 이상 대규모는 <b>Foundation XL 56.6M</b>). <b>6~16개 보완 트랙 × 세대별 대표 카트 × 순정+풀강 앵커 × 노펫+대표 플라잉 펫 3~5종</b> 조합으로 4~24시간 사전학습해 재사용 가능한 기반을 만듭니다.</p>
           </div>
           <div class="strategyCard">
-            <div class="strategyHead"><span class="modeBadge lora">LoRA 微调</span><b>日常冲榜 &amp; 新车/新飞宠极速迁移（首选）</b></div>
-            <p>已有同规则底模时的<b>主力方式</b>（通常 0.5–2 小时见效）。Foundation 底模单图冲榜选 <code>foundation_track</code>（自带 2 轮 Critic 暖机防崩塌）；换未见过的新世代车/改装/飞宠选 <code>foundation_full_adapt</code>；Pro/MLP 底模优先选 <code>actor_only</code>。</p>
+            <div class="strategyHead"><span class="modeBadge lora">LoRA 미세조정</span><b>일상 기록 단축 &amp; 신규 카트/플라잉 펫 고속 전이 (권장)</b></div>
+            <p>동일 규칙 베이스 모델이 있을 때의 <b>주력 방식</b>입니다 (보통 0.5~2시간 내 효과). Foundation 단일 트랙 기록 단축은 <code>foundation_track</code>, 새로운 세대 카트/튜닝/플라잉 펫 적응은 <code>foundation_full_adapt</code>, Pro/MLP 베이스 모델은 <code>actor_only</code>를 권장합니다.</p>
           </div>
         </div>
       </details>
       <div class="taskLevelBar" id="taskLevelBar">
-        <div class="segmented taskLevelSwitch" id="taskLevelSwitch" role="group" aria-label="训练设置模式">
-          <button type="button" data-task-level="novice" aria-pressed="false" title="选图、选车、点一下：两段训练自动连着练">新手</button>
-          <button type="button" class="on" data-task-level="simple" aria-pressed="true" title="第一步、第二步分开点">简单</button>
-          <button type="button" data-task-level="advanced" aria-pressed="false" title="自己定起点和全部训练参数">进阶</button>
+        <div class="segmented taskLevelSwitch" id="taskLevelSwitch" role="group" aria-label="훈련 설정 난이도">
+          <button type="button" data-task-level="novice" aria-pressed="false" title="트랙과 카트 선택 후 클릭 한 번으로 2단계 훈련 자동 연속 진행">초보자</button>
+          <button type="button" class="on" data-task-level="simple" aria-pressed="true" title="1단계와 2단계를 나누어 직접 시작">간편</button>
+          <button type="button" data-task-level="advanced" aria-pressed="false" title="시작 모델과 모든 훈련 파라미터를 직접 설정">고급</button>
         </div>
-        <span class="taskLevelNote" id="taskLevelNote">简单模式：常用两步训练，默认随机种子，右下角直接开始。</span>
+        <span class="taskLevelNote" id="taskLevelNote">간편 모드: 표준 2단계 훈련, 기본 랜덤 시드 적용. 우측 하단에서 바로 시작할 수 있습니다.</span>
       </div>
-      <section class="novicePlans" id="novicePlans" aria-label="一键训练的进度" hidden></section>
+      <section class="novicePlans" id="novicePlans" aria-label="원클릭 훈련 진행 상황" hidden></section>
       <div class="taskSetupTop">
-        <div class="taskContextChoices" aria-label="地图与车型">
-          <button type="button" class="taskContextCard" data-act="task-map-open" aria-label="更换地图">
-            <span class="taskStepTag" aria-hidden="true"><i>1</i>选赛道<small>点击更换</small></span>
-            <span class="taskSelectionPreview empty" id="taskMapPreview"><span class="previewGlyph">地</span><span class="previewHint">尚未选择</span></span>
-            <span class="taskContextText"><b id="taskMapName">选择地图</b><span id="taskMapTrack"></span></span>
+        <div class="taskContextChoices" aria-label="트랙 및 카트">
+          <button type="button" class="taskContextCard" data-act="task-map-open" aria-label="트랙 변경">
+            <span class="taskStepTag" aria-hidden="true"><i>1</i>트랙 선택<small>클릭하여 변경</small></span>
+            <span class="taskSelectionPreview empty" id="taskMapPreview"><span class="previewGlyph">맵</span><span class="previewHint">미선택</span></span>
+            <span class="taskContextText"><b id="taskMapName">트랙 선택</b><span id="taskMapTrack"></span></span>
           </button>
-          <button type="button" class="taskContextCard" data-act="task-kart-open" aria-label="更换车型">
-            <span class="taskStepTag" aria-hidden="true"><i>2</i>选车<small>点击更换</small></span>
-            <span class="taskSelectionPreview kartPreview empty" id="taskKartPreview"><span class="previewGlyph">车</span><span class="previewHint">尚未选择</span></span>
-            <span class="taskContextText"><b id="taskKartName">选择车型</b><span id="taskKartId"></span></span>
+          <button type="button" class="taskContextCard" data-act="task-kart-open" aria-label="카트 변경">
+            <span class="taskStepTag" aria-hidden="true"><i>2</i>카트 선택<small>클릭하여 변경</small></span>
+            <span class="taskSelectionPreview kartPreview empty" id="taskKartPreview"><span class="previewGlyph">차</span><span class="previewHint">미선택</span></span>
+            <span class="taskContextText"><b id="taskKartName">카트 선택</b><span id="taskKartId"></span></span>
           </button>
         </div>
-        <div class="taskConfigGrid" aria-label="训练参数">
-          <label class="taskConfigItem"><span>模式</span><select id="taskModeSelect" aria-label="模式" title="个人赛或组队赛；组队赛会启用组队加速物理"><option value="个人">个人</option></select></label>
-          <label class="taskConfigItem"><span class="taskConfigLabel">速度版本<button type="button" class="taskHelp" data-act="speed-help-open" aria-label="查看速度版本说明" title="查看速度版本说明">?</button></span><select id="taskSpeedSelect" aria-label="速度版本" title="速度档位会同时影响训练物理、AI 司机和回放"></select></label>
-          <label class="taskConfigItem"><span>操作频率</span><select id="taskFreqSelect" aria-label="操作频率" title="每拍决策覆盖的物理时间；越低越省算力，但越难跑细"></select></label>
-          <label class="taskConfigItem"><span>飞宠</span><select id="taskPetSelect" aria-label="飞宠" title="选择飞宠物理加成；无飞宠保持原车与改装物理"><option id="taskPetValue" value="0">无飞宠（默认）</option></select></label>
+        <div class="taskConfigGrid" aria-label="훈련 파라미터">
+          <label class="taskConfigItem"><span>모드</span><select id="taskModeSelect" aria-label="모드" title="개인전 또는 팀전 (팀전은 팀 부스터 물리 적용)"><option value="个人">개인전</option></select></label>
+          <label class="taskConfigItem"><span class="taskConfigLabel">속도 버전<button type="button" class="taskHelp" data-act="speed-help-open" aria-label="속도 버전 설명 보기" title="속도 버전 설명 보기">?</button></span><select id="taskSpeedSelect" aria-label="속도 버전" title="속도 단계는 훈련 물리, AI 드라이버 및 리플레이에 모두 적용됩니다"></select></label>
+          <label class="taskConfigItem"><span>조작 빈도</span><select id="taskFreqSelect" aria-label="조작 빈도" title="결정 1회당 물리 시간. 낮을수록 연산이 줄지만 정밀 주행이 어려워집니다"></select></label>
+          <label class="taskConfigItem"><span>플라잉 펫</span><select id="taskPetSelect" aria-label="플라잉 펫" title="플라잉 펫 물리 보너스 선택 (없음 선택 시 기본 카트/튜닝 물리 유지)"><option id="taskPetValue" value="0">플라잉 펫 없음 (기본)</option></select></label>
         </div>
-        <div class="noviceSide" id="noviceSide" aria-label="训练时长与开始" hidden></div>
+        <div class="noviceSide" id="noviceSide" aria-label="훈련 시간 및 시작" hidden></div>
       </div>
-      <p class="taskDraftNote">模式、速度和操作频率都已参与派单与成绩隔离；车辆改装在“选车”里设置，飞宠支持 126 只实装物理飞宠，同样参与隔离。</p>
+      <p class="taskDraftNote">모드, 속도, 조작 빈도별로 작업과 기록이 분리 관리됩니다. 카트 튜닝은 '카트 선택'에서 설정하며, 실제 물리 구현된 126종 플라잉 펫도 별도 분리됩니다.</p>
       <details class="noviceHelp" id="noviceHelp" hidden>
-        <summary>第一次用？一分钟看懂</summary>
+        <summary>처음 사용하시나요? 1분 요약</summary>
         <div class="noviceHelpBody">
-          <div><b>训练是在做什么</b><p>电脑让 AI 在模拟器里一遍遍跑这张图，自己摸索怎么跑得更快。全程不需要你操作，也不需要会编程。</p></div>
-          <div><b>要等多久</b><p>简单的图十几分钟就能学会跑完全程，想要像样的成绩一般要 2–3 小时。没有独立显卡也能练。</p></div>
-          <div><b>训练的时候</b><p>启动面板的那个窗口不要关；电脑可以照常用，只是会比较忙。合上笔记本或电脑睡眠会让训练暂停。</p></div>
-          <div><b>练完看什么</b><p>点“看 AI 跑一圈”看回放；想看它在游戏里现场开，点右上角“游戏本体 / AI 司机 → 启动”，进游戏选“AI 开”。</p></div>
-          <div><b>几个词</b><p><em>最好成绩</em>：完整跑完规定圈数的最快用时（分:秒:百分秒）。<em>打基础</em>：从零学会跑完全程和漂移攒气。<em>提成绩</em>：在这个基础上专心压时间。</p></div>
-          <div><b>想自己调</b><p>上面切到“简单”可以分两步手动练，切到“进阶”可以改奖励、起点等全部参数。新手模式固定用默认规则（个人 · 标准速度）。</p></div>
+          <div><b>훈련은 무엇을 하나요</b><p>PC가 시뮬레이터 안에서 AI를 반복 주행시키며 스스로 빠른 라인을 찾게 합니다. 별도 조작이나 코딩이 필요 없습니다.</p></div>
+          <div><b>얼마나 걸리나요</b><p>쉬운 트랙은 십여 분 만에 완주를 배우고, 준수한 기록을 내려면 보통 2~3시간 걸립니다. 외장 GPU가 없어도 실행 가능합니다.</p></div>
+          <div><b>훈련 중 주의사항</b><p>패널을 실행한 콘솔 창은 닫지 마세요. PC로 다른 작업은 가능하지만 부하가 높을 수 있습니다. 절전 모드나 노트북 덮개 닫기 시 훈련이 일시정지됩니다.</p></div>
+          <div><b>훈련 후 확인 방법</b><p>'AI 주행 보기'로 리플레이를 보거나, 우측 상단 '게임 본체 / AI 드라이버 → 시작'을 눌러 게임 안에서 직접 AI 주행을 볼 수 있습니다.</p></div>
+          <div><b>용어 안내</b><p><em>최고 기록</em>: 규정 랩을 완주한 최단 시간(분:초:0.01초). <em>기초 학습</em>: 완주와 드리프트 게이지 충전 습득. <em>기록 단축</em>: 완주 상태에서 랩타임 최적화.</p></div>
+          <div><b>직접 세부 설정하기</b><p>상단에서 '간편'을 누르면 2단계를 수동으로 실행하고, '고급'을 누르면 보상·시작 구간 등 모든 파라미터를 조정할 수 있습니다.</p></div>
         </div>
       </details>
       <section class="hint" id="hint"></section>
-      <section id="train"><div class="taskLoading" role="status">正在读取本机训练状态…</div></section>
+      <section id="train"><div class="taskLoading" role="status">로컬 훈련 상태를 불러오는 중…</div></section>
       <div id="customHome" hidden><section id="custom"></section></div>
-      <section id="baseModePanel" class="modeStudio" aria-label="底模批量训练工作台" hidden></section>
-      <section id="loraModePanel" class="modeStudio" aria-label="LoRA 微调工作台" hidden></section>
+      <section id="baseModePanel" class="modeStudio" aria-label="베이스 모델 배치 훈련 워크스페이스" hidden></section>
+      <section id="loraModePanel" class="modeStudio" aria-label="LoRA 미세조정 워크스페이스" hidden></section>
       <div class="taskPrimaryDock" id="taskPrimaryDock">
-        <span class="taskPrimaryContext" id="taskPrimaryContext"><b>正在读取训练状态</b><span>稍等片刻</span></span>
-        <span class="taskPrimaryActions" role="group" aria-label="开始训练">
-          <button type="button" class="taskPrimaryButton" id="taskStartButton" data-act="start" disabled>第一步 · 从零开始</button>
-          <button type="button" class="taskPrimaryButton taskPrimaryNext" id="taskNextButton" data-act="next" disabled>第二步 · 先练第一步</button>
-          <button type="button" class="taskPrimaryButton" id="taskCustomButton" data-act="task-custom" hidden disabled>开始进阶训练</button>
+        <span class="taskPrimaryContext" id="taskPrimaryContext"><b>훈련 상태 불러오는 중</b><span>잠시만 기다려 주세요</span></span>
+        <span class="taskPrimaryActions" role="group" aria-label="훈련 시작">
+          <button type="button" class="taskPrimaryButton" id="taskStartButton" data-act="start" disabled>1단계 · 처음부터 시작</button>
+          <button type="button" class="taskPrimaryButton taskPrimaryNext" id="taskNextButton" data-act="next" disabled>2단계 · 1단계 먼저 필요</button>
+          <button type="button" class="taskPrimaryButton" id="taskCustomButton" data-act="task-custom" hidden disabled>고급 훈련 시작</button>
         </span>
       </div>
     </section>
-    <div id="activeJobs" aria-busy="true" hidden><div class="runningBox"><div class="runningHead"><b role="status">正在加载进行中的任务…</b></div><div class="runningEmpty"><span class="taskLoading">正在读取训练任务状态…</span></div></div></div>
-    <section class="card" id="globalTasks" hidden><div id="globalTasksBody" role="status">正在读取任务列表…</div></section>
+    <div id="activeJobs" aria-busy="true" hidden><div class="runningBox"><div class="runningHead"><b role="status">진행 중인 작업 불러오는 중…</b></div><div class="runningEmpty"><span class="taskLoading">훈련 작업 상태를 불러오는 중…</span></div></div></div>
+    <section class="card" id="globalTasks" hidden><div id="globalTasksBody" role="status">작업 목록 불러오는 중…</div></section>
     <section class="card spectatePage" id="spectatePage" hidden aria-labelledby="spectateTitle">
       <div class="spectateHead">
-        <div><h2 id="spectateTitle">赛事观看</h2><p>选择同一张地图的一份或多份 KSV（每份 1–8 位车手）。单份直接观看，多份合并成一场多人同场回放。原文件不会改动。</p></div>
-        <span class="spectateBadge">KSV 回放 · 单份直看 / 多份合并</span>
+        <div><h2 id="spectateTitle">경기 관전</h2><p>동일 트랙의 KSV 파일 1개 이상을 선택하세요 (파일당 1~8명). 1개는 바로 재생하고, 여러 개는 한 경기 멀티 리플레이로 병합합니다. 원본 파일은 변경되지 않습니다.</p></div>
+        <span class="spectateBadge">KSV 리플레이 · 단일 재생 / 다중 병합</span>
       </div>
       <section class="ksvLibrary" id="ksvLibrary" aria-labelledby="ksvLibraryTitle">
         <div class="ksvLibraryHead">
           <div>
-            <h3 id="ksvLibraryTitle">KSV 文件库</h3>
-            <p>把 .ksv 放进项目里的 <code id="ksvLibraryPath">webclone/local/ksv-library/</code>，或批量导入。文件名不需要规则，地图、车手、车型和成绩会从录像内容读取。</p>
+            <h3 id="ksvLibraryTitle">KSV 라이브러리</h3>
+            <p>.ksv 파일을 프로젝트 내 <code id="ksvLibraryPath">webclone/local/ksv-library/</code>에 넣거나 일괄 가져오기 하세요. 파일명 규칙은 없으며 트랙·드라이버·카트·기록은 파일 내부에서 자동 인식합니다.</p>
           </div>
           <div class="ksvLibraryActions">
-            <button type="button" class="small" id="ksvLibraryOpen">打开文件夹</button>
-            <button type="button" class="small" id="ksvLibraryRefresh">重新扫描</button>
-            <button type="button" id="ksvLibraryUpload">批量导入</button>
-            <button type="button" class="small" id="ksvLibraryDedupe" disabled>清理重复</button>
+            <button type="button" class="small" id="ksvLibraryOpen">폴더 열기</button>
+            <button type="button" class="small" id="ksvLibraryRefresh">다시 스캔</button>
+            <button type="button" id="ksvLibraryUpload">일괄 가져오기</button>
+            <button type="button" class="small" id="ksvLibraryDedupe" disabled>중복 정리</button>
           </div>
         </div>
-        <div class="ksvLibraryStatus" id="ksvLibraryStatus" role="status" aria-live="polite">正在读取 KSV 文件库…</div>
+        <div class="ksvLibraryStatus" id="ksvLibraryStatus" role="status" aria-live="polite">KSV 라이브러리 불러오는 중…</div>
         <div class="ksvMapToolbar">
-          <div><b>地图分组</b><span class="dim">同名车手在不同录像里分别计数</span></div>
-          <label>排序
+          <div><b>트랙별 그룹</b><span class="dim">동일 닉네임도 다른 리플레이에서는 각각 집계됩니다</span></div>
+          <label>정렬
             <select id="ksvMapSort">
-              <option value="map">地图名称</option>
-              <option value="files">文件数最多</option>
-              <option value="players">车手人次最多</option>
-              <option value="fastest">最快成绩优先</option>
-              <option value="slowest">最慢成绩优先</option>
+              <option value="map">트랙 이름</option>
+              <option value="files">파일 수 많은 순</option>
+              <option value="players">드라이버 수 많은 순</option>
+              <option value="fastest">최고 기록 빠른 순</option>
+              <option value="slowest">기록 느린 순</option>
             </select>
           </label>
         </div>
         <div class="ksvMapList" id="ksvMapGrid" role="list"></div>
         <div class="ksvLibrarySelection">
-          <label><input type="checkbox" id="ksvLibrarySelectAll"> 选择全部有效文件</label>
-          <button type="button" class="small" id="ksvLibraryClearSelect">清空选择</button>
-          <button type="button" class="primary small" id="ksvLibraryMergeSelected" disabled>合并选中（0）</button>
-          <span class="dim" id="ksvLibrarySelectionText">也可以直接点地图列表里的“合并本图全部”。</span>
+          <label><input type="checkbox" id="ksvLibrarySelectAll"> 유효 파일 전체 선택</label>
+          <button type="button" class="small" id="ksvLibraryClearSelect">선택 해제</button>
+          <button type="button" class="primary small" id="ksvLibraryMergeSelected" disabled>선택 항목 병합 (0)</button>
+          <span class="dim" id="ksvLibrarySelectionText">트랙 목록에서 '이 트랙 전체 병합'을 바로 누를 수도 있습니다.</span>
         </div>
         <div class="ksvFileList" id="ksvFileList" role="list"></div>
       </section>
       <input id="ksvLibraryInput" type="file" accept=".ksv,application/octet-stream" multiple hidden>
-      <div class="spectateFiles" id="spectateFiles" aria-label="已选择的 KSV 文件" role="list"></div>
+      <div class="spectateFiles" id="spectateFiles" aria-label="선택된 KSV 파일" role="list"></div>
       <div class="spectateAddRow">
-        <button type="button" id="spectateAddButton">添加 KSV</button>
-        <button type="button" class="small" id="spectateClearButton" disabled>清空</button>
-        <span class="dim" id="spectateFileCount" role="status">尚未选择文件</span>
+        <button type="button" id="spectateAddButton">KSV 추가</button>
+        <button type="button" class="small" id="spectateClearButton" disabled>비우기</button>
+        <span class="dim" id="spectateFileCount" role="status">선택된 파일 없음</span>
       </div>
       <div class="spectateActions">
-        <button type="button" class="primary" id="spectateMergeButton" disabled>合并并观看</button>
-        <span class="dim" id="spectateStatus" role="status" aria-live="polite">选择一份或多份同地图 KSV；每份支持 1–8 位车手，合计最多 256 位。</span>
+        <button type="button" class="primary" id="spectateMergeButton" disabled>병합 후 관전</button>
+        <span class="dim" id="spectateStatus" role="status" aria-live="polite">동일 트랙의 KSV를 1개 이상 선택하세요 (파일당 1~8명, 총 최대 256명).</span>
       </div>
       <div class="spectateResult" id="spectateResult" hidden></div>
-      <div class="spectateNotice">可一次添加多份同地图 KSV。人数上限来自 KSV 的单字节起跑位字段（256 位）；多人录像仅限网页观看，官服计时赛仍限制 8 个影子。KSV 只记录位置与朝向，速度、圈数、车身动作和完赛时间由录制帧推算，画面细节以游戏内为准。</div>
-      <div class="spectateRecentHead"><div><h3>最近本机回放</h3><span class="dim">点“观看”打开赛场播放器</span></div><button type="button" class="small" id="spectateRefresh">刷新列表</button></div>
+      <div class="spectateNotice">동일 트랙 KSV를 여러 개 한 번에 추가할 수 있습니다. 최대 인원은 KSV 1바이트 출발 슬롯(256명) 기준이며, 다인 리플레이는 웹 관전 전용입니다(공식 타임어택 고스트는 최대 8명). KSV는 위치와 방향만 기록하므로 속도·랩·모션·완주 시간은 프레임에서 추정됩니다.</div>
+      <div class="spectateRecentHead"><div><h3>최근 로컬 리플레이</h3><span class="dim">'관전'을 눌러 경기 플레이어를 엽니다</span></div><button type="button" class="small" id="spectateRefresh">목록 새로고침</button></div>
       <div id="replayList" class="replayList" role="status"></div>
     </section>
-    <section class="card dimensionsPage" id="dimensionsPage" hidden><div id="dimensionsBody" role="status">正在读取当前观测维度…</div></section>
+    <section class="card dimensionsPage" id="dimensionsPage" hidden><div id="dimensionsBody" role="status">현재 관측 차원 불러오는 중…</div></section>
   </main>
 </div>
 <input id="importModelFile" type="file" accept=".pt" hidden>
@@ -172,131 +172,131 @@
 <input id="importTrajectoryFile" type="file" accept=".json,application/json" hidden>
 <input id="spectateFilesInput" type="file" accept=".ksv,application/octet-stream" multiple hidden>
 <dialog id="analysisDialog" class="analysisDialog" aria-labelledby="analysisTitle">
-  <div class="analysisHeader"><div><h2 id="analysisTitle">成绩分析</h2><p id="analysisMeta">正在读取任务成绩…</p></div><button type="button" class="small taskDialogClose" data-act="analysis-close" aria-label="关闭成绩分析">×</button></div>
-  <div class="analysisBody" id="analysisBody" role="status"><p class="dim">正在读取任务成绩…</p></div>
+  <div class="analysisHeader"><div><h2 id="analysisTitle">기록 분석</h2><p id="analysisMeta">작업 기록 불러오는 중…</p></div><button type="button" class="small taskDialogClose" data-act="analysis-close" aria-label="기록 분석 닫기">×</button></div>
+  <div class="analysisBody" id="analysisBody" role="status"><p class="dim">작업 기록 불러오는 중…</p></div>
 </dialog>
 <dialog id="speedHelpDialog" class="analysisDialog speedHelpDialog" aria-labelledby="speedHelpTitle">
-  <div class="analysisHeader"><div><h2 id="speedHelpTitle">速度版本快慢对比</h2><p>按理论极速从快到慢排序，国服 · 标准 = 100%。</p></div><button type="button" class="small taskDialogClose" data-act="speed-help-close" aria-label="关闭速度版本说明">×</button></div>
+  <div class="analysisHeader"><div><h2 id="speedHelpTitle">속도 버전 비교</h2><p>이론 최고속도 빠른 순 정렬, 중섭 · 표준 = 100% 기준.</p></div><button type="button" class="small taskDialogClose" data-act="speed-help-close" aria-label="속도 버전 설명 닫기">×</button></div>
   <div class="analysisBody speedHelpBody" id="speedHelpBody" role="status"></div>
 </dialog>
-<dialog id="mapPickerDialog" class="pickerDialog mapPickerDialog" aria-labelledby="mapPickerTitle"><div class="pickerDialogHeader"><h2 id="mapPickerTitle">选择赛道</h2><button type="button" class="small mapPickerClose" data-act="picker-close" aria-label="关闭">×</button></div><div class="mapPickerLayout"><nav class="mapPickerCategories" id="mapPickerCategories" aria-label="赛道分类"></nav><div class="mapPickerMain"><div class="mapPickerTools" role="group" aria-label="赛道类型筛选"><label><input type="checkbox" id="mapPickerItem" checked>道具</label><label><input type="checkbox" id="mapPickerSpeed" checked>竞速</label><label for="mapPickerSearch">搜索全部赛道</label><span class="dim" id="mapPickerPage"></span><input type="search" id="mapPickerSearch" placeholder="请输入赛道名称或编号" aria-label="搜索赛道名称或编号" autocomplete="off"></div><div class="mapPickerGrid" id="mapPickerList" tabindex="0"></div><div class="mapPickerFooter"><button type="button" data-act="map-picker-confirm" class="primary">确认</button><button type="button" data-act="picker-close">取消</button></div></div></div></dialog>
-<dialog id="kartPickerDialog" class="pickerDialog mapPickerDialog kartPickerDialog" aria-labelledby="kartPickerTitle"><div class="pickerDialogHeader"><h2 id="kartPickerTitle">选择训练车型</h2><button type="button" class="small mapPickerClose" data-act="picker-close" aria-label="关闭">×</button></div><div class="mapPickerLayout kartPickerLayout"><nav class="mapPickerCategories kartPickerCategories" id="kartPickerCategories" aria-label="车型代数分类"></nav><div class="mapPickerMain"><div class="mapPickerTools kartPickerTools"><label for="kartPickerSearch">搜索车型</label><span class="dim" id="kartPickerCount"></span><span class="dim" id="kartPickerPage"></span><input type="search" id="kartPickerSearch" placeholder="输入车型名称或编号" aria-label="搜索车型名称或编号" autocomplete="off"></div><div class="mapPickerGrid" id="kartPickerList" tabindex="0"></div><div class="mapPickerFooter"><button type="button" data-act="kart-picker-confirm" class="primary">确认</button><button type="button" data-act="picker-close">取消</button></div></div><aside class="kartBuildPanel" id="kartBuildPanel" aria-label="所选车辆的改装状态"></aside></div></dialog>
+<dialog id="mapPickerDialog" class="pickerDialog mapPickerDialog" aria-labelledby="mapPickerTitle"><div class="pickerDialogHeader"><h2 id="mapPickerTitle">트랙 선택</h2><button type="button" class="small mapPickerClose" data-act="picker-close" aria-label="닫기">×</button></div><div class="mapPickerLayout"><nav class="mapPickerCategories" id="mapPickerCategories" aria-label="트랙 분류"></nav><div class="mapPickerMain"><div class="mapPickerTools" role="group" aria-label="트랙 유형 필터"><label><input type="checkbox" id="mapPickerItem" checked>아이템</label><label><input type="checkbox" id="mapPickerSpeed" checked>스피드</label><label for="mapPickerSearch">전체 트랙 검색</label><span class="dim" id="mapPickerPage"></span><input type="search" id="mapPickerSearch" placeholder="트랙 이름 또는 ID 입력" aria-label="트랙 이름 또는 ID 검색" autocomplete="off"></div><div class="mapPickerGrid" id="mapPickerList" tabindex="0"></div><div class="mapPickerFooter"><button type="button" data-act="map-picker-confirm" class="primary">확인</button><button type="button" data-act="picker-close">취소</button></div></div></div></dialog>
+<dialog id="kartPickerDialog" class="pickerDialog mapPickerDialog kartPickerDialog" aria-labelledby="kartPickerTitle"><div class="pickerDialogHeader"><h2 id="kartPickerTitle">훈련 카트 선택</h2><button type="button" class="small mapPickerClose" data-act="picker-close" aria-label="닫기">×</button></div><div class="mapPickerLayout kartPickerLayout"><nav class="mapPickerCategories kartPickerCategories" id="kartPickerCategories" aria-label="카트 세대 분류"></nav><div class="mapPickerMain"><div class="mapPickerTools kartPickerTools"><label for="kartPickerSearch">카트 검색</label><span class="dim" id="kartPickerCount"></span><span class="dim" id="kartPickerPage"></span><input type="search" id="kartPickerSearch" placeholder="카트 이름 또는 ID 입력" aria-label="카트 이름 또는 ID 검색" autocomplete="off"></div><div class="mapPickerGrid" id="kartPickerList" tabindex="0"></div><div class="mapPickerFooter"><button type="button" data-act="kart-picker-confirm" class="primary">확인</button><button type="button" data-act="picker-close">취소</button></div></div><aside class="kartBuildPanel" id="kartBuildPanel" aria-label="선택한 카트 튜닝 상태"></aside></div></dialog>
 <dialog id="transferDialog" class="transferDialog" aria-labelledby="transferTitle">
-  <div class="transferHeader"><div><h2 id="transferTitle">KSV 录像工具</h2><p>把训练最好模型或指法 JSON 转成官服 KSV。PT 和指法请到任务卡和“游戏本体 / AI 司机”里导出。</p></div><button class="small" data-act="transfer-close" aria-label="关闭 KSV 录像工具">关闭</button></div>
-  <div class="transferTabs" role="tablist" aria-label="文件类型">
-    <button id="modelTab" role="tab" aria-controls="modelPanel" aria-selected="true" data-act="transfer-tab" data-tab="model">模型 <span class="dim">KSV</span></button>
-    <button id="keysTab" role="tab" aria-controls="keysPanel" aria-selected="false" tabindex="-1" data-act="transfer-tab" data-tab="keys">指法 <span class="dim">KSV</span></button>
+  <div class="transferHeader"><div><h2 id="transferTitle">KSV 리플레이 도구</h2><p>최고 성능 모델이나 키입력 JSON을 공식 KSV로 변환합니다. PT와 키입력 내보내기는 작업 카드 또는 '게임 본체 / AI 드라이버'에서 할 수 있습니다.</p></div><button class="small" data-act="transfer-close" aria-label="KSV 도구 닫기">닫기</button></div>
+  <div class="transferTabs" role="tablist" aria-label="파일 유형">
+    <button id="modelTab" role="tab" aria-controls="modelPanel" aria-selected="true" data-act="transfer-tab" data-tab="model">모델 <span class="dim">KSV</span></button>
+    <button id="keysTab" role="tab" aria-controls="keysPanel" aria-selected="false" tabindex="-1" data-act="transfer-tab" data-tab="keys">키입력 <span class="dim">KSV</span></button>
   </div>
   <section id="modelPanel" class="transferBody" role="tabpanel" aria-labelledby="modelTab">
-    <p class="transferIntro">PT 导出已放到当前任务和历史任务卡里；PT 导入在“新建任务”页。</p>
-    <div class="transferCard"><h3>训练最佳模型转 KSV</h3><p>选择任一训练任务，使用它的 best.pt 自动匹配地图与车型，无需指法 JSON。优先使用已核对模型的完整回放，否则在本机跑一场；录像用时可能与训练成绩略有不同。不会继续训练或改动模型。</p><div id="bestKsvExport"></div></div>
+    <p class="transferIntro">PT 내보내기는 현재 작업 및 작업 기록 카드에, PT 가져오기는 '새 작업' 탭에 있습니다.</p>
+    <div class="transferCard"><h3>최고 성능 모델 → KSV 변환</h3><p>훈련 작업을 선택하면 best.pt로 트랙과 카트를 자동 매칭해 변환합니다(키입력 JSON 불필요). 검증된 리플레이가 있으면 우선 사용하고, 없으면 로컬에서 1회 주행합니다. 모델을 수정하거나 추가 훈련하지 않습니다.</p><div id="bestKsvExport"></div></div>
   </section>
   <section id="keysPanel" class="transferBody" role="tabpanel" aria-labelledby="keysTab" hidden>
-    <p class="transferIntro">指法 JSON 记录每个 tick 的按键事件（以及键位与车辆状态），可用于离线驾驶重放，也可转换成官服能识别的 KSV。本面板导出的指法都符合“指法标准”，可直接上传游戏的 AI 榜。</p>
-    <div class="transferCard"><h3>指法 JSON 转 KSV</h3><p>选择导出的指法 JSON，自动识别格式、地图、车型和圈数。转换后可下载，或安装到玩家资料；安装会先备份原记录。</p><div class="row" style="margin-top:12px"><button id="chooseTrajectoryButton" data-act="choose-trajectory">选择指法 JSON</button><span id="trajectoryFilename" class="dim">尚未选择文件</span></div><div class="row" style="margin-top:12px"><button id="downloadKsvButton" data-act="convert-ksv" data-mode="download" disabled>转换并下载 KSV</button><button id="installKsvButton" class="primary" data-act="convert-ksv" data-mode="install" disabled>转换并安装到玩家资料</button></div><p id="ksvConvertStatus" role="status"></p><p id="fingeringStatus" class="dim" role="status"></p><div class="row" style="margin-top:8px"><button id="fingeringStandardButton" class="small" data-act="fingering-file" data-mode="standard" title="把标准之前导出的旧指法补上逐拍按键事件和比赛配置，下载符合指法标准的文件" disabled>下载标准指法</button><button id="fingeringCoreButton" class="small" data-act="fingering-file" data-mode="core" title="只保留 AI 榜读取的内容（比赛配置和逐拍按键事件），文件小很多" disabled>下载精简版（只含按键事件）</button></div></div>
-    <div class="transferCard"><h3>指法 JSON 从哪里来？</h3><p>最省事：在当前任务卡或历史任务的“...”菜单里点“导出指法”，面板用这个任务的最好模型在本机跑一场（几秒），直接下载指法 JSON，不需要打开游戏页面。</p><p>也可以在“游戏本体 / AI 司机”里完成 AI 开或指法重放后，在右上角“驾驶模式”面板点“导出上一场指法 · JSON”。导入仍在“指法重放”里选择本地文件。</p></div>
+    <p class="transferIntro">키입력 JSON은 틱별 키 입력과 차량 상태를 기록하며 오프라인 재생 및 공식 KSV 변환에 사용됩니다.</p>
+    <div class="transferCard"><h3>키입력 JSON → KSV 변환</h3><p>내보낸 키입력 JSON을 선택하면 형식·트랙·카트·랩 수를 자동 인식합니다. 변환 후 다운로드하거나 플레이어 프로필에 설치할 수 있습니다.</p><div class="row" style="margin-top:12px"><button id="chooseTrajectoryButton" data-act="choose-trajectory">키입력 JSON 선택</button><span id="trajectoryFilename" class="dim">선택된 파일 없음</span></div><div class="row" style="margin-top:12px"><button id="downloadKsvButton" data-act="convert-ksv" data-mode="download" disabled>변환 후 KSV 다운로드</button><button id="installKsvButton" class="primary" data-act="convert-ksv" data-mode="install" disabled>변환 후 프로필에 설치</button></div><p id="ksvConvertStatus" role="status"></p><p id="fingeringStatus" class="dim" role="status"></p><div class="row" style="margin-top:8px"><button id="fingeringStandardButton" class="small" data-act="fingering-file" data-mode="standard" title="이전 형식 키입력에 틱별 이벤트와 경기 설정을 보완해 표준 형식으로 다운로드합니다" disabled>표준 키입력 다운로드</button><button id="fingeringCoreButton" class="small" data-act="fingering-file" data-mode="core" title="경기 설정과 틱별 키 입력만 남긴 경량 파일로 다운로드합니다" disabled>경량 버전 다운로드 (키 이벤트만)</button></div></div>
+    <div class="transferCard"><h3>키입력 JSON은 어디서 얻나요?</h3><p>가장 간단한 방법: 현재 작업 또는 작업 기록 카드의 '...' 메뉴에서 '키입력 내보내기'를 누르면 로컬에서 1회 주행해 바로 JSON을 다운로드합니다.</p><p>또는 '게임 본체 / AI 드라이버'에서 AI 주행이나 리플레이 완료 후 우측 상단 '주행 모드' 패널에서 내보낼 수 있습니다.</p></div>
   </section>
 </dialog>
 <dialog id="lineageDialog" class="lineageDialog" aria-labelledby="lineageTitle">
-  <div class="lineageHeader"><div><h2 id="lineageTitle">任务继承链与当时参数</h2><p>从当前任务逐代向前追溯 · 参数以当时留存的记录为准</p></div><button class="small" data-act="lineage-close" aria-label="关闭继承链">关闭</button></div>
+  <div class="lineageHeader"><div><h2 id="lineageTitle">작업 계보 및 당시 파라미터</h2><p>현재 작업에서 이전 세대로 역추적 · 당시 저장된 기록 기준</p></div><button class="small" data-act="lineage-close" aria-label="계보 닫기">닫기</button></div>
   <div id="lineageBody" class="lineageBody"></div>
 </dialog>
 <dialog id="updateGuideDialog" class="updateGuideDialog" aria-labelledby="updateGuideTitle">
-  <div class="updateGuideHeader"><h2 id="updateGuideTitle">更新项目</h2><button class="small" data-act="update-guide-close" aria-label="关闭更新步骤">关闭</button></div>
-  <pre id="updateGuideBody" class="updateGuideBody">正在读取更新步骤…</pre>
+  <div class="updateGuideHeader"><h2 id="updateGuideTitle">프로젝트 업데이트</h2><button class="small" data-act="update-guide-close" aria-label="업데이트 안내 닫기">닫기</button></div>
+  <pre id="updateGuideBody" class="updateGuideBody">업데이트 안내를 불러오는 중…</pre>
 </dialog>
 <dialog id="diagnosticsDialog" class="panelDrawer diagnosticsDrawer" aria-labelledby="diagnosticsTitle">
   <div class="drawerHeader">
-    <div><h2 id="diagnosticsTitle">服务诊断与全局设置</h2><p>环境、更新和文件工具都放在这里。</p></div>
-    <button type="button" class="small taskDialogClose" data-act="diagnostics-close" aria-label="关闭服务诊断">×</button>
+    <div><h2 id="diagnosticsTitle">서비스 진단 및 전역 설정</h2><p>환경 검사, 업데이트 및 파일 도구가 여기에 모여 있습니다.</p></div>
+    <button type="button" class="small taskDialogClose" data-act="diagnostics-close" aria-label="서비스 진단 닫기">×</button>
   </div>
   <div class="drawerBody" id="diagnosticsPage">
-    <div class="checks" id="checks"><details class="check environmentCheck warn"><summary><i></i><div><b>环境检查</b><span role="status">检查中…</span></div></summary><div class="environmentDetails"><div class="dim">正在后台检查，页面可以继续使用。</div></div></details></div>
+    <div class="checks" id="checks"><details class="check environmentCheck warn"><summary><i></i><div><b>환경 검사</b><span role="status">검사 중…</span></div></summary><div class="environmentDetails"><div class="dim">백그라운드에서 검사 중입니다. 페이지를 계속 사용할 수 있습니다.</div></div></details></div>
     <div class="row diagnosticsActions">
       <div class="updateNotice" id="updateNotice" hidden></div>
-      <button class="transferEntry" data-act="transfer-open">KSV 录像 <span>模型 / 指法</span></button>
-      <button class="transferEntry" data-act="diagnostics">导出诊断包</button>
-      <details class="updateSettings"><summary>更新设置</summary><form id="updateForm"><input id="updateUrl" type="url" placeholder="版本文件地址（VERSION.txt）"><button class="small" type="submit">保存</button></form></details>
+      <button class="transferEntry" data-act="transfer-open">KSV 리플레이 <span>모델 / 키입력</span></button>
+      <button class="transferEntry" data-act="diagnostics">진단 패키지 내보내기</button>
+      <details class="updateSettings"><summary>업데이트 설정</summary><form id="updateForm"><input id="updateUrl" type="url" placeholder="버전 파일 주소 (VERSION.txt)"><button class="small" type="submit">저장</button></form></details>
     </div>
   </div>
 </dialog>
 <dialog id="appearanceDialog" class="appearanceDialog" aria-labelledby="appearanceTitle">
   <div class="appearanceDialogHeader">
-    <div><h2 id="appearanceTitle">外观设置</h2><p>离线游戏全局外观，自己开、AI 开共用。选择后自动保存，关闭网页仍保留。</p></div>
-    <button type="button" class="small taskDialogClose" data-act="appearance-close" aria-label="关闭外观设置">×</button>
+    <div><h2 id="appearanceTitle">외형 설정</h2><p>오프라인 게임 전역 외형(직접 주행·AI 주행 공통). 선택 즉시 자동 저장됩니다.</p></div>
+    <button type="button" class="small taskDialogClose" data-act="appearance-close" aria-label="외형 설정 닫기">×</button>
   </div>
   <div class="appearanceDialogBody" id="appearanceBody">
-    <p class="contextMap">选“默认”沿用游戏原外观。外观在进入准备界面或下次发车时应用，车手名在下次登录后生效。</p>
+    <p class="contextMap">'기본값'을 선택하면 게임 원래 외형을 사용합니다. 외형은 다음 출발 시, 드라이버 이름은 다음 로그인 시 적용됩니다.</p>
     <div class="appearanceFields">
-      <label for="appearanceCharacter">角色<select id="appearanceCharacter" data-appearance="character" disabled><option value="">默认（游戏当前角色）</option></select></label>
-      <label for="appearancePaint">车身喷漆<select id="appearancePaint" data-appearance="paint" disabled><option value="">默认（游戏当前喷漆）</option></select></label>
-      <label for="appearanceDye">角色颜色<select id="appearanceDye" data-appearance="dye" disabled><option value="">默认（游戏当前颜色）</option></select></label>
+      <label for="appearanceCharacter">캐릭터<select id="appearanceCharacter" data-appearance="character" disabled><option value="">기본값 (게임 현재 캐릭터)</option></select></label>
+      <label for="appearancePaint">카트 페인트<select id="appearancePaint" data-appearance="paint" disabled><option value="">기본값 (게임 현재 페인트)</option></select></label>
+      <label for="appearanceDye">캐릭터 색상<select id="appearanceDye" data-appearance="dye" disabled><option value="">기본값 (게임 현재 색상)</option></select></label>
     </div>
     <div class="appearanceFields appearanceIdentityFields">
-      <label for="appearanceDriverName">游戏车手名<input id="appearanceDriverName" type="text" maxlength="20" required data-appearance-text="driverName" disabled></label>
-      <label for="appearanceKeyStyle">键位指示风格<select id="appearanceKeyStyle" data-appearance-text="keyStyle" disabled><option value="current">当前风格 · 右下角完整键位</option><option value="compact">紧凑风格 · 横向小键位</option><option value="minimal">极简风格 · 只显示按键灯</option></select></label>
+      <label for="appearanceDriverName">게임 드라이버 이름<input id="appearanceDriverName" type="text" maxlength="20" required data-appearance-text="driverName" disabled></label>
+      <label for="appearanceKeyStyle">키 입력 표시 스타일<select id="appearanceKeyStyle" data-appearance-text="keyStyle" disabled><option value="current">기본 스타일 · 우측 하단 전체 키</option><option value="compact">컴팩트 스타일 · 가로형 소형 키</option><option value="minimal">미니멀 스타일 · 키 점등만 표시</option></select></label>
     </div>
     <div class="row appearanceActions">
-      <span class="appearanceStatus" id="appearanceStatus" role="status" aria-live="polite">正在读取外观选项…</span>
-      <span class="appearanceButtons"><button id="appearanceReload" class="small" type="button">刷新选项</button><button id="appearanceRetry" class="small" type="button" hidden>重试保存</button></span>
+      <span class="appearanceStatus" id="appearanceStatus" role="status" aria-live="polite">외형 옵션 불러오는 중…</span>
+      <span class="appearanceButtons"><button id="appearanceReload" class="small" type="button">옵션 새로고침</button><button id="appearanceRetry" class="small" type="button" hidden>저장 재시도</button></span>
     </div>
   </div>
 </dialog>
 <dialog id="replayDialog" class="replayDialog" aria-labelledby="replayDialogTitle">
   <div class="replayDialogHeader">
-    <div><h2 id="replayDialogTitle">比赛回放</h2><p id="replayDialogMeta">正在读取…</p></div>
-    <div class="replayDialogActions"><a id="replayFullLink" href="#" target="_blank" rel="noopener">完整播放器 ↗</a><button type="button" class="small taskDialogClose" data-act="replay-close" aria-label="关闭回放">×</button></div>
+    <div><h2 id="replayDialogTitle">경기 리플레이</h2><p id="replayDialogMeta">불러오는 중…</p></div>
+    <div class="replayDialogActions"><a id="replayFullLink" href="#" target="_blank" rel="noopener">전체 플레이어 ↗</a><button type="button" class="small taskDialogClose" data-act="replay-close" aria-label="리플레이 닫기">×</button></div>
   </div>
-  <div class="replayDialogBody"><iframe id="replayFrame" title="比赛回放" allow="fullscreen"></iframe></div>
+  <div class="replayDialogBody"><iframe id="replayFrame" title="경기 리플레이" allow="fullscreen"></iframe></div>
 </dialog>
 <dialog id="evolutionDialog" class="continueDialog evolutionDialog" aria-labelledby="evolutionTitle">
-  <div class="continueHeader"><div><h2 id="evolutionTitle">观看训练记录</h2><p id="evolutionMeta"></p></div><button type="button" class="small taskDialogClose" data-act="evolution-close" aria-label="关闭观看训练记录">×</button></div>
+  <div class="continueHeader"><div><h2 id="evolutionTitle">훈련 기록 관전</h2><p id="evolutionMeta"></p></div><button type="button" class="small taskDialogClose" data-act="evolution-close" aria-label="훈련 기록 관전 닫기">×</button></div>
   <div class="continueBody">
-    <div class="nextBlock"><b class="nextLabel">看哪几场</b><div class="nextChoices" id="evolutionChoices" role="group" aria-label="观看场次"></div></div>
-    <p class="dim" id="evolutionNote">每次刷新最好成绩都会留下一份录像。一场比赛最多放 8 辆车，和游戏里一样；同场的每辆车都按完整画面效果显示。</p>
+    <div class="nextBlock"><b class="nextLabel">관전할 경기 선택</b><div class="nextChoices" id="evolutionChoices" role="group" aria-label="관전 회차"></div></div>
+    <p class="dim" id="evolutionNote">최고 기록이 갱신될 때마다 리플레이가 저장됩니다. 한 경기에는 최대 8대의 카트가 동시에 주행합니다.</p>
   </div>
 </dialog>
 <dialog id="continueDialog" class="continueDialog" aria-labelledby="continueTitle">
-  <div class="continueHeader"><div><h2 id="continueTitle">下一轮训练</h2><p id="continueMeta"></p></div><button type="button" class="small taskDialogClose" data-act="continue-close" aria-label="关闭下一轮训练">×</button></div>
+  <div class="continueHeader"><div><h2 id="continueTitle">다음 라운드 훈련</h2><p id="continueMeta"></p></div><button type="button" class="small taskDialogClose" data-act="continue-close" aria-label="다음 라운드 훈련 닫기">×</button></div>
   <div class="continueBody">
-    <div class="nextBlock"><b class="nextLabel"><i>1</i>从哪个模型接着练</b><div class="nextChoices" id="continueFrom" role="radiogroup" aria-label="起点模型"></div></div>
-    <div class="nextBlock"><b class="nextLabel"><i>2</i>这一轮怎么练</b><div class="nextChoices" id="continueMode" role="radiogroup" aria-label="训练设置"></div><div class="coachPanel" id="continueCoach" hidden></div></div>
-    <div class="nextBlock"><b class="nextLabel"><i>3</i>练多久</b>
-      <label class="continueSlider" for="continueHours"><span>这一轮的时长</span><input id="continueHours" type="range" min="0.05" max="24" step="0.05" value="2"><output id="continueHoursOut" for="continueHours">2 小时</output></label>
-      <p class="dim">默认是这次训练计划的时长（选了教练的建议就是教练给的时长）；拖动滑块调整，最短 3 分钟，最长 24 小时。</p></div>
-    <div class="continueActions"><button type="button" data-act="continue-close">取消</button><button type="button" class="primary" id="continueConfirm" data-act="continue-confirm">开始这一轮</button></div>
+    <div class="nextBlock"><b class="nextLabel"><i>1</i>어느 모델에서 이어서 훈련할까요</b><div class="nextChoices" id="continueFrom" role="radiogroup" aria-label="시작 모델"></div></div>
+    <div class="nextBlock"><b class="nextLabel"><i>2</i>이번 라운드 훈련 방식</b><div class="nextChoices" id="continueMode" role="radiogroup" aria-label="훈련 설정"></div><div class="coachPanel" id="continueCoach" hidden></div></div>
+    <div class="nextBlock"><b class="nextLabel"><i>3</i>훈련 시간</b>
+      <label class="continueSlider" for="continueHours"><span>이번 라운드 시간</span><input id="continueHours" type="range" min="0.05" max="24" step="0.05" value="2"><output id="continueHoursOut" for="continueHours">2 시간</output></label>
+      <p class="dim">기본값은 이전 훈련 계획 시간(코치 제안을 선택하면 코치 권장 시간)입니다. 슬라이더로 3분~24시간까지 조정할 수 있습니다.</p></div>
+    <div class="continueActions"><button type="button" data-act="continue-close">취소</button><button type="button" class="primary" id="continueConfirm" data-act="continue-confirm">이번 라운드 시작</button></div>
   </div>
 </dialog>
 <dialog id="coachDialog" class="appearanceDialog coachDialog" aria-labelledby="coachTitle">
   <div class="appearanceDialogHeader">
-    <div><h2 id="coachTitle">AI 教练</h2><p>接入 DeepSeek 或 OpenAI：每练完一次，AI 读成绩和训练曲线，告诉你下一轮从哪个模型练、练多久、改哪些设置。</p></div>
-    <button type="button" class="small taskDialogClose" data-act="coach-close" aria-label="关闭 AI 教练设置">×</button>
+    <div><h2 id="coachTitle">AI 코치</h2><p>DeepSeek 또는 OpenAI 연동: 훈련이 끝날 때마다 AI가 기록과 학습 곡선을 읽고 다음 라운드 시작 모델·시간·파라미터 조정을 제안합니다.</p></div>
+    <button type="button" class="small taskDialogClose" data-act="coach-close" aria-label="AI 코치 설정 닫기">×</button>
   </div>
   <div class="appearanceDialogBody coachBody" id="coachBody"></div>
 </dialog>
 <dialog id="batchPickerDialog" class="pickerDialog batchPickerDialog" aria-labelledby="batchPickerTitle">
   <div class="pickerDialogHeader">
-    <div><h2 id="batchPickerTitle">批量选择</h2><p id="batchPickerLead">勾选需要加入训练矩阵的项目</p></div>
-    <button type="button" class="small taskDialogClose" data-act="batch-picker-close" aria-label="关闭批量选择">×</button>
+    <div><h2 id="batchPickerTitle">일괄 선택</h2><p id="batchPickerLead">훈련 매트릭스에 추가할 항목을 체크하세요</p></div>
+    <button type="button" class="small taskDialogClose" data-act="batch-picker-close" aria-label="일괄 선택 닫기">×</button>
   </div>
   <div class="batchPickerBody">
     <div class="batchPickerTools">
-      <input type="search" id="batchPickerSearch" placeholder="按名称、编号或属性关键词搜索…" aria-label="搜索候选项目" autocomplete="off">
+      <input type="search" id="batchPickerSearch" placeholder="이름, ID 또는 속성 키워드 검색…" aria-label="후보 항목 검색" autocomplete="off">
       <span class="dim" id="batchPickerCount"></span>
-      <button type="button" class="small" data-act="batch-picker-all">全选当前筛选</button>
-      <button type="button" class="small" data-act="batch-picker-clear">清空</button>
+      <button type="button" class="small" data-act="batch-picker-all">현재 필터 전체 선택</button>
+      <button type="button" class="small" data-act="batch-picker-clear">비우기</button>
     </div>
     <div class="batchPickerList" id="batchPickerList"></div>
     <div class="mapPickerFooter">
-      <button type="button" class="primary" data-act="batch-picker-confirm">确认应用</button>
-      <button type="button" data-act="batch-picker-close">取消</button>
+      <button type="button" class="primary" data-act="batch-picker-confirm">적용</button>
+      <button type="button" data-act="batch-picker-close">취소</button>
     </div>
   </div>
 </dialog>
 <dialog id="cliPreviewDialog" class="analysisDialog cliPreviewDialog" aria-labelledby="cliPreviewTitle">
   <div class="analysisHeader">
-    <div><h2 id="cliPreviewTitle">命令行后端训练接口（CLI）</h2><p>可在终端、脚本或无界面服务器直接执行，与网页共享同一套 models/ 与 output/ 目录结构。</p></div>
-    <button type="button" class="small taskDialogClose" data-act="cli-close" aria-label="关闭命令行预览">×</button>
+    <div><h2 id="cliPreviewTitle">명령줄 백엔드 훈련 인터페이스 (CLI)</h2><p>터미널·스크립트·헤드리스 서버에서 바로 실행할 수 있으며 웹 패널과 models/ · output/ 구조를 공유합니다.</p></div>
+    <button type="button" class="small taskDialogClose" data-act="cli-close" aria-label="명령줄 미리보기 닫기">×</button>
   </div>
   <div class="analysisBody" id="cliPreviewBody"></div>
 </dialog>

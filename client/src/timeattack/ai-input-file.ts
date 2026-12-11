@@ -13,6 +13,8 @@ export const MAX_AI_DURATION_MS = 600_000;
 export interface AIConfig {
   trackId: string; kartId: number; laps: number; speed: number; booster: number;
   startSlot: number; durationMs: number;
+  build?: string;
+  flyingPetItemId?: number;
 }
 export interface AIInputRecording extends AIConfig { tickMs: number; ticks: DrivingInputEvent[][] }
 const actions = new Set([0, 1, 2, 3, 4, 5, 6, 8, 11]);
@@ -46,6 +48,13 @@ export function parseAIInput(bytes: Uint8Array): AIInputRecording {
     throw new Error("指法中的车辆或比赛模式无效。");
   const laps = integer(race.laps, 1, 9), speed = integer(source.speed, 0, 9);
   const startSlot = integer(source.startSlot, 0, 8);
+  const build = typeof race.build === "string" && race.build.trim() !== ""
+    ? race.build.trim() : undefined;
+  const rawPet = race.flyingPet && typeof race.flyingPet === "object" && !Array.isArray(race.flyingPet)
+    ? (race.flyingPet as Record<string, unknown>) : undefined;
+  const flyingPetItemId = rawPet?.equipped === true &&
+    typeof rawPet.itemId === "number" && Number.isInteger(rawPet.itemId) && rawPet.itemId > 0
+    ? rawPet.itemId : undefined;
   if (!Array.isArray(file.ticks) || file.ticks.length < 1 || file.ticks.length * tickMs > MAX_AI_DURATION_MS)
     throw new Error("指法需要包含按键帧，时长最多 10 分钟。");
   const ticks = file.ticks.map((value, index) => {
@@ -60,7 +69,7 @@ export function parseAIInput(bytes: Uint8Array): AIInputRecording {
     });
   });
   return { trackId, kartId, laps, speed, booster: source.personalNitro ? 0 : 1, startSlot,
-    durationMs: ticks.length * tickMs, tickMs, ticks };
+    durationMs: ticks.length * tickMs, build, flyingPetItemId, tickMs, ticks };
 }
 
 /** A wall-clock budget schedules fixed steps of the recording's tick length. Slow rendering never discards inputs. */

@@ -8,7 +8,7 @@ async function loadUpdateStatus(save = false) {
     const data = await get("/api/updates");
     $("#updateUrl").value = data.settings?.version_url || "";
     if (data.newer && data.status === "ready") {
-      notice.innerHTML = `当前版本 ${esc(data.current)} · 最新版本 ${esc(data.latest)} · <button type="button" data-act="update-guide">查看更新步骤</button>`;
+      notice.innerHTML = `현재 버전 ${esc(data.current)} · 최신 버전 ${esc(data.latest)} · <button type="button" data-act="update-guide">업데이트 방법 보기</button>`;
       notice.hidden = false;
     } else notice.hidden = true;
     if (data.status === "checking" && updatePolls < 10) { updatePolls += 1; setTimeout(() => loadUpdateStatus(), 1500); }
@@ -16,10 +16,10 @@ async function loadUpdateStatus(save = false) {
 }
 async function openUpdateGuide() {
   const dialog = $("#updateGuideDialog"), body = $("#updateGuideBody");
-  body.textContent = "正在读取更新步骤…";
+  body.textContent = "업데이트 안내를 불러오는 중…";
   dialog.showModal();
-  try { body.textContent = (await get("/api/update-guide")).content || "暂时没有更新步骤。"; }
-  catch { body.textContent = "暂时无法读取更新步骤。"; }
+  try { body.textContent = (await get("/api/update-guide")).content || "현재 업데이트 안내가 없습니다."; }
+  catch { body.textContent = "업데이트 안내를 불러올 수 없습니다."; }
 }
 $("#updateForm").addEventListener("submit", event => { event.preventDefault(); loadUpdateStatus(true); });
 loadUpdateStatus();

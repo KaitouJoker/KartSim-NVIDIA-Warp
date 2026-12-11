@@ -9,6 +9,7 @@ import { sampleWrongWay, wrongWayOf } from "../ui/wrong-way-warning";
 import { autopilotOf } from "../ui/autopilot-prank";
 import { formulaOf } from "../formula/formula-runtime";
 import { aiRaceOf } from "./ai-race";
+import { disposeAITelemetryHud, updateAITelemetryHud } from "./ai-telemetry-hud";
 
 // Presentation owners still come from the generated client. Their renderer,
 // physics and asset types will be narrowed as those systems are migrated.
@@ -78,10 +79,10 @@ export function updateTimeAttackStage(
   const { host } = stage;
   const ai = aiRaceOf(host.session.selection);
   if (ai && !aiStep) {
-    ai.clock.advance(frame.nowMs, host.paused || host.shell.halted || ai.result !== undefined ||
+    ai.clock.advance(frame.nowMs, host.paused || host.shell.halted ||
       (typeof document !== "undefined" && document.hidden), now => {
         updateTimeAttackStage(stage, { nowMs: now }, dependencies, true);
-        return host.shell.started && !ai.result;
+        return host.shell.started;
       }, () => host.session.lifecycle.phase === 1 ? host.session.lifecycle.startAtMs : undefined);
     return;
   }
@@ -109,6 +110,7 @@ export function updateTimeAttackStage(
     if (host.resourceVersion === "p3553") host.clientFramerate.sample(effectiveNowMs);
     host.workProfiler?.mark("driving", dependencies.nowMs());
     if (!host.shell.started) {
+      if (ai) disposeAITelemetryHud(ai);
       stage.released = true;
       return;
     }
@@ -167,7 +169,7 @@ export function updateTimeAttackStage(
     const poseBuffer = stage.ghostPoseBuffer;
     for (let index = 0; index < ghosts.length; index += 1) {
       const ghost = ghosts[index];
-      // Story chase rivals run ahead (+) or behind (−) the race clock; never
+      // Story chase rivals run ahead (+) or behind (-) the race clock; never
       // before stamp 0, which is a sentinel at the world origin.
       const timeMs = Math.max(0, ghostTimeMs + (ghost.timeOffsetMs ?? 0));
       const sample = ghost.playback.sample(timeMs);
@@ -228,7 +230,7 @@ export function updateTimeAttackStage(
   let linkedMotion: unknown;
   if (!host.paused) {
     if (host.resourceVersion === "p3553" &&
-        !host.getPhysics().tuning.dualBoosterEnabled) {
+      !host.getPhysics().tuning.dualBoosterEnabled) {
       linkedMotion = host.session.linkedCharacterPresentation?.updateSpeedRace(
         cameraState.stateCode, effectiveNowMs,
       );
@@ -371,6 +373,7 @@ export function updateTimeAttackStage(
     dependencies.worldAxis, dependencies.depthAxis);
   host.workProfiler?.mark("weather", dependencies.nowMs());
   host.updateHud();
+  if (ai) updateAITelemetryHud(ai, host, cameraState, effectiveNowMs);
   host.workProfiler?.mark("hud", dependencies.nowMs());
 }
 

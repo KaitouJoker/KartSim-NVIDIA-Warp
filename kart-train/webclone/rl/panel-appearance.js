@@ -8,7 +8,7 @@ function appearanceLock(locked) {
 async function loadAppearance() {
   if (appearanceBusy) return;
   appearanceBusy = true; appearanceLock(true);
-  $("#appearanceStatus").textContent = "正在读取外观选项…";
+  $("#appearanceStatus").textContent = "외형 옵션 불러오는 중…";
   $("#appearanceRetry").hidden = true;
   try {
     const data = await get("/api/appearance");
@@ -21,20 +21,20 @@ async function loadAppearance() {
     for (const field of document.querySelectorAll("[data-appearance-text]"))
       field.value = data.settings[field.dataset.appearanceText] ?? "";
     appearanceLock(false);
-    $("#appearanceStatus").textContent = "已读取全局设置 · 离线外观已解锁 · 外观在下次发车时应用，车手名在下次登录后生效";
+    $("#appearanceStatus").textContent = "전역 설정 로드 완료 · 오프라인 외형 적용 가능 · 외형은 다음 출발 시, 드라이버 이름은 다음 로그인 시 반영됩니다";
   } catch (error) {
-    $("#appearanceStatus").textContent = `读取失败：${error.message}。可点击刷新重试；更新面板代码后需重启面板。`;
+    $("#appearanceStatus").textContent = `불러오기 실패: ${error.message}. 새로고침을 눌러 재시도하세요 (코드 업데이트 후에는 패널 재시작 필요).`;
     $("#appearanceReload").disabled = false;
   } finally { appearanceBusy = false; }
 }
 async function saveAppearance() {
   if (appearanceBusy) return;
   appearanceBusy = true; appearanceLock(true);
-  $("#appearanceStatus").textContent = "正在保存…";
+  $("#appearanceStatus").textContent = "저장 중…";
   $("#appearanceRetry").hidden = true;
   const driverName = $("#appearanceDriverName").value.trim();
   if (!driverName) {
-    $("#appearanceStatus").textContent = "车手名不能为空。";
+    $("#appearanceStatus").textContent = "드라이버 이름은 비워둘 수 없습니다.";
     appearanceBusy = false; appearanceLock(false);
     $("#appearanceDriverName").focus();
     return;
@@ -48,9 +48,9 @@ async function saveAppearance() {
   try {
     const saved = await postJson("/api/appearance", settings);
     $("#appearanceDriverName").value = saved.settings.driverName;
-    $("#appearanceStatus").textContent = "已保存到本机 · 外观在下次发车时应用，车手名在下次登录后生效";
+    $("#appearanceStatus").textContent = "로컬에 저장 완료 · 외형은 다음 출발 시, 드라이버 이름은 다음 로그인 시 반영됩니다";
   } catch (error) {
-    $("#appearanceStatus").textContent = `保存失败：${error.message}。当前选择尚未保存，请重试。`;
+    $("#appearanceStatus").textContent = `저장 실패: ${error.message}. 현재 선택은 저장되지 않았으니 재시도하세요.`;
     $("#appearanceRetry").hidden = false;
   } finally { appearanceBusy = false; appearanceLock(false); }
 }

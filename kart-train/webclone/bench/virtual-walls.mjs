@@ -126,10 +126,10 @@ export function wallMeshTriangles(wall) {
   ];
   const top = base.map(p => [p[0], p[1] + height, p[2]]);
   const faces = [
-    { points: [base[0], base[1], top[1], top[0]], outward: [side[0], 0, side[2]] },
-    { points: [base[2], base[3], top[3], top[2]], outward: [-side[0], 0, -side[2]] },
-    { points: [base[1], base[2], top[2], top[1]], outward: [-along[0], 0, -along[2]] },
-    { points: [base[3], base[0], top[0], top[3]], outward: [along[0], 0, along[2]] },
+    { points: [base[0], base[1], top[1], top[0]], outward: [-along[0], 0, -along[2]] },
+    { points: [base[2], base[3], top[3], top[2]], outward: [along[0], 0, along[2]] },
+    { points: [base[1], base[2], top[2], top[1]], outward: [-side[0], 0, -side[2]] },
+    { points: [base[3], base[0], top[0], top[3]], outward: [side[0], 0, side[2]] },
     { points: [top[0], top[1], top[2], top[3]], outward: [0, 1, 0] },
     { points: [base[3], base[2], base[1], base[0]], outward: [0, -1, 0] },
   ];

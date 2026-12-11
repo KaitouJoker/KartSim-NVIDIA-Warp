@@ -134,7 +134,7 @@ def repeat_defaults(repeat):
     """Defaults tuned at 32 ms decisions (repeat 2), rescaled so they cover the same game time at `repeat`."""
     scale = repeat / BASE_REPEAT
     return {"gamma": 0.997 ** scale, "lam": 0.95 ** scale,
-            "episode_steps": max(1, round(1000 / scale)), "rollout": max(1, round(256 / scale))}
+            "episode_steps": max(1, round(1000 / scale)), "rollout": max(1, round(128 / scale))}
 
 
 def apply_repeat_defaults(args):
@@ -745,7 +745,7 @@ def main():
     ap.add_argument("--reverse-start", action="store_true",
                     help="new run: practice starts face backward, with reverse-biased initialization and warmup")
     ap.add_argument("--epochs", type=int, default=4)
-    ap.add_argument("--minibatch", type=int, default=4096)
+    ap.add_argument("--minibatch", type=int, default=65536)
     ap.add_argument("--eval-every", type=int, default=20, help="rounds between timed races")
     ap.add_argument("--max-kl", type=float, default=0.03,
                     help="stop PPO minibatch updates for the round when approximate KL exceeds this value; 0 disables")
@@ -1005,7 +1005,7 @@ def main():
         def _flag_given(flag):
             return any(a == flag or a.startswith(flag + "=") for a in sys.argv[1:])
         if not _flag_given("--envs") and not _flag_given("--workers") and not os.environ.get("KART_FARM_WORKERS"):
-            args.workers, args.envs = 1, 512
+            args.workers, args.envs = 1, 4096
         elif _flag_given("--envs") and not _flag_given("--workers"):
             args.workers = 1
         try:
@@ -1627,4 +1627,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    main()

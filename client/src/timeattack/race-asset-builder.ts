@@ -19,6 +19,7 @@ import type { StoryRaceRequest } from "../story/story-race";
 import { racePlaylistReady } from "./race-bgm-loading";
 import { FormulaRuntime } from "../formula/formula-runtime";
 import { aiRaceOf } from "./ai-race";
+import { decodeKartBuild, garageRecord } from "./ai-kart-build";
 
 /** The item presenter's model and sound ops (the multiplayer race's itemPresenterOps). */
 const hazardTrapOps = {
@@ -145,13 +146,19 @@ async function buildLoadedSoloRace(
   const activeSerial = selection.vehicleItemId ===
     host.userProfile.equipment.itemIds[3]
     ? host.userProfile.equipment.kartSerial : 0;
-  const garageState = ops.garageState(ai ? { builds: {} } : host.userProfile.garage,
-    selection.vehicleItemId, ai ? 0 : activeSerial);
+  const garageState = ai
+    ? (ai.input.build
+      ? garageRecord(decodeKartBuild(ai.input.build), spec, kart.engineGrade)
+      : ops.garageState({ builds: {} }, selection.vehicleItemId, 0))
+    : ops.garageState(host.userProfile.garage, selection.vehicleItemId, activeSerial);
   const tunedSpec = ops.tuneSpec(spec, kart.engineGrade ?? 0,
     garageState, speed);
   const library = host.getLibrary();
-  const flyingPetItem = ai ? undefined : await ops.flyingPetItem(library,
-    host.userProfile.equipment.itemIds[52]);
+  const flyingPetItem = ai
+    ? (ai.input.flyingPetItemId
+      ? await ops.flyingPetItem(library, ai.input.flyingPetItemId)
+      : undefined)
+    : await ops.flyingPetItem(library, host.userProfile.equipment.itemIds[52]);
   // The start boost follows the speed level (physics/body-param.ts). Only a
   // level with its own forward force needs the kart's start factors; a kart
   // without a parameter file keeps its standard-speed start force.

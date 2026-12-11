@@ -1,100 +1,100 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="ko">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>3D 分段查看器</title>
+  <title>3D 구간 뷰어</title>
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
-  <a href="/" style="position:fixed;right:14px;bottom:12px;z-index:99999;padding:8px 12px;background:#163042;color:white;border-radius:8px;text-decoration:none">返回训练面板</a>
-  <header><div class="brand-mark">◈</div><div class="brand-copy"><h1>赛道分段查看器 <span>3D PROTOTYPE</span></h1><p>真实游戏场景 · 三维路面与检查门 <span id="model-source"></span></p></div><button id="mapPickerOpen" class="map-current" type="button" aria-haspopup="dialog" aria-controls="mapPickerDialog" disabled><img id="mapCurrentImage" alt="" hidden><span><strong id="mapCurrentName">选择赛道</strong><small id="mapCurrentMeta">尚未加载地图 · 点击选择 ▾</small></span></button></header>
+  <a href="/" style="position:fixed;right:14px;bottom:12px;z-index:99999;padding:8px 12px;background:#163042;color:white;border-radius:8px;text-decoration:none">훈련 패널로 돌아가기</a>
+  <header><div class="brand-mark">◈</div><div class="brand-copy"><h1>트랙 구간 뷰어 <span>3D PROTOTYPE</span></h1><p>실제 게임 맵 · 3D 노면 및 체크포인트 <span id="model-source"></span></p></div><button id="mapPickerOpen" class="map-current" type="button" aria-haspopup="dialog" aria-controls="mapPickerDialog" disabled><img id="mapCurrentImage" alt="" hidden><span><strong id="mapCurrentName">트랙 선택</strong><small id="mapCurrentMeta">맵 미로드 · 클릭하여 선택 ▾</small></span></button></header>
   <dialog id="mapPickerDialog" class="map-picker" aria-labelledby="mapPickerTitle">
-    <div class="pickerDialogHeader"><h2 id="mapPickerTitle">选择赛道</h2><button id="mapPickerClose" class="mapPickerClose" type="button" aria-label="关闭">×</button></div>
+    <div class="pickerDialogHeader"><h2 id="mapPickerTitle">트랙 선택</h2><button id="mapPickerClose" class="mapPickerClose" type="button" aria-label="닫기">×</button></div>
     <div class="mapPickerLayout">
-      <nav id="mapPickerCategories" class="mapPickerCategories" aria-label="赛道分类"></nav>
-      <section class="mapPickerMain" aria-label="赛道选择">
-        <div class="mapPickerTools" role="group" aria-label="赛道类型筛选"><label><input type="checkbox" id="mapPickerItem" checked>道具</label><label><input type="checkbox" id="mapPickerSpeed" checked>竞速</label><span id="mapPickerPage" role="status" aria-live="polite"></span><input id="mapPickerSearch" type="search" placeholder="请输入赛道名称或编号" aria-label="搜索赛道名称或编号" autocomplete="off"></div>
-        <div id="mapPickerList" class="mapPickerGrid" tabindex="0" aria-label="赛道卡片，滚轮或 PageUp、PageDown 翻页"></div>
-        <div class="mapPickerFooter"><p>目录可选 ≠ 逐图验证通过 · 选择后按需加载</p><div><button id="mapPickerConfirm" class="primary" type="button">确认</button><button id="mapPickerCancel" type="button">取消</button></div></div>
+      <nav id="mapPickerCategories" class="mapPickerCategories" aria-label="트랙 분류"></nav>
+      <section class="mapPickerMain" aria-label="트랙 선택">
+        <div class="mapPickerTools" role="group" aria-label="트랙 유형 필터"><label><input type="checkbox" id="mapPickerItem" checked>아이템</label><label><input type="checkbox" id="mapPickerSpeed" checked>스피드</label><span id="mapPickerPage" role="status" aria-live="polite"></span><input id="mapPickerSearch" type="search" placeholder="트랙 이름 또는 ID 입력" aria-label="트랙 이름 또는 ID 검색" autocomplete="off"></div>
+        <div id="mapPickerList" class="mapPickerGrid" tabindex="0" aria-label="트랙 카드, 휠 또는 PageUp/PageDown으로 페이지 이동"></div>
+        <div class="mapPickerFooter"><p>목록 표시 ≠ 모든 맵 검증 완료 · 선택 시 로드됩니다</p><div><button id="mapPickerConfirm" class="primary" type="button">확인</button><button id="mapPickerCancel" type="button">취소</button></div></div>
       </section>
     </div>
   </dialog>
   <div class="workspace">
     <aside>
-      <div class="sidebar-heading"><span>路线分段</span><strong id="count">—</strong></div>
-      <p class="muted intro">选择一段，检查路面、入口与出口。</p>
-      <label class="search"><span>⌕</span><input id="search" type="search" placeholder="搜索分段，如 S025" aria-label="搜索分段"></label>
+      <div class="sidebar-heading"><span>경로 구간</span><strong id="count">—</strong></div>
+      <p class="muted intro">구간을 선택해 노면, 입구 및 출구를 확인하세요.</p>
+      <label class="search"><span>⌕</span><input id="search" type="search" placeholder="구간 검색 (예: S025)" aria-label="구간 검색"></label>
       <div class="route-panels">
-        <nav id="sections" aria-label="分段列表"></nav>
-        <section class="topology" aria-label="路线拓扑">
-          <div class="topology-heading"><strong>路线拓扑</strong><button id="topology-locate" type="button" disabled title="将当前选中段移到拓扑图中央">定位</button></div>
-          <p id="topology-summary" class="topology-summary">选图后显示连接</p>
-          <div id="topology-scroll" class="topology-scroll" tabindex="0" aria-label="路线拓扑图，可滚动并点击节点选段"></div>
-          <p class="topology-legend"><span><i class="topology-selected-key"></i>选中</span><span><i class="topology-finish-key"></i>终点</span><span><i class="topology-tail-key"></i>终点后</span></p>
-          <p class="topology-hint">箭头为真实前后继，非空间距离。<br>滚动查看 · 点击节点聚焦</p>
+        <nav id="sections" aria-label="구간 목록"></nav>
+        <section class="topology" aria-label="경로 토폴로지">
+          <div class="topology-heading"><strong>경로 토폴로지</strong><button id="topology-locate" type="button" disabled title="현재 선택한 구간을 토폴로지 중앙으로 이동">위치 찾기</button></div>
+          <p id="topology-summary" class="topology-summary">맵을 선택하면 연결 구조가 표시됩니다</p>
+          <div id="topology-scroll" class="topology-scroll" tabindex="0" aria-label="경로 토폴로지 그래프, 스크롤 및 노드 클릭으로 구간 선택"></div>
+          <p class="topology-legend"><span><i class="topology-selected-key"></i>선택됨</span><span><i class="topology-finish-key"></i>결승선</span><span><i class="topology-tail-key"></i>결승선 이후</span></p>
+          <p class="topology-hint">화살표는 공간 거리가 아닌 실제 선후 연결입니다.<br>스크롤로 탐색 · 노드 클릭으로 포커스</p>
         </section>
       </div>
-      <p class="estimate-note">黄色高亮按进出口裁切路面。<br>背景分段颜色仍为归属估算。</p>
+      <p class="estimate-note">노란색 하이라이트는 입·출구 기준으로 노면을 자른 영역입니다.<br>배경 구간 색상은 추정 귀속 영역입니다.</p>
     </aside>
     <main>
       <div class="toolbar">
-        <div class="button-group"><button id="overview" disabled>全图</button><button id="focus" disabled>聚焦选中段 <kbd>F</kbd></button></div>
-        <div class="toggles"><label><input id="colors" type="checkbox" checked>分段着色</label><label><input id="scenery" type="checkbox" checked>游戏场景</label><label><input id="slice" type="checkbox" checked>剖切上层</label><label><input id="gates" type="checkbox" checked>进出口</label><label title="默认关闭；按真实静态碰撞墙收紧黄色覆盖，可随时恢复原估算"><input id="walls" type="checkbox">墙体约束（试验）</label><label title="默认关闭；搜索坡道通向下游分段的落点，简化弹道仅为候选，不代表车辆实测"><input id="jumps" type="checkbox">跨段飞跃（试验）</label><label title="训练专用：在路面上放空气墙，保存后可在新建任务里选这张虚拟地图"><input id="wallEdit" type="checkbox">虚拟墙</label></div>
+        <div class="button-group"><button id="overview" disabled>전체 보기</button><button id="focus" disabled>선택 구간 포커스 <kbd>F</kbd></button></div>
+        <div class="toggles"><label><input id="colors" type="checkbox" checked>구간 색상</label><label><input id="scenery" type="checkbox" checked>게임 배경</label><label><input id="slice" type="checkbox" checked>상층 단면 자르기</label><label><input id="gates" type="checkbox" checked>입·출구</label><label title="기본 꺼짐: 실제 정적 충돌 벽 기준으로 노란색 영역을 좁혀 표시합니다"><input id="walls" type="checkbox">벽면 제약 (실험)</label><label title="기본 꺼짐: 경사로에서 하류 구간으로의 점프 착지 후보를 탐색합니다"><input id="jumps" type="checkbox">구간 점프 (실험)</label><label title="훈련 전용: 노면 위에 투명 벽을 배치해 저장하면 새 작업에서 가상 맵으로 선택할 수 있습니다"><input id="wallEdit" type="checkbox">가상 벽</label></div>
       </div>
-      <details id="diagnostics" class="diagnostics"><summary id="diagnostics-summary">尚未加载地图 · 公共资源将在空闲时准备</summary><ul id="diagnostics-list"></ul></details>
+      <details id="diagnostics" class="diagnostics"><summary id="diagnostics-summary">맵 미로드 · 공용 리소스는 유휴 시 준비됩니다</summary><ul id="diagnostics-list"></ul></details>
       <div id="viewport">
-        <div id="loading" class="waiting" role="status"><div class="spinner"></div><strong id="load-title">请选择要查看的赛道</strong><span id="load-detail">确认选图后才加载地图。公共资源和目录将在空闲时准备。</span><button id="choose-map" type="button">选择赛道</button></div>
-        <div class="viewport-title"><span class="live-dot"></span><span id="view-name">等待选择地图</span></div>
+        <div id="loading" class="waiting" role="status"><div class="spinner"></div><strong id="load-title">확인할 트랙을 선택하세요</strong><span id="load-detail">트랙을 확정하면 맵을 불러옵니다. 공용 리소스와 목록은 유휴 시 준비됩니다.</span><button id="choose-map" type="button">트랙 선택</button></div>
+        <div class="viewport-title"><span class="live-dot"></span><span id="view-name">맵 선택 대기 중</span></div>
         <div class="compass" aria-hidden="true">3D<span>◇</span></div>
-        <div class="instructions">左键拖动旋转 · 右键平移 · 滚轮缩放 · 点击路面选段</div>
-        <div id="metrics">等待载入</div>
-        <aside id="wallEditor" class="wall-editor" hidden aria-label="虚拟墙编辑器">
-          <div class="wall-editor-head"><strong>虚拟墙编辑器</strong><span id="wallCount">还没有墙</span></div>
-          <p id="wallHint" class="wall-hint">点路面放点；选中墙后拖 XYZ 控制杆移动，断口处按当前高度补点。</p>
+        <div class="instructions">좌클릭 드래그: 회전 · 우클릭 드래그: 이동 · 휠: 확대/축소 · 노면 클릭: 구간 선택</div>
+        <div id="metrics">로딩 대기 중</div>
+        <aside id="wallEditor" class="wall-editor" hidden aria-label="가상 벽 에디터">
+          <div class="wall-editor-head"><strong>가상 벽 에디터</strong><span id="wallCount">배치된 벽 없음</span></div>
+          <p id="wallHint" class="wall-hint">노면을 클릭해 점을 찍으세요. 벽을 선택한 뒤 XYZ 화살표를 끌어 이동할 수 있으며, 빈 구간은 현재 높이로 보간됩니다.</p>
           <div class="wall-editor-row">
-            <label>名称 <input id="wallName" type="text" value="walls" maxlength="32" spellcheck="false"></label>
-            <label>高 <input id="wallHeight" type="number" value="1.6" min="0.1" max="20" step="0.1"></label>
-            <label>厚 <input id="wallThickness" type="number" value="0.2" min="0.02" max="2" step="0.02"></label>
+            <label>이름 <input id="wallName" type="text" value="walls" maxlength="32" spellcheck="false"></label>
+            <label>높이 <input id="wallHeight" type="number" value="1.6" min="0.1" max="20" step="0.1"></label>
+            <label>두께 <input id="wallThickness" type="number" value="0.2" min="0.02" max="2" step="0.02"></label>
           </div>
           <div class="wall-editor-row">
-            <span class="wall-target-label">控制杆</span>
-            <button type="button" class="wall-target active" data-wall-move="wall" aria-pressed="true">整段</button>
-            <button type="button" class="wall-target" data-wall-move="a" aria-pressed="false">端点 A</button>
-            <button type="button" class="wall-target" data-wall-move="b" aria-pressed="false">端点 B</button>
+            <span class="wall-target-label">이동 축</span>
+            <button type="button" class="wall-target active" data-wall-move="wall" aria-pressed="true">벽 전체</button>
+            <button type="button" class="wall-target" data-wall-move="a" aria-pressed="false">끝점 A</button>
+            <button type="button" class="wall-target" data-wall-move="b" aria-pressed="false">끝점 B</button>
           </div>
           <div class="wall-editor-row">
-            <select id="wallVariants" aria-label="已保存的虚拟地图"><option value="">还没有保存过虚拟地图</option></select>
-            <button id="wallLoad" type="button">打开</button>
-            <button id="wallNew" type="button">新建</button>
+            <select id="wallVariants" aria-label="저장된 가상 맵"><option value="">저장된 가상 맵이 없습니다</option></select>
+            <button id="wallLoad" type="button">열기</button>
+            <button id="wallNew" type="button">새로 만들기</button>
           </div>
           <div class="wall-editor-row">
-            <button id="wallUndo" type="button">撤销</button>
-            <button id="wallClear" type="button">清空</button>
-            <button id="wallExport" type="button">导出 JSON</button>
-            <button id="wallImport" type="button">导入</button>
+            <button id="wallUndo" type="button">실행 취소</button>
+            <button id="wallClear" type="button">전체 삭제</button>
+            <button id="wallExport" type="button">JSON 내보내기</button>
+            <button id="wallImport" type="button">가져오기</button>
             <input id="wallFile" type="file" accept="application/json,.json" hidden>
           </div>
-          <button id="wallSave" class="primary wall-save" type="button">保存到地图库</button>
+          <button id="wallSave" class="primary wall-save" type="button">맵 라이브러리에 저장</button>
           <p id="wallStatus" class="wall-status" role="status"></p>
           <ul id="wallList" class="wall-list"></ul>
-          <p class="wall-note">这只是训练用的空气墙：不会改原图文件，也不会出现在游戏里。保存后，在训练面板的“选择地图”里会多出这张虚拟地图。</p>
+          <p class="wall-note">훈련 전용 투명 벽입니다. 원본 맵 파일을 수정하지 않으며 실제 게임에는 나타나지 않습니다. 저장 후 훈련 패널의 ‘트랙 선택’ 목록에 이 가상 맵이 추가됩니다.</p>
         </aside>
       </div>
-      <section class="detail" aria-label="选中分段详情">
-        <div class="detail-heading"><div><span class="eyebrow" id="route-role">当前分段</span><h2 id="selected-id">尚未选择</h2></div><div class="button-group"><button id="previous" aria-label="上一段" disabled>← 上一段</button><button id="next" aria-label="下一段" disabled>下一段 →</button></div></div>
-        <div class="detail-body" role="region" aria-label="分段参数与提示" tabindex="0">
-        <div class="detail-grid"><div><span>原始 section</span><strong id="engine-id">—</strong></div><div><span>段长</span><strong id="length">—</strong></div><div><span id="height-label">路面高度范围</span><strong id="height">—</strong></div><div><span>高亮来源路面三角形</span><strong id="triangles">—</strong></div></div>
-        <p id="selection-note" class="selection-note" hidden>当前进出口与局部路线没有围出可确认的路面，已显示真实中心线与进出口。</p>
+      <section class="detail" aria-label="선택한 구간 상세">
+        <div class="detail-heading"><div><span class="eyebrow" id="route-role">현재 구간</span><h2 id="selected-id">미선택</h2></div><div class="button-group"><button id="previous" aria-label="이전 구간" disabled>← 이전 구간</button><button id="next" aria-label="다음 구간" disabled>다음 구간 →</button></div></div>
+        <div class="detail-body" role="region" aria-label="구간 정보 및 안내" tabindex="0">
+        <div class="detail-grid"><div><span>원본 section</span><strong id="engine-id">—</strong></div><div><span>구간 길이</span><strong id="length">—</strong></div><div><span id="height-label">노면 높이 범위</span><strong id="height">—</strong></div><div><span>하이라이트 노면 삼각형</span><strong id="triangles">—</strong></div></div>
+        <p id="selection-note" class="selection-note" hidden>현재 입·출구와 국소 경로로 확정된 노면이 없어 실제 중심선과 입·출구만 표시했습니다.</p>
         <p id="sample-note" class="selection-note" hidden></p>
         <p id="wall-note" class="route-note" hidden></p>
         <div id="jump-note" class="selection-note" hidden></div>
-        <label id="raw-samples-control" class="remote-control" hidden><input id="raw-samples" type="checkbox">查看完整原始采样（含异常远端点）</label>
-        <label id="side-surfaces-control" class="remote-control" hidden><input id="side-surfaces" type="checkbox" checked>显示候选旁路（橙色网格，未确认）</label>
+        <label id="raw-samples-control" class="remote-control" hidden><input id="raw-samples" type="checkbox">전체 원본 샘플 보기 (이상 원거리 점 포함)</label>
+        <label id="side-surfaces-control" class="remote-control" hidden><input id="side-surfaces" type="checkbox" checked>후보 우회로 표시 (주황색 메쉬, 미확정)</label>
         <p id="route-note" class="route-note" hidden></p>
-        <label id="remote-control" class="remote-control" hidden><input id="remote-gates" type="checkbox">显示远端拓扑门（全高视角，暂时关闭剖切）</label>
-        <div id="branch-choices" class="branch-choices" aria-label="分支前后继" hidden></div>
-        <div class="gate-key"><span><i class="entry"></i><span id="entry-key">入口 gate</span></span><span><i class="exit"></i><span id="exit-key">出口 gate</span></span><span><i class="route"></i>原始中心线</span><span id="connections"></span></div>
+        <label id="remote-control" class="remote-control" hidden><input id="remote-gates" type="checkbox">원거리 토폴로지 게이트 표시 (전체 높이 보기, 단면 자르기 일시 해제)</label>
+        <div id="branch-choices" class="branch-choices" aria-label="분기 선후 구간" hidden></div>
+        <div class="gate-key"><span><i class="entry"></i><span id="entry-key">입구 gate</span></span><span><i class="exit"></i><span id="exit-key">출구 gate</span></span><span><i class="route"></i>원본 중심선</span><span id="connections"></span></div>
         </div>
       </section>
     </main>

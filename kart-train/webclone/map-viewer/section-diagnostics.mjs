@@ -12,35 +12,35 @@ export function createDiagnosticReport() {
 
 export function auditSectionSurface(report, segment, layout, surface, reachable) {
   const add = (code, severity, message) => report.add({ code, severity, message, sections: [segment.id] });
-  if (layout.sampleBreak) add('REMOTE_SAMPLE_JUMP', 'skip', '隔离远离两端检查门的长距离采样突跳；完整原始数据仍可查看。');
+  if (layout.sampleBreak) add('REMOTE_SAMPLE_JUMP', 'skip', '양쪽 게이트에서 멀리 떨어진 원거리 샘플 점프를 격리했습니다. 전체 원본 데이터는 계속 볼 수 있습니다.');
   if (!layout.entries.length || !layout.exits.length)
-    add('INCOMPLETE_GATE_BOUNDARY', 'skip', '缺少入口或出口边界，保留原始路线但不猜测路面区间。');
+    add('INCOMPLETE_GATE_BOUNDARY', 'skip', '입구 또는 출구 경계가 없어 원본 경로만 유지하며 노면 구간을 추정하지 않습니다.');
   if (!layout.finishTail && [...layout.entries, ...layout.exits].some(g => g.remote))
-    add('REMOTE_GATE_UNCLASSIFIED', 'warning', '检查门与本地采样高度分离；未将拓扑相邻认定为连续可驾驶路面。');
-  if (!reachable) add('UNREACHABLE_SECTION', 'skip', '保留原始不可达节点，不分配可驾驶路面。');
-  else if (surface.skipped) add(surface.skipped, 'skip', '本段路面估算已跳过；保留原生场景和路线数据。');
-  else if (!surface.points.length) add('SURFACE_EMPTY', 'warning', '未围出可确认的局部路面；不将其解释为没有道路。');
-  if (surface.alternateIslands) add('ALTERNATE_SURFACE_CANDIDATE', 'warning', '独立碰撞面或断续面组对应有限进出口；仅显示候选旁路，通行和分段归属未确认。');
-  if (surface.candidateRoutes?.length) add('INTERRUPTED_ALTERNATE_CANDIDATE', 'warning', '发现由多个真实碰撞面组组成的断续旁路候选；虚线仅表示断口关系，未验证跳跃，不生成实体路面或原生拓扑边。');
-  if (surface.candidateSearchSkipped) add(surface.candidateSearchSkipped, 'skip', '断续旁路候选搜索超出预算；保留原确认覆盖与连续候选。');
+    add('REMOTE_GATE_UNCLASSIFIED', 'warning', '게이트와 국소 샘플의 높이 차이가 커서 토폴로지 인접을 연속 주행 노면으로 간주하지 않았습니다.');
+  if (!reachable) add('UNREACHABLE_SECTION', 'skip', '도달 불가능한 원본 노드를 유지하며 주행 노면을 할당하지 않았습니다.');
+  else if (surface.skipped) add(surface.skipped, 'skip', '이 구간의 노면 추정을 건너뛰었으며 원본 씬과 경로 데이터는 유지됩니다.');
+  else if (!surface.points.length) add('SURFACE_EMPTY', 'warning', '확정된 국소 노면을 둘러싸지 못했습니다. 도로가 없다는 의미는 아닙니다.');
+  if (surface.alternateIslands) add('ALTERNATE_SURFACE_CANDIDATE', 'warning', '독립 충돌면 또는 단절된 면 그룹에 제한된 입·출구가 대응합니다. 후보 우회로만 표시되며 통행 및 구간 귀속은 미확정입니다.');
+  if (surface.candidateRoutes?.length) add('INTERRUPTED_ALTERNATE_CANDIDATE', 'warning', '여러 실제 충돌면 그룹으로 구성된 단절 우회로 후보를 발견했습니다. 점선은 단절 관계만 나타내며 점프 검증이나 실제 노면·토폴로지 변 생성은 하지 않습니다.');
+  if (surface.candidateSearchSkipped) add(surface.candidateSearchSkipped, 'skip', '단절 우회로 후보 탐색이 예산을 초과해 기존 확정 영역과 연속 후보만 유지했습니다.');
   if (surface.envelopeSearchSkipped) add(surface.envelopeSearchSkipped, 'warning',
     surface.envelopeSearchSkipped === 'SURFACE_ENVELOPE_AMBIGUOUS'
-      ? '连通路面触及局部搜索边界；弯道或分支不自动向邻路扩张，保留原估算，边界外不代表不可走。'
-      : '连通路面仍触及局部搜索边界或扩张超出预算；保留上次成功覆盖，不将边界外解释为不可走。');
-  if (surface.guideExtended) add('SURFACE_GUIDE_EXTENDED', 'warning', '原始采样较短，显示估算延伸到出口；未改变原始采样或段长。');
-  if (surface.endpointCapped) add('POST_FINISH_REMOTE_LINK', 'info', '终点后的远端拓扑衔接不作为连续路面，使用本地采样末端裁切。');
+      ? '연결 노면이 국소 탐색 경계에 도달했습니다. 코너나 분기에서 인접 도로로 자동 확장하지 않고 기존 추정을 유지하며, 경계 밖이 주행 불가라는 뜻은 아닙니다.'
+      : '연결 노면이 국소 탐색 경계에 도달했거나 확장이 예산을 초과했습니다. 직전 성공 영역을 유지하며, 경계 밖이 주행 불가라는 뜻은 아닙니다.');
+  if (surface.guideExtended) add('SURFACE_GUIDE_EXTENDED', 'warning', '원본 샘플이 짧아 표시용 추정을 출구까지 연장했습니다. 원본 샘플과 구간 길이는 변경되지 않았습니다.');
+  if (surface.endpointCapped) add('POST_FINISH_REMOTE_LINK', 'info', '결승선 이후의 원거리 토폴로지 연결은 연속 노면으로 취급하지 않고 국소 샘플 끝단에서 잘랐습니다.');
   if (layout.entries.length > 1 || layout.exits.length > 1)
-    add('BRANCH_SURFACE_ESTIMATE', 'warning', '分流/汇流路面使用检查门区域并集估算，前后继仍保留真实拓扑。');
+    add('BRANCH_SURFACE_ESTIMATE', 'warning', '분기·합류 노면은 게이트 영역의 합집합으로 추정했으며, 선후 구간 연결은 원본 토폴로지를 유지합니다.');
 }
 
 export function auditNativeRuntime(report, runtime) {
   report.add({ code: 'ESTIMATED_SURFACE_OWNERSHIP', severity: 'info', stage: 'runtime',
-    message: '几何高亮为估算；成功加载不等于该地图全部通过验证，不模拟车辆跳跃、机关或落点。' });
+    message: '노면 하이라이트는 추정치입니다. 로드 성공이 전체 검증 통과를 뜻하지 않으며, 카트 점프·기믹·착지 지점은 시뮬레이션하지 않습니다.' });
   if (runtime.movingRoadTriangles?.length || runtime.deferredRoadTriangles?.length)
     report.add({ code: 'DYNAMIC_ROAD_NOT_SIMULATED', stage: 'runtime',
-      message: `动态/延后路面 ${runtime.movingRoadTriangles?.length ?? 0}/${runtime.deferredRoadTriangles?.length ?? 0} 面；固定动画时刻下的静态估算可能不完整。` });
+      message: `동적/지연 노면 ${runtime.movingRoadTriangles?.length ?? 0}/${runtime.deferredRoadTriangles?.length ?? 0}개 삼각형: 고정 시점 기준 정적 추정이므로 일부가 불완전할 수 있습니다.` });
   for (const [name, items] of [['roadIssues', runtime.roadIssues], ['runtimeIssues', runtime.runtimeIssues]]) {
     if (items?.length) report.add({ code: 'NATIVE_RUNTIME_ISSUES', stage: 'runtime',
-      message: `原生加载器 ${name} 报告 ${items.length} 项：${items.slice(0, 3).map(i => i.reason || i.message || '未说明原因').join('；')}` });
+      message: `네이티브 로더 ${name}에서 ${items.length}건 보고됨: ${items.slice(0, 3).map(i => i.reason || i.message || '사유 미기재').join(' / ')}` });
   }
 }

@@ -42,11 +42,11 @@ def virtual_slug(name):
     """The same visible-name rule the editor uses; the file stem is stable and safe."""
     text = str(name or "").strip()
     if not text:
-        raise ValueError("虚拟地图名称不能为空")
+        raise ValueError("가상 맵 이름은 비워둘 수 없습니다")
     slug = re.sub(r"[^A-Za-z0-9_-]+", "-", text).strip("-_")[:32]
     if VIRTUAL_SLUG.fullmatch(slug):
         return slug
-    # Chinese names are common; keep a stable ASCII ID instead of rejecting them.
+    # Non-ASCII names are common; keep a stable ASCII ID instead of rejecting them.
     value = 2166136261
     for byte in text.encode("utf-8"):
         value ^= byte
@@ -63,24 +63,24 @@ def virtual_slug(name):
 
 def virtual_wall_document(track, name, walls):
     if not valid_track_id(track):
-        raise ValueError("Invalid track ID")
+        raise ValueError("유효하지 않은 트랙 ID입니다")
     if not isinstance(walls, list) or len(walls) > 500:
-        raise ValueError("虚拟墙需要是 0-500 段的数组")
+        raise ValueError("가상 벽은 0~500개의 배열이어야 합니다")
     cleaned = []
     for index, wall in enumerate(walls):
         if not isinstance(wall, dict) or not isinstance(wall.get("a"), list) or not isinstance(wall.get("b"), list):
-            raise ValueError(f"第 {index + 1} 段虚拟墙缺少两端坐标")
+            raise ValueError(f"{index + 1}번째 가상 벽에 양 끝점 좌표가 없습니다")
         for key in ("a", "b"):
             if len(wall[key]) != 3 or not all(isinstance(value, (int, float)) and math.isfinite(value)
                                                for value in wall[key]):
-                raise ValueError(f"第 {index + 1} 段虚拟墙的 {key} 坐标无效")
+                raise ValueError(f"{index + 1}번째 가상 벽의 {key} 좌표가 올바르지 않습니다")
         if math.hypot(wall["b"][0] - wall["a"][0], wall["b"][2] - wall["a"][2]) < 0.05:
-            raise ValueError(f"第 {index + 1} 段虚拟墙太短")
+            raise ValueError(f"{index + 1}번째 가상 벽이 너무 짧습니다")
         height, thickness = wall.get("height", 1.6), wall.get("thickness", 0.2)
         if not isinstance(height, (int, float)) or not math.isfinite(height) or not 0.1 <= height <= 20:
-            raise ValueError(f"第 {index + 1} 段虚拟墙高度无效")
+            raise ValueError(f"{index + 1}번째 가상 벽의 높이가 올바르지 않습니다")
         if not isinstance(thickness, (int, float)) or not math.isfinite(thickness) or not 0.02 <= thickness <= 2:
-            raise ValueError(f"第 {index + 1} 段虚拟墙厚度无效")
+            raise ValueError(f"{index + 1}번째 가상 벽의 두께가 올바르지 않습니다")
         cleaned.append({"id": str(wall.get("id", f"w{index + 1}"))[:64],
                         "a": [float(value) for value in wall["a"]],
                         "b": [float(value) for value in wall["b"]],
@@ -139,6 +139,32 @@ def make_handler(resource_root, bundle, sections, default_track="beach_R04", vir
     # standalone viewer may point --resource-root at another checkout, so the
     # caller decides; the panel passes the same checkout either way.
     virtual_dir = (virtual_dir or resource_root / "webclone" / "rl" / "virtual-walls").resolve()
+    maps_file = virtual_dir.parent / "maps.json"
+    maps_cache = {"mtime": None, "trainable": {}}
+
+    def resolve_canonical_track(track):
+        """Map viewer resource IDs (e.g. korea_R01) to trainable track IDs in maps.json (e.g. tw_korea_R01)."""
+        try:
+            mtime = maps_file.stat().st_mtime_ns
+            if maps_cache["mtime"] != mtime:
+                rows = json.loads(maps_file.read_text("utf-8"))
+                maps_cache["trainable"] = {
+                    row["track"].lower(): row["track"]
+                    for row in rows
+                    if isinstance(row, dict) and row.get("track") and row.get("trainable")
+                }
+                maps_cache["mtime"] = mtime
+        except (OSError, ValueError):
+            return track
+        trainable = maps_cache["trainable"]
+        lower = track.lower()
+        if lower in trainable:
+            return trainable[lower]
+        for prefix in ("tw_", "cn_", "kr_"):
+            hit = trainable.get(prefix + lower)
+            if hit:
+                return hit
+        return track
     preview_dir = (resource_root / "webclone" / "rl" / "track-img").resolve()
     # Index once to preserve the panel's case-insensitive IDs on all platforms.
     previews = {path.stem.lower(): path for path in preview_dir.glob("*.png") if path.is_file()
@@ -171,9 +197,11 @@ def make_handler(resource_root, bundle, sections, default_track="beach_R04", vir
             if not valid_track_id(track):
                 self._json(404, {"error": "Invalid track ID"}, head)
                 return
+            canonical = resolve_canonical_track(track)
+            allowed_tracks = list(dict.fromkeys((canonical, track)))
             wall_id = query.get("id", [""])[0]
             if wall_id:
-                if not VIRTUAL_WALL_ID.fullmatch(wall_id) or not wall_id.startswith(f"{track}-vw-"):
+                if not VIRTUAL_WALL_ID.fullmatch(wall_id) or not any(wall_id.startswith(f"{t}-vw-") for t in allowed_tracks):
                     self._json(404, {"error": "Invalid virtual map ID"}, head)
                     return
                 path = virtual_dir / f"{wall_id}.json"
@@ -186,21 +214,26 @@ def make_handler(resource_root, bundle, sections, default_track="beach_R04", vir
                     return
                 data["id"] = wall_id
                 data["slug"] = wall_id.rsplit("-vw-", 1)[1]
+                data["track"] = track
                 self._json(200, data, head)
                 return
-            entries = []
+            entries, seen = [], set()
             if virtual_dir.is_dir():
-                for path in sorted(virtual_dir.glob(f"{track}-vw-*.json")):
-                    try:
-                        data = json.loads(path.read_text("utf-8"))
-                        walls = data.get("walls")
-                        if data.get("track") != track or not isinstance(walls, list):
+                for candidate_track in allowed_tracks:
+                    for path in sorted(virtual_dir.glob(f"{candidate_track}-vw-*.json")):
+                        if path.stem in seen:
                             continue
-                        entries.append({"id": path.stem, "slug": data.get("slug") or path.stem.rsplit("-vw-", 1)[1],
-                                        "name": str(data.get("name") or path.stem),
-                                        "count": len(walls), "updated": path.stat().st_mtime})
-                    except (OSError, ValueError):
-                        continue
+                        try:
+                            data = json.loads(path.read_text("utf-8"))
+                            walls = data.get("walls")
+                            if data.get("track") != candidate_track or not isinstance(walls, list):
+                                continue
+                            seen.add(path.stem)
+                            entries.append({"id": path.stem, "slug": data.get("slug") or path.stem.rsplit("-vw-", 1)[1],
+                                            "name": str(data.get("name") or path.stem),
+                                            "count": len(walls), "updated": path.stat().st_mtime})
+                        except (OSError, ValueError):
+                            continue
             self._json(200, {"track": track, "maps": entries}, head)
 
         def do_POST(self):
@@ -214,21 +247,22 @@ def make_handler(resource_root, bundle, sections, default_track="beach_R04", vir
             except ValueError:
                 length = 0
             if length <= 0 or length > VIRTUAL_WALL_LIMIT:
-                self._json(413, {"error": "虚拟墙请求为空或超过 1 MB"})
+                self._json(413, {"error": "가상 벽 요청이 비어 있거나 1 MB를 초과했습니다"})
                 return
             try:
                 body = json.loads(self.rfile.read(length).decode("utf-8"))
                 if not isinstance(body, dict):
-                    raise ValueError("虚拟墙请求需要是一个对象")
+                    raise ValueError("가상 벽 요청은 JSON 객체여야 합니다")
                 track = parse_qs(request.query).get("track", [body.get("track", "")])[0]
                 if body.get("track") not in (None, track):
-                    raise ValueError("请求里的赛道与查询参数不一致")
-                document = virtual_wall_document(track, body.get("name"), body.get("walls"))
+                    raise ValueError("요청 본문의 트랙과 쿼리 파라미터가 일치하지 않습니다")
+                canonical = resolve_canonical_track(track)
+                document = virtual_wall_document(canonical, body.get("name"), body.get("walls"))
             except (ValueError, UnicodeDecodeError) as error:
                 self._json(400, {"error": str(error)})
                 return
             virtual_dir.mkdir(parents=True, exist_ok=True)
-            path = virtual_dir / f"{track}-vw-{document['slug']}.json"
+            path = virtual_dir / f"{canonical}-vw-{document['slug']}.json"
             temporary = None
             try:
                 with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=virtual_dir,
@@ -239,7 +273,7 @@ def make_handler(resource_root, bundle, sections, default_track="beach_R04", vir
             except OSError as error:
                 if temporary is not None:
                     temporary.unlink(missing_ok=True)
-                self._json(500, {"error": f"保存失败：{error}"})
+                self._json(500, {"error": f"저장 실패: {error}"})
                 return
             self._json(200, {"ok": True, "id": path.stem, "mapId": path.stem,
                              "slug": document["slug"], "count": len(document["walls"])})

@@ -1,6 +1,6 @@
 ﻿# Installs what setup_env.py needs before it can run: Python 3.10+ and Node.js 22+. Windows, no admin rights needed.
-# Downloads come from Chinese mirrors and the official sites, fastest measured first; a failed one moves on to the
-# next and keeps what it got. Every download is checked: Python against a pinned sha256, Node.js against SHASUMS256.txt.
+# Downloads come from the official sites (python.org, nodejs.org). Every download is checked: Python against a pinned
+# sha256, Node.js against SHASUMS256.txt.
 # Python is installed for the current user; Node.js is unpacked into <project>\.tools\node (the launchers add it to PATH).
 # Selected executables are written to <project>\.cache\python-path.txt and node-path.txt.
 #   -Fresh  ignore what is installed (test run: Node.js is unpacked again, Python is only downloaded and checked)
@@ -16,11 +16,9 @@ New-Item -ItemType Directory -Force $Cache | Out-Null
 $PyVersion = '3.11.9'
 $PyFile = "python-$PyVersion-amd64.exe"
 $PySha = '5EE42C4EEE1E6B4464BB23722F90B45303F79442DF63083F05322F1785F5FDDE'
-$PyMirrors = @("https://mirrors.huaweicloud.com/python/$PyVersion/",
-               "https://registry.npmmirror.com/-/binary/python/$PyVersion/",
-               "https://www.python.org/ftp/python/$PyVersion/")
+$PyMirrors = @("https://www.python.org/ftp/python/$PyVersion/")
 $NodeMajor = 24
-$NodeMirrors = @('https://mirrors.huaweicloud.com/nodejs/', 'https://registry.npmmirror.com/-/binary/node/', 'https://nodejs.org/dist/')
+$NodeMirrors = @('https://nodejs.org/dist/')
 
 function Say($mark, $text) { Write-Host "[$mark] $text" }
 function HostOf($url) { ([uri]$url).Host }
@@ -47,7 +45,8 @@ function Fetch($bases, $file, [scriptblock]$check) {
     if ((Test-Path $target) -and (& $check $target)) { return $target }
     Remove-Item $target -ErrorAction SilentlyContinue
     $part = "$target.part"
-    foreach ($base in (Ranked $bases $file)) {
+    $sources = if ($bases.Count -gt 1) { Ranked $bases $file } else { $bases }
+    foreach ($base in $sources) {
         Say '做' "下载 $file（$(HostOf $base)）"
         & curl.exe -L --fail --retry 3 --connect-timeout 15 -C - -# -o $part ($base + $file)
         $code = $LASTEXITCODE
@@ -136,7 +135,7 @@ function InstallNode {
         $pick = $list | Where-Object { $_.version -like "v$NodeMajor.*" -and $_.files -contains "win-$arch-zip" } | Select-Object -First 1
         if ($pick) { break }
     }
-    if (-not $pick) { throw '拿不到 Node.js 的版本列表（镜像和官网都没连上）。' }
+    if (-not $pick) { throw '拿不到 Node.js 的版本列表（官网没连上）。' }
     $version = $pick.version
     $file = "node-$version-win-$arch.zip"
     $sha = $null

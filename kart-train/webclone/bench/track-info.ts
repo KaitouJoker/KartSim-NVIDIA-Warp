@@ -14,6 +14,7 @@ import { RhoReader } from "./src/codecs/rho";
 import { Rho5Reader } from "./src/codecs/rho5";
 import * as formats from "./src/generated/formats.js";
 import { extractTrackRoute } from "./src/resources/track-model-admission.ts";
+import { taiwanTrack, taiwanTrackMetadata } from "./src/resources/taiwan-tracks.ts";
 import { blockingRuntimeIssues, hasUnsupportedRouteSurface } from "./kartenv";
 import { admitStationaryRoads } from "./stationary-roads";
 import { routeSurfaceKind } from "./src/world/route-tag.ts";
@@ -131,10 +132,21 @@ async function describe(entry: any) {
   const track = entry.trackId;
   const reverse = /_rvs$/i.test(track);
   const sourceTrack = reverse ? track.replace(/_rvs$/i, "") : track;
-  const row = listed(sourceTrack);
-  const baseName = titles.get(row?.id ?? "") ?? "";
-  const info: any = { track, name: reverse && baseName ? `${baseName} 反向` : baseName, gameType: row?.gameType ?? "", laps: row?.laps ?? 0,
-    difficulty: row?.difficulty ?? 0, blockers: [] as string[] };
+  const imported = taiwanTrackMetadata(track) ?? taiwanTrackMetadata(sourceTrack);
+  const exactTw = taiwanTrack(track);
+  const baseTw = taiwanTrack(sourceTrack);
+  const row = listed(sourceTrack)
+    ?? (/^tw_/i.test(sourceTrack) ? listed(sourceTrack.replace(/^tw_(?:facelift_)?/i, "")) : undefined);
+  const baseName = imported?.cnTitle || baseTw?.title || titles.get(row?.id ?? "") || "";
+  const name = exactTw?.title || (reverse && baseName ? `${baseName} 反向` : baseName);
+  const info: any = {
+    track,
+    name,
+    gameType: imported?.gameType || row?.gameType || "",
+    laps: imported?.laps || row?.laps || 0,
+    difficulty: imported?.difficulty ?? row?.difficulty ?? 0,
+    blockers: [] as string[],
+  };
   try {
     const sourcePath = entry.kind === "rho5"
       ? `${entry.folder}/${reverse ? "track_rvs.1s" : "track.1s"}`

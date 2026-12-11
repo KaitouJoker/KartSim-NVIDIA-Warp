@@ -2,41 +2,41 @@
 const TASK_KART_PREVIEW = `<svg class="kartGlyph" viewBox="0 0 96 52" aria-hidden="true"><path d="M8 35h12l7-13h27l8 8h12l9 6v7H62l-5 7H43l-5-7H20l-4 5H8z" fill="currentColor" opacity=".84"/><circle cx="24" cy="41" r="6" fill="none" stroke="currentColor" stroke-width="3.2"/><circle cx="71" cy="41" r="7" fill="none" stroke="currentColor" stroke-width="3.2"/><path d="M34 22h18M51 22l7 8" fill="none" stroke="#0b1016" stroke-width="2.2" opacity=".75"/></svg>`;
 // engineGrade is the game's own generation marker: 2 SR, 3 Z7, 4 HT, 5 HT+, 6 9, 7 X, 8 V1, 9 迅, and 1 covers C1..PRO.
 // Names are only used for what the catalog lumps together: the C1..PRO split, the SR-R special series, and Z7+.
-const KART_GRADE_LABELS = { 9: "12代 迅", 8: "11代 V1", 7: "10代 X", 6: "9代 9", 5: "8代半 HT+", 4: "8代 HT", 3: "7代 Z7", 2: "6代 SR" };
+const KART_GRADE_LABELS = { 9: "12세대 迅", 8: "11세대 V1", 7: "10세대 X", 6: "9세대 JIU(9)", 5: "8.5세대 HT+", 4: "8세대 HT", 3: "7세대 Z7", 2: "6세대 SR" };
 const KART_EARLY_RULES = [
-  ["1代 C1", /(?:^|[^A-Za-z0-9])C1(?:$|[^0-9])/i],
-  ["2代 E2", /(?:^|[^A-Za-z0-9])E2(?:$|[^0-9])/i],
-  ["3代 G3", /(?:^|[^A-Za-z0-9])G3(?:$|[^0-9])/i],
-  ["4代 R4", /(?:^|[^A-Za-z0-9])R4(?:$|[^0-9])/i],
-  ["5代 PRO", /(?:^|[^A-Za-z])Pro(?:$|[^A-Za-z])/i],
+  ["1세대 C1", /(?:^|[^A-Za-z0-9])C1(?:$|[^0-9])/i],
+  ["2세대 E2", /(?:^|[^A-Za-z0-9])E2(?:$|[^0-9])/i],
+  ["3세대 G3", /(?:^|[^A-Za-z0-9])G3(?:$|[^0-9])/i],
+  ["4세대 R4", /(?:^|[^A-Za-z0-9])R4(?:$|[^0-9])/i],
+  ["5세대 PRO", /(?:^|[^A-Za-z])Pro(?:$|[^A-Za-z])/i],
 ];
 // Fallback for rows served without grade (older payloads): match order is by specificity.
 const KART_GENERATION_RULES = [
-  ["SR-R 特殊", /SR\s*[-–—]\s*R/i],
-  ["12代 迅", /(?:^|[\s\-（(·])迅(?:$|[\s\-）)·])/],
-  ["11代 V1", /(?:^|[^A-Za-z0-9])V1(?:$|[^A-Za-z0-9])/],
-  ["8代半 HT+", /HT\+/i],
-  ["8代 HT", /(?:^|[^A-Za-z])HT(?:$|[^A-Za-z+])/i],
-  ["7代半 Z7+", /Z7\+/i],
-  ["7代 Z7", /Z7/i],
-  ["6代 SR", /SR/i],
-  ["10代 X", /(?:^|[^A-Za-z0-9-])X(?:$|[^A-Za-z0-9])/i],
-  ["9代 9", /(?:^|[^A-Za-z0-9])9(?:$|[^0-9])/],
-  ["5代 PRO", /(?:^|[^A-Za-z])Pro(?:$|[^A-Za-z])/i],
-  ["4代 R4", /(?:^|[^A-Za-z0-9])R4(?:$|[^0-9])/i],
-  ["3代 G3", /(?:^|[^A-Za-z0-9])G3(?:$|[^0-9])/i],
-  ["2代 E2", /(?:^|[^A-Za-z0-9])E2(?:$|[^0-9])/i],
-  ["1代 C1", /(?:^|[^A-Za-z0-9])C1(?:$|[^0-9])/i],
+  ["SR-R 특수", /SR\s*[-–—]\s*R/i],
+  ["12세대 迅", /(?:^|[\s\-（(·])迅(?:$|[\s\-）)·])/],
+  ["11세대 V1", /(?:^|[^A-Za-z0-9])V1(?:$|[^A-Za-z0-9])/],
+  ["8.5세대 HT+", /HT\+/i],
+  ["8세대 HT", /(?:^|[^A-Za-z])HT(?:$|[^A-Za-z+])/i],
+  ["7.5세대 Z7+", /Z7\+/i],
+  ["7세대 Z7", /Z7/i],
+  ["6세대 SR", /SR/i],
+  ["10세대 X", /(?:^|[^A-Za-z0-9-])X(?:$|[^A-Za-z0-9])/i],
+  ["9세대 JIU(9)", /(?:^|[^A-Za-z0-9])9(?:$|[^0-9])/],
+  ["5세대 PRO", /(?:^|[^A-Za-z])Pro(?:$|[^A-Za-z])/i],
+  ["4세대 R4", /(?:^|[^A-Za-z0-9])R4(?:$|[^A-Za-z0-9])/i],
+  ["3세대 G3", /(?:^|[^A-Za-z0-9])G3(?:$|[^A-Za-z0-9])/i],
+  ["2세대 E2", /(?:^|[^A-Za-z0-9])E2(?:$|[^A-Za-z0-9])/i],
+  ["1세대 C1", /(?:^|[^A-Za-z0-9])C1(?:$|[^0-9])/i],
 ];
-const KART_GENERATION_ORDER = ["12代 迅", "11代 V1", "10代 X", "9代 9", "8代半 HT+", "8代 HT", "7代半 Z7+", "7代 Z7", "6代 SR", "SR-R 特殊", "5代 PRO", "4代 R4", "3代 G3", "2代 E2", "1代 C1"];
-const KART_CATEGORY_BADGES = { "全部车型": "全", "SR-R 特殊": "特", "其他": "其" };
+const KART_GENERATION_ORDER = ["12세대 迅", "11세대 V1", "10세대 X", "9세대 JIU(9)", "8.5세대 HT+", "8세대 HT", "7.5세대 Z7+", "7세대 Z7", "6세대 SR", "SR-R 특수", "5세대 PRO", "4세대 R4", "3세대 G3", "2세대 E2", "1세대 C1"];
+const KART_CATEGORY_BADGES = { "全部车型": "전", "SR-R 특수": "특", "기타": "기" };
 const KART_GENERATION_META = {
-  "12代 迅": ["迅", "#ff6b9d"], "11代 V1": ["V1", "#60a5fa"], "10代 X": ["X", "#facc15"],
-  "9代 9": ["9", "#c084fc"], "8代半 HT+": ["HT+", "#22d3ee"], "8代 HT": ["HT", "#2dd4bf"],
-  "7代半 Z7+": ["Z7+", "#a3e635"], "7代 Z7": ["Z7", "#4ade80"], "6代 SR": ["SR", "#fb923c"],
-  "SR-R 特殊": ["SR-R", "#fb7185"], "5代 PRO": ["PRO", "#a78bfa"], "4代 R4": ["R4", "#38bdf8"],
-  "3代 G3": ["G3", "#f87171"], "2代 E2": ["E2", "#fdba74"], "1代 C1": ["C1", "#bef264"],
-  "其他": ["其他", "#94a3b8"],
+  "12세대 迅": ["迅", "#ff6b9d"], "11세대 V1": ["V1", "#60a5fa"], "10세대 X": ["X", "#facc15"],
+  "9세대 JIU(9)": ["9", "#c084fc"], "8.5세대 HT+": ["HT+", "#22d3ee"], "8세대 HT": ["HT", "#2dd4bf"],
+  "7.5세대 Z7+": ["Z7+", "#a3e635"], "7세대 Z7": ["Z7", "#4ade80"], "6세대 SR": ["SR", "#fb923c"],
+  "SR-R 특수": ["SR-R", "#fb7185"], "5세대 PRO": ["PRO", "#a78bfa"], "4세대 R4": ["R4", "#38bdf8"],
+  "3세대 G3": ["G3", "#f87171"], "2세대 E2": ["E2", "#fdba74"], "1세대 C1": ["C1", "#bef264"],
+  "기타": ["기타", "#94a3b8"],
 };
 // itemTitlePanel / itemNameLabel colors from etc_/itemInfoColorByLevel.xml, keyed by itemTable uniqueLevel.
 const KART_RARITY_BARS = {
@@ -54,31 +54,33 @@ function kartRarityStyle(rarity) {
   return (level === null ? null : KART_RARITY_BARS[level]) || ["#334155", "#e7eef7"];
 }
 function kartTypeLabel(type) {
-  return type === 1 ? "道具" : type === 2 ? "竞速" : "车型";
+  return type === 1 ? "아이템" : type === 2 ? "스피드" : "카트";
 }
 function kartGeneration(row) {
   const name = row.name || "";
   const grade = Number(row.grade);
   if (Number.isInteger(grade)) {
-    if (grade === 1) return KART_EARLY_RULES.find(([, pattern]) => pattern.test(name))?.[0] || "其他";
-    if (grade === 2 && /SR\s*[-–—]\s*R/i.test(name)) return "SR-R 特殊";
-    if (grade === 3 && /Z7\+/i.test(name)) return "7代半 Z7+";
+    if (grade === 1) return KART_EARLY_RULES.find(([, pattern]) => pattern.test(name))?.[0] || "기타";
+    if (grade === 2 && /SR\s*[-–—]\s*R/i.test(name)) return "SR-R 특수";
+    if (grade === 3 && /Z7\+/i.test(name)) return "7.5세대 Z7+";
     if (KART_GRADE_LABELS[grade]) return KART_GRADE_LABELS[grade];
   }
-  return KART_GENERATION_RULES.find(([, pattern]) => pattern.test(name))?.[0] || "其他";
+  return KART_GENERATION_RULES.find(([, pattern]) => pattern.test(name))?.[0] || "기타";
 }
 function kartGenerationBadge(row) {
   const generation = kartGeneration(row);
-  const [label, color] = KART_GENERATION_META[generation] || KART_GENERATION_META["其他"];
+  const [label, color] = KART_GENERATION_META[generation] || KART_GENERATION_META["기타"];
   return `<span class="kartGeneration" style="--generation-color:${color}" title="${esc(generation)}">${esc(label)}</span>`;
 }
+const SPEED_VERSION_LABELS = { "国服": "중섭", "国服复古": "중섭 클래식", "韩服复古": "한섭 클래식" };
+const speedVersionLabel = version => SPEED_VERSION_LABELS[version] || version;
 const SPEED_TIERS = {
   "国服": [
-    { label: "常规", tiers: [["标准", "标准"], ["无限", "无限"], ["真无限", "真无限"]] },
-    { label: "速度档", tiers: [["S0", "S0 慢速"], ["S1", "S1 普通"], ["S2", "S2 快速"], ["S3", "S3 高速"]] },
+    { label: "일반", tiers: [["标准", "표준"], ["无限", "무한부스터"], ["真无限", "진 무한부스터"]] },
+    { label: "속도 채널", tiers: [["S0", "S0 느림"], ["S1", "S1 보통"], ["S2", "S2 빠름"], ["S3", "S3 매우 빠름"]] },
   ],
-  "国服复古": [{ label: "复古档位", tiers: [["新手", "新手"], ["初级", "初级"], ["L3", "L3"], ["L2", "L2"], ["L1", "L1"], ["Pro", "Pro"]] }],
-  "韩服复古": [{ label: "复古档位", tiers: [["新手", "新手"], ["初级", "初级"], ["L3", "L3"], ["L2", "L2"], ["L1", "L1"], ["Pro", "Pro"]] }],
+  "国服复古": [{ label: "클래식 채널", tiers: [["新手", "루키"], ["初级", "초보"], ["L3", "L3"], ["L2", "L2"], ["L1", "L1"], ["Pro", "Pro"]] }],
+  "韩服复古": [{ label: "클래식 채널", tiers: [["新手", "루키"], ["初级", "초보"], ["L3", "L3"], ["L2", "L2"], ["L1", "L1"], ["Pro", "Pro"]] }],
 };
 // Same kart, no boost: theoretical top-speed ranking, with 国服·标准 = 100%.
 const SPEED_RANKING = [
@@ -105,73 +107,73 @@ const SPEED_RANKING = [
 const speedTierValues = version => SPEED_TIERS[version].flatMap(group => group.tiers.map(([value]) => value));
 const speedTierEntry = (version, tier) => SPEED_TIERS[version].flatMap(group => group.tiers.map(([value, label]) => ({ value, label, group: group.label }))).find(row => row.value === tier);
 const OBSERVATION_GROUPS = [
-  { name: "车辆状态", rows: [
-    ["纵向速度", "forwardSpeed / 60"],
-    ["横向速度", "lateralSpeed / 20"],
-    ["垂直速度", "竖直速度 / 20"],
-    ["偏航角速度", "yawRate / 3，限制在 ±2"],
-    ["车头俯仰", "车头方向向量的 Y 分量 × 2"],
-    ["车身侧倾", "车身右方向向量的 Y 分量 × 2"],
-    ["转向量", "当前转向角 × 5"],
-    ["漂移状态", "漂移中为 1，否则为 0"],
-    ["漂移方向", "漂移方向值"],
-    ["漂移时长", "driftTime / 2，最多 2 秒"],
-    ["侧滑角", "slipAngle，限制在 ±1.5"],
-    ["加速气槽", "boostGauge，最多 1.5"],
-    ["氮气库存", "nitro / 2"],
-    ["加速剩余时间", "boostTime / 3，最多 3 秒"],
-    ["起步加速", "physicsState = 1 时为 1"],
-    ["碰墙", "上一决策期间碰墙为 1"],
-    ["小喷", "physicsState = 2 时为 1"],
-    ["加速器", "physicsState = 3 或 4 时为 1"],
-    ["双重加速", "physicsState = 10 时为 1"],
-    ["变形动画", "animationSlot 为 2/4/5/6 时为 1"],
-    ["瞬时加速槽", "instantGauge / 容量"],
-    ["瞬时加速", "瞬发加速激活时为 1"],
-    ["充电器启用", "充电器存在且可用时为 1"],
-    ["充电进度", "待用次数 / 容量"],
-    ["充电器激活", "充电器生效时为 1"],
-    ["充电剩余", "剩余时间 / 总时长"],
-    ["正式起步窗口", "比赛开始不足 100ms 时为 1"],
-    ["上一步转向", "上一动作的转向输入"],
-    ["上一步油门", "上一动作的加速输入"],
-    ["上一步漂移", "上一动作的漂移输入"],
-    ["上一步加速器", "上一动作的加速器输入"],
-    ["上一步超速", "上一动作的 exceed 输入"],
-    ["腾空程度", "离地高度 / 5，含跳跃提示"],
+  { name: "차량 상태", rows: [
+    ["전진 속도", "forwardSpeed / 60"],
+    ["횡방향 속도", "lateralSpeed / 20"],
+    ["수직 속도", "verticalSpeed / 20"],
+    ["요 각속도", "yawRate / 3 (±2 클리핑)"],
+    ["차체 피치", "전방 벡터 Y 성분 × 2"],
+    ["차체 롤", "우측 벡터 Y 성분 × 2"],
+    ["조향각", "현재 조향각 × 5"],
+    ["드리프트 상태", "드리프트 중 1, 아니면 0"],
+    ["드리프트 방향", "드리프트 방향 값"],
+    ["드리프트 시간", "driftTime / 2 (최대 2초)"],
+    ["슬립각", "slipAngle (±1.5 클리핑)"],
+    ["부스터 게이지", "boostGauge (최대 1.5)"],
+    ["보유 부스터", "nitro / 2"],
+    ["부스터 잔여 시간", "boostTime / 3 (최대 3초)"],
+    ["출발 부스터", "physicsState = 1일 때 1"],
+    ["벽 충돌", "이전 스텝에서 벽 충돌 시 1"],
+    ["순간 부스터", "physicsState = 2일 때 1"],
+    ["일반 부스터", "physicsState = 3 또는 4일 때 1"],
+    ["듀얼 부스터", "physicsState = 10일 때 1"],
+    ["변신 애니메이션", "animationSlot이 2/4/5/6일 때 1"],
+    ["인스턴트 게이지", "instantGauge / 용량"],
+    ["인스턴트 부스터", "인스턴트 부스터 활성 시 1"],
+    ["익시드 활성화", "익시드 존재 및 사용 가능 시 1"],
+    ["익시드 충전량", "대기 횟수 / 용량"],
+    ["익시드 발동", "익시드 적용 중일 때 1"],
+    ["익시드 잔여", "잔여 시간 / 총 지속 시간"],
+    ["출발 부스터 창", "경기 시작 100ms 미만일 때 1"],
+    ["이전 조향", "직전 액션의 조향 입력"],
+    ["이전 가속", "직전 액션의 가속 입력"],
+    ["이전 드리프트", "직전 액션의 드리프트 입력"],
+    ["이전 부스터", "직전 액션의 부스터 입력"],
+    ["이전 익시드", "직전 액션의 exceed 입력"],
+    ["체공 상태", "지면 높이 / 5 (점프 힌트 포함)"],
   ]},
-  { name: "前方路线门", rows: Array.from({ length: 5 }, (_, gate) => [
-    ["前向距离", "门前向距离 / 100，限制在 ±4"],
-    ["横向距离", "门横向距离 / 100，限制在 ±4"],
-    ["高差", "(门高度 - 车辆高度) / 30，限制在 ±2"],
-    ["法向前向", "门法向量与车头的点积"],
-    ["法向横向", "门法向量与车身右方向的点积"],
-  ].map(([name, detail]) => [`第 ${gate + 1} 门 · ${name}`, detail])).flat()},
-  { name: "边界射线", rows: [
+  { name: "전방 경로 게이트", rows: Array.from({ length: 5 }, (_, gate) => [
+    ["전방 거리", "게이트 전방 거리 / 100 (±4 클리핑)"],
+    ["횡방향 거리", "게이트 횡방향 거리 / 100 (±4 클리핑)"],
+    ["높이 차", "(게이트 높이 - 차량 높이) / 30 (±2 클리핑)"],
+    ["법선 전방", "게이트 법선과 차량 전방 내적"],
+    ["법선 횡방향", "게이트 법선과 차량 우측 내적"],
+  ].map(([name, detail]) => [`게이트 ${gate + 1} · ${name}`, detail])).flat()},
+  { name: "경계 레이캐스트", rows: [
     ...[-90, -60, -40, -25, -12, 0, 12, 25, 40, 60, 90].map(angle =>
-      [`${angle}° 射线距离`, "命中距离 / 80；±60° 及以上最远 30m"]),
+      [`${angle}° 레이 거리`, "충돌 거리 / 80 (±60° 이상 최대 30m)"]),
     ...[-90, -60, -40, -25, -12, 0, 12, 25, 40, 60, 90].map(angle =>
-      [`${angle}° 边缘/落差`, "该方向无路或出现落差时为 1"]),
+      [`${angle}° 경계/낙차`, "해당 방향에 도로 없음 또는 낙차 시 1"]),
   ]},
-  { name: "终点信息", rows: [
-    ["最后一圈", "route.lap 等于目标圈数时为 1"],
-    ["距终点", "剩余距离 / 1000（公里）"],
+  { name: "결승선 정보", rows: [
+    ["마지막 랩", "route.lap이 목표 랩과 같을 때 1"],
+    ["결승선 거리", "남은 거리 / 1000 (km)"],
   ]},
 ];
 const OBSERVATION_DIM_COUNT = OBSERVATION_GROUPS.reduce((total, group) => total + group.rows.length, 0);
 // 16 ms per physics tick. 31.25 Hz (repeat 2) is the trained default; slower
 // rhythms make each decision cover more game time and need fewer network calls.
 const TASK_FREQUENCIES = [
-  { value: "62.5", repeat: 1, label: "62.5 Hz", note: "最高" },
-  { value: "31.25", repeat: 2, label: "31.25 Hz", note: "默认" },
-  { value: "20.8333", repeat: 3, label: "20.8333 Hz", note: "建议下限" },
-  { value: "15.625", repeat: 4, label: "15.625 Hz", note: "不推荐" },
-  { value: "7.8125", repeat: 8, label: "7.8125 Hz", note: "不推荐" },
-  { value: "3.90625", repeat: 16, label: "3.90625 Hz", note: "不推荐" },
-  { value: "1.953125", repeat: 32, label: "1.953125 Hz", note: "不推荐" },
-  { value: "0.9765625", repeat: 64, label: "0.9765625 Hz", note: "最低 · 不推荐" },
+  { value: "62.5", repeat: 1, label: "62.5 Hz", note: "최고" },
+  { value: "31.25", repeat: 2, label: "31.25 Hz", note: "기본" },
+  { value: "20.8333", repeat: 3, label: "20.8333 Hz", note: "권장 하한" },
+  { value: "15.625", repeat: 4, label: "15.625 Hz", note: "비권장" },
+  { value: "7.8125", repeat: 8, label: "7.8125 Hz", note: "비권장" },
+  { value: "3.90625", repeat: 16, label: "3.90625 Hz", note: "비권장" },
+  { value: "1.953125", repeat: 32, label: "1.953125 Hz", note: "비권장" },
+  { value: "0.9765625", repeat: 64, label: "0.9765625 Hz", note: "최저 · 비권장" },
 ];
-const taskFrequencyLabel = row => `${row.label}${row.note ? `（${row.note}）` : ""}`;
+const taskFrequencyLabel = row => `${row.label}${row.note ? ` (${row.note})` : ""}`;
 const taskFrequency = value => TASK_FREQUENCIES.find(row => row.value === String(value)) || TASK_FREQUENCIES[1];
 const taskFrequencyFromRepeat = repeat => (TASK_FREQUENCIES.find(row => row.repeat === Number(repeat)) || TASK_FREQUENCIES[1]).value;
 const taskRepeat = value => taskFrequency(value).repeat;

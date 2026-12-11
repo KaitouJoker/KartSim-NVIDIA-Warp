@@ -1,7 +1,7 @@
 import {
   Box3, BufferGeometry, Color, DoubleSide, EdgesGeometry, Float32BufferAttribute,
   Group, Line, LineBasicMaterial, LineDashedMaterial, LineSegments, Matrix4, Mesh, MeshBasicMaterial,
-  PerspectiveCamera, Points, PointsMaterial, Raycaster, Scene, Spherical, SRGBColorSpace, Vector2, Vector3, WebGLRenderer,
+  PerspectiveCamera, Plane, Points, PointsMaterial, Raycaster, Scene, Spherical, SRGBColorSpace, Vector2, Vector3, WebGLRenderer,
 } from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { Tr } from '@game/generated/library.js';
@@ -113,7 +113,7 @@ function isVisible(object) {
 }
 
 function isSliceActive() {
-  return view === 'section' && $('slice').checked &&
+  return Boolean(selected) && $('slice').checked &&
     !(selectedGateLayout?.finishTail && $('remote-gates').checked);
 }
 
@@ -785,7 +785,7 @@ async function boot(library) {
   for (const segment of reference.segments) for (const p of segment.frames3d) {
     routeLow = Math.min(routeLow, p[1]); routeHigh = Math.max(routeHigh, p[1]);
   }
-  $('slice').checked = routeHigh - routeLow > 100;
+  $('slice').checked = false;
   const runtimeSource = reference.provenance.source === 'runtime';
   $('model-source').textContent = ` · ${map.data.xmas ? '圣诞版' : '默认版'} · ${runtimeSource ? '运行时分段' : '校验 2D 导出'}`;
   $('model-source').title = `实际模型：${map.path}\n${runtimeSource ? '模型' : '分段导出'} SHA-256：${reference.provenance.sha256}`;
@@ -814,9 +814,122 @@ async function boot(library) {
   controls.enableDamping = true;
   controls.dampingFactor = 0.12;
   controls.maxPolarAngle = Math.PI * 0.97;
+  controls.enablePan = false;
+  controls.enableZoom = false;
   controls.addEventListener('change', () => { renderNeeded = true; });
   // A drag, pinch or wheel gesture takes control immediately, at the current pose.
   controls.addEventListener('start', cancelCameraTransition);
+
+  // 1:1 cursor-locked right-drag pan (world point under pointer stays pinned to cursor)
+  // and fixed-step wheel zoom (constant meters per notch regardless of camera distance).
+  const ZOOM_STEP_METERS = 25;
+  const panRaycaster = new Raycaster();
+  const panPointer = new Vector2();
+  const panHitPoint = new Vector3();
+  const panDelta = new Vector3();
+  let panState = null;
+
+  function pointerToNdc(event, out) {
+    const rect = renderer.domElement.getBoundingClientRect();
+    out.set(
+      ((event.clientX - rect.left) / Math.max(1, rect.width)) * 2 - 1,
+      -((event.clientY - rect.top) / Math.max(1, rect.height)) * 2 + 1,
+    );
+    return out;
+  }
+
+  function flushControlsPose() {
+    const pos = camera.position.clone(), tgt = controls.target.clone();
+    controls.enableDamping = false;
+    controls.update();
+    camera.position.copy(pos);
+    controls.target.copy(tgt);
+    controls.update();
+    controls.enableDamping = true;
+    renderNeeded = true;
+  }
+
+  listen(renderer.domElement, 'contextmenu', event => { event.preventDefault(); });
+
+  listen(renderer.domElement, 'pointerdown', event => {
+    if (event.button !== 2 || !controls.enabled) return;
+    cancelCameraTransition();
+    camera.updateMatrixWorld();
+    pointerToNdc(event, panPointer);
+    panRaycaster.setFromCamera(panPointer, camera);
+    const inSlice = hit => !isSliceActive() || hit.point.y <= sliceCeiling;
+    let anchor = null;
+    const roadHits = panRaycaster.intersectObjects([...(wallsActive() ? wallPickMeshes : pickMeshes).values()], false).filter(inSlice);
+    if (roadHits.length) {
+      anchor = roadHits[0].point.clone();
+    } else {
+      const fallbackPlane = new Plane(new Vector3(0, 1, 0), -controls.target.y);
+      const hit = new Vector3();
+      if (panRaycaster.ray.intersectPlane(fallbackPlane, hit) && hit.distanceTo(camera.position) < 6000) {
+        anchor = hit;
+      }
+    }
+    const camForward = new Vector3();
+    camera.getWorldDirection(camForward);
+    let plane;
+    if (anchor && Math.abs(camForward.y) >= 0.12) {
+      plane = new Plane(new Vector3(0, 1, 0), -anchor.y);
+    } else {
+      const planeAnchor = anchor ?? controls.target.clone();
+      plane = new Plane().setFromNormalAndCoplanarPoint(camForward.clone().negate(), planeAnchor);
+      if (!anchor) {
+        const hit = new Vector3();
+        anchor = panRaycaster.ray.intersectPlane(plane, hit) ? hit : planeAnchor;
+      }
+    }
+    const startCamera = camera.clone();
+    startCamera.updateMatrixWorld();
+    panState = {
+      pointerId: event.pointerId,
+      plane,
+      anchor,
+      startCamPos: camera.position.clone(),
+      startTarget: controls.target.clone(),
+      startCamera,
+    };
+    try { renderer.domElement.setPointerCapture(event.pointerId); } catch { /* ignore */ }
+  });
+
+  listen(renderer.domElement, 'pointermove', event => {
+    if (!panState || event.pointerId !== panState.pointerId) return;
+    pointerToNdc(event, panPointer);
+    panRaycaster.setFromCamera(panPointer, panState.startCamera);
+    if (!panRaycaster.ray.intersectPlane(panState.plane, panHitPoint)) return;
+    panDelta.copy(panState.anchor).sub(panHitPoint);
+    if (panDelta.length() > 4000) panDelta.setLength(4000);
+    camera.position.copy(panState.startCamPos).add(panDelta);
+    controls.target.copy(panState.startTarget).add(panDelta);
+    flushControlsPose();
+  });
+
+  const endPan = event => {
+    if (!panState || event.pointerId !== panState.pointerId) return;
+    try { renderer.domElement.releasePointerCapture(event.pointerId); } catch { /* ignore */ }
+    panState = null;
+  };
+  listen(renderer.domElement, 'pointerup', endPan);
+  listen(renderer.domElement, 'pointercancel', endPan);
+
+  listen(renderer.domElement, 'wheel', event => {
+    if (!controls.enabled || !event.deltaY) return;
+    event.preventDefault();
+    cancelCameraTransition();
+    const dir = Math.sign(event.deltaY);
+    const offset = camera.position.clone().sub(controls.target);
+    const currentDist = offset.length();
+    if (currentDist < 1e-6) return;
+    const minDist = controls.minDistance ?? 3;
+    const maxDist = controls.maxDistance ?? 6000;
+    const nextDist = Math.max(minDist, Math.min(maxDist, currentDist + dir * ZOOM_STEP_METERS));
+    offset.multiplyScalar(nextDist / currentDist);
+    camera.position.copy(controls.target).add(offset);
+    flushControlsPose();
+  }, { passive: false });
   const resize = () => {
     const width = Math.max(1, viewport.clientWidth), height = Math.max(1, viewport.clientHeight);
     camera.aspect = width / height;

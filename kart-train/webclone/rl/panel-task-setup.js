@@ -8,13 +8,13 @@ const petShortName = id => {
   const n = Number(id || 0);
   if (!n) return "";
   const row = flyingPetsCatalog().find(item => item.id === n);
-  return row ? row.name : `飞宠 #${n}`;
+  return row ? row.name : `플라잉 펫 #${n}`;
 };
 const petSummaryText = id => {
   const n = Number(id || 0);
-  if (!n) return "无飞宠（默认）";
+  if (!n) return "플라잉 펫 없음 (기본)";
   const row = flyingPetsCatalog().find(item => item.id === n);
-  if (!row) return `飞宠 #${n}`;
+  if (!row) return `플라잉 펫 #${n}`;
   return row.summary ? `${row.name}（${row.summary}）` : row.name;
 };
 const taskFrequencyNow = () => taskFrequency((S.taskDraft || TASK_DEFAULTS).freq).value;
@@ -62,17 +62,17 @@ function renderTaskPickers() {
   const track = S.o.maps.find(row => row.track === S.track), kart = S.o.karts.find(row => row.id === S.kart);
   $("#taskMapName").textContent = track ? trackDisplayName(track) : S.track;
   $("#taskMapTrack").textContent = track
-    ? `${S.track} · ${track.kind || "赛道"}${track.laps ? ` · ${track.laps} 圈` : ""}`
+    ? `${S.track} · ${track.kind === "道具" ? "아이템" : track.kind === "竞速" ? "스피드" : (track.kind || "트랙")}${track.laps ? ` · ${track.laps}랩` : ""}`
     : S.track;
   const kartName = $("#taskKartName");
-  kartName.textContent = kart?.name || `车型 ${S.kart}`;
+  kartName.textContent = kart?.name || `카트 ${S.kart}`;
   const kartLevel = kart ? kartRarityLevel(kart.rarity) : null;
   kartName.style.color = kartLevel === null ? "" : (KART_RARITY_TEXT[kartLevel] || "");
   const build = taskBuildNow();
   $("#taskKartId").innerHTML = (kart
     ? `<span class="kartPickId">#${S.kart}</span>${kartGenerationBadge(kart)}<span>${esc(kartTypeLabel(kart.type))}</span>`
     : `<span class="kartPickId">#${S.kart}</span>`)
-    + (build ? `<span class="kartBuildChip" title="改装：${esc(buildLabel(build))}">改装 ${esc(buildShort(build))}</span>` : "");
+    + (build ? `<span class="kartBuildChip" title="튜닝: ${esc(buildLabel(build))}">튜닝 ${esc(buildShort(build))}</span>` : "");
   const draft = S.taskDraft || TASK_DEFAULTS;
   const version = SPEED_TIERS[draft.speedVersion] ? draft.speedVersion : TASK_DEFAULTS.speedVersion;
   const tiers = speedTierValues(version);
@@ -81,7 +81,7 @@ function renderTaskPickers() {
   const modeSelect = $("#taskModeSelect");
   if (modeSelect) {
     modeSelect.innerHTML = ["个人", "组队"].map(value =>
-      `<option value="${value}"${value === (draft.mode || TASK_DEFAULTS.mode) ? " selected" : ""}>${value}${value === "组队" ? "（组队加速）" : ""}</option>`).join("");
+      `<option value="${value}"${value === (draft.mode || TASK_DEFAULTS.mode) ? " selected" : ""}>${value === "组队" ? "팀전 (팀 부스터)" : "개인전"}</option>`).join("");
     modeSelect.value = draft.mode || TASK_DEFAULTS.mode;
   }
   const speedSelect = $("#taskSpeedSelect");
@@ -95,7 +95,7 @@ function renderTaskPickers() {
   if (freqSelect) {
     const entry = taskFrequency(freq);
     const period = 16 * taskRepeat(freq);
-    freqSelect.title = `每拍决策覆盖的物理时间；越低越省算力，但越难跑细；${freq === TASK_DEFAULTS.freq ? "默认" : "非默认"} · ${period}ms · repeat=${taskRepeat(freq)}`;
+    freqSelect.title = `결정 1회당 물리 시간. 낮을수록 연산이 줄지만 정밀 주행이 어려워집니다 (${freq === TASK_DEFAULTS.freq ? "기본" : "사용자 지정"} · ${period}ms · repeat=${taskRepeat(freq)})`;
     freqSelect.innerHTML = TASK_FREQUENCIES.map(row =>
       `<option value="${row.value}"${row.value === entry.value ? ' id="taskFreqValue" selected' : ''}>${esc(taskFrequencyLabel(row))}</option>`).join("");
     freqSelect.value = entry.value;
@@ -104,10 +104,10 @@ function renderTaskPickers() {
   if (petSelect) {
     const pet = taskPetNow();
     const pets = flyingPetsCatalog();
-    const rows = pets.length ? pets : [{ id: 0, name: "无飞宠（默认）", summary: "" }];
-    petSelect.title = pet > 0 ? `当前飞宠：${petSummaryText(pet)}` : "选择飞宠物理加成；无飞宠保持原车与改装物理";
+    const rows = pets.length ? pets : [{ id: 0, name: "플라잉 펫 없음 (기본)", summary: "" }];
+    petSelect.title = pet > 0 ? `현재 플라잉 펫: ${petSummaryText(pet)}` : "플라잉 펫 물리 보너스 선택 (없음 선택 시 기본 카트/튜닝 물리 유지)";
     petSelect.innerHTML = rows.map(row => {
-      const label = row.id === 0 ? "无飞宠（默认）" : `#${row.id} ${row.name}${row.summary ? ` · ${row.summary}` : ""}`;
+      const label = row.id === 0 ? "플라잉 펫 없음 (기본)" : `#${row.id} ${row.name}${row.summary ? ` · ${row.summary}` : ""}`;
       return `<option value="${row.id}"${row.id === pet ? ' id="taskPetValue" selected' : ""}>${esc(label)}</option>`;
     }).join("");
     petSelect.value = String(pet);
@@ -115,12 +115,12 @@ function renderTaskPickers() {
   const mapPreview = $("#taskMapPreview"), kartPreview = $("#taskKartPreview");
   mapPreview.className = `taskSelectionPreview${track ? "" : " empty"}`;
   mapPreview.innerHTML = track
-    ? `<img src="/img/${encodeURIComponent(S.track)}" alt="" loading="eager" draggable="false" onerror="this.style.display='none'">${/_rvs$/i.test(S.track) ? '<b class="previewReverse">反</b>' : ""}`
-    : '<span class="previewGlyph">地</span><span class="previewHint">尚未选择</span>';
+    ? `<img src="/img/${encodeURIComponent(S.track)}" alt="" loading="eager" draggable="false" onerror="this.style.display='none'">${/_rvs$/i.test(S.track) ? '<b class="previewReverse">R</b>' : ""}`
+    : '<span class="previewGlyph">맵</span><span class="previewHint">미선택</span>';
   kartPreview.className = `taskSelectionPreview kartPreview${kart ? "" : " empty"}`;
   kartPreview.innerHTML = kart
     ? `<img class="kartArt" src="/kart-img/${kart.id}.webp" alt="" loading="eager" draggable="false" onerror="this.hidden=true;this.nextElementSibling.hidden=false">${TASK_KART_PREVIEW.replace('<svg class="kartGlyph"', '<svg class="kartGlyph" hidden')}`
-    : '<span class="previewGlyph">车</span><span class="previewHint">尚未选择</span>';
+    : '<span class="previewGlyph">차</span><span class="previewHint">미선택</span>';
   renderMapPicker();
   renderKartPicker();
 }
@@ -157,7 +157,7 @@ function pickerPageMetrics(kind, list, count) {
   return metrics;
 }
 function pickerPageLabel(metrics, unit) {
-  return `第 ${metrics.page + 1} / ${metrics.pages} 页${unit ? ` · ${metrics.count} ${unit}` : ""}`;
+  return `${metrics.page + 1} / ${metrics.pages} 페이지${unit ? ` · ${metrics.count}${unit}` : ""}`;
 }
 function pickerPageMarkup(rows, metrics, card, empty) {
   const start = metrics.page * metrics.perPage;
@@ -202,23 +202,23 @@ function bindPickerPageNavigation(kind, selector) {
 function renderKartPicker() {
   if (!S.o) return;
   const selected = S.kartPickerDraft ?? S.kart;
-  const categories = ["全部车型", ...KART_GENERATION_ORDER, "其他"];
+  const categories = ["全部车型", ...KART_GENERATION_ORDER, "기타"];
   if (!categories.includes(S.kartPickerCategory)) S.kartPickerCategory = "全部车型";
   put("kartPickerCategories", categories.map(category => {
-    const badge = KART_CATEGORY_BADGES[category] || category.split(" ")[0].replace("代半", "+").replace("代", "");
+    const badge = KART_CATEGORY_BADGES[category] || category.split(" ")[0].replace(".5세대", "+").replace("세대", "");
     return `<button type="button" data-kart-category="${esc(category)}" aria-pressed="${category === S.kartPickerCategory}"><i>${esc(badge)}</i>${esc(category)}</button>`;
   }).join(""));
   const query = ($("#kartPickerSearch")?.value || "").trim().toLowerCase();
   const rows = S.o.karts.filter(row => (S.kartPickerCategory === "全部车型" || kartGeneration(row) === S.kartPickerCategory)
     && (!query || `${row.name || ""} ${row.id}`.toLowerCase().includes(query)));
-  if ($("#kartPickerCount")) $("#kartPickerCount").textContent = `${rows.length} 辆`;
+  if ($("#kartPickerCount")) $("#kartPickerCount").textContent = `${rows.length}대`;
   const list = $("#kartPickerList"), metrics = pickerPageMetrics("kart", list, rows.length);
   list?.style?.setProperty?.("--kart-art-height", `${metrics.imageHeight}px`);
   put("kartPickerPage", pickerPageLabel(metrics));
   put("kartPickerList", pickerPageMarkup(rows, metrics, row => {
     const [bar, ink] = kartRarityStyle(row.rarity);
     return `<button type="button" class="kartPickButton${row.id === selected ? " on" : ""}" data-picker-kart="${row.id}" aria-pressed="${row.id === selected}" style="--kart-bar:${bar};--kart-ink:${ink}"><span class="kartPickName">${esc(row.name || `车型 ${row.id}`)}</span><span class="kartPickArt"><img src="/kart-img/${row.id}.webp" alt="" loading="lazy" draggable="false" onload="this.parentElement.classList.add('loaded')" onerror="this.style.visibility='hidden';this.parentElement.classList.add('loaded')">${row.id === selected ? '<span class="kartPickCheck" aria-hidden="true">✓</span>' : ""}</span><span class="kartPickMeta"><span class="kartPickIdentity"><span class="kartPickId">#${row.id}</span>${kartGenerationBadge(row)}</span><span class="kartPickType">${esc(kartTypeLabel(row.type))}</span></span></button>`;
-  }, "没有符合的车型。"));
+  }, "조건에 맞는 카트가 없습니다."));
   syncPickerScroll("kart", list, metrics);
   renderKartBuild();
 }
@@ -227,12 +227,12 @@ const TRACK_NAME_ALIASES = {
   transformer_i01: "变形金刚 博派基地", transformer_r01: "变形金刚 惊破天逆袭", transformer_r02: "变形金刚 赛博坦星球之谜",
 };
 const TRACK_THEME_LABELS = {
-  forest: "森林", desert: "沙漠", village: "城镇", ice: "冰河", tomb: "墓地", mine: "矿山", northeu: "太空",
-  factory: "工厂", pirate: "海盗", fairy: "童话世界", moonhill: "月光之城", gold: "黄金文明", china: "龙行华夏",
-  castle: "大城堡", nymph: "精灵", mechanic: "机械", wkc: "WKC", brodi: "未来工厂", park: "跑跑游乐场",
-  beach: "滨海大道", steam: "1920", jurassic: "侏罗纪", world: "环游世界", nemo: "像素世界", sword: "刀剑",
-  god: "神之国度", abyss: "深渊之都", camelot: "亚瑟传说", olympos: "奥林匹斯", mabi: "洛奇", maple: "冒险岛",
-  fengshen: "封神传说", transformer: "变形金刚", xyy: "喜羊羊", korea: "韩国",
+  forest: "포레스트", desert: "사막", village: "빌리지", ice: "아이스", tomb: "공동묘지", mine: "광산", northeu: "노르테유",
+  factory: "팩토리", pirate: "해적", fairy: "동화", moonhill: "문힐시티", gold: "황금문명", china: "차이나",
+  castle: "대저택", nymph: "님프", mechanic: "메카닉", wkc: "WKC", brodi: "브로디", park: "놀이동산",
+  beach: "비치", steam: "1920", jurassic: "쥐라기", world: "월드", nemo: "네모", sword: "도검",
+  god: "신화", abyss: "어비스", camelot: "카멜롯", olympos: "올림포스", mabi: "마비노기", maple: "메이플스토리",
+  fengshen: "봉신전설", transformer: "트랜스포머", xyy: "시양양", korea: "코리아",
 };
 function trackName(row) {
   return (row.name || TRACK_NAME_ALIASES[row.track.toLowerCase().replace(/_rvs$/, "")] || row.track).trim();
@@ -242,19 +242,19 @@ function trackTheme(track) {
   return /^tw_(?:facelift_)?([a-z]+)_/.exec(key)?.[1] || key.split("_")[0];
 }
 function mapCategory(row) {
-  return TRACK_THEME_LABELS[trackTheme(row.track)] || trackName(row).split(/[\s·]+/)[0] || "其他";
+  return TRACK_THEME_LABELS[trackTheme(row.track)] || trackName(row).split(/[\s·]+/)[0] || "기타";
 }
 function trackDisplayName(row) {
   const name = trackName(row);
   if (!/_rvs$/i.test(row.track)) return name;
-  return `[反]${name.replace(/[\s·]*反向\s*$/, "").trim() || row.track.replace(/_rvs$/i, "")}`;
+  return `[R]${name.replace(/[\s·]*反向\s*$/, "").trim() || row.track.replace(/_rvs$/i, "")}`;
 }
 function mapSortRank(row) {
   if (!row.trainable) return 2;
   return /_rvs$/i.test(row.track) ? 1 : 0;
 }
 function mapReasons(row) {
-  return [...new Set((row.why || "当前训练环境不支持").split("、").map(reason => reason.trim()).filter(Boolean))];
+  return [...new Set((row.why || "현재 훈련 환경에서 지원하지 않음").split("、").map(reason => reason.trim()).filter(Boolean))];
 }
 function renderMapPicker() {
   if (!S.o) return;
@@ -269,13 +269,13 @@ function renderMapPicker() {
     && (!query || `${trackName(row)} ${row.track}`.toLowerCase().includes(query)));
   const list = $("#mapPickerList"), metrics = pickerPageMetrics("map", list, rows.length);
   list?.style?.setProperty?.("--map-image-height", `${metrics.imageHeight}px`);
-  put("mapPickerPage", pickerPageLabel(metrics, "条"));
+  put("mapPickerPage", pickerPageLabel(metrics, "개"));
   put("mapPickerList", pickerPageMarkup(rows, metrics, row => {
     const reasons = row.trainable ? [] : mapReasons(row);
     const notes = row.trainable ? [...new Set(row.notes || [])].filter(Boolean) : [];
-    const title = reasons.length ? `不能训练：${reasons.join("、")}` : notes.length ? `新放行（实验）：${notes.join("、")}` : "";
+    const title = reasons.length ? `훈련 불가: ${reasons.join(", ")}` : notes.length ? `실험 지원: ${notes.join(", ")}` : "";
     return `<button type="button" class="mapTile${row.trainable ? "" : " unavailable"}" data-picker-track="${esc(row.track)}" aria-pressed="${row.track === S.mapPickerDraft}"${row.trainable ? "" : ' aria-disabled="true" tabindex="-1"'}${title ? ` title="${esc(title)}"` : ""}><span class="mapTileImage"><img src="/img/${encodeURIComponent(row.track)}" alt="" loading="lazy" draggable="false" onload="this.parentElement.classList.add('loaded')" onerror="this.style.display='none';this.parentElement.classList.add('loaded')"><span class="mapTileKind">${esc(row.kind || "赛道")}${row.laps ? ` · ${row.laps} 圈` : ""}</span>${/_rvs$/i.test(row.track) ? '<i class="reverseMark" aria-label="反向地图"></i>' : ""}${row.track === S.mapPickerDraft ? `<span class="mapTileSelected" aria-hidden="true">✓</span>` : ""}${reasons.length ? `<span class="mapTileReasons${/_rvs$/i.test(row.track) ? " hasReverse" : ""}" aria-label="不可训练原因">${reasons.map(reason => `<span class="mapTileReason">${esc(reason)}</span>`).join("")}</span>` : ""}${notes.length ? `<span class="mapTileReasons${/_rvs$/i.test(row.track) ? " hasReverse" : ""}" aria-label="新放行提示">${notes.map(note => `<span class="mapTileReason admitted">${esc(note)}</span>`).join("")}</span>` : ""}</span><span class="mapTileCaption"><span class="mapTileCode">${esc(row.track)}</span><span class="mapTileName">${esc(trackDisplayName(row))}</span></span></button>`;
-  }, "没有符合的赛道。"));
+  }, "조건에 맞는 트랙이 없습니다."));
   syncPickerScroll("map", list, metrics);
 }
 function focusWithoutScroll(target) {
@@ -357,14 +357,14 @@ function confirmKartPicker() {
 // own garage rules; the option tables are `builds` of the same response. A panel program from before builds
 // sends neither, and every kart then simply shows as stock-only.
 const BUILD_SLOTS = ["engine", "handle", "wheel", "booster"];
-const BUILD_SLOT_NAMES = { engine: "引擎", handle: "方向盘", wheel: "车轮", booster: "加速器" };
-const BUILD_CLASSIC_STATS = ["速度", "弯道", "漂移", "加速器"];
+const BUILD_SLOT_NAMES = { engine: "엔진", handle: "핸들", wheel: "바퀴", booster: "부스터" };
+const BUILD_CLASSIC_STATS = ["속도", "코너링", "드리프트", "부스터"];
 const BUILD_CLASSIC_BUDGET = 35, BUILD_XUN_BUDGET = 15;  // points of strengthening level 5
-const BUILD_GRADE_NAMES = { 1: "终极", 2: "稀有", 3: "高级", 4: "普通" };
-const BUILD_CUBE_NAMES = { 1: "最高速度", 2: "加速度", 3: "弯道加速度", 4: "组队加速器时间", 5: "个人加速器时间",
-  6: "启动加速器时间", 7: "变形加速度", 8: "集气速度", 9: "漂移最佳化" };
-const BUILD_SKILL_NAMES = { 1: "普通行驶加速度", 2: "弯道加速", 3: "最高速度", 4: "加速时间", 5: "组队加速时间",
-  6: "启动加速时间", 7: "变形加速度", 8: "漂移最佳化", 9: "集气速度" };
+const BUILD_GRADE_NAMES = { 1: "레전드", 2: "레어", 3: "고급", 4: "일반" };
+const BUILD_CUBE_NAMES = { 1: "최고 속도", 2: "가속도", 3: "코너 가속", 4: "팀 부스터 시간", 5: "개인 부스터 시간",
+  6: "출발 부스터 시간", 7: "변신 가속도", 8: "게이지 충전", 9: "드리프트 최적화" };
+const BUILD_SKILL_NAMES = { 1: "일반 주행 가속", 2: "코너 가속", 3: "최고 속도", 4: "부스터 시간", 5: "팀 부스터 시간",
+  6: "출발 부스터 시간", 7: "변신 가속도", 8: "드리프트 최적화", 9: "게이지 충전" };
 const BUILD_CODE = /^(?:e(\d{1,4}))?(?:h(\d{1,4}))?(?:w(\d{1,4}))?(?:b(\d{1,4}))?(?:x(\d{1,2}))?(?:p([0-9a]{4})|s((?:[1-9][0-5]){3}))?(?:c((?:[1-9][1-3]){3}))?$/;
 const buildTables = () => S.staticCatalog?.builds || {};
 const buildPairs = text => Array.from({ length: text.length / 2 }, (_, index) => [Number(text[index * 2]), Number(text[index * 2 + 1])]);
@@ -425,31 +425,31 @@ function buildCheck(code, able) {
   if (cube.length && (!able.cube || cube.length !== 3 || !distinct(cube))) return "";
   return buildCode(state);
 }
-const buildCubeName = group => buildTables().cube?.find(row => row.function === group)?.label || BUILD_CUBE_NAMES[group] || `功能 ${group}`;
-const buildSkillName = id => buildTables().skills?.find(row => row.id === id)?.label || BUILD_SKILL_NAMES[id] || `技能 ${id}`;
+const buildCubeName = group => buildTables().cube?.find(row => row.function === group)?.label || BUILD_CUBE_NAMES[group] || `옵션 ${group}`;
+const buildSkillName = id => buildTables().skills?.find(row => row.id === id)?.label || BUILD_SKILL_NAMES[id] || `스킬 ${id}`;
 // 引擎 1080 · 强化 10/10/10/5 · 魔方 最高速度3 加速度3 漂移最佳化3
 function buildLabel(code) {
   const state = buildParse(code);
-  if (!state) return "原装";
+  if (!state) return "순정";
   const text = BUILD_SLOTS.filter(slot => state.parts[slot]).map(slot => `${BUILD_SLOT_NAMES[slot]} ${state.parts[slot]}`);
-  if (state.exceed) text.push(`超负荷 ${state.exceed}`);
-  if (state.points.some(Boolean)) text.push(`强化 ${state.points.join("/")}`);
-  if (state.skills.some(([, points]) => points)) text.push("强化 " + state.skills.filter(([, points]) => points)
+  if (state.exceed) text.push(`익시드 ${state.exceed}`);
+  if (state.points.some(Boolean)) text.push(`강화 ${state.points.join("/")}`);
+  if (state.skills.some(([, points]) => points)) text.push("강화 " + state.skills.filter(([, points]) => points)
     .map(([skill, points]) => `${buildSkillName(skill)}${points}`).join(" "));
-  if (state.cube.every(([group]) => group)) text.push("魔方 " + state.cube.map(([group, level]) => `${buildCubeName(group)}${level}`).join(" "));
-  return text.join(" · ") || "原装";
+  if (state.cube.every(([group]) => group)) text.push("큐브 " + state.cube.map(([group, level]) => `${buildCubeName(group)}${level}`).join(" "));
+  return text.join(" · ") || "순정";
 }
 // 部件×4 强化35 魔方
 function buildShort(code) {
   const state = buildParse(code);
-  if (!state) return "原装";
+  if (!state) return "순정";
   const parts = BUILD_SLOTS.filter(slot => state.parts[slot]).length, text = [];
   const used = state.points.reduce((sum, value) => sum + value, 0) + state.skills.reduce((sum, [, value]) => sum + value, 0);
-  if (parts) text.push(`部件×${parts}`);
-  if (state.exceed) text.push(`超负荷${state.exceed}`);
-  if (used) text.push(`强化${used}`);
-  if (state.cube.every(([group]) => group)) text.push("魔方");
-  return text.join(" ") || "原装";
+  if (parts) text.push(`파츠×${parts}`);
+  if (state.exceed) text.push(`익시드${state.exceed}`);
+  if (used) text.push(`강화${used}`);
+  if (state.cube.every(([group]) => group)) text.push("큐브");
+  return text.join(" ") || "순정";
 }
 
 // ---- what the page remembers: one build per kart, kept across visits like the selected map and kart ----
@@ -481,64 +481,64 @@ const buildOption = (value, label, selected, disabled = false) =>
   `<option value="${esc(value)}"${String(value) === String(selected) ? " selected" : ""}${disabled ? " disabled" : ""}>${esc(label)}</option>`;
 const buildDelta = value => `${value > 0 ? "+" : ""}${Number(Number(value).toPrecision(6))}`;
 function buildPartSelect(able, state, slot, index) {
-  if (able.locks?.[index]) return `<select disabled title="这辆车的${BUILD_SLOT_NAMES[slot]}槽是锁定的"><option>已锁定</option></select>`;
+  if (able.locks?.[index]) return `<select disabled title="이 카트의 ${BUILD_SLOT_NAMES[slot]} 슬롯은 잠겨 있습니다"><option>잠김</option></select>`;
   const chosen = state.parts[slot];
   if (able.parts === "xun") {
     const original = able.defaults?.[slot] || 1, values = buildTables().xunParts || [];
     const levels = Array.from({ length: 30 }, (_, at) => 30 - at).filter(level => level > 1 && level !== original);
-    return `<select data-build="part:${slot}" aria-label="${BUILD_SLOT_NAMES[slot]}">${buildOption(0, `原装（等级 ${original}）`, chosen)}${levels.map(level =>
-      buildOption(level, `等级 ${level}${values[level - 1] ? ` · 数值 ${values[level - 1]}` : ""}`, chosen)).join("")}</select>`;
+    return `<select data-build="part:${slot}" aria-label="${BUILD_SLOT_NAMES[slot]}">${buildOption(0, `순정 (Lv.${original})`, chosen)}${levels.map(level =>
+      buildOption(level, `Lv.${level}${values[level - 1] ? ` · 수치 ${values[level - 1]}` : ""}`, chosen)).join("")}</select>`;
   }
   const listed = buildPartValues(able.parts, slot);
-  return `<select data-build="part:${slot}" aria-label="${BUILD_SLOT_NAMES[slot]}">${buildOption(0, "原装", chosen)}${[1, 2, 3, 4].map(grade => {
+  return `<select data-build="part:${slot}" aria-label="${BUILD_SLOT_NAMES[slot]}">${buildOption(0, "순정", chosen)}${[1, 2, 3, 4].map(grade => {
     const values = listed.filter(([, quality]) => quality === grade).map(([value]) => value).sort((a, b) => b - a);
     return values.length ? `<optgroup label="${BUILD_GRADE_NAMES[grade]}">${values.map(value => buildOption(value, value, chosen)).join("")}</optgroup>` : "";
   }).join("")}</select>`;
 }
 function kartBuildHTML(kart) {
-  if (!kart) return '<p class="kartBuildEmpty">先在左边选一辆车。</p>';
-  const able = kart.build, head = `<div class="kartBuildHead"><b>改装状态</b><span title="${esc(kart.name || "")}">${esc(kart.name || `车型 ${kart.id}`)}</span></div>`;
-  if (!able) return `${head}<p class="kartBuildEmpty">${kart.id === 0 ? "练习车不能改装，只能按原装训练。" : "这辆车在车库里没有可改的项目，按原装训练。"}</p>`;
+  if (!kart) return '<p class="kartBuildEmpty">먼저 왼쪽에서 카트를 선택하세요.</p>';
+  const able = kart.build, head = `<div class="kartBuildHead"><b>튜닝 상태</b><span title="${esc(kart.name || "")}">${esc(kart.name || `카트 ${kart.id}`)}</span></div>`;
+  if (!able) return `${head}<p class="kartBuildEmpty">${kart.id === 0 ? "연습 카트는 튜닝할 수 없으며 순정 상태로만 훈련합니다." : "이 카트는 튜닝 가능 항목이 없어 순정 상태로 훈련합니다."}</p>`;
   const state = kartBuildDraft(kart.id), code = buildCode(state), sections = [];
   if (able.parts) {
-    sections.push(`<section class="kartBuildSection"><h3>部件<small>${able.parts === "xun" ? "迅部件等级 2–30" : `${able.parts === "v1" ? "V1" : "X"} 部件，数值越高越好`}</small></h3>
+    sections.push(`<section class="kartBuildSection"><h3>파츠<small>${able.parts === "xun" ? "迅 파츠 Lv.2–30" : `${able.parts === "v1" ? "V1" : "X"} 파츠 (수치가 높을수록 좋음)`}</small></h3>
       <div class="kartBuildGrid">${BUILD_SLOTS.map((slot, index) => `<label><span>${BUILD_SLOT_NAMES[slot]}</span>${buildPartSelect(able, state, slot, index)}</label>`).join("")}
-      ${able.parts === "xun" ? `<label><span>超负荷类型</span><select data-build="exceed" aria-label="超负荷类型">${buildOption(0, `原装（类型 ${able.exceed || "?"}）`, state.exceed)}${Array.from({ length: 10 }, (_, at) => at + 1).filter(type => type !== able.exceed).map(type => buildOption(type, `类型 ${type}`, state.exceed)).join("")}</select></label>` : ""}</div>
-      ${able.parts === "xun" ? "" : '<button type="button" class="small" data-act="build-parts-best" title="四个槽都换成这代车最高数值的部件（锁定的槽除外）">全部换最高</button>'}</section>`);
+      ${able.parts === "xun" ? `<label><span>익시드 타입</span><select data-build="exceed" aria-label="익시드 타입">${buildOption(0, `순정 (타입 ${able.exceed || "?"})`, state.exceed)}${Array.from({ length: 10 }, (_, at) => at + 1).filter(type => type !== able.exceed).map(type => buildOption(type, `类型 ${type}`, state.exceed)).join("")}</select></label>` : ""}</div>
+      ${able.parts === "xun" ? "" : '<button type="button" class="small" data-act="build-parts-best" title="잠긴 슬롯을 제외한 모든 파츠를 최고 수치로 장착합니다">전체 최고 파츠</button>'}</section>`);
   }
   if (able.progression === "classic") {
     const used = state.points.reduce((sum, value) => sum + value, 0);
-    sections.push(`<section class="kartBuildSection"><h3>强化<small>已用 ${used} / ${BUILD_CLASSIC_BUDGET} 点</small></h3>
-      <div class="kartBuildGrid">${BUILD_CLASSIC_STATS.map((name, index) => `<label><span>${name}</span><select data-build="point:${index}" aria-label="强化 ${name}">${Array.from({ length: 11 }, (_, value) =>
-        buildOption(value, `${value} 点`, state.points[index], value > state.points[index] && used - state.points[index] + value > BUILD_CLASSIC_BUDGET)).join("")}</select></label>`).join("")}</div></section>`);
+    sections.push(`<section class="kartBuildSection"><h3>강화<small>사용 ${used} / ${BUILD_CLASSIC_BUDGET}pt</small></h3>
+      <div class="kartBuildGrid">${BUILD_CLASSIC_STATS.map((name, index) => `<label><span>${name}</span><select data-build="point:${index}" aria-label="강화 ${name}">${Array.from({ length: 11 }, (_, value) =>
+        buildOption(value, `${value}pt`, state.points[index], value > state.points[index] && used - state.points[index] + value > BUILD_CLASSIC_BUDGET)).join("")}</select></label>`).join("")}</div></section>`);
   }
   if (able.progression === "xun") {
     const used = state.skills.reduce((sum, [, value]) => sum + value, 0), table = buildTables().skills || [];
-    sections.push(`<section class="kartBuildSection"><h3>强化<small>已用 ${used} / ${BUILD_XUN_BUDGET} 点</small></h3>
+    sections.push(`<section class="kartBuildSection"><h3>강화<small>사용 ${used} / ${BUILD_XUN_BUDGET}pt</small></h3>
       <div class="kartBuildRows">${state.skills.map(([skill, points], index) => {
         const values = table.find(row => row.id === skill)?.values || [];
-        return `<div class="kartBuildRow"><select data-build="skill:${index}" aria-label="性能槽 ${index + 1}">${[1, 2, 3, 4, 5, 6, 7, 8, 9].map(id =>
-          buildOption(id, buildSkillName(id), skill, id !== skill && state.skills.some(([other]) => other === id))).join("")}</select><select data-build="skillPoints:${index}" aria-label="性能槽 ${index + 1} 点数">${[0, 1, 2, 3, 4, 5].map(value =>
-          buildOption(value, value && values[value] !== undefined ? `${value} 点（${buildDelta(values[value])}）` : `${value} 点`, points)).join("")}</select></div>`;
+        return `<div class="kartBuildRow"><select data-build="skill:${index}" aria-label="성능 슬롯 ${index + 1}">${[1, 2, 3, 4, 5, 6, 7, 8, 9].map(id =>
+          buildOption(id, buildSkillName(id), skill, id !== skill && state.skills.some(([other]) => other === id))).join("")}</select><select data-build="skillPoints:${index}" aria-label="성능 슬롯 ${index + 1} 点数">${[0, 1, 2, 3, 4, 5].map(value =>
+          buildOption(value, value && values[value] !== undefined ? `${value}pt (${buildDelta(values[value])})` : `${value}pt`, points)).join("")}</select></div>`;
       }).join("")}</div></section>`);
   }
   if (able.cube) {
     const chosen = state.cube.filter(([group]) => group > 0).length, table = buildTables().cube || [];
-    sections.push(`<section class="kartBuildSection"><h3>改装魔方<small class="${chosen === 3 ? "on" : chosen ? "warn" : ""}">${chosen === 3 ? "已生效" : chosen ? `还差 ${3 - chosen} 项，未生效` : "未装"}</small></h3>
-      <div class="kartBuildRows">${state.cube.map(([group, level], index) => `<div class="kartBuildRow"><select data-build="cubeFn:${index}" aria-label="魔方功能 ${index + 1}">${buildOption(0, "不装", group)}${[1, 2, 3, 4, 5, 6, 7, 8, 9].map(id =>
-        buildOption(id, buildCubeName(id), group, id !== group && state.cube.some(([other]) => other === id))).join("")}</select><select data-build="cubeLevel:${index}" aria-label="魔方功能 ${index + 1} 等级"${group ? "" : " disabled"}>${[1, 2, 3].map(value => {
+    sections.push(`<section class="kartBuildSection"><h3>튜닝 큐브<small class="${chosen === 3 ? "on" : chosen ? "warn" : ""}">${chosen === 3 ? "적용됨" : chosen ? `${3 - chosen}개 더 필요 (미적용)` : "未装"}</small></h3>
+      <div class="kartBuildRows">${state.cube.map(([group, level], index) => `<div class="kartBuildRow"><select data-build="cubeFn:${index}" aria-label="큐브 옵션 ${index + 1}">${buildOption(0, "不装", group)}${[1, 2, 3, 4, 5, 6, 7, 8, 9].map(id =>
+        buildOption(id, buildCubeName(id), group, id !== group && state.cube.some(([other]) => other === id))).join("")}</select><select data-build="cubeLevel:${index}" aria-label="큐브 옵션 ${index + 1} 等级"${group ? "" : " disabled"}>${[1, 2, 3].map(value => {
           const delta = table.find(row => row.function === group && row.level === value)?.delta;
-          return buildOption(value, delta === undefined ? `${value} 级` : `${value} 级（${buildDelta(delta)}）`, level);
-        }).join("")}</select></div>`).join("")}</div><p class="kartBuildHint">三项都选才生效，功能不能重复。</p></section>`);
+          return buildOption(value, delta === undefined ? `${value}레벨` : `${value}레벨 (${buildDelta(delta)})`, level);
+        }).join("")}</select></div>`).join("")}</div><p class="kartBuildHint">3개 항목을 모두 선택해야 적용되며 중복 선택할 수 없습니다.</p></section>`);
   }
   if (kart.grade != null && kart.grade <= 6)
-    sections.push('<p class="kartBuildHint">1–9 代车的旧部件（引擎补丁等道具）还没有接入；车库里装了这类部件的车，训练出的 AI 在游戏里不会接管。</p>');
-  return `${head}<div class="kartBuildSummary ${code ? "on" : ""}"><span>${code ? "已改装" : "原装"}</span><b title="${esc(buildLabel(code))}">${esc(code ? buildShort(code) : "没有任何改装")}</b>
-    <button type="button" class="small" data-act="build-reset"${code || state.cube.some(([group]) => group) ? "" : " disabled"}>恢复原装</button></div>
+    sections.push('<p class="kartBuildHint">1~9세대 카트의 구형 파츠는 아직 미지원이며, 해당 파츠가 장착된 카트는 게임 내 AI 주행이 인계되지 않습니다.</p>');
+  return `${head}<div class="kartBuildSummary ${code ? "on" : ""}"><span>${code ? "튜닝됨" : "순정"}</span><b title="${esc(buildLabel(code))}">${esc(code ? buildShort(code) : "튜닝 없음")}</b>
+    <button type="button" class="small" data-act="build-reset"${code || state.cube.some(([group]) => group) ? "" : " disabled"}>순정으로 초기화</button></div>
     ${sections.join("")}
-    <label class="kartBuildCode"><span>改装码</span><input type="text" data-build="code" value="${esc(code)}" placeholder="原装为空；可粘贴别处抄来的改装码" spellcheck="false" autocomplete="off" aria-label="改装码"></label>
+    <label class="kartBuildCode"><span>튜닝 코드</span><input type="text" data-build="code" value="${esc(code)}" placeholder="순정은 비워둠 (다른 튜닝 코드 붙여넣기 가능)" spellcheck="false" autocomplete="off" aria-label="튜닝 코드"></label>
     ${S.kartBuildNote ? `<p class="kartBuildHint warn" role="alert">${esc(S.kartBuildNote)}</p>` : ""}
-    <p class="kartBuildHint">改装会改变车辆的物理参数：带改装练出的模型、司机和回放与原装车分开存放；AI 只接管车库里改成同样状态的车。点“确认”后生效。</p>`;
+    <p class="kartBuildHint">튜닝은 차량 물리를 변경하므로 순정과 별도로 모델·기록이 저장됩니다. '확인'을 눌러야 적용됩니다.</p>`;
 }
 function renderKartBuild() {
   if (!S.o) return;
@@ -554,7 +554,7 @@ function changeKartBuild(field, raw) {
   if (name === "code") {
     const typed = String(raw || "").trim(), parsed = typed ? buildParse(buildCheck(typed, kart.build)) : buildBlank();
     if (parsed) S.kartBuildDrafts[id] = parsed;
-    note = parsed ? "" : `这辆车用不了改装码 ${typed}：写法不对，或者含有这辆车的车库不允许的项目。`;
+    note = parsed ? "" : `이 카트에서 사용할 수 없는 튜닝 코드입니다: ${typed}`;
   } else if (name === "part" && BUILD_SLOTS.includes(key)) state.parts[key] = value;
   else if (name === "exceed") state.exceed = value;
   else if (name === "point") {

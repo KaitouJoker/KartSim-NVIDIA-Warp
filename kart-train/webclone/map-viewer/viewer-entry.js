@@ -18,30 +18,30 @@ window.__sectionViewerStartup = () => ({ phase, resources: resourceState, track:
 function prepareShared() {
   if (sharedPromise) return sharedPromise;
   resourceState = 'loading'; startupError = null;
-  $('load-detail').textContent = '正在准备公共资源和地图目录，尚未加载地图…';
-  $('diagnostics-summary').textContent = '公共资源 · 正在准备地图目录…';
+  $('load-detail').textContent = '공용 리소스와 맵 목록을 준비 중입니다. 아직 맵은 불러오지 않았습니다…';
+  $('diagnostics-summary').textContent = '공용 리소스 · 맵 목록 준비 중…';
   sharedPromise = mapResources.prepare({ onProgress: event => {
     if (!event.background && !viewerStarted)
-      $('load-detail').textContent = `准备公共资源：${event.file} · ${(event.loadedBytes / 1048576).toFixed(1)} MB`;
+      $('load-detail').textContent = `공용 리소스 준비 중: ${event.file} · ${(event.loadedBytes / 1048576).toFixed(1)} MB`;
   } }).then(result => {
     shared = result; resourceState = 'ready';
     picker = mountTrackPicker({ document, tracks: shared.catalog.tracks, currentTrack: requestedTrack,
       bindOpener: false, onConfirm: selectTrack });
-    $('diagnostics-summary').textContent = `地图目录 · ${shared.catalog.tracks.length} 个可选 ID · 尚未加载地图`;
+    $('diagnostics-summary').textContent = `맵 목록 · 선택 가능 ID ${shared.catalog.tracks.length}개 · 맵 미로드`;
     if (!viewerStarted) {
       phase = 'waiting';
-      $('load-title').textContent = '请选择要查看的赛道';
-      $('load-detail').textContent = '地图目录已就绪。确认选图后再加载场景、路线分段和拓扑。';
-      $('choose-map').textContent = '选择赛道';
+      $('load-title').textContent = '확인할 트랙을 선택하세요';
+      $('load-detail').textContent = '맵 목록이 준비되었습니다. 트랙을 선택하면 3D 씬, 경로 구간 및 토폴로지를 불러옵니다.';
+      $('choose-map').textContent = '트랙 선택';
     }
     return shared;
   }).catch(error => {
     sharedPromise = null; resourceState = 'error'; startupError = error.message;
     if (!viewerStarted) {
-      $('load-title').textContent = '地图目录准备失败';
-      $('load-detail').textContent = `${error.message}；点击选择赛道可重试。`;
-      $('diagnostics-summary').textContent = '公共资源准备失败 · 可重试';
-      $('choose-map').textContent = '重试并选择赛道';
+      $('load-title').textContent = '맵 목록 준비 실패';
+      $('load-detail').textContent = `${error.message} · '트랙 선택'을 눌러 다시 시도할 수 있습니다.`;
+      $('diagnostics-summary').textContent = '공용 리소스 준비 실패 · 재시도 가능';
+      $('choose-map').textContent = '다시 시도 및 트랙 선택';
     }
     throw error;
   });
@@ -65,8 +65,8 @@ async function selectTrack(id) {
   history.replaceState(null, '', url);
   $('loading').classList.remove('waiting', 'error');
   $('choose-map').hidden = true;
-  $('load-title').textContent = `正在准备 ${id}`;
-  $('load-detail').textContent = '加载 3D 查看代码与所选地图…';
+  $('load-title').textContent = `${id} 준비 중`;
+  $('load-detail').textContent = '3D 뷰어 코드와 선택한 맵을 불러오는 중…';
   try {
     if (!controller) {
       controller = createMapViewer();
@@ -75,13 +75,13 @@ async function selectTrack(id) {
         $('loading').hidden = false;
         $('loading').classList.remove('waiting', 'error');
         $('choose-map').hidden = true;
-        $('load-title').textContent = `正在准备 ${event.track}`;
+        $('load-title').textContent = `${event.track} 준비 중`;
       });
     }
     await controller.load(id);
     if (own !== request) return;
     phase = 'ready';
-    document.title = `${id} · 3D 分段查看器`;
+    document.title = `${id} · 3D 구간 뷰어`;
     window.__sectionViewer = Object.freeze({
       state: () => controller.state(), snapshot: options => controller.snapshot(options),
       report: () => controller.report(), collisionSource: index => controller.collisionSource(index),
@@ -93,12 +93,12 @@ async function selectTrack(id) {
     window.__sectionViewerError = error.message;
     $('loading').hidden = false;
     $('loading').classList.add('error');
-    $('load-title').textContent = '3D 赛道载入失败';
+    $('load-title').textContent = '3D 트랙 불러오기 실패';
     $('load-detail').textContent = error.message;
     $('choose-map').hidden = false;
-    $('choose-map').textContent = '选择其他赛道';
+    $('choose-map').textContent = '다른 트랙 선택';
     const report = controller?.report();
-    $('diagnostics-summary').textContent = '加载诊断 · 载入错误';
+    $('diagnostics-summary').textContent = '로딩 진단 · 불러오기 오류';
     $('diagnostics-list').replaceChildren(...(report?.issues ?? []).map(issue => {
       const item = document.createElement('li'); item.textContent = `[${issue.code}] ${issue.message}`; return item;
     }));
@@ -117,7 +117,7 @@ if (requestedTrack) {
   // A URL naming a track is an explicit selection; bare / never uses the API default.
   phase = 'preparing';
   $('loading').classList.remove('waiting');
-  $('load-title').textContent = `正在准备 ${requestedTrack}`;
+  $('load-title').textContent = `${requestedTrack} 준비 중`;
   prepareShared().then(() => selectTrack(requestedTrack)).catch(() => {
     phase = 'error'; $('loading').classList.add('waiting');
   });

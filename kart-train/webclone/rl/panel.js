@@ -1,4 +1,4 @@
-const kartName = () => S.o ? ((S.o.karts || []).find(k => k.id === S.kart) || {}).name || `车型 ${S.kart}` : `车型 ${S.kart}`;
+const kartName = () => S.o ? ((S.o.karts || []).find(k => k.id === S.kart) || {}).name || `카트 ${S.kart}` : `카트 ${S.kart}`;
 const COLORS = ["#4c9aff", "#ff9a2e", "#3fb950", "#d58cff", "#ffd84d", "#ff6f91", "#4fd6c8", "#aab4c0"];
 const KIND = ["没有加速", "氮气", "小喷", "起步冲刺"];
 const KIND_LINE = ["#e8eef5", "#ff9a2e", "#ffd84d", "#ff6fb1"], KIND_STRIP = ["#27313d", "#ff9a2e", "#ffd84d", "#ff6fb1"];
@@ -7,7 +7,7 @@ async function act(button, body, question) {
   if (question && !confirm(question)) return;
   const label = button.textContent;
   button.disabled = true;
-  button.textContent = "处理中…";
+  button.textContent = "처리 중…";
   try {
     const result = await postJsonResult("/api/do", body);
     // A command that sends a job out first lists every file of the training package: left out, it buries the answer.
@@ -31,9 +31,9 @@ async function updateDriver() {
       // Keep the button busy until the first overview containing this task arrives.
       S.o.driverUpdates = [{ id: result.task, key: ["driver-update-all"], state: "running" }, ...(S.o.driverUpdates || [])];
     }
-    note(Boolean(result.ok), result.text || result.error || "没有返回内容");
+    note(Boolean(result.ok), result.text || result.error || "응답 없음");
   } catch (error) {
-    note(false, "更新请求没有收到回应，请等待面板刷新后重试：" + error.message);
+    note(false, "更新请求没有收到回应，请等待面板새로고침后다시 시도：" + error.message);
   } finally {
     S.driverSubmitting = false;
     renderActiveJobs();
@@ -46,7 +46,7 @@ async function downloadModel(button) {
   if (S.transferBusy) return;
   S.transferBusy = true;
   button.disabled = true;
-  button.textContent = "正在导出…";
+  button.textContent = "내보내는 중…";
   try {
     const response = await fetch("/api/model-export?" + new URLSearchParams({ job, which }));
     if (!response.ok) {
@@ -61,7 +61,7 @@ async function downloadModel(button) {
     link.click();
     link.remove();
     setTimeout(() => URL.revokeObjectURL(url), 60000);
-    const whichLabels = { best: "最快模型", last: "最后模型", best_lora: "最快轻量 LoRA", last_lora: "最后轻量 LoRA" };
+    const whichLabels = { best: "최단模型", last: "最后模型", best_lora: "최단轻量 LoRA", last_lora: "最后轻量 LoRA" };
     note(true, `已开始下载${whichLabels[which] || "模型"}：${link.download}`);
   } catch (error) {
     note(false, "模型导出失败：" + error.message);
@@ -78,7 +78,7 @@ async function downloadKeys(button) {
   if (S.transferBusy) return;
   S.transferBusy = true;
   button.disabled = true;
-  button.textContent = "正在生成指法…";
+  button.textContent = "키입력 생성 중…";
   try {
     const response = await fetch("/api/keys-export?" + new URLSearchParams({ job }));
     if (!response.ok) {
@@ -93,7 +93,7 @@ async function downloadKeys(button) {
     link.click();
     link.remove();
     setTimeout(() => URL.revokeObjectURL(url), 60000);
-    note(true, `已开始下载最好模型的指法：${link.download}。可在“离线驾驶 → 指法重放”导入，或到“KSV 录像 → 指法”转成游戏录像。`);
+    note(true, `최고 모델 키입력 다운로드를 시작했습니다: ${link.download}`);
   } catch (error) {
     note(false, "指法导出失败：" + error.message);
   } finally {
@@ -116,8 +116,8 @@ const taskRaceLabel = () => {
   const race = taskRaceNow();
   return `${race.mode} · ` + (race.speedVersion === "国服"
     ? race.speedTier : `${race.speedVersion} · ${race.speedTier}`)
-    + (race.build ? ` · 改装 ${buildShort(race.build)}` : "")
-    + (race.pet ? ` · 飞宠 ${petShortName(race.pet)}` : "");
+    + (race.build ? ` · 튜닝 ${buildShort(race.build)}` : "")
+    + (race.pet ? ` · 플라잉 펫 ${petShortName(race.pet)}` : "");
 };
 const jobAtSelection = job => jobAtFrequency(job) && jobAtRace(job);
 const replayAtFrequency = replay => (replay.repeat ?? 2) === taskRepeatNow();
@@ -141,22 +141,22 @@ function renderChecks() {
   const envWarn = (env.items || []).filter(row => row.status === "warn").length;
   const envState = env.state === "checking" ? "检查中…" : envBad ? `${envBad} 项需要处理` : envWarn ? `${envWarn} 项需要留意` : "正常";
   const envClass = env.state === "checking" ? "warn" : envBad ? "bad" : envWarn ? "warn" : "ok";
-  const envItems = env.state === "checking" ? `<div class="dim">正在后台检查，页面可以继续使用。</div>` : (env.items || []).map(row => `<div class="environmentRow ${row.status}"><span>${esc(row.name)}</span><span><span class="envState">${row.status === "ok" ? "好" : row.status === "warn" ? "警告" : "缺"}</span> · ${esc(row.detail)}</span>${row.fix ? `<button class="small environmentRepair" data-act="environment-repair">修复</button>` : ""}</div>`).join("") + (env.setup ? `<details><summary class="dim">setup 检查完整输出</summary><div class="environmentSetup">${esc(env.setup)}</div></details>` : "");
+  const envItems = env.state === "checking" ? `<div class="dim">백그라운드에서 검사 중입니다. 페이지를 계속 사용할 수 있습니다.</div>` : (env.items || []).map(row => `<div class="environmentRow ${row.status}"><span>${esc(row.name)}</span><span><span class="envState">${row.status === "ok" ? "好" : row.status === "warn" ? "警告" : "缺"}</span> · ${esc(row.detail)}</span>${row.fix ? `<button class="small environmentRepair" data-act="environment-repair">복구</button>` : ""}</div>`).join("") + (env.setup ? `<details><summary class="dim">setup 전체 검사 출력</summary><div class="environmentSetup">${esc(env.setup)}</div></details>` : "");
   const starting = o.serviceStartup?.state === "starting", stopping = o.serviceStartup?.state === "stopping", startError = o.serviceStartup?.state === "failed";
   const busy = starting || stopping;
-  put("checks", `<details class="check environmentCheck ${envClass}"><summary><i></i><div><b>环境检查</b><span role="status">${envState}</span></div></summary><div class="environmentDetails">${envItems}</div></details>
-    <div class="check ${busy ? "warn" : o.hub ? "ok" : "bad"}" title="${esc(o.serviceStartup?.text || "控制派活程序和本机 worker")}"><i></i><div><b>派活程序</b><span role="status">${stopping ? "正在保存并停止服务…" : starting ? "正在启动服务…" : startError ? esc(o.serviceStartup.text) : o.hub ? "运行中" : "已停止"}</span></div><button class="small ${o.hub ? "" : "primary"}" data-act="${o.hub ? "services-stop" : "services-start"}" ${busy ? "disabled" : ""}>${stopping ? "正在停止…" : starting ? "正在启动…" : o.hub ? "停止后台服务" : "启动后台服务"}</button></div>
-    <div class="check ${startError ? "bad" : online.length ? "ok" : "warn"}" title="${esc(o.serviceStartup?.text || "")}"><i></i><div><b>本机 worker</b><span>${starting ? "正在接入…" : startError ? "自动接入失败（悬停查看）" : online.length ? "在线" : "未在线"}</span></div></div>`);
+  put("checks", `<details class="check environmentCheck ${envClass}"><summary><i></i><div><b>환경 검사</b><span role="status">${envState}</span></div></summary><div class="environmentDetails">${envItems}</div></details>
+    <div class="check ${busy ? "warn" : o.hub ? "ok" : "bad"}" title="${esc(o.serviceStartup?.text || "控制派活程序和로컬 worker")}"><i></i><div><b>작업 분배기</b><span role="status">${stopping ? "저장 후 서비스 중지 중…" : starting ? "서비스 시작 중…" : startError ? esc(o.serviceStartup.text) : o.hub ? "실행 중" : "중지됨"}</span></div><button class="small ${o.hub ? "" : "primary"}" data-act="${o.hub ? "services-stop" : "services-start"}" ${busy ? "disabled" : ""}>${stopping ? "중지 중…" : starting ? "시작 중…" : o.hub ? "백그라운드 서비스 중지" : "백그라운드 서비스 시작"}</button></div>
+    <div class="check ${startError ? "bad" : online.length ? "ok" : "warn"}" title="${esc(o.serviceStartup?.text || "")}"><i></i><div><b>로컬 워커</b><span>${starting ? "연결 중…" : startError ? "자동 연결 실패 (마우스 올려 확인)" : online.length ? "온라인" : "未온라인"}</span></div></div>`);
 }
 
 function renderLiveControl() {
   const live = Boolean(S.o?.live);
-  const liveHelp = "启动本机游戏页面和 AI 司机服务。启动后“打开游戏”是原样的游戏；“AI 驾驶”是带驾驶模式面板的同一个游戏，可选择 AI 开、自己开或指法重放。";
+  const liveHelp = "启动로컬游戏页面和 AI 司机服务。启动后“打开游戏”是原样的游戏；“AI 驾驶”是带驾驶모드面板的同一个游戏，可选择 AI 开、自己开或指法重放。";
   put("liveTop", `<div class="liveTopControls ${live ? "on" : "off"}">
-    <span class="liveTopState" role="status" title="${liveHelp}"><i></i><b>游戏本体 / AI 司机</b><span>${live ? "已启动" : "未启动"}</span></span>
+    <span class="liveTopState" role="status" title="${liveHelp}"><i></i><b>게임 본체 / AI 드라이버</b><span>${live ? "실행 중" : "미실행"}</span></span>
     ${live
-      ? `<button type="button" class="liveTopButton" data-open="live" title="打开本机游戏，画面和正式游戏一样，由你自己开">打开游戏</button><button type="button" class="liveTopButton" data-open="live-ai" title="打开带“驾驶模式”面板和 AI 司机列表的游戏页面：看 AI 开车、指法重放、导出上一场指法">AI 驾驶</button><button type="button" class="liveTopButton" data-act="live-restart" title="重新打包并加载最新 AI 司机；游戏页会短暂断开">重启</button><button type="button" class="liveTopButton danger" data-act="live-stop" title="关闭游戏本体和 AI 司机服务">关闭</button>`
-      : `<button type="button" class="liveTopButton primary" data-act="launch" data-what="live" title="${liveHelp}">启动</button>`}
+      ? `<button type="button" class="liveTopButton" data-open="live" title="打开로컬游戏，画面和正式游戏一样，由你自己开">게임 열기</button><button type="button" class="liveTopButton" data-open="live-ai" title="打开带“驾驶모드”面板和 AI 司机列表的游戏页面：看 AI 开车、指法重放、导出上一场指法">AI 주행</button><button type="button" class="liveTopButton" data-act="live-restart" title="重新打包并加载最新 AI 司机；游戏页会短暂断开">재시작</button><button type="button" class="liveTopButton danger" data-act="live-stop" title="关闭游戏本体和 AI 司机服务">종료</button>`
+      : `<button type="button" class="liveTopButton primary" data-act="launch" data-what="live" title="${liveHelp}">시작</button>`}
   </div>`);
 }
 
@@ -166,9 +166,9 @@ function driverUpdateControls() {
   const busy = S.driverSubmitting || Boolean(working);
   const pending = (S.o.driverInventory || []).filter(row => ["missing", "outdated", "failed", "waiting", "updating"].includes(row.state)).length;
   const hint = !S.o.canUpdateDrivers ? "重启训练面板程序后可使用此功能，训练不受影响。"
-    : working?.title || "覆盖所有地图和车型，包含已结束的训练；失败保留原司机，完成后刷新游戏页面。";
+    : working?.title || "覆盖所有트랙和카트，包含已结束的训练；失败保留原司机，完成后새로고침游戏页面。";
   const progress = working?.total ? `${working.completed || 0}/${working.total}` : "";
-  return `<div class="driverSummary"><span class="dim" role="status">${busy ? `正在准备 ${progress}` : S.o.canUpdateDrivers ? `待更新 ${pending} 个组合` : "司机状态待加载"}</span><button class="small" data-act="driver-update-all" ${busy || !S.o.canUpdateDrivers || !pending ? "disabled" : ""} title="${esc(hint)}">${busy ? "正在准备…" : "更新所有未更新司机"}</button></div>`;
+  return `<div class="driverSummary"><span class="dim" role="status">${busy ? `正在准备 ${progress}` : S.o.canUpdateDrivers ? `업데이트 대기 ${pending}개 조합` : "드라이버 상태 로딩 대기"}</span><button class="small" data-act="driver-update-all" ${busy || !S.o.canUpdateDrivers || !pending ? "disabled" : ""} title="${esc(hint)}">${busy ? "준비 중…" : "미갱신 드라이버 전체 업데이트"}</button></div>`;
 }
 
 function transferTab(tab, focus = false) {
@@ -200,8 +200,8 @@ function renderBestKsv(job, jobs = ksvJobs()) {
   const ready = task?.state === "done" && task.download;
   const select = jobs.length ? `<label class="field"><b>训练任务</b><select id="bestKsvJob">${jobs.map(row => `<option value="${esc(row.name)}" ${row.name === job?.name ? "selected" : ""}>${esc(row.name)} · ${esc(jobKartName(row))}${row.best != null ? ` · ${sec(row.best)} 秒` : ""}</option>`).join("")}</select></label>` : "";
   put("bestKsvExport", job
-    ? `${select}<p>来源：${esc(job.name)} · ${esc(jobKartName(job))}${job.frequency ? ` · ${esc(job.frequency)}` : ""}${job.best != null ? ` · 训练最好 ${sec(job.best)} 秒` : ""}</p><div class="row"><button data-act="ksv-best" data-job="${esc(job.name)}" ${busy ? "disabled" : ""}>${busy ? "正在制作 KSV…" : "导出最佳模型 KSV"}</button>${ready ? `<a href="${esc(task.download)}" download>下载已生成的 KSV</a>` : ""}</div>${task ? `<p role="status">${esc(task.state === "running" ? "正在后台制作，完成后点下载；可以继续使用面板。" : task.text)}</p>` : ""}`
-    : `<div class="transferEmpty">还没有带 best.pt 的训练任务。先完成一次训练，或到“新建任务”导入 PT。</div>`);
+    ? `${select}<p>来源：${esc(job.name)} · ${esc(jobKartName(job))}${job.frequency ? ` · ${esc(job.frequency)}` : ""}${job.best != null ? ` · 训练최고 ${sec(job.best)} 秒` : ""}</p><div class="row"><button data-act="ksv-best" data-job="${esc(job.name)}" ${busy ? "disabled" : ""}>${busy ? "正在制作 KSV…" : "최고 모델 KSV 내보내기"}</button>${ready ? `<a href="${esc(task.download)}" download>생성된 KSV 다운로드</a>` : ""}</div>${task ? `<p role="status">${esc(task.state === "running" ? "백그라운드에서 생성 중입니다. 완료 후 다운로드하세요." : task.text)}</p>` : ""}`
+    : `<div class="transferEmpty">best.pt가 있는 훈련 작업이 없습니다. 훈련을 완료하거나 새 작업에서 PT를 가져오세요.</div>`);
 }
 async function exportBestKsv(button) {
   if (S.bestKsvSubmitting) return;
@@ -212,25 +212,25 @@ async function exportBestKsv(button) {
 function renderKsvFile() {
   const file = $("#importTrajectoryFile")?.files?.[0];
   const selected = Boolean(file) && !S.ksvBusy;
-  if ($("#trajectoryFilename")) $("#trajectoryFilename").textContent = file ? `${file.name} · ${(file.size / 1024).toFixed(0)} KB` : "尚未选择文件";
+  if ($("#trajectoryFilename")) $("#trajectoryFilename").textContent = file ? `${file.name} · ${(file.size / 1024).toFixed(0)} KB` : "선택된 파일 없음";
   for (const id of ["downloadKsvButton", "installKsvButton"]) if ($("#" + id)) $("#" + id).disabled = !selected;
   renderFingering();
 }
 
-// 指法标准 (FINGERING_STANDARD.md): what the chosen file is, and the standard / slimmed file made from it.
+// 指法표준 (FINGERING_STANDARD.md): what the chosen file is, and the standard / slimmed file made from it.
 function fingeringText(report) {
   if (!report) return "";
   if (report.error) return report.error;
-  if (!report.fingering) return "这不是指法 JSON。";
+  if (!report.fingering) return "올바른 키입력 JSON이 아닙니다.";
   const size = report.coreBytes ? `；精简版约 ${(report.coreBytes / 1024).toFixed(0)} KB` : "";
   const caveats = (report.caveats || []).map(note => ` 注意：${note}。`).join("");
   // Recorded with 自动双喷: the AI 榜 turns it off. The two download buttons write the booster-key taps into the file.
   if (report.dualBoostAuto && (report.standard || report.upgradable))
-    return `这份指法是开着“自动双喷”跑出来的，游戏的 AI 榜会关掉自动双喷，直接上传会少掉这些双喷，走偏、撞墙。点“下载标准指法”或“下载精简版”，面板会先把双喷补成按键再给你文件（${report.ticks} 拍，${report.events} 个按键事件${size}）。${(report.caveats || []).slice(1).map(note => ` 注意：${note}。`).join("")}`;
-  if (report.ranked) return `符合指法标准，可直接上传游戏的 AI 榜（${report.ticks} 拍，${report.events} 个按键事件${size}）。${caveats}`;
-  if (report.standard) return `符合指法标准；AI 榜目前不收：${report.ranking.join("；")}。${caveats}`;
-  return report.upgradable ? `这是指法标准之前导出的旧指法（${report.problems[0]}）。点“下载标准指法”补齐后即可上传 AI 榜。`
-    : `不符合指法标准，也补不出缺的内容：${report.problems.join("；")}。`;
+    return `这份指法是开着“自动双喷”跑出来的，游戏的 AI 榜会关掉自动双喷，直接上传会少掉这些双喷，走偏、撞墙。点“下载표준指法”或“下载精简版”，面板会先把双喷补成按键再给你文件（${report.ticks} 拍，${report.events} 个按键事件${size}）。${(report.caveats || []).slice(1).map(note => ` 注意：${note}。`).join("")}`;
+  if (report.ranked) return `符合指法표준，可直接上传游戏的 AI 榜（${report.ticks} 拍，${report.events} 个按键事件${size}）。${caveats}`;
+  if (report.standard) return `符合指法표준；AI 榜目前不收：${report.ranking.join("；")}。${caveats}`;
+  return report.upgradable ? `这是指法표준之前导出的旧指法（${report.problems[0]}）。点“下载표준指法”补齐后即可上传 AI 榜。`
+    : `不符合指法표준，也补不出缺的内容：${report.problems.join("；")}。`;
 }
 function renderFingering() {
   const report = S.fingering?.report, busy = Boolean(S.fingeringBusy);
@@ -269,17 +269,17 @@ async function convertTrajectory(mode) {
   const file = $("#importTrajectoryFile").files[0];
   if (!file || S.ksvBusy) return;
   const status = $("#ksvConvertStatus"), buttons = [$("#downloadKsvButton"), $("#installKsvButton")];
-  S.ksvBusy = true; renderKsvFile(); status.textContent = "正在重放指法并制作游戏录像…";
+  S.ksvBusy = true; renderKsvFile(); status.textContent = "키입력을 재생해 KSV를 생성하는 중…";
   try {
     if (!file.size || file.size > 32 * 1024 * 1024) throw new Error("指法文件为空或超过 32 MB。");
     const response = await fetch("/api/ksv-convert", { method: "POST", headers: { "Content-Type": "application/json", "X-KSV-Mode": mode }, body: file });
-    if (!response.ok) { const result = await response.json(); throw new Error(result.error || "转换失败"); }
+    if (!response.ok) { const result = await response.json(); throw new Error(result.error || "변환 실패"); }
     const blob = await response.blob(), name = response.headers.get("Content-Disposition")?.match(/filename="([^"]+)"/)?.[1] || "record.ksv";
     if (mode === "download") {
       const url = URL.createObjectURL(blob), link = document.createElement("a");
       link.href = url; link.download = name; link.click(); URL.revokeObjectURL(url);
-      status.textContent = `已生成并下载 ${name}。`;
-    } else status.textContent = `已安装为 ${name}，原记录已留底。`;
+      status.textContent = `생성 및 다운로드 완료 ${name}。`;
+    } else status.textContent = `설치 완료: ${name}，原记录已留底。`;
     const result = decodeURIComponent(response.headers.get("X-KSV-Result") || "");
     if (result) status.textContent += ` ${result}`;
   } catch (error) { status.textContent = error.message || String(error); }
@@ -328,16 +328,16 @@ function renderDimensionsPage() {
     return `<tbody><tr class="obsGroup"><th colspan="3">${esc(group.name)} · ${group.rows.length} 维（第 ${start}–${index - 1} 维）</th></tr>${rows}</tbody>`;
   }).join("");
   const stats = OBSERVATION_GROUPS.map(group => `<span><b>${group.rows.length}</b> ${esc(group.name)}</span>`).join("");
-  put("dimensionsBody", `<div class="dimensionsIntro"><div><h2>当前观测维度</h2><p>模型输入固定为 ${OBSERVATION_DIM_COUNT} 维。顺序与训练端 <code>observe()</code> 一致；旧的 76 / 78 / 80 维布局已淘汰。</p></div><div class="dimensionsStats">${stats}</div></div>
-    <div class="dimensionsTableWrap"><table class="dimensionsTable"><thead><tr><th>维度</th><th>名称</th><th>取值 / 含义</th></tr></thead>${groups}</table></div>`);
+  put("dimensionsBody", `<div class="dimensionsIntro"><div><h2>현재 관측 차원</h2><p>모델 입력은 ${OBSERVATION_DIM_COUNT}차원으로 고정됩니다. 순서는 학습 엔진 <code>observe()</code> 과 동일합니다 (구 76/78/80차원 폐기).</p></div><div class="dimensionsStats">${stats}</div></div>
+    <div class="dimensionsTableWrap"><table class="dimensionsTable"><thead><tr><th>차원</th><th>항목명</th><th>값 / 설명</th></tr></thead>${groups}</table></div>`);
 }
 
 function speedHelpHTML() {
   const rows = SPEED_RANKING.map((row, index) =>
     `<tr${index < 2 ? ' class="speedTop"' : ""}><td class="num">${index + 1}</td><td>${esc(row.version)}</td><td>${esc(row.tier)}</td><td class="num speedRelative">${row.relative.toFixed(1)}%</td></tr>`).join("");
-  return `<div class="speedHelpIntro"><b>按理论极速从快到慢</b><span>同一辆车、无加速状态估算；国服 · 标准 = 100%</span></div>
-    <table class="speedHelpTable"><thead><tr><th>排名</th><th>版本</th><th>档位</th><th>相对标准</th></tr></thead><tbody>${rows}</tbody></table>
-    <p class="speedHelpNote">百分比越高越快。韩服复古 · Pro 与国服复古 · Pro 几乎并列最快；国服 · 标准与无限的理论极速相同。</p>`;
+  return `<div class="speedHelpIntro"><b>이론 최고속도 빠른 순</b><span>同一辆车、없음加速상태估算；国服 · 표준 = 100%</span></div>
+    <table class="speedHelpTable"><thead><tr><th>排名</th><th>版本</th><th>档位</th><th>相对표준</th></tr></thead><tbody>${rows}</tbody></table>
+    <p class="speedHelpNote">비율이 높을수록 빠릅니다. 한섭/중섭 클래식 Pro가 가장 빠르며, 중섭 표준과 무한부스터의 기본 최고속도는 동일합니다.</p>`;
 }
 
 function openSpeedHelp() {
@@ -364,23 +364,23 @@ function syncTaskPrimary() {
     button.disabled = !visible || !ready;
   }
   next.disabled = !simple || !continueReady;
-  next.title = continueReady ? "从当前车型的第一步成绩继续练" : "先完成这辆车在这张图的第一步训练，或选择一辆已完赛的车借它的走线";
-  start.textContent = !d ? "第一步 · 读取中…" : !machine ? "第一步 · 等待 worker" : "第一步 · 从零开始";
-  next.textContent = !d ? "第二步 · 读取中…" : !machine ? "第二步 · 等待 worker"
-    : d.latestFirst || ownModel ? "第二步 · 接着练"
-    : S.borrow !== null ? "第二步 · 借走线接着练"
-    : "第二步 · 先练第一步";
-  custom.textContent = !d ? "进阶 · 读取中…" : !machine ? "进阶 · 等待 worker" : "开始进阶训练";
+  next.title = continueReady ? "从当前카트的第一步成绩继续练" : "先完成这辆车在这张图的第一步训练，或选择一辆已완주的车借它的走线";
+  start.textContent = !d ? "1단계 · 불러오는 중…" : !machine ? "1단계 · 워커 대기" : "1단계 · 처음부터 시작";
+  next.textContent = !d ? "2단계 · 불러오는 중…" : !machine ? "2단계 · 워커 대기"
+    : d.latestFirst || ownModel ? "2단계 · 이어서 훈련"
+    : S.borrow !== null ? "2단계 · 라인 빌려 이어서 훈련"
+    : "2단계 · 1단계 먼저 필요";
+  custom.textContent = !d ? "고급 · 불러오는 중…" : !machine ? "고급 · 워커 대기" : "고급 훈련 시작";
   const context = $("#taskPrimaryContext");
   if (!context) return;
   if (!d) {
-    context.innerHTML = "<b>正在读取训练状态</b><span>稍等片刻</span>";
+    context.innerHTML = "<b>훈련 상태 불러오는 중</b><span>잠시만 기다려 주세요</span>";
     return;
   }
   const track = S.o?.maps.find(row => row.track === S.track);
   const label = track ? trackDisplayName(track) : S.track;
   const rhythm = ` · ${esc(taskRaceLabel())}` + (taskFrequencyNow() === TASK_DEFAULTS.freq ? "" : ` · ${esc(taskFrequencyNow())} Hz`);
-  const setup = simple ? `第一步 ${esc(S.hours.start)} 小时 · 第二步 ${esc(S.hours.next)} 小时${rhythm}` : `进阶设置 · ${esc(S.custom.hours)} 小时${rhythm}`;
+  const setup = simple ? `1단계 ${esc(S.hours.start)}시간 · 2단계 ${esc(S.hours.next)}시간${rhythm}` : `고급 설정 · ${esc(S.custom.hours)}시간${rhythm}`;
   context.innerHTML = `<b>${esc(label)} · ${esc(kartName())}</b><span>${setup}${machine ? ` · ${esc(machine)}` : ""}</span>`;
 }
 function renderTaskHint() {
@@ -389,9 +389,9 @@ function renderTaskHint() {
   put("hint", `<div class="num">→</div><div><b>${esc(now)}</b><span class="dim">${esc(next)}</span></div>`);
 }
 const TASK_LEVEL_NOTES = {
-  novice: "新手模式：只要选图、选车、点开始，两段训练自动连着练完。",
-  simple: "简单模式：常用两步训练，默认随机种子，右下角直接开始。",
-  advanced: "进阶模式：展开完整参数，可自定义起点与训练设置。",
+  novice: "초보자 모드: 트랙과 카트를 고르고 시작만 누르면 2단계 훈련이 자동으로 이어집니다.",
+  simple: "간편 모드: 표준 2단계 훈련, 기본 랜덤 시드 적용. 우측 하단에서 바로 시작할 수 있습니다.",
+  advanced: "고급 모드: 시작 모델, KSV 참고, 보상 가중치 등 모든 훈련 파라미터를 직접 설정합니다.",
 };
 const noviceAvailable = () => typeof renderNovice === "function";  // a panel program older than this page lacks the script
 // `remember` only for a level the user picked: falling back to 简单 on an old panel program must not stick.
@@ -410,10 +410,10 @@ function setTaskLevel(level, remember = false) {
   if ($("#customHome")) $("#customHome").hidden = S.taskLevel !== "advanced";
   if ($("#taskLevelNote")) $("#taskLevelNote").textContent = TASK_LEVEL_NOTES[S.taskLevel];
   if ($("#newTaskLead")) $("#newTaskLead").textContent = novice
-    ? "三步就能开练：选赛道 → 选车 → 点“开始训练”，剩下的电脑自己完成。"
-    : "选好地图和车型后，直接在这里开始训练。";
+    ? "3단계로 바로 시작: 트랙 선택 → 카트 선택 → 훈련 시작."
+    : "트랙과 카트를 선택한 뒤 바로 훈련을 시작하세요.";
   // 新手 always trains with the default race and rhythm: its page shows no menu that could say otherwise.
-  // (The kart's 改装 is part of choosing the kart, so it stays.)
+  // (The kart's 튜닝 is part of choosing the kart, so it stays.)
   const taskRace = taskRaceNow();
   if (novice && S.taskDraft && (taskFrequencyNow() !== TASK_DEFAULTS.freq || Number(taskRace.pet || 0) > 0
       || [taskRace.mode, taskRace.speedVersion, taskRace.speedTier].join("|") !== [TASK_DEFAULTS.mode, TASK_DEFAULTS.speedVersion, TASK_DEFAULTS.speedTier].join("|"))) {
@@ -429,33 +429,33 @@ function openAppearance() { $("#appearanceDialog").showModal(); }
 function closeAppearance() { $("#appearanceDialog").close(); }
 function openDiagnostics() { $("#diagnosticsDialog").showModal(); }
 function closeDiagnostics() { $("#diagnosticsDialog").close(); }
-function renderHeroLoading(message = "正在加载赛道与成绩…", busy = true) {
+function renderHeroLoading(message = "트랙 및 기록 불러오는 중…", busy = true) {
   const hero = $("#hero");
   if (!hero) return;
   hero.hidden = false;
   hero.className = busy ? "hero loading" : "hero";
   hero.ariaBusy = String(busy);
   hero.innerHTML = `<div class="trackTitle"><span class="heroSkeleton thumb" aria-hidden="true"></span><div><div class="heroLoadingText" role="status">${esc(message)}</div><span class="heroSkeleton subtitle" aria-hidden="true"></span></div></div>
-    <div class="tiles" aria-hidden="true">${["你的记录", "对比 AI", "AI 最好成绩"].map((label, index) => `<div class="tile${index === 0 ? " headline" : ""}"><span>${label}</span><span class="heroSkeleton score"></span><em>赛道成绩</em></div>`).join("")}</div>`;
+    <div class="tiles" aria-hidden="true">${["내 기록", "对比 AI", "AI 최고 기록"].map((label, index) => `<div class="tile${index === 0 ? " headline" : ""}"><span>${label}</span><span class="heroSkeleton score"></span><em>트랙 기록</em></div>`).join("")}</div>`;
   hero._html = hero.innerHTML;
 }
 
 function renderHero() {
   const d = S.d, best = bestOf(d), own = d.game.own;
   const old = currentBestOf(d) === Infinity && best < Infinity;
-  // 差值以"你的记录"为基准：AI 比你快显示负数(绿)，比你慢显示正数(红)，一眼看出你该快/慢多少。
+  // 差值以"내 기록"为基准：AI 比你快显示负数(绿)，比你慢显示正数(红)，一眼看出你该快/慢多少。
   const delta = best < Infinity && own != null ? best - own : null;
   const deltaText = delta == null ? "—" : `${delta > 0 ? "+" : ""}${delta.toFixed(2)}`;
   const deltaCls = delta == null ? "" : delta > 0 ? "slower" : "faster";
-  const deltaNote = delta == null ? "两边都有成绩后显示" : delta < 0 ? "秒 · AI 比你快，你还能再快这么多" : "秒 · AI 比你慢";
+  const deltaNote = delta == null ? "양쪽 기록이 모두 있을 때 표시" : delta < 0 ? "초 · AI가 더 빠릅니다" : "초 · AI가 더 느립니다";
   $("#hero").hidden = false;
   $("#hero").classList.remove("loading");
   $("#hero").ariaBusy = "false";
-  put("hero", `<div class="trackTitle"><span class="heroThumb"><img src="/img/${encodeURIComponent(d.track)}" alt="" onerror="this.style.display='none'">${/_rvs$/i.test(d.track) ? '<i class="reverseMark" aria-label="反向地图"></i>' : ""}</span><div><h2>${esc(d.name)}</h2><span class="dim">${esc(d.track)} · ${d.laps} 圈 · ${esc(d.kind)}图 · ${esc(kartName())}</span></div></div>
+  put("hero", `<div class="trackTitle"><span class="heroThumb"><img src="/img/${encodeURIComponent(d.track)}" alt="" onerror="this.style.display='none'">${/_rvs$/i.test(d.track) ? '<i class="reverseMark" aria-label="리버스 트랙"></i>' : ""}</span><div><h2>${esc(d.name)}</h2><span class="dim">${esc(d.track)} · ${d.laps} 랩 · ${esc(d.kind === "道具" ? "아이템" : d.kind === "竞速" ? "스피드" : d.kind)} · ${esc(kartName())}</span></div></div>
     <div class="tiles">
-      <div class="tile headline" title="${own == null ? "没有记录" : sec(own) + " 秒"}"><span>你的记录 <small>本赛道</small></span><b class="own">${raceTime(own)}</b><em>${own == null ? "游戏里还没有这张图的录像" : "游戏原纪录 · 分:秒:百分秒"}</em></div>
+      <div class="tile headline" title="${own == null ? "기록 없음" : sec(own) + " 秒"}"><span>내 기록 <small>本赛道</small></span><b class="own">${raceTime(own)}</b><em>${own == null ? "游戏里还没有这张图的录像" : "游戏原纪录 · 分:秒:百分秒"}</em></div>
       <div class="tile"><span>对比 AI</span><b class="${deltaCls}">${deltaText}</b><em>${deltaNote}</em></div>
-      <div class="tile" title="${best < Infinity ? sec(best) + " 秒" : "没有成绩"}"><span>AI 最好成绩 <small>全车型</small></span><b>${raceTime(best)}</b><em>${best < Infinity ? "本地图所有车型中的最快成绩 · 分:秒:百分秒" : "这张图还没有 AI 成绩"}</em></div>
+      <div class="tile" title="${best < Infinity ? sec(best) + " 秒" : "기록 없음"}"><span>AI 최고 기록 <small>전체 카트</small></span><b>${raceTime(best)}</b><em>${best < Infinity ? "本트랙所有카트中的최단成绩 · 分:秒:百分秒" : "이 트랙에 아직 AI 기록이 없습니다"}</em></div>
     </div>`);
 }
 
@@ -464,21 +464,21 @@ function hintOf() {
   // This hint is about the selected kart only. mapBest/allJobs cover every kart on the map and must not make a
   // different kart look trained.
   const best = Math.min(currentBestOf(d), historicalBestOf(d));
-  if (!o.hub) return ["派活程序没有开，本机 worker 收不到活。", "点右上角“派活程序”旁边的“启动”。"];
-  if (!panelMachines(o).some(m => m.approved && m.online)) return ["本机 worker 没在线。", "点“派活程序”旁边的“启动后台服务”，稍等它自动接入。"];
+  if (!o.hub) return ["작업 분배기가 꺼져 있어 로컬 워커가 작업을 받을 수 없습니다.", "点右上角“派活程序”旁边的“启动”。"];
+  if (!panelMachines(o).some(m => m.approved && m.online)) return ["로컬 워커가 오프라인입니다.", "点“派活程序”旁边的“백그라운드 서비스 시작”，稍等它自动接入。"];
   if (active.length) {
     const job = active[0];
-    return [`正在训练：${active.length} 个任务 · ${job.name}（已练 ${job.hours.toFixed(2)} / ${job.planned} 小时${job.best != null ? `，最好 ${raceTime(job.best)}` : "，还没跑完过整场"}）。`,
-            job.stage === 1 ? "等它跑完，再点“接着练（第二步）”。刚开始几分钟没有成绩是正常的。" : "随时可以点“导出回放”看它现在怎么跑；跑完后想更快，再点一次“接着练（第二步）”。"];
+    return [`正在训练：${active.length} 个任务 · ${job.name}（已练 ${job.hours.toFixed(2)} / ${job.planned} 시간${job.best != null ? `，최고 ${raceTime(job.best)}` : "，아직 완주 기록 없음"}）。`,
+            job.stage === 1 ? "等它跑完，再点“接着练（第二步）”。刚开始几분기록 없음是正常的。" : "언제든 리플레이를 내보내 주행을 확인할 수 있으며, 완료 후 더 빠르게 하려면 2단계를 다시 실행하세요."];
   }
   const free = panelMachines(o).some(usable);
   if (d.verified && d.jobs.some(job => jobAtSelection(job) && job.oldRules)
       && !d.jobs.some(job => jobAtSelection(job) && !job.oldRules && job.best != null))
-    return [`旧模型按当前车辆配置复跑为 ${sec(d.verified.seconds)} 秒，现场计时为 ${sec(d.verified.pageSeconds)} 秒。`, "下方“旧规则”成绩保留作历史记录；接着练会使用当前车辆配置重新记成绩。"];
-  if (best === Infinity) return ["这辆车在这张图还没有成绩。", free ? "可以从零开始，或借一辆已完赛的车的模型接着练。" : "本机训练位都在忙：等有空位，或者先停掉一个别的任务。"];
-  if (d.latestFirst && !d.jobs.some(job => jobAtSelection(job) && job.stage === 2)) return [`第一步练完了，最好 ${sec(best)} 秒。`, "点“接着练（第二步）”（大约 2 小时），成绩主要靠这一步。"];
-  if (newest == null || newest > best + 0.05) return [`训练里最好 ${sec(best)} 秒，${newest == null ? "还没有导出过回放" : `已导出的回放是 ${sec(newest)} 秒`}。`, "点下面“跑法对比”里的“导出回放”，就能看它的跑法。"];
-  return [`这张图目前最好 ${sec(best)} 秒，回放已经导出。`, "想更快：再点一次“接着练（第二步）”，或者在“自己配一个训练”里换起点、改设置试试。想看 AI 现场开这张图：点右上角“游戏本体 / AI 司机 → 打开游戏”，再选择“AI 开”。"];
+    return [`旧模型按当前车辆配置复跑为 ${sec(d.verified.seconds)} 秒，现场计时为 ${sec(d.verified.pageSeconds)} 秒。`, "下方“旧规则”成绩保留作기록记录；接着练会使用当前车辆配置重新记成绩。"];
+  if (best === Infinity) return ["이 카트는 아직 이 트랙 기록이 없습니다.", free ? "처음부터 시작하거나, 이미 완주한 다른 카트의 라인을 빌려 이어서 훈련할 수 있습니다." : "로컬 훈련 슬롯이 모두 사용 중입니다. 빈 슬롯을 기다리거나 다른 작업을 중지하세요."];
+  if (d.latestFirst && !d.jobs.some(job => jobAtSelection(job) && job.stage === 2)) return [`1단계 완료, 최고 ${sec(best)}초.`, "2단계(약 2시간)를 실행해 기록을 단축하세요."];
+  if (newest == null || newest > best + 0.05) return [`훈련 최고 ${sec(best)}초，${newest == null ? "아직 내보낸 리플레이 없음" : `已导出的回放是 ${sec(newest)} 秒`}。`, "아래 주행 라인 비교에서 리플레이 내보내기를 누르면 주행을 확인할 수 있습니다."];
+  return [`这张图目前최고 ${sec(best)} 秒，回放已经导出。`, "想更快：再点一次“接着练（第二步）”，或者在“고급 훈련 설정”里换시작점、改设置试试。想看 AI 现场开这张图：点右上角“게임 본체 / AI 드라이버 → 打开游戏”，再选择“AI 开”。"];
 }
 
 function workerIsLocal(machine) {
@@ -487,7 +487,7 @@ function workerIsLocal(machine) {
 }
 function workerAddress(machine) {
   const address = String(machine?.address || "").trim();
-  return workerIsLocal(machine) ? "本机" : address;
+  return workerIsLocal(machine) ? "로컬" : address;
 }
 
 function workerMonitorUrl(machine) {
@@ -504,47 +504,47 @@ function renderTrain() {
   const o = S.o, d = S.d, hasModel = d.jobs.some(job => jobAtSelection(job) && job.model && job.best != null);
   const machines = panelMachines(o);
   if (!machines.some(m => m.name === S.machine && usable(m))) S.machine = (machines.find(usable) || {}).name || null;
-  const kartLabel = id => (S.o.karts || []).find(k => k.id === id)?.name || `车型 ${id}`;
+  const kartLabel = id => (S.o.karts || []).find(k => k.id === id)?.name || `카트 ${id}`;
   const machineCard = m => {
     const available = usable(m), slots = Math.max(1, m.slots || 1), running = m.running ?? (m.job ? 1 : 0);
     const ready = m.approved && m.online;
-    const status = !m.approved ? "待接入" : !m.online ? "离线" : !running ? "空闲" : freeSlots(m) > 0 ? "有空位" : "已满";
+    const status = !m.approved ? "연결 대기" : !m.online ? "오프라인" : !running ? "여유" : freeSlots(m) > 0 ? "有空位" : "가득 참";
     const jobs = m.jobs || (m.job ? [{ name: m.job, kart: m.jobKart }] : []);
     const environmentBusy = m.environmentPending || m.environmentState === "preparing";
-    return `<div class="machine ${available ? "" : "off"} ${ready || !m.approved ? "" : "unavailable"} ${m.name === S.machine ? "pick" : ""}" data-worker="${esc(m.name)}" ${m.online ? "" : 'inert aria-disabled="true" title="worker 已离线，暂时无法操作"'} ${available ? `data-machine="${esc(m.name)}" role="button" tabindex="0" aria-pressed="${m.name === S.machine}" aria-label="选择本机 worker ${esc(m.name)}"` : ""}>${m.name === S.machine ? '<span class="machinePick" aria-label="已选">已选</span>' : ""}
-      <div class="machineHead"><b><span class="machineName">${esc(m.name)}</span>${workerIsLocal(m) ? '<small class="machineLocal">本机</small>' : ""}${m.runtime?.device === "cuda" ? '<small class="machineGpu" title="已通过 CUDA 实测">&#9889; GPU</small>' : m.runtime?.device === "cpu" ? '<small class="machineCpu" title="已通过 CPU 实测">&#128034; CPU</small>' : ""}</b><span class="state ${ready && freeSlots(m) > 0 ? "run" : ""}">${status}</span></div>
+    return `<div class="machine ${available ? "" : "off"} ${ready || !m.approved ? "" : "unavailable"} ${m.name === S.machine ? "pick" : ""}" data-worker="${esc(m.name)}" ${m.online ? "" : 'inert aria-disabled="true" title="worker 已오프라인，暂时없음法작업"'} ${available ? `data-machine="${esc(m.name)}" role="button" tabindex="0" aria-pressed="${m.name === S.machine}" aria-label="选择로컬 worker ${esc(m.name)}"` : ""}>${m.name === S.machine ? '<span class="machinePick" aria-label="已选">已选</span>' : ""}
+      <div class="machineHead"><b><span class="machineName">${esc(m.name)}</span>${workerIsLocal(m) ? '<small class="machineLocal">로컬</small>' : ""}${m.runtime?.device === "cuda" ? '<small class="machineGpu" title="已通过 CUDA 实测">&#9889; GPU</small>' : m.runtime?.device === "cpu" ? '<small class="machineCpu" title="已通过 CPU 实测">&#128034; CPU</small>' : ""}</b><span class="state ${ready && freeSlots(m) > 0 ? "run" : ""}">${status}</span></div>
       <span>位置：<strong>${esc(workerAddress(m) || "未知")}</strong> · ${m.cpus ?? "?"} 线程</span>
       ${m.runtime?.device ? `<span title="${esc(m.runtime.python || '')}">训练设备：<strong>${esc(m.runtime.device === 'cuda' ? m.runtime.gpu || 'NVIDIA GPU' : 'CPU')}</strong> · Torch ${esc(m.runtime.torch || '')}</span>` : ""}
-      <div class="machineActions"><div><span>自动负载平衡</span><span class="dim">${esc(m.loadBalance || (m.adaptive ? "单任务使用整机预算，多任务共享" : "重启 worker 后启用动态调节"))}</span></div>
-        <button class="small monitorOpen" data-open="worker-monitor" data-name="${esc(m.name)}" ${!m.online ? 'disabled title="电脑已离线"' : workerMonitorUrl(m) ? `title="${esc(workerMonitorUrl(m))}"` : 'disabled title="尚未获取到电脑 IP"'}>打开监控页面</button></div>
-      ${ready ? `<div class="machineSlots" role="img" aria-label="${slots} 个训练位，${running} 个占用，${freeSlots(m)} 个空闲">${Array.from({ length: slots }, (_, index) => `<i class="machineSlot ${index < running ? "busy" : ""}" title="${index < running ? "训练中" : "空闲训练位"}"></i>`).join("")}</div>
-        <div class="machineSummary"><span><strong>${running}/${slots}</strong> 训练中</span><span class="free">${freeSlots(m)} 空位</span>${m.queued ? `<span>${m.queued} 排队</span>` : ""}</div>` : ""}
-      ${jobs.length ? `<details data-machine-details="${esc(m.name)}"><summary>查看 ${jobs.length} 个任务</summary>${jobs.map(j => `<span class="machineJob" title="${esc(j.name)} · ${esc(kartLabel(j.kart))}">${j.status === "queued" ? "排队 · " : "● "}${esc(j.name)}</span>`).join("")}</details>` : ""}
+      <div class="machineActions"><div><span>自动负载平衡</span><span class="dim">${esc(m.loadBalance || (m.adaptive ? "单任务使用整机预算，多任务共享" : "워커 재시작 후 동적 조절 활성화"))}</span></div>
+        <button class="small monitorOpen" data-open="worker-monitor" data-name="${esc(m.name)}" ${!m.online ? 'disabled title="PC 오프라인"' : workerMonitorUrl(m) ? `title="${esc(workerMonitorUrl(m))}"` : 'disabled title="PC IP 미확인"'}>모니터링 열기</button></div>
+      ${ready ? `<div class="machineSlots" role="img" aria-label="${slots} 个训练位，${running} 个占用，${freeSlots(m)} 个여유">${Array.from({ length: slots }, (_, index) => `<i class="machineSlot ${index < running ? "busy" : ""}" title="${index < running ? "훈련 중" : "여유 슬롯"}"></i>`).join("")}</div>
+        <div class="machineSummary"><span><strong>${running}/${slots}</strong> 훈련 중</span><span class="free">여유 ${freeSlots(m)}</span>${m.queued ? `<span>${m.queued} 排队</span>` : ""}</div>` : ""}
+      ${jobs.length ? `<details data-machine-details="${esc(m.name)}"><summary>작업 ${jobs.length}개 보기</summary>${jobs.map(j => `<span class="machineJob" title="${esc(j.name)} · ${esc(kartLabel(j.kart))}">${j.status === "queued" ? "排队 · " : "● "}${esc(j.name)}</span>`).join("")}</details>` : ""}
       ${m.resourceWait ? `<span class="dim">${esc(m.resourceWait)}</span>` : ""}
-      ${m.approved ? `<button class="small" data-act="worker-environment" data-name="${esc(m.name)}" ${!m.online || !m.environmentManage || environmentBusy ? "disabled" : ""} title="${m.environmentManage ? '自动选择 CUDA 或 CPU 环境；如有训练，将等待结束后执行' : '更新项目并重启后台服务后，可从这里准备环境'}">${m.environmentPending ? "等待安装" : m.environmentState === "preparing" ? "正在准备环境…" : m.environmentState === "failed" ? "重试安装环境" : "安装/检查训练环境"}</button>${!m.environmentManage ? '<span class="dim">worker 版本较旧，更新项目后重启后台服务</span>' : ""}` : ""}</div>`;
+      ${m.approved ? `<button class="small" data-act="worker-environment" data-name="${esc(m.name)}" ${!m.online || !m.environmentManage || environmentBusy ? "disabled" : ""} title="${m.environmentManage ? '自动选择 CUDA 或 CPU 环境；如有训练，将等待结束后실행' : '更新项目并重启后台服务后，可从这里准备环境'}">${m.environmentPending ? "等待安装" : m.environmentState === "preparing" ? "환경 준비 중…" : m.environmentState === "failed" ? "다시 시도安装环境" : "훈련 환경 설치/검사"}</button>${!m.environmentManage ? '<span class="dim">worker 版本较旧，更新项目后重启后台服务</span>' : ""}` : ""}</div>`;
   };
   const canContinue = hasModel || S.borrow !== null || d.latestFirst;
   const expanded = [...document.querySelectorAll("#train details[open]")].map(el => el.dataset.machineDetails);
-  const machineCards = machines.map(machineCard).join("") || `<p class="dim">本机 worker 未在线，请启动后台服务。</p>`;
-  const statusNote = d.jobs.some(job => jobAtSelection(job) && job.active && job.stage === 1) ? "现在第一步正在练，等它跑完再点第二步。" : hasModel ? "这辆车在这张图已有模型，推荐接着练。" : "这辆车在这张图还没有可用模型：可以从零开始，也可以借别的车的跑法。";
-  const rhythm = `比赛设置 ${esc(taskRaceLabel())}；操作频率 ${esc(taskFrequencyNow())} Hz（${16 * taskRepeatNow()}ms · repeat=${taskRepeatNow()}）。`;
-  const destination = `${S.machine ? `训练将在本机 worker（${esc(S.machine)}）上运行。` : "本机 worker 未在线，右下角按钮暂时点不了。"}　${rhythm}${canContinue ? "" : "　第二步要等第一步练出成绩，或先借一辆有成绩的车。"}`;
+  const machineCards = machines.map(machineCard).join("") || `<p class="dim">로컬 worker 未온라인，请백그라운드 서비스 시작。</p>`;
+  const statusNote = d.jobs.some(job => jobAtSelection(job) && job.active && job.stage === 1) ? "현재 1단계 훈련 중입니다. 완료 후 2단계를 시작하세요." : hasModel ? "이 카트는 이미 이 트랙 모델이 있으므로 2단계(이어서 훈련)를 권장합니다." : "이 카트는 아직 사용 가능한 모델이 없습니다. 처음부터 시작하거나 다른 카트의 라인을 참고할 수 있습니다.";
+  const rhythm = `比赛设置 ${esc(taskRaceLabel())}；작업빈도 ${esc(taskFrequencyNow())} Hz（${16 * taskRepeatNow()}ms · repeat=${taskRepeatNow()}）。`;
+  const destination = `${S.machine ? `로컬 워커(${esc(S.machine)})에서 실행됩니다.` : "로컬 워커가 오프라인이라 우측 하단 버튼을 누를 수 없습니다."}　${rhythm}${canContinue ? "" : "　2단계는 1단계 기록이 있거나 참고할 카트를 선택해야 시작할 수 있습니다."}`;
   put("train", `<div class="trainColumns">
-    <div class="trainLeft"><div class="trainColHead"><h2>本机训练</h2><span class="dim">worker 状态</span></div>
+    <div class="trainLeft"><div class="trainColHead"><h2>로컬 훈련</h2><span class="dim">워커 상태</span></div>
       <div class="machines" id="trainMachines">${machineCards}</div>
       <p id="trainStatusNote">${statusNote}</p>
       <p class="dim" id="trainDestination">${destination}</p></div>
-    <div class="steps"><div class="step stack"><div class="head"><b>第一步：从零开始学</b><br><span>教它跑完全程、学会漂移攒氮气，练出来的成绩还比较粗。已经有模型再点会另开一次从零训练，一般不需要。</span></div>
-      <div class="controls"><label class="hours"><input type="number" data-hours="start" min="0.1" max="24" step="0.5" value="${S.hours.start}"> 小时</label><span class="taskControlHint">用右下角按钮开始</span></div></div>
-    <div class="step stack"><div class="head"><b>第二步：接着练（成绩主要靠这一步）</b><br><span>默认从本车在这张图最快的模型接着练。也可以显式借别的车的走线当起点——借的只是跑法，成绩要用本车物理重新跑才算数，对方数据一个字节不动。</span></div>
-      <div class="controls"><label>借鉴谁：<select id="borrowSelect" data-borrow>
-         <option value="" ${S.borrow === null && !S.fromFirst ? "selected" : ""}>不借鉴（用本车自己的最快模型）</option>
-         ${d.latestFirst ? `<option value="__latest_first__" ${S.fromFirst ? "selected" : ""}>本车最近一次第一步（${sec(d.latestFirst.seconds)} 秒）</option>` : ""}
+    <div class="steps"><div class="step stack"><div class="head"><b>1단계: 처음부터 학습</b><br><span>완주와 드리프트·부스터 충전을 처음부터 학습합니다. 이미 모델이 있다면 2단계로 이어서 훈련하는 편이 좋습니다.</span></div>
+      <div class="controls"><label class="hours"><input type="number" data-hours="start" min="0.1" max="24" step="0.5" value="${S.hours.start}"> 시간</label><span class="taskControlHint">우측 하단 버튼으로 시작</span></div></div>
+    <div class="step stack"><div class="head"><b>2단계: 이어서 훈련 (기록 단축)</b><br><span>기본적으로 현재 카트의 최고 모델에서 이어서 훈련합니다. 다른 카트의 주행 라인을 시작점으로 빌려올 수도 있습니다(원본 모델은 변경되지 않음).</span></div>
+      <div class="controls"><label>라인 참고 카트：<select id="borrowSelect" data-borrow>
+         <option value="" ${S.borrow === null && !S.fromFirst ? "selected" : ""}>참고 안 함 (현재 카트의 최고 모델 사용)</option>
+         ${d.latestFirst ? `<option value="__latest_first__" ${S.fromFirst ? "selected" : ""}>현재 카트 최근 1단계 (${sec(d.latestFirst.seconds)}초)</option>` : ""}
          ${(d.borrowable || []).map(k => `<option value="${k.id}" ${k.id === S.borrow ? "selected" : ""}>${esc(k.name)}（${sec(k.seconds)} 秒）</option>`).join("")}
       </select></label>
-      <button class="small" data-act="borrow-refresh" aria-label="刷新借鉴列表" ${S.listsRefreshing ? "disabled" : ""}>${S.listsRefreshing ? "刷新中…" : "刷新"}</button>
-      <label class="hours"><input type="number" data-hours="next" min="0.1" max="24" step="0.5" value="${S.hours.next}"> 小时</label>
-      <span class="taskControlHint">${canContinue ? "用右下角按钮接着练" : "先有成绩或选择借鉴后才能接着练"}</span></div></div></div></div>`);
+      <button class="small" data-act="borrow-refresh" aria-label="목록 새로고침" ${S.listsRefreshing ? "disabled" : ""}>${S.listsRefreshing ? "새로고침 중…" : "새로고침"}</button>
+      <label class="hours"><input type="number" data-hours="next" min="0.1" max="24" step="0.5" value="${S.hours.next}"> 시간</label>
+      <span class="taskControlHint">${canContinue ? "우측 하단 버튼으로 이어서 훈련" : "기록이 있거나 참고 카트를 선택해야 시작 가능"}</span></div></div></div></div>`);
   // The hours/borrowing fields may keep the form focused for minutes. Machine state and dispatch availability
   // still follow each overview, without replacing those fields or losing what the user is typing.
   put("trainMachines", machineCards);
@@ -555,26 +555,26 @@ function renderTrain() {
   syncTaskPrimary();
 }
 
-// ---- 自己配一个训练 ----
+// ---- 고급 훈련 설정 ----
 // [value, label] of every model of this map and kart a run can start from, the fastest job first.
 function customStarts() {
   return [...S.d.jobs].filter(job => jobAtSelection(job))
     .sort((a, b) => (a.best ?? 1e9) - (b.best ?? 1e9)).flatMap(job => [
     job.model && job.imported ? [job.name, `导入 · ${job.imported.filename}（文件名用时，未复测）`] :
-    job.model && job.best != null ? [job.name, `${job.name} · 最好那场 ${sec(job.best)} 秒`] : null,
+    job.model && job.best != null ? [job.name, `${job.name} · 최고那场 ${sec(job.best)} 秒`] : null,
     job.last ? [job.name + ":last", job.imported ? `导入 · ${job.imported.filename}（最后模型，未复测）` : `${job.name} · 最后的网络`] : null]).filter(Boolean);
 }
 
 async function importModel(file) {
   if (!file) return;
   const button = $("#importModelButton");
-  if (button) { button.disabled = true; button.textContent = "正在导入…"; }
+  if (button) { button.disabled = true; button.textContent = "가져오는 중…"; }
   try {
     if (!file.size || file.size > 64 * 1024 * 1024) throw new Error("PT 文件为空或超过 64 MB。");
     const response = await fetch("/api/model-import", { method: "POST", headers: {
       "Content-Type": "application/octet-stream", "X-Model-Filename": encodeURIComponent(file.name) }, body: file });
     const result = await response.json();
-    if (!response.ok || !result.ok) throw new Error(result.error || result.text || "导入失败");
+    if (!response.ok || !result.ok) throw new Error(result.error || result.text || "가져오기 실패");
     const dialog = $("#transferDialog");
     if (dialog?.open) dialog.close();
     setTaskLevel("advanced");
@@ -589,7 +589,7 @@ async function importModel(file) {
     note(true, result.text);
   } catch (error) { note(false, error.message); }
   finally {
-    if (button) { button.disabled = false; button.textContent = "导入模型 · PT"; }
+    if (button) { button.disabled = false; button.textContent = "모델 가져오기 · PT"; }
     $("#importModelFile").value = "";
   }
 }
@@ -604,12 +604,13 @@ function customChanges() {
   return [...S.d.knobs.filter(customChanged).map(knob => knob.name === "--seed"
             ? `${knob.label}：${customValue(knob)}` : POSITION_FLAGS.includes(knob.name)
               ? `${knob.label}：${positionLabel(customValue(knob))}` : `${knob.label} ${customStandard(knob)} → ${customValue(knob)}`),
+          ...(S.custom.ksvRef ? [`KSV 참고: ${S.custom.ksvRef.source} (${sec(S.custom.ksvRef.seconds)}초)`] : []),
           ...S.d.switches.filter(item => S.custom.switches[item.name]).map(item => item.label)];
 }
 function customDiff() {
   const rows = customChanges();
-  return rows.length ? `和标准做法的差别（${rows.length} 处）：<b>${rows.map(esc).join("；")}</b>`
-    : `现在和标准做法完全一样：${S.custom.start ? "等于“接着练（第二步）”，只是起点由你选" : "等于“第一步”"}。`;
+  return rows.length ? `기본 설정과 다른 항목 (${rows.length}개): <b>${rows.map(esc).join("；")}</b>`
+    : `현재 기본 설정과 동일합니다: ${S.custom.start ? "2단계(이어서 훈련)와 동일 (시작 모델만 지정)" : "1단계(처음부터)와 동일"}.`;
 }
 // Typing in a box updates the summary line and the 已改 marks only: the form is never redrawn under the cursor.
 function customNote() {
@@ -622,14 +623,14 @@ function customNote() {
 }
 
 const POSITION_FLAGS = ["--start-section", "--local-section-start", "--local-section-end"];
-const POSITION_LABELS = ["中途练习起点", "加罚范围起点", "加罚范围终点"];
+const POSITION_LABELS = ["중간 연습 시작점", "페널티 구간 시작", "페널티 구간 끝"];
 const positionValue = flag => { const text = S.custom.values[flag]; return text == null || text === "" ? -1 : Number(text); };
 const courseData = () => S.course?.track === S.track ? S.course.data : null;
 function positionLabel(id) {
-  if (id === -1) return "未指定";
+  if (id === -1) return "미지정";
   const course = courseData(), section = course?.sections.find(row => row.id === id);
-  if (!section) return `位置 ${id}（待核对）`;
-  return `${section.distance == null ? "岔路" : `本圈约 ${Math.min(99, Math.round(section.distance / Math.max(course.lapLength, 1) * 100))}% 处`} · 编号 ${id}`;
+  if (!section) return `구간 ${id} (확인 중)`;
+  return `${section.distance == null ? "분기점" : `현재 랩 약 ${Math.min(99, Math.round(section.distance / Math.max(course.lapLength, 1) * 100))}% 지점`} · 번호 ${id}`;
 }
 function positionProblem() {
   const [start, low, high] = POSITION_FLAGS.map(positionValue), course = courseData();
@@ -637,16 +638,16 @@ function positionProblem() {
   if (course) {
     for (const id of [start, low, high]) if (id !== -1 && !course.sections.some(s => s.id === id)) return "选中的赛道位置不存在，请重新选择。";
     if (start !== -1 && !course.sections.find(s => s.id === start)?.start) return "这个位置不能安全地中途起步，请换一个位置。";
-  } else if ([start, low, high].some(id => id !== -1) || penalty > 0) return "请先等赛道位置图读取完成，再核对选择的位置。";
+  } else if ([start, low, high].some(id => id !== -1) || penalty > 0) return "请先等트랙 위치 맵读取完成，再核对选择的位置。";
   if (low !== -1 && high !== -1 && low > high) return "范围起始编号大于结束编号，请重新选择范围。";
-  if (penalty > 0 && (low === -1 || high === -1)) return "请选齐加罚范围的起点和终点。";
+  if (penalty > 0 && (low === -1 || high === -1)) return "请选齐페널티 구간的시작점和终点。";
   return "";
 }
 async function loadCourse(force = false) {
   if (!force && S.course?.track === S.track) return;
   const request = S.course = { track: S.track, data: null, error: "" };
   try { request.data = await get(`/api/sections?track=${encodeURIComponent(request.track)}`); }
-  catch (error) { request.error = "赛道位置图没有读出来。请重试；若一直失败，关闭面板窗口后重新打开。"; }
+  catch (error) { request.error = "트랙 위치 맵没有读出来。请다시 시도；若一直失败，关闭面板窗口后重新打开。"; }
   if (S.course === request && S.d) renderPositions();
 }
 function renderPositions() {
@@ -659,21 +660,21 @@ function renderPositions() {
     const value = positionValue(flag), rows = (course?.sections || []).filter(s => i !== 0 || s.start);
     const missing = value !== -1 && !rows.some(s => s.id === value);
     return `<div class="field ${S.custom.pick === flag ? "picking" : ""}" data-position-field="${flag}">
-      <div class="pickHead"><b>${POSITION_LABELS[i]}</b><button class="small" data-pick-position="${flag}" aria-pressed="${S.custom.pick === flag}" ${ready ? "" : "disabled"}>在图上选</button></div>
+      <div class="pickHead"><b>${POSITION_LABELS[i]}</b><button class="small" data-pick-position="${flag}" aria-pressed="${S.custom.pick === flag}" ${ready ? "" : "disabled"}>맵에서 선택</button></div>
       <select data-knob="${flag}" aria-label="${POSITION_LABELS[i]}" ${ready ? "" : "disabled"}>
-        <option value="-1" ${value === -1 ? "selected" : ""}>${i === 0 ? "随机选择（标准）" : "未选择"}</option>
+        <option value="-1" ${value === -1 ? "selected" : ""}>${i === 0 ? "랜덤 선택 (기본)" : "미선택"}</option>
         ${missing ? `<option value="${value}" selected>${esc(positionLabel(value))} · 请重新选择</option>` : ""}
         ${rows.map(s => `<option value="${s.id}" ${value === s.id ? "selected" : ""}>${esc(positionLabel(s.id))}</option>`).join("")}</select>
-      <span>${i === 0 ? "蓝色标记是实际发车位置；灰色路段中有些位置不适合发车。" : i === 1 ? "先选起点，再选终点，橙色道路是实际加罚范围。" : "点击图上两处后按编号取范围，包含两端；可能含岔路，以高亮为准。"}</span></div>`;
+      <span>${i === 0 ? "파란색 표시가 실제 출발 위치이며, 회색 구간 중 일부는 출발할 수 없습니다." : i === 1 ? "시작점과 끝점을 차례로 선택하세요. 주황색 도로가 추가 페널티 구간입니다." : "맵의 두 지점을 클릭해 구간을 지정합니다(강조된 영역 기준)."}</span></div>`;
   }).join("");
   const penalty = S.d.knobs.find(k => k.name === "--local-wall-penalty");
-  host.innerHTML = `<h3>在赛道图上选练习位置（可选）</h3><p>“段”是游戏划分的一块道路，和第几个弯没有一一对应关系。直接点图选位置，无需记编号。正式计时赛始终从正式起点发车。</p>
-    <div class="positionLayout"><div><div class="positionMap" id="positionMap">${ready ? positionSvg(course) : `<p style="padding:32px 16px">${esc(error || "正在读取赛道位置图…")}</p>`}
-      <div class="positionLegend"><span><i style="background:#3fb950"></i>正式起点 / 行驶方向</span><span><i style="background:#4c9aff"></i>练习起点</span><span><i style="background:#ff9a2e"></i>加罚范围</span></div></div>
+  host.innerHTML = `<h3>트랙 맵에서 연습 위치 선택 (선택)</h3><p>맵 위의 도로 구간을 클릭해 바로 위치를 지정할 수 있습니다. 타임어택 평가는 항상 정식 출발선에서 시작합니다.</p>
+    <div class="positionLayout"><div><div class="positionMap" id="positionMap">${ready ? positionSvg(course) : `<p style="padding:32px 16px">${esc(error || "트랙 위치 맵 불러오는 중…")}</p>`}
+      <div class="positionLegend"><span><i style="background:#3fb950"></i>정식 출발선 / 주행 방향</span><span><i style="background:#4c9aff"></i>연습 시작점</span><span><i style="background:#ff9a2e"></i>페널티 구간</span></div></div>
       <p id="positionStatus" role="status" aria-live="polite"></p>
-      ${error ? '<button class="small" data-act="positions-retry">重新读取位置图</button>' : ""}
-      <div class="row"><button class="small" data-act="positions-clear">恢复随机起步 / 清除范围</button><button class="small" data-act="positions-flip">左右翻转位置图</button></div></div>
-      <div class="positionControls">${controls}<label class="field"><b>${esc(penalty.label)}</b><input type="number" data-knob="${penalty.name}" min="${penalty.low}" max="${penalty.high}" step="any" value="${esc(S.custom.values[penalty.name] ?? "")}" placeholder="不启用（0）"><span>${esc(penalty.help)}</span></label></div></div>
+      ${error ? '<button class="small" data-act="positions-retry">위치 맵 다시 불러오기</button>' : ""}
+      <div class="row"><button class="small" data-act="positions-clear">랜덤 출발 복원 / 구간 초기화</button><button class="small" data-act="positions-flip">위치 맵 좌우 반전</button></div></div>
+      <div class="positionControls">${controls}<label class="field"><b>${esc(penalty.label)}</b><input type="number" data-knob="${penalty.name}" min="${penalty.low}" max="${penalty.high}" step="any" value="${esc(S.custom.values[penalty.name] ?? "")}" placeholder="사용 안 함（0）"><span>${esc(penalty.help)}</span></label></div></div>
     <p id="positionSummary" role="status" aria-live="polite"></p>`;
   customNote();
 }
@@ -690,16 +691,16 @@ function positionSvg(course) {
   }).join("");
   const hits = course.sections.map(s => {
     const d = s.points.map((p, i) => `${i ? "L" : "M"}${px(p[0]).toFixed(1)},${py(p[1]).toFixed(1)}`).join(" ");
-    const label = `${positionLabel(s.id)}${s.start ? "，可设为练习起点" : "，不可设为练习起点"}`;
+    const label = `${positionLabel(s.id)}${s.start ? "，可设为연습 시작점" : "，不可设为연습 시작점"}`;
     return `<g class="segmentChoice" data-position-id="${s.id}" role="button" tabindex="0" aria-label="${esc(label)}"><title>${esc(label)}</title><path class="segmentHit" d="${d}"/></g>`;
   }).join("");
   const markers = course.sections.filter(s => s.start).map(s => `<circle data-start-marker="${s.id}" cx="${px(s.start[0])}" cy="${py(s.start[1])}" r="7" fill="#4c9aff" stroke="#e8eef5" stroke-width="2" style="display:none;pointer-events:none"/>`).join("");
   const [x, z] = course.official.point, [dx, dz] = course.official.forward;
   const ox = px(x), oy = py(z), angle = Math.atan2(-dz, S.flip ? -dx : dx) * 180 / Math.PI;
-  return `<svg viewBox="0 0 ${W} ${H}" aria-label="${esc(S.d.name)}赛道位置图" role="group">${paths}${hits}${markers}
+  return `<svg viewBox="0 0 ${W} ${H}" aria-label="${esc(S.d.name)}트랙 위치 맵" role="group">${paths}${hits}${markers}
     <g pointer-events="none"><circle cx="${ox}" cy="${oy}" r="7" fill="#3fb950" stroke="#0b1119" stroke-width="2"/>
       <path d="M12,-5 L25,0 L12,5 Z" fill="#3fb950" transform="translate(${ox},${oy}) rotate(${angle})"/>
-      <text x="${ox}" y="${oy - 15}" fill="#7de59a" font-size="14" text-anchor="middle" stroke="#0b1119" stroke-width="4" paint-order="stroke">正式起点</text></g></svg>`;
+      <text x="${ox}" y="${oy - 15}" fill="#7de59a" font-size="14" text-anchor="middle" stroke="#0b1119" stroke-width="4" paint-order="stroke">정식 출발선</text></g></svg>`;
 }
 function updatePositionMap() {
   const course = courseData(), [start, low, high] = POSITION_FLAGS.map(positionValue);
@@ -710,13 +711,13 @@ function updatePositionMap() {
   }
   for (const marker of document.querySelectorAll("#positionMap [data-start-marker]")) marker.style.display = Number(marker.dataset.startMarker) === start ? "" : "none";
   const status = $("#positionStatus");
-  if (status) status.textContent = `正在选择：${POSITION_LABELS[POSITION_FLAGS.indexOf(S.custom.pick)]}。${S.custom.pick === POSITION_FLAGS[0] ? "点击道路设置发车位置。" : "点击道路设置范围边界。"}`;
+  if (status) status.textContent = `선택 중: ${POSITION_LABELS[POSITION_FLAGS.indexOf(S.custom.pick)]}。${S.custom.pick === POSITION_FLAGS[0] ? "도로를 클릭해 출발 위치를 지정하세요." : "도로를 클릭해 구간 경계를 지정하세요."}`;
   const summary = $("#positionSummary");
   if (!summary) return;
   const penalty = Number(S.custom.values["--local-wall-penalty"] || 0);
   const count = course?.sections.filter(s => low >= 0 && high >= low && s.id >= low && s.id <= high).length || 0;
   const problem = positionProblem();
-  summary.textContent = problem || `中途练习：${start === -1 ? "随机起步" : positionLabel(start)}。${penalty > 0 ? `橙色范围共 ${count} 个分区，每拍碰墙额外扣 ${penalty} 米进度。` : count ? `已选 ${count} 个分区；额外扣分为 0，尚未启用加罚。` : "局部加罚未启用。"}${start !== -1 && Number(S.custom.values["--official"] || 0.25) === 1 ? " 正式起点比例为 1，中途练习起点不会使用。" : ""}`;
+  summary.textContent = problem || `중간 연습: ${start === -1 ? "랜덤 출발" : positionLabel(start)}。${penalty > 0 ? `주황색 구간 ${count}개, 벽 충돌 시 틱당 ${penalty}m 추가 차감.` : count ? `${count}개 구간 선택됨 (추가 페널티가 0이라 미적용).` : "국소 페널티 미사용。"}${start !== -1 && Number(S.custom.values["--official"] || 0.25) === 1 ? " 정식 출발선比例为 1，중간 연습 시작점不会使用。" : ""}`;
   summary.classList.toggle("warnText", Boolean(problem) || (count > 0 && penalty === 0));
 }
 function choosePosition(id) {
@@ -741,33 +742,46 @@ function choosePosition(id) {
 
 function renderCustom() {
   const d = S.d, c = S.custom, starts = customStarts(), machines = customMachines();
-  if (d.outdated) return put("custom", `<h2>自己配一个训练</h2><p class="warnText" style="margin-top:8px">面板程序还是更新之前开的那个：把面板的黑窗口关掉，再双击 start.bat 打开，这一块和任务表里的新按钮才能用。训练不受影响。</p>`);
+  if (d.outdated) return put("custom", `<h2>고급 훈련 설정</h2><p class="warnText" style="margin-top:8px">面板程序还是更新之前开的那个：把面板的黑窗口关掉，再双击 start.bat 打开，这一块和任务表里的新按钮才能用。训练不受影响。</p>`);
   if (c.start === undefined || (c.start && !starts.some(([value]) => value === c.start))) c.start = starts.length ? starts[0][0] : "";
   if (!machines.some(m => m.name === c.machine)) c.machine = (machines.find(m => freeSlots(m) > 0) || machines[0] || {}).name || null;
-  const machineOptions = machines.map(m => `<option value="${esc(m.name)}" ${m.name === c.machine ? "selected" : ""}>${esc(workerAddress(m) || "本机")} · ${esc(m.name)} · ${freeSlots(m) > 0 ? `有 ${freeSlots(m)} 个空位` : "位置已满，新任务排队"}</option>`).join("") || `<option value="">本机 worker 未在线</option>`;
+  const machineOptions = machines.map(m => `<option value="${esc(m.name)}" ${m.name === c.machine ? "selected" : ""}>${esc(workerAddress(m) || "로컬")} · ${esc(m.name)} · ${freeSlots(m) > 0 ? `여유 슬롯 ${freeSlots(m)}개` : "位置가득 참，新任务排队"}</option>`).join("") || `<option value="">로컬 worker 未온라인</option>`;
   const box = knob => `<label class="field ${customChanged(knob) ? "changed" : ""}"><b>${esc(knob.label)}</b>
-      <input type="number" step="any" min="${knob.low}" max="${knob.high}" data-knob="${esc(knob.name)}" value="${esc(c.values[knob.name] ?? "")}" placeholder="${knob.name === "--seed" ? "自动随机" : `标准 ${customStandard(knob)}`}">
+      <input type="number" step="any" min="${knob.low}" max="${knob.high}" data-knob="${esc(knob.name)}" value="${esc(c.values[knob.name] ?? "")}" placeholder="${knob.name === "--seed" ? "자동 랜덤" : `표준 ${customStandard(knob)}`}">
       <span>${esc(knob.help)}</span></label>`;
-  put("custom", `<div class="row between"><h2>自己配一个训练</h2></div>
-    <p class="dim">${d.finishVersion === 1 ? "新建任务默认启用终点信息，可从旧模型接着练。已有任务续训保留原观测；是否实际启用、过线库存及末段用时可在下方任务表查看。" : "面板服务尚未同步终点用气展示，请关闭面板黑窗口并重新打开 start.bat；现有训练不受影响。"}</p>
-    <p class="dim">上面两个按钮是固定做法。这里从哪起步、练多久、奖励怎么给都由你定：除随机种子外，空着的格子就是标准值；种子留空时每次派单自动随机，填整数可复现。用的还是同一个训练程序。想知道某一项有没有用，就只改这一项派一个，再派一个什么都不改的当对照，比两个任务的“近 ${d.recent} 场中位数”。只比“最好”容易被运气骗：同一个任务里，各场计时赛的成绩能差好几秒。</p>
+  put("custom", `<div class="row between"><h2>고급 훈련 설정</h2></div>
+    <p class="dim">${d.finishVersion === 1 ? "새 작업은 기본적으로 결승선 정보가 활성화되며 기존 모델에서 이어서 훈련할 수 있습니다. 활성화 여부 및 세부 기록은 작업 목록에서 확인할 수 있습니다." : "패널 서비스가 최신 버전이 아닙니다. 콘솔 창을 닫고 start.bat을 다시 실행하세요."}</p>
+    <p class="dim">上面两个按钮是固定做法。这里从哪起步、练多久、奖励怎么给都由你定：除랜덤 시드外，空着的格子就是표준值；种子留空时每次派单자동 랜덤，填整数可复现。用的还是同一个训练程序。想知道某一项有没有用，就只改这一项派一个，再派一个什么都不改的当对照，比两个任务的“近 ${d.recent} 场중앙값数”。只比“최고”容易被运气骗：同一个任务里，各场计时赛的成绩能差好几秒。</p>
     <div class="fields">
-      <div class="field"><div class="fieldHead"><label for="customStart"><b>从哪个模型接着练</b></label><button class="small" data-act="custom-refresh" aria-label="刷新模型列表" ${S.listsRefreshing ? "disabled" : ""}>${S.listsRefreshing ? "刷新中…" : "刷新"}</button></div><select id="customStart"><option value="" ${c.start === "" ? "selected" : ""}>从零开始（和第一步一样）</option>
+      <div class="field"><div class="fieldHead"><label for="customStart"><b>이어서 훈련할 모델</b></label><button class="small" data-act="custom-refresh" aria-label="모델 목록 새로고침" ${S.listsRefreshing ? "disabled" : ""}>${S.listsRefreshing ? "새로고침 중…" : "새로고침"}</button></div><select id="customStart"><option value="" ${c.start === "" ? "selected" : ""}>처음부터 시작 (1단계와 동일)</option>
         ${starts.map(([value, label]) => `<option value="${esc(value)}" ${value === c.start ? "selected" : ""}>${esc(label)}</option>`).join("")}</select>
-        <span>默认从最好那场的模型继续；也可选择导入的 PT 或最后模型。</span></div>
-      <div class="field"><div class="fieldHead"><label for="customMachine"><b>本机训练位置</b></label><button class="small" data-act="custom-refresh" aria-label="刷新本机 worker 状态" ${S.listsRefreshing ? "disabled" : ""}>${S.listsRefreshing ? "刷新中…" : "刷新"}</button></div><select id="customMachine">${machineOptions}</select>
-        <span>本机位置在忙也能派：任务排队，前一个结束后自动开始。</span></div>
-      <label class="field"><b>练多久（小时）</b><input type="number" id="customHours" min="0.05" max="24" step="0.5" value="${esc(isFinite(c.hours) ? c.hours : "")}">
-        <span>0.05 到 24。</span></label>
-      <label class="field"><b>备注（可不填）</b><input id="customTag" maxlength="16" value="${esc(c.tag)}" placeholder="比如 wsp2">
-        <span>会写进任务名，方便以后认出来。只能用字母和数字，字母开头。</span></label>
-      ${typeof backbonesCatalog === "function" ? `<label class="field"><b>单图骨干架构</b><select id="customArchSelect">${backbonesCatalog().map(row => `<option value="${esc(row.id)}"${row.id === (S.singleArch || "mlp_82") ? " selected" : ""}>${esc(row.label)}</option>`).join("")}</select><span>默认 mlp_82；可选 mlp_82_wide / pro_137 等新架构。</span></label>` : ""}
+        <span>기본적으로 최고 기록 모델에서 이어가며, 가져온 PT나 마지막 모델도 선택 가능합니다。</span></div>
+      <div class="field"><div class="fieldHead"><label for="customMachine"><b>로컬 실행 위치</b></label><button class="small" data-act="custom-refresh" aria-label="로컬 워커 상태 새로고침" ${S.listsRefreshing ? "disabled" : ""}>${S.listsRefreshing ? "새로고침 중…" : "새로고침"}</button></div><select id="customMachine">${machineOptions}</select>
+        <span>슬롯이 가득 차도 대기열에 등록되어 이전 작업 종료 후 자동 시작됩니다。</span></div>
+      <label class="field"><b>훈련 시간 (시간)</b><input type="number" id="customHours" min="0.05" max="24" step="0.5" value="${esc(isFinite(c.hours) ? c.hours : "")}">
+        <span>0.05 ~ 24시간</span></label>
+      <label class="field"><b>메모 태그 (선택)</b><input id="customTag" maxlength="16" value="${esc(c.tag)}" placeholder="예: wsp2">
+        <span>작업 이름에 포함되어 구분하기 쉬워집니다. 영문자로 시작하는 영문/숫자만 가능합니다.</span></label>
+      ${typeof backbonesCatalog === "function" ? `<label class="field"><b>단일 트랙 백본 아키텍처</b><select id="customArchSelect">${backbonesCatalog().map(row => `<option value="${esc(row.id)}"${row.id === (S.singleArch || "mlp_82") ? " selected" : ""}>${esc(row.label)}</option>`).join("")}</select><span>기본 mlp_82 (mlp_82_wide / pro_137 등 선택 가능)。</span></label>` : ""}
     </div>
     <div class="fields">${d.knobs.filter(k => !POSITION_FLAGS.includes(k.name) && k.name !== "--local-wall-penalty").map(box).join("")}</div>
-    <details class="positionPicker" ${c.positionsOpen ? "open" : ""}><summary>高级设置：赛道起点与局部加罚</summary><div id="customPositions"></div></details>
+    <div class="field ${c.ksvRef ? "changed" : ""}" style="margin:10px 0">
+      <div class="fieldHead">
+        <b>참고 KSV 리플레이 (선택)</b>
+        <div class="row" style="gap:6px">
+          <button type="button" class="small" data-act="custom-ksv-pick" ${c.ksvBusy ? "disabled" : ""}>${c.ksvBusy ? "분석 중…" : (c.ksvRef ? "KSV 다시 업로드" : "참고 KSV 업로드")}</button>
+          ${c.ksvRef ? `<button type="button" class="small" data-act="custom-ksv-clear" ${c.ksvBusy ? "disabled" : ""}>지우기</button>` : ""}
+        </div>
+      </div>
+      <input type="file" id="customKsvFile" accept=".ksv" hidden>
+      <span>${c.ksvRef
+        ? `로드됨: <b>${esc(c.ksvRef.source)}</b> · ${sec(c.ksvRef.seconds)} 초 (결승선 진행도 ${Math.round(c.ksvRef.finishProgress || 0)} m）`
+        : "현재 트랙의 .ksv 리플레이를 경로/속도 참고용으로 업로드합니다. KSV 속도 보상 또는 KSV 경로 보상(> 0)과 함께 적용됩니다."}</span>
+    </div>
+    <details class="positionPicker" ${c.positionsOpen ? "open" : ""}><summary>고급 설정: 트랙 시작 구간 및 국소 벽 페널티</summary><div id="customPositions"></div></details>
     ${d.switches.map(item => `<label class="switch"><input type="checkbox" data-switch="${esc(item.name)}" ${c.switches[item.name] ? "checked" : ""}><span><b>${esc(item.label)}</b>${esc(item.help)}</span></label>`).join("")}
     <p id="customDiff">${customDiff()}</p>
-    <div class="row"><button data-act="custom-reset">全部恢复标准</button><span class="taskControlHint">用右下角按钮开始进阶训练</span></div>`);
+    <div class="row"><button data-act="custom-reset">기본값으로 복원</button><span class="taskControlHint">우측 하단 버튼으로 고급 훈련 시작</span></div>`);
   put("customMachine", machineOptions, true);  // update options in place, including when this select has focus
   renderPositions(); loadCourse();
   syncTaskPrimary();
@@ -784,6 +798,44 @@ async function refreshTrainingLists() {
   }
 }
 
+async function uploadKsvReference(file) {
+  if (!file) return;
+  if (!file.name.toLowerCase().endsWith(".ksv")) return note(false, ".ksv 리플레이 파일을 선택하세요.");
+  if (file.size > 16 * 1024 * 1024) return note(false, "KSV 리플레이 파일은 16 MB를 넘을 수 없습니다.");
+  S.custom.ksvBusy = true;
+  renderCustom();
+  try {
+    const response = await fetch("/api/ksv-reference", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/octet-stream",
+        "X-KSV-Track": encodeURIComponent(S.track || ""),
+        "X-KSV-Filename": encodeURIComponent(file.name),
+      },
+      body: file,
+    });
+    const body = await response.json().catch(() => ({}));
+    if (!response.ok || !body.ok) {
+      note(false, body.error || "참고 KSV 업로드에 실패했습니다.");
+      return;
+    }
+    S.custom.ksvRef = body;
+    const tVal = Number(S.custom.values["--ksv-time-reward"]) || 0;
+    const rVal = Number(S.custom.values["--ksv-route-reward"]) || 0;
+    let extra = "";
+    if (tVal <= 0 && rVal <= 0) {
+      S.custom.values["--ksv-route-reward"] = "1";
+      extra = " (KSV 경로 보상을 자동으로 1로 설정)";
+    }
+    note(true, `참고 KSV 로드 완료: ${body.source} (${sec(body.seconds)}초)${extra}。`);
+  } catch (error) {
+    note(false, `참고 KSV 업로드 실패: ${error.message || error}`);
+  } finally {
+    S.custom.ksvBusy = false;
+    renderCustom();
+  }
+}
+
 function customSubmit(button, track, name) {
   const d = S.d, c = S.custom, settings = {}, problems = [];
   for (const knob of d.knobs) {
@@ -793,19 +845,23 @@ function customSubmit(button, track, name) {
       problems.push(`${knob.label}要填 ${knob.low} 到 ${knob.high} 之间的${knob.integer ? "整数" : "数"}`);
     else if (knob.name === "--seed" || value !== customStandard(knob)) settings[knob.name] = value;
   }
-  if (!(c.hours >= 0.05 && c.hours <= 24)) problems.push("练多久要填 0.05 到 24 之间的小时数");
+  if (!(c.hours >= 0.05 && c.hours <= 24)) problems.push("练多久要填 0.05 到 24 之间的시간数");
   if (c.tag && !/^[A-Za-z][A-Za-z0-9]{0,15}$/.test(c.tag)) problems.push("备注只能用字母和数字，字母开头，最多 16 个字符");
   if (positionProblem()) problems.push(positionProblem());
+  const ksvWeights = (Number(settings["--ksv-time-reward"]) || 0) + (Number(settings["--ksv-route-reward"]) || 0);
+  if (ksvWeights > 0 && !c.ksvRef?.id) problems.push("KSV 속도/경로 보상이 입력되었습니다. 먼저 참고 KSV를 업로드하세요");
+  if (c.ksvRef?.id && ksvWeights <= 0) problems.push("참고 KSV가 업로드되었습니다. KSV 속도 보상 또는 경로 보상 중 하나 이상을 0보다 크게 설정하세요");
   if (problems.length) return note(false, problems.join("；") + "。");
   const machine = panelMachines(S.o).find(m => m.name === c.machine), rows = customChanges();
-  const start = c.start ? (customStarts().find(([value]) => value === c.start) || [c.start, c.start])[1] : "从零开始";
+  const start = c.start ? (customStarts().find(([value]) => value === c.start) || [c.start, c.start])[1] : "처음부터 시작";
   act(button, { action: "custom", track, machine: c.machine, hours: c.hours, kart: S.kart, start: c.start || null, settings,
+                ...(c.ksvRef?.id ? { ksvReference: c.ksvRef.id } : {}),
                 repeat: taskRepeatNow(), ...taskRaceNow(),
                 ...(S.singleArch && S.singleArch !== "mlp_82" ? { arch: S.singleArch } : {}),
                 switches: d.switches.filter(item => c.switches[item.name]).map(item => item.name), tag: c.tag, queue: Boolean(machine && freeSlots(machine) === 0) },
-    `在本机开始一个自己配的训练？\n《${name}》 · ${kartName()} · ${taskRaceLabel()} · ${c.hours} 小时 · ${taskFrequencyNow()} Hz\n起点：${start}\n`
-      + (rows.length ? `和标准做法的差别：${rows.join("；")}` : "设置和标准做法一样")
-      + (machine && freeSlots(machine) === 0 ? "\n本机训练位置已占满，这个任务排队等空位后自动开始。" : ""));
+    `로컬에서 고급 훈련을 시작할까요?\n《${name}》 · ${kartName()} · ${taskRaceLabel()} · ${c.hours} 시간 · ${taskFrequencyNow()} Hz\n시작점：${start}\n`
+      + (rows.length ? `기본 설정과 다른 항목: ${rows.join("；")}` : "기본 설정과 동일")
+      + (machine && freeSlots(machine) === 0 ? "\n로컬 슬롯이 모두 사용 중이므로 대기열 등록 후 자동 시작됩니다." : ""));
 }
 
 // Fill the form from a job of the table. like: its own start and settings, so that changing one box gives a run that
@@ -823,7 +879,7 @@ function customCopy(name, like) {
     S.fromFirst = false;
     renderTrain();
     $("#train").scrollIntoView({ behavior: "smooth", block: "start" });
-    note(true, `已切换到“接着练”，借用 ${jobKartName(job)} 的走线作为起点；成绩会用 ${kartName()} 的物理重新训练。`);
+    note(true, `已切换到“接着练”，借用 ${jobKartName(job)} 的走线作为시작점；成绩会用 ${kartName()} 的物理重新训练。`);
     return;
   }
   let missing = false;
@@ -845,9 +901,9 @@ function customCopy(name, like) {
   renderCustom();
   $("#custom").scrollIntoView({ behavior: "smooth", block: "start" });
   note(!missing, missing ? (crossKart
-    ? `已把 ${jobKartName(job)} 的训练设置复制到 ${kartName()}。跨车型不能直接复用模型，当前从零开始；如果要借用走线，请用“接着练”里的借车选项。`
-    : `${name} 改过的设置已照抄，但它的起点（${job.init}）不是这张图这辆车现在还留着模型的任务，起点请自己选。`)
-    : like ? `已把 ${name} 的起点和它改过的设置填进“自己配一个训练”。改一项再派出去，就是只差这一项的对照。`
+    ? `已把 ${jobKartName(job)} 的训练设置复制到 ${kartName()}。跨카트不能直接复用模型，当前처음부터 시작；如果要借用走线，请用“接着练”里的借车选项。`
+    : `${name} 改过的设置已照抄，但它的시작점（${job.init}）不是这张图这辆车现在还留着模型的任务，시작점请自己选。`)
+    : like ? `已把 ${name} 的시작점和它改过的设置填进“고급 훈련 설정”。改一项再派出去，就是只差这一项的对照。`
     : `已填好：从 ${name} 接着练，它改过的设置也一起带上了。可以再改，然后点“派出去”。`);
 }
 
@@ -866,16 +922,16 @@ function paceOf(job) {
   if (!job.active || !p) return "";
   const finished = job.races.filter(race => race[1] === "finished");
   const race = job.best ?? (finished.length ? finished[finished.length - 1][2] : null);
-  const wait = p.nextRace < 60 ? "不到 1 分钟" : `约 ${Math.round(p.nextRace / 60)} 分钟`;
+  const wait = p.nextRace < 60 ? "不到 1 분" : `约 ${Math.round(p.nextRace / 60)} 분`;
   const age = p.updated == null ? "" : Math.max(0, Math.round(Date.now() / 1000 - p.updated));
   const stale = age > 90;
-  return `<span class="pace ${stale ? "warnText" : ""}">本任务合计模拟速度：实时的 ${p.speedup} 倍${race ? `<br>按 ${sec(race)} 秒一局折算，约 ${Math.round(60 * p.speedup / race)} 局/分钟的驾驶量` : ""}<br>累计等效驾驶 ${p.driven} 小时，下一场计时赛${wait}后${age !== "" ? `<br>${stale ? "进度文件已超过" : "进度更新"} ${age} 秒` : ""}</span>`;
+  return `<span class="pace ${stale ? "warnText" : ""}">本任务合计시뮬 속도：实时的 ${p.speedup} 倍${race ? `<br>按 ${sec(race)} 秒一局折算，约 ${Math.round(60 * p.speedup / race)} 局/분的驾驶量` : ""}<br>累计等效驾驶 ${p.driven} 시간，다음 평가计时赛${wait}后${age !== "" ? `<br>${stale ? "进度文件已超过" : "进度更新"} ${age} 秒` : ""}</span>`;
 }
 
 const matchesJobFilter = job => S.jobFilter === "all" || (S.jobFilter === "running" ? job.active : !job.active);
 const jobStart = job => Number.isFinite(job.started) && job.started > 0 ? job.started : 0;
 const allDetailJobs = () => S.d?.allJobs || S.d?.jobs || [];
-const jobKartName = job => (S.o?.karts || []).find(kart => kart.id === job.kart)?.name || `车型 ${job.kart}`;
+const jobKartName = job => (S.o?.karts || []).find(kart => kart.id === job.kart)?.name || `카트 ${job.kart}`;
 const visibleJobs = () => [...allDetailJobs()].filter(matchesJobFilter).sort((a, b) => {
   const group = Number(b.active) - Number(a.active);
   if (group) return group;
@@ -884,7 +940,7 @@ const visibleJobs = () => [...allDetailJobs()].filter(matchesJobFilter).sort((a,
 });
 const startedLabel = job => jobStart(job) ? new Date(job.started * 1000).toLocaleString("zh-CN", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false }) : "未记录";
 function filterButtons() {
-  return `<span>任务显示</span><div class="segmented" role="group" aria-label="任务状态筛选">${[["all", "全部"], ["running", "训练中"], ["history", "历史"]].map(([key, label]) => `<button class="${S.jobFilter === key ? "on" : ""}" data-job-filter="${key}" aria-pressed="${S.jobFilter === key}">${label}</button>`).join("")}</div>`;
+  return `<span>任务显示</span><div class="segmented" role="group" aria-label="작업 상태 필터">${[["all", "전체"], ["running", "훈련 중"], ["history", "기록"]].map(([key, label]) => `<button class="${S.jobFilter === key ? "on" : ""}" data-job-filter="${key}" aria-pressed="${S.jobFilter === key}">${label}</button>`).join("")}</div>`;
 }
 function renderTaskFilters() { put("taskFilters", filterButtons()); }
 
@@ -897,12 +953,12 @@ function raceResultCard(kind, seconds, row, collisions, outcome, delta = "", hou
   const crashTone = crashes == null ? "" : crashes === 0 ? "clean" : crashes <= 3 ? "warn" : "bad";
   const gaugeTone = gauge == null ? "" : gauge >= 50 ? "good" : gauge >= 20 ? "warn" : "bad";
   return `<div class="raceMini ${kind}">
-    <div class="raceMiniHead"><span class="raceMiniKind">${kind === "best" ? "最佳" : "最近"}${Number.isFinite(hours) ? `<small class="raceMiniAt" title="这次评测时已训练 ${Number(hours).toFixed(2)} 小时">${Number(hours).toFixed(2)}h</small>` : ""}</span><b class="raceMiniTime ${finished ? "" : outcome ? "miss" : ""}">${finished ? raceTime(seconds) : outcome ? "未完赛" : "—"}</b>${delta ? `<div class="raceMiniDeltas">${delta}</div>` : ""}</div>
+    <div class="raceMiniHead"><span class="raceMiniKind">${kind === "best" ? "최고" : "최근"}${Number.isFinite(hours) ? `<small class="raceMiniAt" title="이 평가 시점까지 훈련 ${Number(hours).toFixed(2)}시간">${Number(hours).toFixed(2)}h</small>` : ""}</span><b class="raceMiniTime ${finished ? "" : outcome ? "miss" : ""}">${finished ? raceTime(seconds) : outcome ? "미완주" : "—"}</b>${delta ? `<div class="raceMiniDeltas">${delta}</div>` : ""}</div>
     <div class="raceMiniMetrics">
-      <span class="raceMetric crash ${crashTone}" title="连续碰墙的决策合并为一次"><span class="raceMetricHead">碰撞</span><b>${crashes == null ? "—" : `${crashes} 次`}</b></span>
-      <span class="raceMetric gauge ${gaugeTone}" title="${outcome === "finished" ? "冲线时" : "结束时"}剩余油量；旧日志可能没有记录"><span class="raceMetricHead">油量</span><b>${gauge == null ? "—" : `${gauge.toFixed(1)}%`}${gauge == null ? "" : `<i class="miniGauge"><em style="width:${Math.min(100, Math.max(0, gauge))}%"></em></i>`}</b></span>
-      <span class="raceMetric split" title="最后 500 米用时"><span class="raceMetricHead">末500m</span><b>${split == null ? "—" : `${split.toFixed(3)} 秒`}</b></span>
-      <span class="raceMetric nitro" title="过线时剩余的加速库存"><span class="raceMetricHead">库存</span><b>${nitro == null ? "—" : `${nitro} 个`}</b></span>
+      <span class="raceMetric crash ${crashTone}" title="연속 벽 충돌은 1회로 합산됩니다"><span class="raceMetricHead">충돌</span><b>${crashes == null ? "—" : `${crashes}회`}</b></span>
+      <span class="raceMetric gauge ${gaugeTone}" title="${outcome === "finished" ? "결승선 통과 시" : "종료 시"} 잔여 부스터 게이지 (이전 로그에는 미기록일 수 있음)"><span class="raceMetricHead">게이지</span><b>${gauge == null ? "—" : `${gauge.toFixed(1)}%`}${gauge == null ? "" : `<i class="miniGauge"><em style="width:${Math.min(100, Math.max(0, gauge))}%"></em></i>`}</b></span>
+      <span class="raceMetric split" title="마지막 500m 소요 시간"><span class="raceMetricHead">막판 500m</span><b>${split == null ? "—" : `${split.toFixed(3)}초`}</b></span>
+      <span class="raceMetric nitro" title="결승선 통과 시 잔여 부스터 보유 수"><span class="raceMetricHead">보유 부스터</span><b>${nitro == null ? "—" : `${nitro}개`}</b></span>
     </div>
   </div>`;
 }
@@ -952,21 +1008,21 @@ function rollingSeries(races, window = 10) {
   return { median, average };
 }
 function curveLegendHTML(scope, color) {
-  return `<div class="curveLegend" aria-label="成绩曲线图例"><span><i class="best" style="background:${color}"></i>历史最佳</span><span><i class="median"></i>${scope}中位</span><span><i class="average"></i>${scope}平均</span></div>`;
+  return `<div class="curveLegend" aria-label="기록 곡선 범례"><span><i class="best" style="background:${color}"></i>최고 기록</span><span><i class="median"></i>${scope} 중앙값</span><span><i class="average"></i>${scope} 평균</span></div>`;
 }
 function runOriginText(job) {
-  if (job.parent) return `从上一代的${job.parent.which === "last" ? "最后" : "最好"}模型继续训练`;
-  if (job.start) return `从「${job.start[0]}」的${job.start[1] === "last" ? "最后" : "最好"}模型起步`;
+  if (job.parent) return `从上一代的${job.parent.which === "last" ? "最后" : "최고"}模型继续训练`;
+  if (job.start) return `从「${job.start[0]}」的${job.start[1] === "last" ? "最后" : "최고"}模型起步`;
   if (job.imported) return `导入模型：${job.imported.filename || job.imported.which || "已导入"}`;
   if (job.init) return `从模型文件 ${job.init} 起步`;
-  return "从零开始";
+  return "처음부터 시작";
 }
 function runParentText(job) {
   const parent = job.parent;
   if (!parent) return "";
   const bits = [`「${parent.name}」${parent.status ? `（${parent.status}）` : ""}`,
-    parent.best == null ? "暂无成绩" : `当时最好 ${raceTime(parent.best)}`];
-  if (Number.isFinite(parent.hours)) bits.push(`已练 ${Number(parent.hours).toFixed(2)}${Number.isFinite(parent.planned) ? ` / ${Number(parent.planned).toFixed(2)}` : ""} 小时`);
+    parent.best == null ? "暂없음成绩" : `当时최고 ${raceTime(parent.best)}`];
+  if (Number.isFinite(parent.hours)) bits.push(`已练 ${Number(parent.hours).toFixed(2)}${Number.isFinite(parent.planned) ? ` / ${Number(parent.planned).toFixed(2)}` : ""} 시간`);
   return bits.join(" · ");
 }
 function jobRaceSettings(job) {
@@ -981,11 +1037,11 @@ function jobRaceSettings(job) {
 }
 function evolutionButton(job) {
   return job?.evolution
-    ? `<button class="small" data-act="evolution-merge" data-job="${esc(job.name)}" title="看这条训练链破纪录的录像：最近 1 场，或最近 8 场同场出发（同车、同图、同模式、同速度档）">进化赛 ${Number(job.evolution)}</button>`
+    ? `<button class="small" data-act="evolution-merge" data-job="${esc(job.name)}" title="看这条训练链破纪录的录像：최근 1 场，或최근 8 场同场出发（同车、同图、同모드、同속도档）">진화전 관전 ${Number(job.evolution)}</button>`
     : "";
 }
 function jobCardHTML(j, history = false) {
-  const driverLabel = state => ({ current: "已更新", outdated: "待更新", missing: "未生成", failed: "更新失败", waiting: "排队中", updating: "正在更新", unavailable: "资源不可用", untrained: "暂无可用模型" }[state] || "待读取");
+  const driverLabel = state => ({ current: "已更新", outdated: "待更新", missing: "未生成", failed: "更新失败", waiting: "대기 중", updating: "正在更新", unavailable: "资源不可用", untrained: "暂없음可用模型" }[state] || "待读取");
   const finished = history && j.active === false;
   const recentWindow = Number(S.o?.recentWindow) || 10;
   const hours = Number(j.hours) || 0, planned = Number(j.planned) || 0;
@@ -1000,15 +1056,15 @@ function jobCardHTML(j, history = false) {
     ? ((Number.isFinite(p.updated) ? p.updated : Date.now() / 1000) + p.nextRace) * 1000 : null;
   const parentNote = runParentText(j);
   const parentDelta = j.best != null && Number.isFinite(j.parent?.best)
-    ? deltaChip(j.best - j.parent.best, j.parent.best, "当前最好成绩相对上一代") : "";
+    ? deltaChip(j.best - j.parent.best, j.parent.best, "当前최고 기록相对上一代") : "";
   const recentTimes = (j.recentTimes || []).map(Number).filter(Number.isFinite);
   const curveMedian = medianValue(recentTimes);
   const lastDelta = lastSeconds != null && Number.isFinite(j.best)
-    ? deltaChip(lastSeconds - j.best, j.best, "最近一场相对最佳成绩") : "";
+    ? deltaChip(lastSeconds - j.best, j.best, "최근 평가와 최고 기록 차이") : "";
   const recentScope = Math.min(recentWindow, Math.max(1, recentTimes.length));
   const stabilityGap = curveMedian != null && Number.isFinite(j.best) && recentTimes.length >= 3
-    ? deltaChip(curveMedian - j.best, j.best, `近 ${recentScope} 场完赛成绩中位相对历史最佳`,
-      `近 ${recentScope} 场中位比最佳`) : "";
+    ? deltaChip(curveMedian - j.best, j.best, `최근 ${recentScope}회 완주 중앙값과 최고 기록 차이`,
+      `최근 ${recentScope}회 중앙값 대비`) : "";
   const fastest = recentTimes.length ? Math.min(...recentTimes) : null;
   const curveRaces = (j.races?.length ? j.races : recentTimes.map((seconds, index) =>
     [(index + 1) / Math.max(1, recentTimes.length), "finished", seconds]))
@@ -1025,27 +1081,27 @@ function jobCardHTML(j, history = false) {
   const kartUrl = `/kart-img/${encodeURIComponent(j.kart)}.webp`;
   const compactHours = value => Number.isInteger(value) ? String(value) : value.toFixed(2);
   const trainingHours = planned > 0 ? `${compactHours(hours)}/${compactHours(planned)}h` : `${compactHours(hours)}h`;
-  const paramsText = j.extras?.length ? j.extras.join(" · ") : "标准训练参数";
-  const seedText = j.seed == null ? "默认 1" : String(j.seed);
+  const paramsText = j.extras?.length ? j.extras.join(" · ") : "표준훈련 파라미터";
+  const seedText = j.seed == null ? "기본 1" : String(j.seed);
   const freshness = age == null ? "未写入" : stale ? "延迟" : "";
-  const countdownTitle = `下一场计时赛${age == null ? "；进度文件尚未写入" : `；进度更新于 ${age} 秒前${stale ? "，数据已延迟" : ""}`}`;
+  const countdownTitle = `다음 평가计时赛${age == null ? "；进度文件尚未写入" : `；进度更新于 ${age} 秒前${stale ? "，数据已延迟" : ""}`}`;
   const driverClass = j.driver?.state === "current" ? "good" : j.driver?.state === "failed" ? "bad" : "";
   const race = jobRaceSettings(j);
   const meta = history
     ? `<span>开始 <b>${startedLabel(j)}</b></span><span>训练 <b>${trainingHours}</b></span>`
-    : `<span><b>${esc(j.machine || "本机")}</b></span><span>第${Number.isFinite(j.stage) ? j.stage : "?"}步</span><span>训练 ${trainingHours}</span><span class="runPlanProgress" role="progressbar" aria-label="计划进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(percent)}" title="计划进度 ${Math.round(percent)}% · ${hours.toFixed(2)} / ${planned ? planned.toFixed(2) : "?"} 小时${planned ? ` · 剩余 ${Math.max(0, planned - hours).toFixed(2)} 小时` : ""}"><span>计划进度</span><i aria-hidden="true"><em style="width:${percent}%"></em></i><b>${Math.round(percent)}%</b></span>`;
+    : `<span><b>${esc(j.machine || "로컬")}</b></span><span>第${Number.isFinite(j.stage) ? j.stage : "?"}步</span><span>训练 ${trainingHours}</span><span class="runPlanProgress" role="progressbar" aria-label="计划进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(percent)}" title="计划进度 ${Math.round(percent)}% · ${hours.toFixed(2)} / ${planned ? planned.toFixed(2) : "?"} 시간${planned ? ` · 剩余 ${Math.max(0, planned - hours).toFixed(2)} 시간` : ""}"><span>计划进度</span><i aria-hidden="true"><em style="width:${percent}%"></em></i><b>${Math.round(percent)}%</b></span>`;
   const metrics = history
     ? `<div class="runMetrics historyMetrics">
         <div class="runMetric"><span>开始</span><b>${startedLabel(j)}</b></div>
-        <div class="runMetric"><span>训练时长</span><b>${trainingHours}</b></div>
-        <div class="runMetric"><span>完赛场次</span><b>${Number(recent.finished) || 0}/${Number(recent.races) || 0}</b></div>
-        <div class="runMetric"><span>随机种子</span><b>${esc(seedText)}</b></div>
+        <div class="runMetric"><span>훈련 시간</span><b>${trainingHours}</b></div>
+        <div class="runMetric"><span>완주 횟수</span><b>${Number(recent.finished) || 0}/${Number(recent.races) || 0}</b></div>
+        <div class="runMetric"><span>랜덤 시드</span><b>${esc(seedText)}</b></div>
       </div>`
     : `<div class="runMetrics">
-        <div class="runMetric" title="实时加速倍率"><span>模拟速度</span><b>${p ? `${p.speedup}×` : "—"}</b></div>
-        <div class="runMetric" title="累计等效驾驶时间"><span>累计驾驶</span><b>${p ? `${p.driven} h` : "—"}</b></div>
-        <div class="runMetric" title="每分钟模拟圈数"><span>模拟圈数</span><b>${p && paceRace ? `${Math.round(60 * p.speedup / paceRace)} 局/分` : "—"}</b></div>
-        <div class="runMetric countdownMetric" title="${countdownTitle}"><span>下一场${freshness ? `<em class="runMetricNote warnText">${freshness}</em>` : ""}</span><b class="runCountdown ${until && until - Date.now() <= 0 ? "due" : ""}" data-countdown="${until ? Math.round(until) : ""}">${until ? countdownText(until - Date.now()) : "—"}</b></div>
+        <div class="runMetric" title="实时加速倍率"><span>시뮬 속도</span><b>${p ? `${p.speedup}×` : "—"}</b></div>
+        <div class="runMetric" title="累计等效驾驶时间"><span>누적 주행</span><b>${p ? `${p.driven} h` : "—"}</b></div>
+        <div class="runMetric" title="每분분당 주행"><span>분당 주행</span><b>${p && paceRace ? `${Math.round(60 * p.speedup / paceRace)} 局/分` : "—"}</b></div>
+        <div class="runMetric countdownMetric" title="${countdownTitle}"><span>다음 평가${freshness ? `<em class="runMetricNote warnText">${freshness}</em>` : ""}</span><b class="runCountdown ${until && until - Date.now() <= 0 ? "due" : ""}" data-countdown="${until ? Math.round(until) : ""}">${until ? countdownText(until - Date.now()) : "—"}</b></div>
       </div>`;
   const modeBadge = j.trainMode === "base"
     ? `<span class="modeBadge base" title="底模批量训练">底模 · ${esc(j.arch || "pro_137")}${j.cohortSummary?.totalEntries ? ` · ${j.cohortSummary.totalEntries}组` : ""}</span>`
@@ -1053,52 +1109,52 @@ function jobCardHTML(j, history = false) {
       ? `<span class="modeBadge lora" title="基于底模 ${esc(j.baseModel || "")} 的 LoRA 微调">LoRA r=${esc(j.loraRank || 16)} · ${esc(j.baseModel || "底模")}</span>`
       : (j.arch && j.arch !== "mlp_82" ? `<span class="modeBadge">${esc(j.arch)}</span>` : "");
   const petSetting = Number(j.pet || 0) > 0
-    ? `<span class="runSetting"><span>飞宠</span><b>${esc(j.petLabel || petShortName(j.pet) || `#${j.pet}`)}</b></span>`
+    ? `<span class="runSetting"><span>플라잉 펫</span><b>${esc(j.petLabel || petShortName(j.pet) || `#${j.pet}`)}</b></span>`
     : "";
-  const loraExportBtns = (j.hasLoraBest ? `<button class="small" data-act="export-model" data-job="${esc(j.name)}" data-which="best_lora" title="下载轻量 LoRA 适配器权重（best_lora.pt）">导出轻量 LoRA</button>` : "")
-    + (j.hasLoraLast && !j.hasLoraBest ? `<button class="small" data-act="export-model" data-job="${esc(j.name)}" data-which="last_lora" title="下载最后轻量 LoRA 适配器权重（last_lora.pt）">导出轻量 LoRA</button>` : "");
+  const loraExportBtns = (j.hasLoraBest ? `<button class="small" data-act="export-model" data-job="${esc(j.name)}" data-which="best_lora" title="下载轻量 LoRA 适配器权重（best_lora.pt）">경량 LoRA 내보내기</button>` : "")
+    + (j.hasLoraLast && !j.hasLoraBest ? `<button class="small" data-act="export-model" data-job="${esc(j.name)}" data-which="last_lora" title="下载最后轻量 LoRA 适配器权重（last_lora.pt）">경량 LoRA 내보내기</button>` : "");
   return `<article class="runCard">
     <div class="runCardHead">
       <div class="runArt">
-        <span class="runPick runMapPick" title="地图：${esc(j.mapName || j.map)}"><span class="runPickImage"><b class="runArtGlyph" aria-hidden="true">地</b><img src="${mapUrl}" alt="" loading="lazy" draggable="false" onerror="this.style.display='none'">${reverse ? '<i class="reverseMark" aria-label="反向地图"></i>' : ""}</span><span class="runPickName">${esc(j.mapName || j.map)}</span></span>
-        <span class="runPick runKartPick" title="车型：${esc(j.kartName || `车型 ${j.kart}`)}"><span class="runPickImage"><b class="runArtGlyph" aria-hidden="true">车</b><img src="${kartUrl}" alt="" loading="lazy" draggable="false" onerror="this.style.display='none'"></span><span class="runPickName">${esc(j.kartName || `车型 ${j.kart}`)}</span></span>
+        <span class="runPick runMapPick" title="트랙：${esc(j.mapName || j.map)}"><span class="runPickImage"><b class="runArtGlyph" aria-hidden="true">地</b><img src="${mapUrl}" alt="" loading="lazy" draggable="false" onerror="this.style.display='none'">${reverse ? '<i class="reverseMark" aria-label="리버스 트랙"></i>' : ""}</span><span class="runPickName">${esc(j.mapName || j.map)}</span></span>
+        <span class="runPick runKartPick" title="카트：${esc(j.kartName || `카트 ${j.kart}`)}"><span class="runPickImage"><b class="runArtGlyph" aria-hidden="true">车</b><img src="${kartUrl}" alt="" loading="lazy" draggable="false" onerror="this.style.display='none'"></span><span class="runPickName">${esc(j.kartName || `카트 ${j.kart}`)}</span></span>
       </div>
       <div class="runTitleBlock">
-        <div class="runNameRow"><span class="runCardName" title="${esc(j.name)}">${esc(j.name)}</span>${modeBadge}<span class="state ${jobStatusTone(j.status)}"${j.error ? ` title="${esc(j.error)}"` : ""}>${esc(j.statusText || (finished ? "完成" : "训练中"))}</span></div>
-        <div class="runRaceSettings" aria-label="比赛设置"><span class="runSetting mode"><span>模式</span><b>${esc(race.mode)}</b></span><span class="runSetting speed"><span>速度</span><b>${esc(race.speed)}</b></span><span class="runSetting"><span>频率</span><b>${esc(race.frequency)}</b></span>${petSetting}</div>
+        <div class="runNameRow"><span class="runCardName" title="${esc(j.name)}">${esc(j.name)}</span>${modeBadge}<span class="state ${jobStatusTone(j.status)}"${j.error ? ` title="${esc(j.error)}"` : ""}>${esc(j.statusText || (finished ? "完成" : "훈련 중"))}</span></div>
+        <div class="runRaceSettings" aria-label="比赛设置"><span class="runSetting mode"><span>모드</span><b>${esc(race.mode)}</b></span><span class="runSetting speed"><span>속도</span><b>${esc(race.speed)}</b></span><span class="runSetting"><span>빈도</span><b>${esc(race.frequency)}</b></span>${petSetting}</div>
         <div class="runCardMeta">${meta}</div>
       </div>
-      <div class="runActions">${loraExportBtns}${j.model ? `<button class="small" data-act="export-model" data-job="${esc(j.name)}" data-which="best" title="${j.trainMode === "lora" ? "下载自动合并后的完整最佳模型（best.pt）" : "下载这个任务的最好模型 PT"}">${j.trainMode === "lora" ? "导出合并 PT" : "导出最好 PT"}</button>` : ""}${j.last ? `<button class="small" data-act="export-model" data-job="${esc(j.name)}" data-which="last" title="下载这个任务的最后模型 PT">导出最后 PT</button>` : ""}${j.model ? `<button class="small" data-act="export-keys" data-job="${esc(j.name)}" title="用最好模型在本机跑一场（几秒），下载逐拍按键和车辆状态的指法 JSON">导出指法</button>` : ""}<button class="small" data-act="analysis-job" data-job="${esc(j.name)}">成绩分析</button><button class="small" data-act="lineage" data-job="${esc(j.name)}">继承链</button>${!history && j.active ? `<button class="small danger" data-act="stop" data-job="${esc(j.name)}" aria-label="停止任务 ${esc(j.name)}">停止</button>` : ""}</div>
+      <div class="runActions">${loraExportBtns}${j.model ? `<button class="small" data-act="export-model" data-job="${esc(j.name)}" data-which="best" title="${j.trainMode === "lora" ? "자동 병합된 전체 최고 모델(best.pt) 다운로드" : "이 작업의 최고 기록 모델 PT 다운로드"}">${j.trainMode === "lora" ? "병합 PT 내보내기" : "최고 PT 내보내기"}</button>` : ""}${j.last ? `<button class="small" data-act="export-model" data-job="${esc(j.name)}" data-which="last" title="이 작업의 마지막 모델 PT 다운로드">마지막 PT 내보내기</button>` : ""}${j.model ? `<button class="small" data-act="export-keys" data-job="${esc(j.name)}" title="최고 모델로 로컬에서 1회 주행(수 초 소요)해 틱별 키 입력 및 차량 상태 JSON 다운로드">키 입력 내보내기</button>` : ""}<button class="small" data-act="analysis-job" data-job="${esc(j.name)}">기록 분석</button><button class="small" data-act="lineage" data-job="${esc(j.name)}">계보 보기</button>${!history && j.active ? `<button class="small danger" data-act="stop" data-job="${esc(j.name)}" aria-label="작업 중지 ${esc(j.name)}">중지</button>` : ""}</div>
     </div>
     <div class="runMain">
-      <section class="runPerformance" aria-label="成绩表现">
+      <section class="runPerformance" aria-label="기록 현황">
         <div class="runSectionHead"><span class="runSectionTitle">成绩</span></div>
         <div class="runRaceGrid">
           ${raceResultCard("best", j.best, j.resources?.best, j.collisions?.best, j.best == null ? null : "finished", parentDelta)}
           ${raceResultCard("last", lastFinished ? last[2] : null, j.resources?.last, j.collisions?.last, last?.[1] || null, lastDelta, last?.[0])}
         </div>
       </section>
-      <section class="runStatusPanel" aria-label="训练状态">
+      <section class="runStatusPanel" aria-label="훈련 상태">
         <div class="runTrendBox">
-          <div class="runTrendTop"><span class="runTrendTitle">成绩曲线 <b class="runTrendValue">${raceTime(curveBest)}</b></span>${stabilityGap}</div>
-          <div class="runTrendChart">${curveFinished.length ? `<canvas data-task-curve="${esc(j.name)}" role="img" aria-label="${esc(j.name)} 训练成绩曲线，最好 ${raceTime(curveBest)}"></canvas>` : '<div class="runTrendEmpty">还没有完赛成绩</div>'}</div>
+          <div class="runTrendTop"><span class="runTrendTitle">기록 곡선 <b class="runTrendValue">${raceTime(curveBest)}</b></span>${stabilityGap}</div>
+          <div class="runTrendChart">${curveFinished.length ? `<canvas data-task-curve="${esc(j.name)}" role="img" aria-label="${esc(j.name)} 训练기록 곡선，최고 ${raceTime(curveBest)}"></canvas>` : '<div class="runTrendEmpty">아직 완주 기록 없음</div>'}</div>
           ${curveFinished.length ? curveLegendHTML(`近 ${recentScope} 场`, curveColor) : ""}
-          <div class="runTrendFoot">${fastest == null ? "<span>暂无完赛成绩</span>" : `<span>完赛 <b>${Number(recent.finished) || 0}/${Number(recent.races) || 0}</b></span><span>中位 <b>${raceTime(curveMedian)}</b></span><span>平均 <b>${raceTime(curveAverage)}</b></span><span>最快 <b>${raceTime(fastest)}</b></span>`}</div>
+          <div class="runTrendFoot">${fastest == null ? "<span>완주 기록 없음</span>" : `<span>완주 <b>${Number(recent.finished) || 0}/${Number(recent.races) || 0}</b></span><span>중앙값 <b>${raceTime(curveMedian)}</b></span><span>평균 <b>${raceTime(curveAverage)}</b></span><span>최단 <b>${raceTime(fastest)}</b></span>`}</div>
         </div>
       </section>
     </div>
     ${metrics}
     <details class="runDetails" data-job-details="${esc(j.name)}" ${S.taskDetails.has(j.name) ? "open" : ""}>
-      <summary>任务详情</summary>
+      <summary>작업 상세</summary>
       <div class="runDetailsBody">
         <div class="runDetail"><span>开始</span><b>${startedLabel(j)}</b></div>
         ${history ? "" : `<div class="runDetail"><span>司机</span><b class="${driverClass}" title="${esc(j.driver?.reason || "")}">${driverLabel(j.driver?.state)}</b></div>`}
         <div class="runDetail"><span>种子</span><b>${esc(seedText)}</b></div>
-        <div class="runDetail wide"><span>起点</span><b>${esc(runOriginText(j))}</b></div>
+        <div class="runDetail wide"><span>시작점</span><b>${esc(runOriginText(j))}</b></div>
         ${parentNote ? `<div class="runDetail wide"><span>上一代</span><b>${esc(parentNote)}</b></div>` : ""}
-        <div class="runDetail wide"><span>训练参数</span><b>${esc(paramsText)}</b></div>
-        ${j.modelDir ? `<div class="runDetail wide"><span>模型目录</span><b>${esc(j.modelDir)}${j.outputDir ? ` · 产出 ${esc(j.outputDir)}` : ""}</b></div>` : ""}
-        <div class="runDetail wide"><span>终点信息</span><b>${esc(finishModeLabel(j.finishMode))}</b></div>
+        <div class="runDetail wide"><span>훈련 파라미터</span><b>${esc(paramsText)}</b></div>
+        ${j.modelDir ? `<div class="runDetail wide"><span>모델 경로</span><b>${esc(j.modelDir)}${j.outputDir ? ` · 产出 ${esc(j.outputDir)}` : ""}</b></div>` : ""}
+        <div class="runDetail wide"><span>결승선 정보</span><b>${esc(finishModeLabel(j.finishMode))}</b></div>
       </div>
     </details>
   </article>`;
@@ -1111,8 +1167,8 @@ function renderActiveJobs() {
   $("#activeJobs").ariaBusy = "false";
   const cards = running.map(job => jobCardHTML(job, false)
     .replace('<div class="runActions">', `<div class="runActions">${evolutionButton(job)}`)).join("");
-  put("activeJobs", `<div class="runningBox"><div class="runningHead"><div class="runningTitle"><h2>当前任务</h2><span class="runningSub">进行中 <span class="runningCount"><b>${running.length}</b> 个</span></span></div><div class="runningActions">${driverUpdateControls()}</div></div>
-    ${running.length ? `<div class="runCards">${cards}</div>` : '<div class="runningEmpty" role="status"><b>没有进行中的任务</b><span>到“新建任务”页选好地图和车型，训练开始后会显示在这里。</span></div>'}</div>`);
+  put("activeJobs", `<div class="runningBox"><div class="runningHead"><div class="runningTitle"><h2>현재 작업</h2><span class="runningSub">进行中 <span class="runningCount"><b>${running.length}</b> 个</span></span></div><div class="runningActions">${driverUpdateControls()}</div></div>
+    ${running.length ? `<div class="runCards">${cards}</div>` : '<div class="runningEmpty" role="status"><b>진행 중인 작업이 없습니다</b><span>“새 작업” 탭에서 트랙과 카트를 선택해 훈련을 시작하면 여기에 표시됩니다.</span></div>'}</div>`);
   scheduleTaskCurves("activeJobs", running);
   tickCountdowns();
 }
@@ -1127,28 +1183,28 @@ function historyRowHTML(job) {
   const kart = job.kartName || jobKartName(job);
   const race = jobRaceSettings(job);
   const last = job.lastRace, lastSeconds = last?.[1] === "finished" ? Number(last[2]) : null;
-  const seed = job.seed == null ? "默认 1" : String(job.seed);
+  const seed = job.seed == null ? "기본 1" : String(job.seed);
   const statusTone = jobStatusTone(job.status);
-  const menu = `<details class="jobMore historyMore" data-job-more="${esc(job.name)}"><summary aria-label="${esc(job.name)} 的操作">...</summary><div class="jobMenu historyMenu">
+  const menu = `<details class="jobMore historyMore" data-job-more="${esc(job.name)}"><summary aria-label="${esc(job.name)} 작업 메뉴">...</summary><div class="jobMenu historyMenu">
     <div class="historyMenuName" title="${esc(job.name)}">${esc(job.name)}</div>
-    ${!job.active && (job.model || job.last) ? `<button class="small" data-act="continue-open" data-job="${esc(job.name)}" title="选这次的最好成绩或最后的状态当起点，沿用设置或让 AI 教练调整，再练一轮">下一轮训练…</button>` : ""}
-    <button class="small" data-act="analysis-job" data-job="${esc(job.name)}">成绩分析</button>
-    <button class="small" data-act="lineage" data-job="${esc(job.name)}">继承链</button>
-    ${job.hasLoraBest ? `<button class="small" data-act="export-model" data-job="${esc(job.name)}" data-which="best_lora">导出轻量 LoRA PT</button>` : ""}
-    ${job.hasLoraLast ? `<button class="small" data-act="export-model" data-job="${esc(job.name)}" data-which="last_lora">导出最后 LoRA PT</button>` : ""}
-    ${job.model ? `<button class="small" data-act="export-model" data-job="${esc(job.name)}" data-which="best">${job.trainMode === "lora" ? "导出合并最好 PT" : "导出最好 PT"}</button>` : ""}
-    ${job.last ? `<button class="small" data-act="export-model" data-job="${esc(job.name)}" data-which="last">导出最后 PT</button>` : ""}
-    ${job.model ? `<button class="small" data-act="export-keys" data-job="${esc(job.name)}" title="用最好模型在本机跑一场（几秒），下载逐拍按键和车辆状态的指法 JSON">导出指法</button>` : ""}
-    ${job.evolution ? `<button class="small" data-act="evolution-merge" data-job="${esc(job.name)}">进化赛 ${Number(job.evolution)}</button>` : ""}
+    ${!job.active && (job.model || job.last) ? `<button class="small" data-act="continue-open" data-job="${esc(job.name)}" title="이번 작업의 최고 기록 또는 마지막 상태를 시작점으로 설정을 이어가거나 AI 코치 제안을 반영해 다음 라운드를 훈련합니다">다음 라운드 훈련…</button>` : ""}
+    <button class="small" data-act="analysis-job" data-job="${esc(job.name)}">기록 분석</button>
+    <button class="small" data-act="lineage" data-job="${esc(job.name)}">계보 보기</button>
+    ${job.hasLoraBest ? `<button class="small" data-act="export-model" data-job="${esc(job.name)}" data-which="best_lora">경량 LoRA 내보내기 PT</button>` : ""}
+    ${job.hasLoraLast ? `<button class="small" data-act="export-model" data-job="${esc(job.name)}" data-which="last_lora">마지막 LoRA PT 내보내기</button>` : ""}
+    ${job.model ? `<button class="small" data-act="export-model" data-job="${esc(job.name)}" data-which="best">${job.trainMode === "lora" ? "병합 최고 PT 내보내기" : "최고 PT 내보내기"}</button>` : ""}
+    ${job.last ? `<button class="small" data-act="export-model" data-job="${esc(job.name)}" data-which="last">마지막 PT 내보내기</button>` : ""}
+    ${job.model ? `<button class="small" data-act="export-keys" data-job="${esc(job.name)}" title="최고 모델로 로컬에서 1회 주행(수 초 소요)해 틱별 키 입력 및 차량 상태 JSON 다운로드">키 입력 내보내기</button>` : ""}
+    ${job.evolution ? `<button class="small" data-act="evolution-merge" data-job="${esc(job.name)}">진화전 관전 ${Number(job.evolution)}</button>` : ""}
   </div></details>`;
   return `<div class="historyRow" role="row" data-created="${jobStart(job)}" title="${esc(job.name)}">
-    <div class="historyThumbCell" role="cell"><span class="historyThumb"><b aria-hidden="true">地</b><img src="/img/${encodeURIComponent(job.map)}" alt="" loading="lazy" draggable="false" onerror="this.style.display='none'"></span></div>
-    <div class="historyNameCell" role="cell"><span class="historyName" title="${esc(mapName)}">${esc(mapName)}</span><span class="historySub" title="任务名：${esc(job.name)}">${esc(job.name)}</span></div>
-    <div class="historyThumbCell" role="cell"><span class="historyThumb kart"><b aria-hidden="true">车</b><img src="/kart-img/${encodeURIComponent(job.kart)}.webp" alt="" loading="lazy" draggable="false" onerror="this.style.display='none'"></span></div>
-    <div class="historyNameCell" role="cell"><span class="historyName" title="${esc(kart)}">${esc(kart)}</span><span class="historySub" title="操作频率 · 模式 · 速度${job.build ? ` · 改装：${esc(job.buildLabel || job.build)}` : ""}${job.pet ? ` · 飞宠：${esc(job.petLabel || `#${job.pet}`)}` : ""}">${esc(race.frequency)} · ${esc(race.mode)} · ${esc(race.speed)}${job.build ? ` · 改装 ${esc(buildShort(job.build))}` : ""}${job.pet ? ` · 飞宠 ${esc(job.petLabel || `#${job.pet}`)}` : ""}${job.trainMode === "base" ? ` · 底模(${esc(job.arch || "pro_137")})` : job.trainMode === "lora" ? ` · LoRA(${esc(job.baseModel || "底模")})` : ""}</span></div>
-    <div class="historyStatus" role="cell"><span class="state ${statusTone}"${job.error ? ` title="${esc(job.error)}"` : ""}>${esc(job.statusText || "完成")}</span></div>
+    <div class="historyThumbCell" role="cell"><span class="historyThumb"><b aria-hidden="true">맵</b><img src="/img/${encodeURIComponent(job.map)}" alt="" loading="lazy" draggable="false" onerror="this.style.display='none'"></span></div>
+    <div class="historyNameCell" role="cell"><span class="historyName" title="${esc(mapName)}">${esc(mapName)}</span><span class="historySub" title="작업명：${esc(job.name)}">${esc(job.name)}</span></div>
+    <div class="historyThumbCell" role="cell"><span class="historyThumb kart"><b aria-hidden="true">차</b><img src="/kart-img/${encodeURIComponent(job.kart)}.webp" alt="" loading="lazy" draggable="false" onerror="this.style.display='none'"></span></div>
+    <div class="historyNameCell" role="cell"><span class="historyName" title="${esc(kart)}">${esc(kart)}</span><span class="historySub" title="빈도 · 모드 · 속도${job.build ? ` · 튜닝：${esc(job.buildLabel || job.build)}` : ""}${job.pet ? ` · 플라잉 펫：${esc(job.petLabel || `#${job.pet}`)}` : ""}">${esc(race.frequency)} · ${esc(race.mode)} · ${esc(race.speed)}${job.build ? ` · 튜닝 ${esc(buildShort(job.build))}` : ""}${job.pet ? ` · 플라잉 펫 ${esc(job.petLabel || `#${job.pet}`)}` : ""}${job.trainMode === "base" ? ` · 베이스(${esc(job.arch || "pro_137")})` : job.trainMode === "lora" ? ` · LoRA(${esc(job.baseModel || "베이스")})` : ""}</span></div>
+    <div class="historyStatus" role="cell"><span class="state ${statusTone}"${job.error ? ` title="${esc(job.error)}"` : ""}>${esc(job.statusText || "완료")}</span></div>
     <div class="num historyTime" role="cell">${raceTime(job.best)}</div>
-    <div class="num historyTime" role="cell">${last == null ? "—" : lastSeconds == null ? '<span class="dim">未完赛</span>' : raceTime(lastSeconds)}</div>
+    <div class="num historyTime" role="cell">${last == null ? "—" : lastSeconds == null ? '<span class="dim">미완주</span>' : raceTime(lastSeconds)}</div>
     <div class="num" role="cell">${historyHours(job.hours)}</div>
     <div class="num" role="cell">${esc(seed)}</div>
     <div class="num historyCreated" role="cell">${startedLabel(job)}</div>
@@ -1163,16 +1219,16 @@ function renderGlobalTasks() {
   if (history) filtered.sort((a, b) => jobStart(b) - jobStart(a) || String(a.name).localeCompare(String(b.name)));
   const openMenu = $("#globalTasksBody details.jobMore[open]")?.dataset.jobMore;
   const toolbar = history
-    ? `<div class="jobsToolbar"><div class="viewFilters"><b>历史任务</b><span>${filtered.length} 个任务 · 按创建时间从新到旧</span></div></div>`
-    : `<div class="jobsToolbar"><div class="viewFilters">${filterButtons()}<span>${filtered.length} 个任务</span></div></div>`;
+    ? `<div class="jobsToolbar"><div class="viewFilters"><b>작업 기록</b><span>작업 ${filtered.length}건 · 생성 시각 최신순</span></div></div>`
+    : `<div class="jobsToolbar"><div class="viewFilters">${filterButtons()}<span>작업 ${filtered.length}건</span></div></div>`;
   const body = history
     ? filtered.length
-      ? `<div class="historyTableWrap"><div class="historyTable" role="table" aria-label="历史任务"><div class="historyHeader" role="row"><div role="columnheader"></div><div role="columnheader">地图</div><div role="columnheader"></div><div role="columnheader">车</div><div role="columnheader">状态</div><div class="num" role="columnheader">最佳完赛</div><div class="num" role="columnheader">最后完赛</div><div class="num" role="columnheader">执行</div><div class="num" role="columnheader">种子</div><div class="num" role="columnheader">创建时间</div><div role="columnheader" aria-label="操作"></div></div>${filtered.map(historyRowHTML).join("")}</div></div>`
-      : `<div class="jobsEmpty">还没有历史任务。</div>`
+      ? `<div class="historyTableWrap"><div class="historyTable" role="table" aria-label="작업 기록"><div class="historyHeader" role="row"><div role="columnheader"></div><div role="columnheader">트랙</div><div role="columnheader"></div><div role="columnheader">카트</div><div role="columnheader">상태</div><div class="num" role="columnheader">최고 완주</div><div class="num" role="columnheader">최근 완주</div><div class="num" role="columnheader">실행</div><div class="num" role="columnheader">시드</div><div class="num" role="columnheader">생성 시각</div><div role="columnheader" aria-label="작업"></div></div>${filtered.map(historyRowHTML).join("")}</div></div>`
+      : `<div class="jobsEmpty">아직 작업 기록이 없습니다.</div>`
     : filtered.length
       ? `<div class="runCards">${filtered.map(job => jobCardHTML(job, false)
           .replace('<div class="runActions">', `<div class="runActions">${evolutionButton(job)}`)).join("")}</div>`
-      : `<div class="jobsEmpty">当前筛选下没有任务。</div>`;
+      : `<div class="jobsEmpty">현재 필터에 해당하는 작업이 없습니다。</div>`;
   put("globalTasksBody", `${toolbar}${body}`);
   if (openMenu) for (const menu of document.querySelectorAll("#globalTasksBody details.jobMore")) {
     if (menu.dataset.jobMore === openMenu) { menu.open = true; positionJobMenu(menu); }
@@ -1183,39 +1239,39 @@ function renderGlobalTasks() {
 function renderComputerPage() {
   if (!S.o) return;
   const rows = panelMachines(S.o);
-  put("computerList", rows.length ? `<div class="machines">${rows.map(m => `<div class="machine ${m.online ? "" : "off"}"><div class="machineHead"><b>${esc(m.name)}</b><span class="state ${m.online && m.approved ? "run" : ""}">${m.approved ? (m.online ? "在线" : "离线") : "待接入"}</span></div><span>位置：<strong>${esc(workerAddress(m) || "本机")}</strong> · ${m.cpus ?? "?"} 线程</span><span>${m.running || 0}/${m.slots || 0} 个训练位使用中 · ${m.queued || 0} 个排队</span></div>`).join("")}</div>` : `<p class="dim">本机 worker 未在线。</p>`);
+  put("computerList", rows.length ? `<div class="machines">${rows.map(m => `<div class="machine ${m.online ? "" : "off"}"><div class="machineHead"><b>${esc(m.name)}</b><span class="state ${m.online && m.approved ? "run" : ""}">${m.approved ? (m.online ? "온라인" : "오프라인") : "연결 대기"}</span></div><span>위치: <strong>${esc(workerAddress(m) || "로컬")}</strong> · ${m.cpus ?? "?"} 스레드</span><span>슬롯 ${m.running || 0}/${m.slots || 0} 사용 중 · 대기 ${m.queued || 0}건</span></div>`).join("")}</div>` : `<p class="dim">로컬 worker가 오프라인입니다.</p>`);
 }
 
 function partialProgressText(job) {
   const progress = job.progress;
-  if (!progress?.last) return "训练还没有记录到一次计时评估。";
-  const meters = value => Number.isFinite(Number(value)) ? `${Math.round(Number(value))} 米` : "距离未记录";
+  if (!progress?.last) return "아직 첫 타임어택 평가 전입니다.";
+  const meters = value => Number.isFinite(Number(value)) ? `${Math.round(Number(value))}m` : "거리 미기록";
   const last = progress.last, farthest = progress.farthest;
   const stalled = Number(last.round) - Number(farthest.round);
   const stuck = Number.isFinite(stalled) && stalled > 0
-    ? `；第 ${farthest.round} 轮之后已 ${stalled} 轮没有超过最远进度` : "";
-  return `最近一次${last.outcome === "finished" ? `完赛 ${raceTime(Number(last.seconds))}` : `未完赛，跑到 ${meters(last.progress)}`}；最远一次跑到 ${meters(farthest.progress)}（第 ${farthest.round} 轮）${stuck}。`;
+    ? ` (${farthest.round}라운드 이후 ${stalled}라운드 동안 최장 거리 갱신 없음)` : "";
+  return `최근 평가: ${last.outcome === "finished" ? `완주 ${raceTime(Number(last.seconds))}` : `미완주 (${meters(last.progress)})`} · 최장 주행: ${meters(farthest.progress)} (${farthest.round}라운드)${stuck}`;
 }
 
 function partialReplayHTML(job, state, generating) {
   const last = job.lastReplay, farthest = job.farthestReplay;
   const notes = [];
   if (job.farthestFallback) {
-    notes.push("这条旧任务没有单独的最远快照；最后一次恰好就是最远进度，因此两个入口会打开同一段回放。");
+    notes.push("이전 작업이라 별도의 최장 스냅샷이 없지만, 마지막 주행이 최장 거리이므로 두 버튼 모두 같은 리플레이를 엽니다.");
   } else if (!job.canFarthestReplay) {
-    notes.push("这条旧任务没有保存最远快照；重新训练一次后会记录最远一次。");
+    notes.push("아직 최장 스냅샷이 저장되지 않았습니다. 평가를 1회 이상 진행하면 최장 거리가 기록됩니다.");
   }
   if (job.canLastReplay && job.lastReplaySnapshot === false) {
-    notes.push("这条旧任务没有保存评测快照，最后一次回放使用当前的 last.pt，可能与“最近”成绩不完全一致。");
+    notes.push("평가 스냅샷이 없어 마지막 리플레이는 현재 last.pt로 재생되며 ‘최근’ 기록과 약간 다를 수 있습니다.");
   }
   const note = notes.join(" ");
   const text = state.status || `${partialProgressText(job)}${note}`;
   return `<section class="analysisReplay">
-    <div><h3>未完赛回放</h3><p class="${state.statusTone === "bad" ? "warnText" : "dim"}" role="status">${esc(text)}</p></div>
+    <div><h3>미완주 리플레이</h3><p class="${state.statusTone === "bad" ? "warnText" : "dim"}" role="status">${esc(text)}</p></div>
     <div class="analysisReplayActions">
-      <button type="button" class="${last ? "primary" : ""}" data-act="analysis-partial-replay" data-source="last" ${last?.stale ? 'data-force="1"' : ""} ${generating || !job.canLastReplay ? "disabled" : ""}>${generating ? "正在生成…" : last?.stale ? "生成最新一次回放" : last ? "观看最后一次回放" : "生成最后一次回放"}</button>
-      <button type="button" class="${farthest ? "primary" : ""}" data-act="analysis-partial-replay" data-source="farthest" ${generating || !job.canFarthestReplay ? "disabled" : ""}>${generating ? "正在生成…" : farthest ? "观看最远一次回放" : "生成最远一次回放"}</button>
-      ${farthest?.stale ? `<button type="button" data-act="analysis-partial-replay" data-source="farthest" data-force="1" ${generating ? "disabled" : ""}>重新生成最远一次</button>` : ""}
+      <button type="button" class="${last ? "primary" : ""}" data-act="analysis-partial-replay" data-source="last" ${last?.stale ? 'data-force="1"' : ""} ${generating || !job.canLastReplay ? "disabled" : ""}>${generating ? "생성 중…" : last?.stale ? "최근 주행 리플레이 다시 생성" : last ? "마지막 주행 리플레이 관전" : "마지막 주행 리플레이 생성"}</button>
+      <button type="button" class="${farthest ? "primary" : ""}" data-act="analysis-partial-replay" data-source="farthest" ${generating || !job.canFarthestReplay ? "disabled" : ""}>${generating ? "생성 중…" : farthest ? "최장 거리 리플레이 관전" : "최장 거리 리플레이 생성"}</button>
+      ${farthest?.stale ? `<button type="button" data-act="analysis-partial-replay" data-source="farthest" data-force="1" ${generating ? "disabled" : ""}>최장 거리 다시 생성</button>` : ""}
     </div>
   </section>`;
 }
@@ -1225,14 +1281,14 @@ function renderAnalysisDialog() {
   if (!state) return;
   const meta = $("#analysisMeta");
   if (state.error) {
-    meta.textContent = "成绩读取失败";
-    put("analysisBody", `<div class="analysisEmpty"><b>没有读到 ${esc(state.job)} 的成绩</b><span>${esc(state.error)}</span><button type="button" class="small" data-act="analysis-retry" data-job="${esc(state.job)}">重试</button></div>`);
+    meta.textContent = "기록 불러오기 실패";
+    put("analysisBody", `<div class="analysisEmpty"><b>${esc(state.job)}의 기록을 불러오지 못했습니다</b><span>${esc(state.error)}</span><button type="button" class="small" data-act="analysis-retry" data-job="${esc(state.job)}">다시 시도</button></div>`);
     return;
   }
   const job = state.data;
   if (!job) {
-    meta.textContent = `正在读取 ${state.job} 的成绩…`;
-    put("analysisBody", '<p class="taskLoading" role="status">正在读取最好成绩和最近成绩…</p>');
+    meta.textContent = `${state.job} 기록 불러오는 중…`;
+    put("analysisBody", '<p class="taskLoading" role="status">최고 기록과 최근 기록을 불러오는 중…</p>');
     return;
   }
   const recentTimes = (job.recentTimes || []).map(Number).filter(Number.isFinite);
@@ -1253,55 +1309,56 @@ function renderAnalysisDialog() {
   const curveColor = S.colors[job.name] || "#7db1ff";
   const previous = recentTimes.length > 1 ? recentTimes[recentTimes.length - 2] : null;
   const lastSeconds = lastFinished ? Number(last[2]) : null;
-  const lastDelta = lastSeconds != null && previous != null ? deltaChip(lastSeconds - previous, previous, "最近一场相对上一次完赛") : "";
+  const lastDelta = lastSeconds != null && previous != null ? deltaChip(lastSeconds - previous, previous, "직전 완주 대비 최근 평가 차이") : "";
   const generating = Boolean(state.generating);
   const replay = job.replay;
   const stale = Boolean(replay?.stale);
   const keyless = replayLacksKeys(replay);
   const replayNote = state.status || (replay
     ? stale
-      ? `已有 ${raceTime(Number(replay.seconds))} 的回放，可直接观看；最好成绩已更新为 ${raceTime(best)}，需要时再重新生成。`
-      : keyless ? "已有的回放是旧版本生成的，没有按键记录；点击后用同一个模型重新生成一次（十几秒），播放器里就能看到指法。"
-      : "已生成过，直接使用历史缓存。"
-    : job.canReplay ? "点击后只用这辆车的当前最好模型跑一场单车计时回放，没有对手、车车碰撞或尾流，完成后直接打开。"
-      : "这个任务还没有可用最好模型或完赛成绩。");
+      ? `${raceTime(Number(replay.seconds))} 리플레이가 준비되어 바로 볼 수 있습니다. 최고 기록이 ${raceTime(best)}로 갱신되었으니 필요 시 다시 생성하세요.`
+      : keyless ? "구버전 리플레이라 키 입력 기록이 없습니다. 클릭해 같은 모델로 다시 생성(약 10여 초)하면 플레이어에서 키 입력을 볼 수 있습니다."
+      : "이미 생성된 리플레이 캐시를 바로 재생합니다."
+    : job.canReplay ? "현재 최고 모델로 단독 타임어택 리플레이를 1회 생성해 바로 엽니다 (상대·충돌·드래프트 없음)."
+      : "아직 사용 가능한 최고 모델이나 완주 기록이 없습니다.");
   const raceRows = (job.recentRaces || []).slice(-Number(S.o?.recentWindow || 10)).map((race, index, all) => {
     const [at, outcome, seconds] = race, finished = outcome === "finished";
     const prior = index > 0 ? all[index - 1] : null;
-    const diff = finished && prior?.[1] === "finished" ? deltaChip(Number(seconds) - Number(prior[2]), Number(prior[2]), "相对上一场") : "";
-    return `<li><span class="analysisRaceIndex">${index + 1}</span><b class="${finished ? "" : "miss"}">${finished ? raceTime(Number(seconds)) : "未完赛"}</b><span>${Number.isFinite(Number(at)) ? `${Number(at).toFixed(2)} h` : "时间未记录"}</span>${diff || '<span class="dim">—</span>'}</li>`;
+    const diff = finished && prior?.[1] === "finished" ? deltaChip(Number(seconds) - Number(prior[2]), Number(prior[2]), "직전 회차 대비") : "";
+    return `<li><span class="analysisRaceIndex">${index + 1}</span><b class="${finished ? "" : "miss"}">${finished ? raceTime(Number(seconds)) : "미완주"}</b><span>${Number.isFinite(Number(at)) ? `${Number(at).toFixed(2)}h` : "시간 미기록"}</span>${diff || '<span class="dim">—</span>'}</li>`;
   }).reverse().join("");
   const reverse = /_rvs$/i.test(job.map);
-  meta.textContent = `${job.mapName || job.map} · ${job.kartName || `车型 ${job.kart}`} · ${job.active ? "训练中" : job.statusText || "完成"}`;
+  const displayMapName = String(job.mapName || job.map).replace(/虚拟墙/g, "가상 벽");
+  meta.textContent = `${displayMapName} · ${job.kartName || `카트 ${job.kart}`} · ${job.active ? "훈련 중" : job.statusText || "완료"}`;
   put("analysisBody", `
     <section class="analysisIdentity">
-      <span class="runPick runMapPick" title="地图：${esc(job.mapName || job.map)}"><span class="runPickImage"><b class="runArtGlyph" aria-hidden="true">地</b><img src="/img/${encodeURIComponent(job.map)}" alt="" draggable="false">${reverse ? '<i class="reverseMark" aria-label="反向地图"></i>' : ""}</span><span class="runPickName">${esc(job.mapName || job.map)}</span></span>
-      <div><h3>${esc(job.name)}</h3><p>${esc(job.mapName || job.map)} · ${esc(job.kartName || `车型 ${job.kart}`)} · ${esc(job.statusText || (job.active ? "训练中" : "完成"))}</p><p class="dim">训练 ${Number(job.hours || 0).toFixed(2)} 小时${Number(job.planned) ? ` / 计划 ${Number(job.planned).toFixed(2)} 小时` : ""} · 种子 ${job.seed == null ? "默认 1" : esc(job.seed)}</p>${job.error ? `<p class="dim" title="训练程序最后一行输出">退出原因：${esc(job.error)}</p>` : ""}</div>
+      <span class="runPick runMapPick" title="트랙: ${esc(displayMapName)}"><span class="runPickImage"><b class="runArtGlyph" aria-hidden="true">맵</b><img src="/img/${encodeURIComponent(job.map)}" alt="" draggable="false">${reverse ? '<i class="reverseMark" aria-label="리버스 트랙"></i>' : ""}</span><span class="runPickName">${esc(displayMapName)}</span></span>
+      <div><h3>${esc(job.name)}</h3><p>${esc(displayMapName)} · ${esc(job.kartName || `카트 ${job.kart}`)} · ${esc(job.statusText || (job.active ? "훈련 중" : "완료"))}</p><p class="dim">훈련 ${Number(job.hours || 0).toFixed(2)}시간${Number(job.planned) ? ` / 목표 ${Number(job.planned).toFixed(2)}시간` : ""} · 시드 ${job.seed == null ? "기본 1" : esc(job.seed)}</p>${job.error ? `<p class="dim" title="훈련 프로그램 마지막 출력">종료 사유: ${esc(job.error)}</p>` : ""}</div>
     </section>
-    <section class="analysisBlock"><div class="analysisBlockHead"><h3>最好成绩与最近成绩</h3><span class="dim">回放用当前最好模型单独跑一场</span></div>
+    <section class="analysisBlock"><div class="analysisBlockHead"><h3>최고 기록 및 최근 기록</h3><span class="dim">리플레이는 현재 최고 모델로 단독 주행합니다</span></div>
       <div class="runRaceGrid analysisRaceGrid">
         ${raceResultCard("best", best, job.resources?.best, job.collisions?.best, job.bestRace?.[1] || null)}
         ${raceResultCard("last", lastSeconds, job.resources?.last, job.collisions?.last, last?.[1] || null, lastDelta, last?.[0])}
       </div>
     </section>
-    <section class="analysisBlock"><div class="analysisBlockHead"><h3>成绩曲线</h3><span class="dim">训练全过程 · 越低越好</span></div>
+    <section class="analysisBlock"><div class="analysisBlockHead"><h3>기록 곡선</h3><span class="dim">전체 훈련 과정 · 낮을수록 우수</span></div>
       ${curveFinished.length ? `<div class="curveCard analysisCurveCard">
-        <div class="curveHead"><div class="curveName"><i class="swatch" style="background:${curveColor}"></i><span title="${esc(job.name)}"><b>${esc(job.kartName || `车型 ${job.kart}`)}</b><small class="dim"> · #${job.kart}</small><br>${esc(job.name)}</span></div><div class="curveResult"><b class="curveScore" style="color:${curveColor}">${raceTime(curveBest)}</b><small class="curveGap record">${curveFinished.length} 场完赛</small></div></div>
-        <div class="curveMeta">已练 ${Math.max(0, Math.round(curveHours * 60))} 分钟 · ${curveFinished.length} 场完赛${curveUnfinished ? ` · ${curveUnfinished} 次未完赛` : ""}</div>
-        ${curveLegendHTML(`近 ${Math.min(curveWindow, Math.max(1, recentTimes.length))} 场`, curveColor)}
-        <canvas id="analysisCurve" role="img" aria-label="${esc(job.name)} 训练全过程成绩曲线，最好 ${raceTime(curveBest)}"></canvas>
-      </div>` : '<div class="curveEmpty">还没有完赛成绩；下方最近成绩会保留每次未完赛记录。</div>'}
-      <div class="runTrendFoot">${recentTimes.length ? `<span>近 ${recentTimes.length} 场中位 <b>${raceTime(curveMedian)}</b></span><span>近 ${recentTimes.length} 场平均 <b>${raceTime(curveAverage)}</b></span><span>最近 <b>${raceTime(recentTimes[recentTimes.length - 1])}</b></span>` : "<span>还没有完赛成绩</span>"}</div>
+        <div class="curveHead"><div class="curveName"><i class="swatch" style="background:${curveColor}"></i><span title="${esc(job.name)}"><b>${esc(job.kartName || `카트 ${job.kart}`)}</b><small class="dim"> · #${job.kart}</small><br>${esc(job.name)}</span></div><div class="curveResult"><b class="curveScore" style="color:${curveColor}">${raceTime(curveBest)}</b><small class="curveGap record">${curveFinished.length}회 완주</small></div></div>
+        <div class="curveMeta">훈련 ${Math.max(0, Math.round(curveHours * 60))}분 · ${curveFinished.length}회 완주${curveUnfinished ? ` · ${curveUnfinished}회 미완주` : ""}</div>
+        ${curveLegendHTML(`최근 ${Math.min(curveWindow, Math.max(1, recentTimes.length))}회`, curveColor)}
+        <canvas id="analysisCurve" role="img" aria-label="${esc(job.name)} 전체 훈련 기록 곡선, 최고 ${raceTime(curveBest)}"></canvas>
+      </div>` : '<div class="curveEmpty">아직 완주 기록이 없습니다. 아래 최근 기록에 미완주 내역이 표시됩니다.</div>'}
+      <div class="runTrendFoot">${recentTimes.length ? `<span>최근 ${recentTimes.length}회 중앙값 <b>${raceTime(curveMedian)}</b></span><span>최근 ${recentTimes.length}회 평균 <b>${raceTime(curveAverage)}</b></span><span>최근 <b>${raceTime(recentTimes[recentTimes.length - 1])}</b></span>` : "<span>아직 완주 기록 없음</span>"}</div>
     </section>
-    <section class="analysisBlock"><div class="analysisBlockHead"><h3>最近成绩</h3><span class="dim">从新到旧</span></div>
-      ${raceRows ? `<ol class="analysisRaces">${raceRows}</ol>` : '<p class="dim">这个任务还没有比赛记录。</p>'}
+    <section class="analysisBlock"><div class="analysisBlockHead"><h3>최근 기록</h3><span class="dim">최신순</span></div>
+      ${raceRows ? `<ol class="analysisRaces">${raceRows}</ol>` : '<p class="dim">이 작업에는 아직 평가 주행 기록이 없습니다.</p>'}
     </section>
     ${best == null ? partialReplayHTML(job, state, generating) : `<section class="analysisReplay">
-      <div><h3>最好成绩回放</h3><p class="${state.statusTone === "bad" ? "warnText" : "dim"}" role="status">${esc(replayNote)}</p></div>
+      <div><h3>최고 기록 리플레이</h3><p class="${state.statusTone === "bad" ? "warnText" : "dim"}" role="status">${esc(replayNote)}</p></div>
       <div class="analysisReplayActions">
-        <button type="button" class="${replay ? "primary" : ""}" data-act="analysis-replay" data-job="${esc(job.name)}" ${generating || !job.canReplay && !replay ? "disabled" : ""}>${generating ? "正在生成比赛回放…" : keyless ? "补上按键并观看回放" : replay ? "观看已生成回放" : "生成并观看最好成绩回放"}</button>
-        ${replay && stale ? `<button type="button" data-act="analysis-replay-refresh" data-job="${esc(job.name)}" ${generating ? "disabled" : ""}>按最新成绩重新生成</button>` : ""}
-        ${!job.active && (job.model || job.last) ? `<button type="button" data-act="analysis-next" data-job="${esc(job.name)}" title="以这次训练的模型为起点再练一轮，可以让 AI 教练调整设置">下一轮训练…</button>` : ""}
+        <button type="button" class="${replay ? "primary" : ""}" data-act="analysis-replay" data-job="${esc(job.name)}" ${generating || !job.canReplay && !replay ? "disabled" : ""}>${generating ? "경기 리플레이 생성 중…" : keyless ? "키입력 보완 후 리플레이 관전" : replay ? "생성된 리플레이 관전" : "최고 기록 리플레이 생성 및 관전"}</button>
+        ${replay && stale ? `<button type="button" data-act="analysis-replay-refresh" data-job="${esc(job.name)}" ${generating ? "disabled" : ""}>최신 기록으로 다시 생성</button>` : ""}
+        ${!job.active && (job.model || job.last) ? `<button type="button" data-act="analysis-next" data-job="${esc(job.name)}" title="이번 훈련 모델을 시작점으로 다음 라운드를 진행하며 AI 코치의 설정 제안을 받을 수 있습니다">다음 라운드 훈련…</button>` : ""}
       </div>
     </section>`}`);
   if (curveFinished.length) scheduleAnalysisCurve();
@@ -1334,10 +1391,10 @@ function scheduleTaskCurves(rootId, jobs) {
   else setTimeout(draw, 0);
 }
 
-// "进化赛": the newest record-breaking races of a training chain in one race. One race holds at most eight karts,
+// "진화전 관전": the newest record-breaking races of a training chain in one race. One race holds at most eight karts,
 // like the game, so the choice is the newest one alone or the newest eight together.
 const EVOLUTION_LIMIT = 8;
-const evolutionTime = seconds => Number.isFinite(seconds) ? sec(seconds) + " 秒" : "成绩未知";
+const evolutionTime = seconds => Number.isFinite(seconds) ? sec(seconds) + "초" : "기록 미상";
 function renderEvolutionDialog() {
   const view = S.evolution;
   if (!view) return;
@@ -1348,15 +1405,15 @@ function renderEvolutionDialog() {
     : `${view.job} · 这条训练链共有 ${total} 场破纪录的录像`));
   const newest = recent[0], oldest = recent[many - 1];
   const one = `<button type="button" class="nextChoice" data-act="evolution-watch" data-count="1" ${total < 1 || view.busy ? "disabled" : ""}>
-    <b>最近 1 场</b><small>${newest ? `只看最新的一场：${esc(evolutionTime(newest.seconds))}` : "只看最新的一场"}</small></button>`;
+    <b>최근 1 场</b><small>${newest ? `只看最新的一场：${esc(evolutionTime(newest.seconds))}` : "只看最新的一场"}</small></button>`;
   const several = `<button type="button" class="nextChoice" data-act="evolution-watch" data-count="${many}" ${many < 2 || view.busy ? "disabled" : ""}>
-    <b>最近 ${many < 2 ? EVOLUTION_LIMIT : many} 场同时看</b><small>${many < 2 ? "还只有 1 场录像，再刷新几次成绩后可用"
+    <b>최근 ${many < 2 ? EVOLUTION_LIMIT : many} 场同时看</b><small>${many < 2 ? "还只有 1 场录像，再새로고침几次成绩后可用"
       : newest && oldest ? `同场出发：${esc(evolutionTime(oldest.seconds))} → ${esc(evolutionTime(newest.seconds))}`
       : "最新的几场同场出发，看它一次比一次快"}</small></button>`;
   put("evolutionChoices", one + several);
   $("#evolutionNote").textContent = view.busy ? "正在合成比赛，稍等几秒…"
-    : total > EVOLUTION_LIMIT ? `每次刷新最好成绩都会留下一份录像。一场比赛最多放 ${EVOLUTION_LIMIT} 辆车，和游戏里一样，所以只取最新的 ${EVOLUTION_LIMIT} 场；同场的每辆车都按完整画面效果显示。`
-    : `每次刷新最好成绩都会留下一份录像。一场比赛最多放 ${EVOLUTION_LIMIT} 辆车，和游戏里一样；同场的每辆车都按完整画面效果显示。`;
+    : total > EVOLUTION_LIMIT ? `每次새로고침최고 기록都会留下一份录像。一场比赛最多放 ${EVOLUTION_LIMIT} 辆车，和游戏里一样，所以只取最新的 ${EVOLUTION_LIMIT} 场；同场的每辆车都按完整画面效果显示。`
+    : `每次새로고침최고 기록都会留下一份录像。一场比赛最多放 ${EVOLUTION_LIMIT} 辆车，和游戏里一样；同场的每辆车都按完整画面效果显示。`;
 }
 async function openEvolution(jobName) {
   if (!jobName) return;
@@ -1384,7 +1441,7 @@ async function mergeEvolution(jobName, count = EVOLUTION_LIMIT) {
   if (!jobName) return;
   count = Math.max(1, Math.min(EVOLUTION_LIMIT, Number(count) || EVOLUTION_LIMIT));
   if (S.evolution) { S.evolution.busy = true; renderEvolutionDialog(); }
-  note(true, count === 1 ? `正在准备 ${jobName} 最近 1 场的回放…` : `正在合成 ${jobName} 最近 ${count} 场的同场比赛…`);
+  note(true, count === 1 ? `正在准备 ${jobName} 최근 1 场的回放…` : `正在合成 ${jobName} 최근 ${count} 场的同场比赛…`);
   try {
     const response = await fetch("/api/evolution-merge", {
       method: "POST",
@@ -1398,7 +1455,7 @@ async function mergeEvolution(jobName, count = EVOLUTION_LIMIT) {
     const item = S.replays.find(row => row.id === result.replay?.id && !row.error);
     if (item) openReplay(item.id);
     const shown = Number(result.summary?.output?.players || result.replay?.participants) || count;
-    note(true, shown === 1 ? `已打开 ${jobName} 最近 1 场的回放。` : `已合成 ${jobName} 最近 ${shown} 场：${shown} 辆车同场出发。`);
+    note(true, shown === 1 ? `已打开 ${jobName} 최근 1 场的回放。` : `已合成 ${jobName} 최근 ${shown} 场：${shown} 辆车同场出发。`);
   } catch (error) {
     if (S.evolution) { S.evolution.busy = false; renderEvolutionDialog(); }
     note(false, "训练记录没有合成成功：" + (error.message || String(error)));
@@ -1436,21 +1493,21 @@ function closeAnalysis() {
 
 async function showAnalysisReplay(replay) {
   if (!replay?.id) {
-    note(false, "回放已经生成，但没有拿到可播放的文件。请稍后重新打开成绩分析。");
+    note(false, "回放已经生成，但没有拿到可播放的文件。请稍后重新打开기록 분석。");
     return;
   }
   closeAnalysis();
   await loadReplays(true);
   const item = S.replays.find(row => row.id === replay.id && !row.error);
   if (item) openReplay(item.id);
-  else note(false, "比赛回放已生成，但回放列表暂时没有读到它。请点“全部回放”刷新后再试。");
+  else note(false, "比赛回放已生成，但回放列表暂时没有读到它。请点“전체回放”새로고침后再试。");
 }
 
 async function watchAnalysisReplay(state, taskId) {
   const started = Date.now();
   let failures = 0;
   while (S.analysis === state && state.taskId === taskId) {
-    if (Date.now() - started > 15 * 60 * 1000) throw new Error("回放生成超过 15 分钟，请稍后重试。");
+    if (Date.now() - started > 15 * 60 * 1000) throw new Error("回放生成超过 15 분，请稍后다시 시도。");
     await new Promise(resolve => setTimeout(resolve, 1200));
     if (S.analysis !== state || state.taskId !== taskId) return;
     let task;
@@ -1459,7 +1516,7 @@ async function watchAnalysisReplay(state, taskId) {
       failures = 0;
     } catch (error) {
       if (++failures < 5) continue;
-      throw new Error("暂时读不到回放生成进度，请稍后重试。");
+      throw new Error("暂时读不到回放生成进度，请稍后다시 시도。");
     }
     if (task.state === "running") {
       state.status = task.text || task.title || "正在生成单车计时回放…";
@@ -1535,7 +1592,7 @@ async function startPartialReplay(source, force = false) {
     }
     if (!result.task) throw new Error("回放生成没有返回任务编号。");
     state.taskId = result.task;
-    state.status = result.text || "已开始生成未完赛回放…";
+    state.status = result.text || "已开始生成미완주 리플레이…";
     renderAnalysisDialog();
     await watchAnalysisReplay(state, result.task);
   } catch (error) {
@@ -1550,31 +1607,31 @@ async function startPartialReplay(source, force = false) {
 
 function collisionLabel(count) {
   const known = Number.isInteger(count) && count >= 0;
-  return `<small class="collisionCount${known && count === 0 ? " clean" : ""}" title="${known ? "连续碰墙的决策合并为一次；至少一个决策未碰墙后再碰，计新的一次。默认每个决策 32 毫秒。" : "这场计时赛的旧日志没有记录碰撞次数，不代表零碰撞。"}">${known ? `碰撞 ${count} 次` : "碰撞未记录"}</small>`;
+  return `<small class="collisionCount${known && count === 0 ? " clean" : ""}" title="${known ? "연속 벽 충돌은 1회로 합산되며, 벽에서 떨어진 뒤 다시 닿으면 새 충돌로 집계됩니다 (기본 1틱 32ms)." : "이전 로그에 충돌 횟수가 기록되지 않았으며 무충돌을 의미하지는 않습니다."}">${known ? `충돌 ${count}회` : "충돌 미기록"}</small>`;
 }
 
 function lineageValue(value, key) {
-  if (value == null) return "未指定";
+  if (value == null) return "미지정";
   if (typeof value === "boolean") return value ? "开启" : "关闭";
-  if (["start_section", "local_section_start", "local_section_end"].includes(key) && value === -1) return key === "start_section" ? "随机起步" : "未指定";
+  if (["start_section", "local_section_start", "local_section_end"].includes(key) && value === -1) return key === "start_section" ? "랜덤 출발" : "미지정";
   if (["torch_threads", "inference_threads"].includes(key) && value === 0) return "自动（0）";
   return typeof value === "object" ? JSON.stringify(value) : String(value);
 }
 
 function lineageHTML(data) {
-  const end = data.end, endText = end.kind === "scratch" ? "起点：从零开始。" : end.kind === "cycle"
-    ? `记录中的来源出现循环，已停止追溯：${end.model}` : `追溯到历史模型文件：${end.model}。没有可关联的任务记录，更早的来源与参数未记录。`;
-  return `<p class="lineageIntro">${esc(data.job)} · 共 ${data.nodes.length} 个可关联任务。下方比较每代与其父任务的参数；父任务的参数不会自动继承，只有模型权重作为起点。未留存的项显示“未记录”，不补用当前默认值。同名任务若多次续训，展示现存配置，无法还原未存档的早期配置。</p>
+  const end = data.end, endText = end.kind === "scratch" ? "시작점：처음부터 시작。" : end.kind === "cycle"
+    ? `记录中的来源出现循环，중지됨追溯：${end.model}` : `追溯到기록模型文件：${end.model}。没有可关联的任务记录，更早的来源与参数未记录。`;
+  return `<p class="lineageIntro">${esc(data.job)} · 共 ${data.nodes.length} 个可关联任务。下方比较每代与其父任务的参数；父任务的参数不会自动继承，只有模型权重作为시작점。未留存的项显示“未记录”，不补用当前기본值。同名任务若多次续训，展示现存配置，없음法还原未存档的早期配置。</p>
     <ol class="lineageList">${data.nodes.map((node, index) => {
       const changes = node.parameters.filter(p => p.changed), compared = node.parameters.some(p => p.known && p.parentKnown);
       const newlyRecorded = node.parameters.filter(p => p.known && !p.parentKnown);
       const source = node.configSource === "config" ? "训练机保存的运行配置" : "派发参数（部分记录）";
-      const origin = node.parent ? `继承自 ${node.parent.name} · ${node.parent.which === "last" ? "最后的网络" : "最好模型"}` : node.init ? `起点模型文件：${node.init}` : "从零开始";
+      const origin = node.parent ? `继承自 ${node.parent.name} · ${node.parent.which === "last" ? "最后的网络" : "최고模型"}` : node.init ? `시작점模型文件：${node.init}` : "처음부터 시작";
       const time = node.started || node.submitted;
-      return `<li class="lineageNode${index === 0 ? " selected" : ""}"><div class="row between"><h3>${index === 0 ? "当前任务" : `上 ${index} 代`} · ${esc(node.name)}</h3><span class="state">${esc(node.status || "状态未记录")}</span></div>
-        <p class="lineageMeta">${esc(node.machine || "电脑未记录")}${time ? ` · ${esc(new Date(time * 1000).toLocaleString("zh-CN", {hour12:false}))}` : ""}${node.best == null ? "" : ` · 此任务最好 ${raceTime(node.best)}`} · ${source}</p>
+      return `<li class="lineageNode${index === 0 ? " selected" : ""}"><div class="row between"><h3>${index === 0 ? "현재 작업" : `上 ${index} 代`} · ${esc(node.name)}</h3><span class="state">${esc(node.status || "상태未记录")}</span></div>
+        <p class="lineageMeta">${esc(node.machine || "电脑未记录")}${time ? ` · ${esc(new Date(time * 1000).toLocaleString("zh-CN", {hour12:false}))}` : ""}${node.best == null ? "" : ` · 此任务최고 ${raceTime(node.best)}`} · ${source}</p>
         <p class="lineageOrigin">${esc(origin)}</p>${node.warning ? `<p class="lineageMeta warnText">${esc(node.warning)}</p>` : ""}
-        ${index + 1 < data.nodes.length ? `<div class="lineageChanges">与父任务相比${changes.length ? `改了 ${changes.length} 项：<ul>${changes.map(p => `<li>${esc(p.label)}：${esc(lineageValue(p.parentValue, p.key))} → ${esc(lineageValue(p.value, p.key))}</li>`).join("")}</ul>` : compared ? "：双方都有记录的参数相同。" : "：缺少共同的参数记录，无法比较。"}<span class="dim"> 仅比较双方都留存的项。</span>${newlyRecorded.length ? `<p class="lineageMeta">本代有记录、父代未记录：${newlyRecorded.map(p => `${esc(p.label)} ${esc(lineageValue(p.value, p.key))}`).join("；")}。无法确认这些项是否发生变化。</p>` : ""}</div>` : ""}
+        ${index + 1 < data.nodes.length ? `<div class="lineageChanges">与父任务相比${changes.length ? `改了 ${changes.length} 项：<ul>${changes.map(p => `<li>${esc(p.label)}：${esc(lineageValue(p.parentValue, p.key))} → ${esc(lineageValue(p.value, p.key))}</li>`).join("")}</ul>` : compared ? "：双方都有记录的参数相同。" : "：缺少共同的参数记录，없음法比较。"}<span class="dim"> 仅比较双方都留存的项。</span>${newlyRecorded.length ? `<p class="lineageMeta">本代有记录、父代未记录：${newlyRecorded.map(p => `${esc(p.label)} ${esc(lineageValue(p.value, p.key))}`).join("；")}。없음法确认这些项是否发生变化。</p>` : ""}</div>` : ""}
         <details${index === 0 ? " open" : ""}><summary>当时参数 · ${source}（已记录 ${node.parameters.filter(p => p.known).length} 项）</summary><dl class="lineageParams">${node.parameters.map(p => `<div class="${p.changed ? "changed" : !p.known ? "unknown" : ""}"><dt>${esc(p.label)}</dt><dd>${p.known ? esc(lineageValue(p.value, p.key)) : "未记录"}</dd></div>`).join("")}</dl>
           <details><summary>查看完整原始记录</summary><pre class="lineageRaw">${esc(JSON.stringify(node.config, null, 2))}</pre></details></details></li>`;
     }).join("")}</ol><p class="lineageEnd">${esc(endText)}</p>`;
@@ -1592,7 +1649,7 @@ async function openLineage(job) {
     put("lineageBody", lineageHTML(data));
   } catch (error) {
     if (S.lineage !== request || !dialog.open) return;
-    put("lineageBody", `<p class="warnText">继承记录没有读出来，请关闭后重试。若刚更新过页面，请重新打开训练面板程序。</p>`);
+    put("lineageBody", `<p class="warnText">继承记录没有读出来，请关闭后다시 시도。若刚更新过页面，请重新打开训练面板程序。</p>`);
   }
 }
 
@@ -1600,29 +1657,29 @@ async function openLineage(job) {
 function hoursText(value) {
   const hours = Math.max(0.05, Math.min(24, Number(value) || 0.05));
   const minutes = Math.round(hours * 60), whole = Math.floor(minutes / 60), rest = minutes % 60;
-  const label = Number.isInteger(hours) ? `${hours} 小时` : `${Number(hours.toFixed(2))} 小时`;
-  return rest ? `${label}（${whole ? `${whole} 小时 ` : ""}${rest} 分钟）` : label;
+  const label = Number.isInteger(hours) ? `${hours} 시간` : `${Number(hours.toFixed(2))} 시간`;
+  return rest ? `${label}（${whole ? `${whole} 시간 ` : ""}${rest} 분）` : label;
 }
 
 const knownJob = name => (S.o?.jobs || []).find(row => row.name === name) || allDetailJobs().find(row => row.name === name);
 // The dialog itself (下一轮训练: which model, whose settings, how long) lives in panel-coach.js.
 
 function finishModeLabel(mode) {
-  if (mode?.source === "planned") return mode.enabled ? "计划启用终点信息 · 待确认" : "计划使用旧观测 · 待确认";
-  return mode?.enabled === true ? "终点信息已启用" : mode?.enabled === false ? "旧观测 · 无终点信息" : "终点信息未记录";
+  if (mode?.source === "planned") return mode.enabled ? "计划启用결승선 정보 · 待确认" : "计划使用旧观测 · 待确认";
+  return mode?.enabled === true ? "결승선 정보已启用" : mode?.enabled === false ? "旧观测 · 없음결승선 정보" : "결승선 정보未记录";
 }
 
 function resourceSummary(row) {
   const known = Number.isInteger(row?.end_nitro) && row.end_nitro >= 0;
-  const label = row?.outcome === "finished" ? "过线库存" : "结束库存";
-  return `<small class="finishInfo">${known ? `${label} ${row.end_nitro} 个` : "库存未记录"}${Number.isFinite(row?.end_gauge) ? ` · 气槽 ${(row.end_gauge * 100).toFixed(1)}%` : ""}</small>`
-    + (row?.outcome === "finished" && Number.isFinite(row.final_500_s) ? `<small class="finishInfo">末 500 米约 ${row.final_500_s.toFixed(3)} 秒</small>` : "");
+  const label = row?.outcome === "finished" ? "완주 시 보유" : "종료 시 보유";
+  return `<small class="finishInfo">${known ? `${label} ${row.end_nitro}개` : "부스터 미기록"}${Number.isFinite(row?.end_gauge) ? ` · 게이지 ${(row.end_gauge * 100).toFixed(1)}%` : ""}</small>`
+    + (row?.outcome === "finished" && Number.isFinite(row.final_500_s) ? `<small class="finishInfo">막판 500m 약 ${row.final_500_s.toFixed(3)}초</small>` : "");
 }
 
 function resourceDetails(resources) {
   const metre = value => Number.isFinite(value) ? `距终点约 ${value.toFixed(1)} 米` : "未记录或未发生";
-  return `<div class="finishDetails"><b>用气评估</b>${[["最好一场", resources?.best], ["最近一场", resources?.last]].map(([label, row]) =>
-    `<p>${label}${row && row.outcome !== "finished" ? "（未完赛）" : ""}${resourceSummary(row)}<small class="finishInfo">最后集气：${metre(row?.last_charge_remaining_m)}<br>最后用气：${metre(row?.last_use_remaining_m)}</small></p>`).join("")}
+  return `<div class="finishDetails"><b>用气评估</b>${[["최고一场", resources?.best], ["최근一场", resources?.last]].map(([label, row]) =>
+    `<p>${label}${row && row.outcome !== "finished" ? "（미완주）" : ""}${resourceSummary(row)}<small class="finishInfo">最后集气：${metre(row?.last_charge_remaining_m)}<br>最后用气：${metre(row?.last_use_remaining_m)}</small></p>`).join("")}
     <small class="finishInfo">距离是赛道路段估计，事件精度为一个动作周期；未记录不代表零。零库存仅用于诊断，仍以整场用时判断进步。</small></div>`;
 }
 
@@ -1632,33 +1689,33 @@ function renderJobs() {
   S.colors = Object.fromEntries([...allDetailJobs()].sort((a, b) => a.name.localeCompare(b.name)).map((job, index) => [job.name, COLORS[index % COLORS.length]]));
   const openMenu = $("#jobs details[open]")?.dataset.jobMore;
   const openHistoryCurves = new Set([...document.querySelectorAll("#jobs [data-history-curve][open]")].map(details => details.dataset.historyCurve));
-  put("jobs", `<div class="jobsToolbar"><div class="viewFilters">${filterButtons()}<span>${jobs.length} 个任务 · ${jobs.filter(j => !S.hidden.has(j.name) && j.best != null).length} 条成绩曲线${S.jobFilter === "history" ? " · 按开始时间从新到旧" : ""}</span></div>
+  put("jobs", `<div class="jobsToolbar"><div class="viewFilters">${filterButtons()}<span>${jobs.length} 个任务 · ${jobs.filter(j => !S.hidden.has(j.name) && j.best != null).length} 条기록 곡선${S.jobFilter === "history" ? " · 按开始时间최신순" : ""}</span></div>
     <div class="row"><button class="chip" data-hide-all="0">显示曲线</button><button class="chip" data-hide-all="1">隐藏曲线</button></div></div>` + (jobs.length ? `
-    <div class="tableWrap"><table class="jobTable"><thead><tr><th>车型</th><th>任务 / 电脑</th><th>起点 / 训练参数</th><th>状态</th><th>已练 / 计划</th><th>最好成绩</th><th title="最近 ${S.d.recent} 场已完赛成绩的中位数">近 ${S.d.recent} 场中位数</th><th>最近一场</th><th style="text-align:right">操作</th></tr></thead><tbody>${jobs.map(job => {
+    <div class="tableWrap"><table class="jobTable"><thead><tr><th>카트</th><th>任务 / 电脑</th><th>시작점 / 훈련 파라미터</th><th>상태</th><th>已练 / 计划</th><th>최고 기록</th><th title="최근 ${S.d.recent} 场已완주成绩的중앙값数">近 ${S.d.recent} 场중앙값数</th><th>최근一场</th><th style="text-align:right">작업</th></tr></thead><tbody>${jobs.map(job => {
     const last = job.races[job.races.length - 1], hasBest = job.model && job.best != null, recent = job.recent;
-    const from = job.imported ? `导入模型：${job.imported.filename}` : job.start ? `从 ${job.start[0]} ${job.start[1] === "last" ? "最后的网络" : "最好那场"}起步` : job.init ? `从 ${job.init} 起步` : "从零开始";
+    const from = job.imported ? `导入模型：${job.imported.filename}` : job.start ? `从 ${job.start[0]} ${job.start[1] === "last" ? "最后的网络" : "최고那场"}起步` : job.init ? `从 ${job.init} 起步` : "처음부터 시작";
     const tags = [from, ...(job.extras || []), finishModeLabel(job.finishMode)];
     const color = S.colors[job.name];
-    const swatch = job.best != null ? `<button class="swatch ${S.hidden.has(job.name) ? "off" : ""}" style="background:${color}" data-hide="${esc(job.name)}" aria-label="${S.hidden.has(job.name) ? "显示" : "隐藏"} ${esc(job.name)} 的曲线" aria-pressed="${!S.hidden.has(job.name)}" title="显示 / 隐藏成绩曲线"></button>` : `<i class="swatch" style="background:#39424e"></i>`;
+    const swatch = job.best != null ? `<button class="swatch ${S.hidden.has(job.name) ? "off" : ""}" style="background:${color}" data-hide="${esc(job.name)}" aria-label="${S.hidden.has(job.name) ? "显示" : "隐藏"} ${esc(job.name)} 的曲线" aria-pressed="${!S.hidden.has(job.name)}" title="显示 / 隐藏기록 곡선"></button>` : `<i class="swatch" style="background:#39424e"></i>`;
     const exporting = S.o.tasks.some(task => task.state === "running" && ["replay", "probe"].includes(task.key[0]) && task.key[1] === S.d.track && task.key[2] === job.kart);
-    const more = S.d.outdated ? "" : `<details class="jobMore" data-job-more="${esc(job.name)}"><summary aria-label="${esc(job.name)} 的更多操作">更多 ⋯</summary><div class="jobMenu">
-      ${!job.active && (job.model || job.last) ? `<button class="small" data-act="continue-open" data-job="${esc(job.name)}" title="选这次的最好成绩或最后的状态当起点，沿用设置或让 AI 教练调整，再练一轮">下一轮训练…</button>` : ""}
-      <button class="small" data-act="lineage" data-job="${esc(job.name)}">查看继承链与参数</button>
-      <button class="small" data-act="custom-like" data-job="${esc(job.name)}">照抄训练设置</button>
-      ${hasBest ? `<button class="small" data-act="replay-job" data-job="${esc(job.name)}" data-kart="${job.kart}" data-which="best" ${exporting ? "disabled" : ""}>回放 · 最好模型</button>` : ""}
-      ${job.last ? `<button class="small" data-act="replay-job" data-job="${esc(job.name)}" data-kart="${job.kart}" data-which="last" ${exporting ? "disabled" : ""}>回放 · 最后模型</button>` : ""}
+    const more = S.d.outdated ? "" : `<details class="jobMore" data-job-more="${esc(job.name)}"><summary aria-label="${esc(job.name)} 的더보기작업">더보기 ⋯</summary><div class="jobMenu">
+      ${!job.active && (job.model || job.last) ? `<button class="small" data-act="continue-open" data-job="${esc(job.name)}" title="이번 작업의 최고 기록 또는 마지막 상태를 시작점으로 설정을 이어가거나 AI 코치 제안을 반영해 다음 라운드를 훈련합니다">다음 라운드 훈련…</button>` : ""}
+      <button class="small" data-act="lineage" data-job="${esc(job.name)}">查看계보 보기与参数</button>
+      <button class="small" data-act="custom-like" data-job="${esc(job.name)}">훈련 설정 복사</button>
+      ${hasBest ? `<button class="small" data-act="replay-job" data-job="${esc(job.name)}" data-kart="${job.kart}" data-which="best" ${exporting ? "disabled" : ""}>리플레이 · 최고 모델</button>` : ""}
+      ${job.last ? `<button class="small" data-act="replay-job" data-job="${esc(job.name)}" data-kart="${job.kart}" data-which="last" ${exporting ? "disabled" : ""}>리플레이 · 마지막 모델</button>` : ""}
       ${resourceDetails(job.resources)}<div class="tags">${tags.map(esc).join("<br>")}${paceOf(job)}</div></div></details>`;
-    const historyCurve = !job.active && job.best != null ? `<tr class="jobCurveDetails"><td colspan="9"><details data-history-curve="${esc(job.name)}" ${openHistoryCurves.has(job.name) ? "open" : ""}><summary>查看这项任务的成绩曲线</summary><div class="jobCurveInline"><div class="curveCard"><div class="curveHead"><div class="curveName"><i class="swatch" style="background:${color}"></i><span title="${esc(job.name)}"><b>${esc(jobKartName(job))}</b><small class="dim"> · #${job.kart}</small><br>${esc(job.name)}</span></div><div class="curveResult"><b class="curveScore" style="color:${color}">${raceTime(job.best)}</b></div></div><div class="curveMeta">展开后绘制这项历史任务的成绩曲线</div><canvas data-curve-job="${esc(job.name)}" role="img" aria-label="${esc(job.name)} 训练成绩曲线，最好 ${raceTime(job.best)}"></canvas></div></div></details></td></tr>` : "";
+    const historyCurve = !job.active && job.best != null ? `<tr class="jobCurveDetails"><td colspan="9"><details data-history-curve="${esc(job.name)}" ${openHistoryCurves.has(job.name) ? "open" : ""}><summary>查看这项任务的기록 곡선</summary><div class="jobCurveInline"><div class="curveCard"><div class="curveHead"><div class="curveName"><i class="swatch" style="background:${color}"></i><span title="${esc(job.name)}"><b>${esc(jobKartName(job))}</b><small class="dim"> · #${job.kart}</small><br>${esc(job.name)}</span></div><div class="curveResult"><b class="curveScore" style="color:${color}">${raceTime(job.best)}</b></div></div><div class="curveMeta">展开后绘制这项작업 기록的기록 곡선</div><canvas data-curve-job="${esc(job.name)}" role="img" aria-label="${esc(job.name)} 训练기록 곡선，최고 ${raceTime(job.best)}"></canvas></div></div></details></td></tr>` : "";
     return `<tr><td><b>${esc(jobKartName(job))}</b><small class="dim">#${job.kart}</small></td><td class="jobIdentity"><div>${swatch}<span>${esc(job.name)}</span></div><small>${esc(job.machine || "未分配")} · 第 ${job.stage} 步</small>${!job.active ? `<small>开始 ${startedLabel(job)}</small>` : ""}</td>
-      <td class="jobParameters"><span class="jobOrigin">${esc(from)}</span><div class="jobParameterTags"><span class="seedBadge" title="${job.seed == null ? "任务参数没有记录 --seed，训练程序使用默认值 1" : "训练随机种子"}">${job.seed == null ? "默认 1" : `种子 ${job.seed}`}</span>${job.extras?.length ? job.extras.map(extra => `<span class="paramChip">${esc(extra)}</span>`).join("") : `<span class="paramDefault">标准参数</span>`}<span class="paramChip" title="以训练配置或启动日志为准；旧任务续训保留原观测，新建任务默认启用终点信息。">${esc(finishModeLabel(job.finishMode))}</span></div></td>
-      <td><span class="state ${jobStatusTone(job.status)}"${job.error ? ` title="${esc(job.error)}"` : ""}>${esc(job.statusText)}</span>${job.active && job.pace ? `<span class="pace" title="完整模拟进度在“更多”里">${job.pace.speedup}× 模拟速度</span>` : ""}</td>
+      <td class="jobParameters"><span class="jobOrigin">${esc(from)}</span><div class="jobParameterTags"><span class="seedBadge" title="${job.seed == null ? "任务参数기록 없음 --seed，训练程序使用기본值 1" : "训练랜덤 시드"}">${job.seed == null ? "기본 1" : `种子 ${job.seed}`}</span>${job.extras?.length ? job.extras.map(extra => `<span class="paramChip">${esc(extra)}</span>`).join("") : `<span class="paramDefault">표준参数</span>`}<span class="paramChip" title="以训练配置或启动日志为准；旧任务续训保留原观测，新建任务기본启用결승선 정보。">${esc(finishModeLabel(job.finishMode))}</span></div></td>
+      <td><span class="state ${jobStatusTone(job.status)}"${job.error ? ` title="${esc(job.error)}"` : ""}>${esc(job.statusText)}</span>${job.active && job.pace ? `<span class="pace" title="完整模拟进度在“더보기”里">${job.pace.speedup}× 시뮬 속도</span>` : ""}</td>
       <td class="num">${job.hours.toFixed(2)} <span class="dim">/ ${job.planned} h</span><span class="bar" role="img" aria-label="训练计划完成 ${Math.round(Math.min(job.hours / (job.planned || 1) * 100, 100))}%"><i style="width:${Math.max(0, Math.min(job.hours / (job.planned || 1) * 100, 100))}%"></i></span></td>
-      <td class="num jobScore" title="${job.best == null ? "没有成绩" : sec(job.best) + " 秒"}">${raceTime(job.best)}${job.best == null ? "" : collisionLabel(job.collisions?.best) + resourceSummary(job.resources?.best)}${job.oldRules ? "<small>旧规则</small>" : ""}</td>
-      <td class="num">${raceTime(recent.median)}${recent.finished < recent.races ? `<small>${recent.races} 场完赛 ${recent.finished}</small>` : ""}${job.resources?.recent?.recorded ? `<small class="finishInfo" title="只统计近 ${S.d.recent} 场评估中有库存记录的完赛场次；缺失记录不计为零。">零库存 ${job.resources.recent.zero} / ${job.resources.recent.recorded} 场</small>` : ""}</td>
-      <td class="num">${!last ? "—" : (last[1] === "finished" ? raceTime(last[2]) : `<span class="dim">未完赛</span>`) + collisionLabel(job.collisions?.last) + resourceSummary(job.resources?.last)}</td>
-      <td><div class="jobActions">${!S.d.outdated && job.model ? `<button class="small" data-act="export-model" data-job="${esc(job.name)}" data-which="best" title="下载这个任务的最好模型 PT">导出最好 PT</button>` : ""}${!S.d.outdated && job.last ? `<button class="small" data-act="export-model" data-job="${esc(job.name)}" data-which="last" title="下载这个任务的最后模型 PT">导出最后 PT</button>` : ""}${!S.d.outdated && job.model ? `<button class="small" data-act="export-keys" data-job="${esc(job.name)}" title="用最好模型在本机跑一场（几秒），下载逐拍按键和车辆状态的指法 JSON">导出指法</button>` : ""}${more}${job.active ? `<button class="small danger" data-act="stop" data-job="${esc(job.name)}" data-kart="${job.kart}">停止</button>` : ""}</div></td></tr>${historyCurve}`;
+      <td class="num jobScore" title="${job.best == null ? "기록 없음" : sec(job.best) + " 秒"}">${raceTime(job.best)}${job.best == null ? "" : collisionLabel(job.collisions?.best) + resourceSummary(job.resources?.best)}${job.oldRules ? "<small>旧规则</small>" : ""}</td>
+      <td class="num">${raceTime(recent.median)}${recent.finished < recent.races ? `<small>${recent.races} 场완주 ${recent.finished}</small>` : ""}${job.resources?.recent?.recorded ? `<small class="finishInfo" title="只统计近 ${S.d.recent} 场评估中有库存记录的완주 횟수；缺失记录不计为零。">零库存 ${job.resources.recent.zero} / ${job.resources.recent.recorded} 场</small>` : ""}</td>
+      <td class="num">${!last ? "—" : (last[1] === "finished" ? raceTime(last[2]) : `<span class="dim">미완주</span>`) + collisionLabel(job.collisions?.last) + resourceSummary(job.resources?.last)}</td>
+      <td><div class="jobActions">${!S.d.outdated && job.model ? `<button class="small" data-act="export-model" data-job="${esc(job.name)}" data-which="best" title="下载这个任务的최고模型 PT">최고 PT 내보내기</button>` : ""}${!S.d.outdated && job.last ? `<button class="small" data-act="export-model" data-job="${esc(job.name)}" data-which="last" title="이 작업의 마지막 모델 PT 다운로드">마지막 PT 내보내기</button>` : ""}${!S.d.outdated && job.model ? `<button class="small" data-act="export-keys" data-job="${esc(job.name)}" title="최고 모델로 로컬에서 1회 주행(수 초 소요)해 틱별 키 입력 및 차량 상태 JSON 다운로드">키 입력 내보내기</button>` : ""}${more}${job.active ? `<button class="small danger" data-act="stop" data-job="${esc(job.name)}" data-kart="${job.kart}">중지</button>` : ""}</div></td></tr>${historyCurve}`;
   }).join("")}</tbody></table></div>${jobs.some(job => job.oldRules) ? `<p class="dim" style="margin-top:10px;font-size:12px">“旧规则”成绩来自旧训练规则，请与新规则成绩分开比较。</p>` : ""}`
-    : `<div class="jobsEmpty">${allDetailJobs().length ? S.jobFilter === "running" ? "当前赛道没有正在训练的任务，切换“全部”或“历史”查看已有成绩。" : "当前筛选下没有任务。" : "这张图还没有训练任务。"}</div>`));
+    : `<div class="jobsEmpty">${allDetailJobs().length ? S.jobFilter === "running" ? "当前赛道没有正在训练的任务，切换“전체”或“기록”查看已有成绩。" : "현재 필터에 해당하는 작업이 없습니다。" : "这张图还没有训练任务。"}</div>`));
   if (openMenu) for (const menu of document.querySelectorAll("#jobs details")) if (menu.dataset.jobMore === openMenu) { menu.open = true; positionJobMenu(menu); }
 }
 
@@ -1679,14 +1736,14 @@ function renderCompareHead() {
   const probe = d.probe || { eligible: false, replays: [] };
   const laps = S.ai && S.ai.laps.length ? S.ai.laps.length + 1 : 0;
   if (S.lap > laps) S.lap = 0;
-  put("compareHead", `<div class="row between"><div><h2>跑法对比</h2><p class="dim">从正上方看赛道。鼠标移到图上，看同一时刻 AI 和你各自在哪、车速多少。</p></div>
+  put("compareHead", `<div class="row between"><div><h2>주행 라인 비교</h2><p class="dim">从正上方看赛道。鼠标移到图上，看同一时刻 AI 和你各自在哪、车速多少。</p></div>
     <div class="row">
       ${replays.length ? `<select id="replaySelect">${replays.map(replay => `<option value="${esc(replay.file)}" ${replay.file === S.replay ? "selected" : ""}>${replay.diagnostic ? "诊断回放" : "AI"} ${sec(replay.seconds)} 秒${replay.oldRules ? " · 旧配置" : ""}${replay.job ? " · " + esc(replay.job) : ""}</option>`).join("")}</select>` : ""}
       ${laps ? ["全程", ...Array.from({ length: laps }, (_, index) => `第 ${index + 1} 圈`)].map((label, index) => `<button class="chip ${S.lap === index ? "on" : ""}" data-lap="${index}">${label}</button>`).join("") : ""}
-      <button class="chip" data-toggle="flip" title="如果图和游戏里的小地图左右反了，点这里">左右翻转</button>
-      <button class="primary" data-act="replay" ${d.jobs.some(job => jobAtSelection(job) && job.model && job.best != null) && !exporting ? "" : "disabled"}>${exporting && !probing ? "正在导出（约一分钟）…" : "导出回放"}</button>
-      <button data-act="probe" ${probe.eligible && !exporting ? "" : "disabled"}>${probing ? "正在生成诊断回放…" : "生成最远诊断回放"}</button>
-      <button class="danger" data-act="probe-delete" ${probe.replays.length && !exporting ? "" : "disabled"}>删除诊断回放</button>
+      <button class="chip" data-toggle="flip" title="如果图和游戏里的小트랙左右反了，点这里">좌우 반전</button>
+      <button class="primary" data-act="replay" ${d.jobs.some(job => jobAtSelection(job) && job.model && job.best != null) && !exporting ? "" : "disabled"}>${exporting && !probing ? "正在导出（约一분）…" : "리플레이 내보내기"}</button>
+      <button data-act="probe" ${probe.eligible && !exporting ? "" : "disabled"}>${probing ? "正在生成诊断回放…" : "최장 거리 진단 리플레이 생성"}</button>
+      <button class="danger" data-act="probe-delete" ${probe.replays.length && !exporting ? "" : "disabled"}>진단 리플레이 삭제</button>
     </div></div>`);
 }
 
@@ -1733,13 +1790,13 @@ function drawProgress() {
   const cards = jobs => jobs.map((job, index) => {
     const delta = own == null ? "" : ` · ${job.best < own ? "领先你" : "落后你"} ${sec(Math.abs(job.best - own))} 秒`;
     const gap = Math.max(0, job.best - fastest);
-    return `<div class="curveCard"><div class="curveHead"><div class="curveName"><i class="swatch" style="background:${S.colors[job.name]}"></i><span title="${esc(job.name)}"><b>${esc(jobKartName(job))}</b><small class="dim"> · #${job.kart}</small><br>${esc(job.name)}</span></div><div class="curveResult"><b class="curveScore" style="color:${S.colors[job.name]}">${raceTime(job.best)}</b><small class="curveGap ${gap < .0005 ? "record" : ""}" title="距本地图所有车型最快记录 ${raceTime(fastest)}（含全部历史任务和普通回放）">(+${gap.toFixed(3)}s)</small></div></div>
-      <div class="curveMeta">已练 ${Math.round(job.hours * 60)} 分钟${delta}${job.oldRules ? " · 旧规则" : ""}</div>
-      <canvas id="progress-running-${index}" data-curve-job="${esc(job.name)}" role="img" aria-label="${esc(job.name)} 训练成绩曲线，最好 ${raceTime(job.best)}"></canvas></div>`;
+    return `<div class="curveCard"><div class="curveHead"><div class="curveName"><i class="swatch" style="background:${S.colors[job.name]}"></i><span title="${esc(job.name)}"><b>${esc(jobKartName(job))}</b><small class="dim"> · #${job.kart}</small><br>${esc(job.name)}</span></div><div class="curveResult"><b class="curveScore" style="color:${S.colors[job.name]}">${raceTime(job.best)}</b><small class="curveGap ${gap < .0005 ? "record" : ""}" title="距本트랙所有카트최단记录 ${raceTime(fastest)}（含전체작업 기록和普通回放）">(+${gap.toFixed(3)}s)</small></div></div>
+      <div class="curveMeta">已练 ${Math.round(job.hours * 60)} 분${delta}${job.oldRules ? " · 旧规则" : ""}</div>
+      <canvas id="progress-running-${index}" data-curve-job="${esc(job.name)}" role="img" aria-label="${esc(job.name)} 训练기록 곡선，최고 ${raceTime(job.best)}"></canvas></div>`;
   });
   const runningMarkup = cards(runningJobs).join("");
   const anyCurves = visibleJobs().some(job => job.best != null);
-  put("progressCharts", runningMarkup || `<div class="curveEmpty">${anyCurves ? "历史任务成绩曲线已收进任务列表，展开对应任务查看。" : "当前筛选下没有完赛成绩，首场完赛后将显示曲线。"}</div>`);
+  put("progressCharts", runningMarkup || `<div class="curveEmpty">${anyCurves ? "작업 기록기록 곡선已收进任务列表，展开对应任务查看。" : "当前筛选下没有완주成绩，首场완주后将显示曲线。"}</div>`);
   if (runningJobs.length) runningJobs.forEach((job, index) => drawJobCurve($("#progress-running-" + index), job, own));
 }
 
@@ -1755,7 +1812,7 @@ function drawJobCurve(canvas, job, own, zoom = S.progressZoom, rolling = false, 
   const [ctx, W, H] = setup(canvas, height);
   if (W < 100) return;
   const races = job.races.filter(race => race[1] === "finished" && Number.isFinite(race[2])).sort((a, b) => a[0] - b[0]);
-  if (!races.length) return empty(ctx, W, H, "暂无单场成绩数据");
+  if (!races.length) return empty(ctx, W, H, "暂없음单场成绩数据");
   const focus = races.slice(-40).map(r => r[2]).sort((a, b) => a - b);
   const q90 = focus[Math.floor((focus.length - 1) * .9)];
   const best = Math.min(job.best, ...races.map(r => r[2]));
@@ -1781,7 +1838,7 @@ function drawJobCurve(canvas, job, own, zoom = S.progressZoom, rolling = false, 
   ctx.fillStyle = "#718093"; ctx.textAlign = "left"; ctx.fillText("成绩 ↓", 0, 9);
   ctx.textAlign = "left"; ctx.fillText("0", L, H - 6);
   ctx.textAlign = "center"; ctx.fillText(`${Math.round(hours * 30)} 分`, px(hours / 2), H - 6);
-  ctx.textAlign = "right"; ctx.fillText(`${Math.round(hours * 60)} 分钟`, px(hours), H - 6);
+  ctx.textAlign = "right"; ctx.fillText(`${Math.round(hours * 60)} 분`, px(hours), H - 6);
   ctx.save(); ctx.beginPath(); ctx.rect(L, T, W - L - R, H - T - B); ctx.clip();
   if (own != null && own >= low && own <= high) {
     ctx.strokeStyle = "#58b4ff"; ctx.setLineDash([4, 4]); ctx.beginPath(); ctx.moveTo(L, py(own)); ctx.lineTo(W - R, py(own)); ctx.stroke(); ctx.setLineDash([]);
@@ -1819,11 +1876,11 @@ function drawJobCurve(canvas, job, own, zoom = S.progressZoom, rolling = false, 
   ctx.lineTo(px(hours), py(record)); ctx.stroke();
   ctx.beginPath(); ctx.arc(px(hours) - 2, py(record), 3, 0, Math.PI * 2); ctx.fill();
   ctx.restore();
-  if (own != null && own >= low && own <= high) { ctx.fillStyle = "#58b4ff"; ctx.textAlign = "right"; ctx.fillText("你的记录", W - R, Math.max(T + 9, py(own) - 5)); }
+  if (own != null && own >= low && own <= high) { ctx.fillStyle = "#58b4ff"; ctx.textAlign = "right"; ctx.fillText("내 기록", W - R, Math.max(T + 9, py(own) - 5)); }
   canvas._curve = { races, px, py, low, high };
   if (S.progressHover?.job === job.name) {
     const race = S.progressHover.race, x = px(race[0]), y = py(race[2]);
-    const text = `${Math.round(race[0] * 60)} 分钟 · ${raceTime(race[2])}`;
+    const text = `${Math.round(race[0] * 60)} 분 · ${raceTime(race[2])}`;
     ctx.strokeStyle = "#8795a8"; ctx.setLineDash([3, 3]); ctx.beginPath(); ctx.moveTo(x, T); ctx.lineTo(x, H - B); ctx.stroke(); ctx.setLineDash([]);
     if (y >= T && y <= H - B) { ctx.fillStyle = color; ctx.beginPath(); ctx.arc(x, y, 4, 0, Math.PI * 2); ctx.fill(); }
     const width = ctx.measureText(text).width + 16, left = Math.max(L, Math.min(x - width / 2, W - R - width));
@@ -1855,7 +1912,7 @@ function indexAt(trace, t) {
 function drawMap() {
   const [ctx, W, H] = setup($("#mapView"), 460), ai = S.ai, own = S.own, traces = [ai, own].filter(Boolean);
   S.project = null;
-  if (!traces.length) return empty(ctx, W, H, S.d.replays.some(replayAtFrequency) || S.d.game.own != null ? "正在读取录像…" : "导出回放后，这里会画出 AI 的跑法");
+  if (!traces.length) return empty(ctx, W, H, S.d.replays.some(replayAtFrequency) || S.d.game.own != null ? "正在读取录像…" : "리플레이 내보내기后，这里会画出 AI 的跑法");
   let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
   for (const trace of traces) for (let i = 0; i < trace.x.length; i++) {
     minX = Math.min(minX, trace.x[i]); maxX = Math.max(maxX, trace.x[i]); minY = Math.min(minY, trace.y[i]); maxY = Math.max(maxY, trace.y[i]);
@@ -1899,7 +1956,7 @@ function drawMap() {
   }
   const first = traces[0], home = indexAt(first, 0);
   ctx.fillStyle = "#3fb950"; ctx.beginPath(); ctx.arc(px(first.x[home]), py(first.y[home]), 5, 0, 7); ctx.fill();
-  ctx.textAlign = "left"; ctx.fillText("起点", px(first.x[home]) + 9, py(first.y[home]) - 7);
+  ctx.textAlign = "left"; ctx.fillText("시작점", px(first.x[home]) + 9, py(first.y[home]) - 7);
   if (S.cursor != null) for (const trace of traces) {
     if (S.cursor > trace.seconds) continue;
     const i = indexAt(trace, S.cursor);
@@ -2015,7 +2072,7 @@ async function refreshEnvironment() {
     if (data.state === "checking") setTimeout(refreshEnvironment, 800);
   } catch (error) {
     if (request !== environmentRequest) return;
-    S.environment = {state: "ready", items: [{name: "环境检查", status: "warn", detail: "暂时读不到检查结果，请稍后刷新。", fix: false}]};
+    S.environment = {state: "ready", items: [{name: "环境检查", status: "warn", detail: "暂时读不到检查结果，请稍后새로고침。", fix: false}]};
     renderChecks();
   }
 }
@@ -2064,7 +2121,7 @@ function maybeAlertWorkerUnavailable() {
   if (S.workerAlerted) return;
   S.workerAlerted = true;
   if (typeof alert === "function") {
-    alert("本机 worker 当前不可用，训练任务无法派发。\n\n请打开“服务诊断”，启动后台服务或检查本机 worker。");
+    alert("로컬 worker 当前不可用，训练任务없음法派发。\n\n请打开“服务诊断”，백그라운드 서비스 시작或检查로컬 worker。");
   }
 }
 
@@ -2084,7 +2141,7 @@ async function refresh() {
     if (taskSetup && (!S.staticCatalog || S.staticCatalog.version !== o.staticVersion)) {
       const catalog = await get("/api/static");
       if (stale() || request < appliedOverview) return;
-      if (catalog.version !== o.staticVersion) throw new Error("地图数据正在更新，请稍后刷新");
+      if (catalog.version !== o.staticVersion) throw new Error("트랙数据正在更新，请稍后새로고침");
       S.staticCatalog = catalog;
     }
     if (taskSetup) {
@@ -2121,13 +2178,13 @@ async function refresh() {
     }
     if (d) {
       // The panel program may be older than this page: its window was not restarted after the page was updated.
-      // It sends none of what 自己配一个训练 needs, and the page says so instead of breaking.
+      // It sends none of what 고급 훈련 설정 needs, and the page says so instead of breaking.
       d.outdated = !d.knobs;
       d.knobs ??= []; d.switches ??= []; d.gauge ??= 0; d.recent ??= 10;
       // A running panel may still advertise the old limit until its Python process restarts.
       for (const knob of d.knobs) if (knob.name === "--mini-boost-reward") {
         knob.high = Math.min(knob.high, 50);
-        knob.help = "每次小喷刚触发记多少米进度。最多 50，0 是不启用";
+        knob.help = "순간 부스터 발동 시 부여하는 진행도(m). 최대 50, 0은 미사용";
       }
       for (const job of d.jobs) Object.assign(job, { recent: { median: null, finished: 0, races: 0 }, settings: {}, switches: [], init: "", start: null, last: false, ...job });
     }
@@ -2146,11 +2203,11 @@ async function refresh() {
     renderAll();
   } catch (error) {
     if (stale()) return;
-    if (taskSetup && !S.d) { $("#train").classList.add("taskLoading"); put("train", '<div class="taskLoading" role="status">赛道读取失败，正在自动重试…</div>'); }
+    if (taskSetup && !S.d) { $("#train").classList.add("taskLoading"); put("train", '<div class="taskLoading" role="status">赛道读取失败，正在自动다시 시도…</div>'); }
     if (!$("#offline")) {
       const banner = document.createElement("div");
       banner.id = "offline"; banner.className = "toast bad";
-      banner.textContent = `面板数据读取失败：${error.message || error}。页面会自动重试；若持续出现，请检查 start 窗口中的错误信息。`;
+      banner.textContent = `面板数据读取失败：${error.message || error}。页面会自动다시 시도；若持续出现，请检查 start 窗口中的错误信息。`;
       $("#toasts").append(banner);
     }
   }
@@ -2203,26 +2260,26 @@ document.addEventListener("click", event => {
     if (target.disabled || (target.closest("#detail") && !S.d)) return;
     const track = S.track, name = S.d ? S.d.name : track;
     const calls = {
-      "services-stop": () => act(target, { action: "services-stop" }, "停止派活程序和本机 worker？本机训练会先保存并回传结果，排队任务保留。面板和离线驾驶继续运行。"),
+      "services-stop": () => act(target, { action: "services-stop" }, "중지派活程序和로컬 worker？로컬训练会先保存并回传结果，排队任务保留。面板和오프라인驾驶继续运行。"),
       "services-start": () => act(target, { action: "services-start" }),
       launch: () => act(target, { action: "launch", what: data.what }),
-      "live-stop": () => act(target, { action: "live-stop" }, "关闭游戏本体和 AI 司机服务？当前游戏页会停止响应，未保存的驾驶记录会中断。"),
+      "live-stop": () => act(target, { action: "live-stop" }, "关闭游戏本体和 AI 司机服务？当前游戏页会중지响应，未保存的驾驶记录会中断。"),
       "live-restart": () => act(target, { action: "live-restart" }, "重启游戏本体和 AI 司机服务？当前游戏页会断开，服务会重新打包并加载最新 AI 司机。"),
       "driver-update-all": () => updateDriver(),
       "worker-environment": () => act(target, { action: "worker-environment", machine: data.name }),
       start: () => act(target, { action: "start", track, machine: S.machine, hours: S.hours.start, kart: S.kart,
                                  repeat: taskRepeatNow(), ...taskRaceNow(),
                                  ...(S.singleArch && S.singleArch !== "mlp_82" ? { arch: S.singleArch } : {}) },
-        (S.d && S.d.jobs.some(job => jobAtSelection(job) && job.model && job.best != null) ? `${name}（这辆车）已经有成绩了，再做第一步会从零重来，一般直接用第二步就行。\n确定还要` : "") + `在本机开始《${name}》用车 ${kartName()} 的第一步训练（${S.hours.start} 小时，${taskRaceLabel()}，${taskFrequencyNow()} Hz）？`),
+        (S.d && S.d.jobs.some(job => jobAtSelection(job) && job.model && job.best != null) ? `${name}（这辆车）已经有成绩了，再做第一步会从零重来，一般直接用第二步就行。\n确定还要` : "") + `在로컬开始《${name}》用车 ${kartName()} 的第一步训练（${S.hours.start} 시간，${taskRaceLabel()}，${taskFrequencyNow()} Hz）？`),
        next: () => act(target, { action: "next", track, machine: S.machine, hours: S.hours.next, kart: S.kart,
                                   borrow: S.borrow, fromFirst: S.fromFirst ? S.d.latestFirst.name : null, repeat: taskRepeatNow(), ...taskRaceNow() },
-        `在本机接着练《${name}》用车 ${kartName()}（第二步，${S.hours.next} 小时，${taskRaceLabel()}，${taskFrequencyNow()} Hz）？`
-          + (S.fromFirst ? `\n使用本车最近一次第一步结果：${S.d.latestFirst.name}。` :
-             S.borrow !== null ? `\n借 ${S.d.borrowable.find(k => k.id === S.borrow)?.name || `车型 ${S.borrow}`} 的走线当起点：只借跑法，成绩要用本车物理重新跑出来。` : "")),
+        `在로컬接着练《${name}》用车 ${kartName()}（第二步，${S.hours.next} 시간，${taskRaceLabel()}，${taskFrequencyNow()} Hz）？`
+          + (S.fromFirst ? `\n使用本车최근一次第一步结果：${S.d.latestFirst.name}。` :
+             S.borrow !== null ? `\n借 ${S.d.borrowable.find(k => k.id === S.borrow)?.name || `카트 ${S.borrow}`} 的走线当시작점：只借跑法，成绩要用本车物理重新跑出来。` : "")),
       stop: () => act(target, { action: "stop", job: data.job }, `停掉 ${data.job}？已经练出的模型会保留。`),
       replay: () => act(target, { action: "replay", track, kart: S.kart, repeat: taskRepeatNow(), ...taskRaceNow() }),
       probe: () => act(target, { action: "probe", track, kart: S.kart, repeat: taskRepeatNow(), ...taskRaceNow() },
-        `使用 ${kartName()} 在《${name}》最近一次第一步训练存档跑一场诊断赛？回放只用于观察最远进度，不计入最快成绩。`),
+        `使用 ${kartName()} 在《${name}》최근一次第一步训练存档跑一场诊断赛？回放只用于观察最远进度，不计入최단成绩。`),
       "probe-delete": () => act(target, { action: "probe-delete", track, kart: S.kart, repeat: taskRepeatNow(), ...taskRaceNow() },
         `删除 ${kartName()} 在《${name}》的诊断回放？不会影响普通 AI 回放或训练存档。`),
       restore: () => act(target, { action: "restore", track }, `把游戏里的《${name}》换回你自己的记录？`),
@@ -2231,6 +2288,13 @@ document.addEventListener("click", event => {
       "custom-refresh": () => refreshTrainingLists(),
       "borrow-refresh": () => refreshTrainingLists(),
       "custom-reset": () => { S.custom = { ...freshCustom(), machine: S.custom.machine }; renderCustom(); },
+      "custom-ksv-pick": () => $("#customKsvFile")?.click(),
+      "custom-ksv-clear": () => {
+        S.custom.ksvRef = null;
+        delete S.custom.values["--ksv-time-reward"];
+        delete S.custom.values["--ksv-route-reward"];
+        renderCustom();
+      },
       "positions-retry": () => loadCourse(true),
       "positions-clear": () => {
         for (const flag of [...POSITION_FLAGS, "--local-wall-penalty"]) delete S.custom.values[flag];
@@ -2266,7 +2330,7 @@ document.addEventListener("click", event => {
       "transfer-close": () => $("#transferDialog").close(),
       "transfer-tab": () => transferTab(data.tab),
       diagnostics: () => { window.location.href = "/api/diagnostics"; },
-      "environment-repair": () => fetch("/api/environment-repair", {method: "POST"}).then(() => note(true, "已打开修复窗口；完成后刷新环境检查。"), () => note(false, "修复窗口没能打开，请在项目目录运行 setup.bat。")),
+      "environment-repair": () => fetch("/api/environment-repair", {method: "POST"}).then(() => note(true, "已打开修复窗口；完成后새로고침环境检查。"), () => note(false, "修复窗口没能打开，请在项目目录运行 setup.bat。")),
       "export-model": () => downloadModel(target),
       "export-keys": () => downloadKeys(target),
       "import-model": () => $("#importModelFile").click(),
@@ -2337,7 +2401,7 @@ document.addEventListener("click", event => {
   } else if (data.open === "web") {
     window.open(`http://127.0.0.1:${S.o.webPort}/`, "_blank");
   } else if (data.open === "live") {
-    // The game as it is. "live-ai" is the same page opened for AI driving (live-hook.ts AI_PAGE): the 驾驶模式
+    // The game as it is. "live-ai" is the same page opened for AI driving (live-hook.ts AI_PAGE): the 驾驶모드
     // panel and the AI driver list are on it, and a driver or a recording may take the wheel.
     window.open(`http://127.0.0.1:${S.o.livePort}/`, "_blank");
   } else if (data.open === "live-ai") {
@@ -2392,6 +2456,7 @@ document.addEventListener("change", event => {
   else if (event.target.id === "importModelFile") { importModel(event.target.files[0]); }
   else if (event.target.id === "importBaseModelFile") { if (typeof importBaseModel === "function") importBaseModel(event.target.files[0]); }
   else if (event.target.id === "importTrajectoryFile") { renderKsvFile(); checkFingering(); }
+  else if (event.target.id === "customKsvFile") { const file = event.target.files[0]; event.target.value = ""; if (file) uploadKsvReference(file); }
   else if (event.target.id === "replaySelect") { S.replay = event.target.value; event.target.blur(); loadTraces(); }
   else if (event.target.id === "borrowSelect") {
     S.fromFirst = event.target.value === "__latest_first__";
