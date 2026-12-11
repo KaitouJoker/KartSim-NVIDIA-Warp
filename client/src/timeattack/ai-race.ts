@@ -10,6 +10,7 @@ export interface AIRaceRequest {
   input: AIInputRecording;
   clock: AIFrameClock;
   cursor: number;
+  previousBestMs?: number | null;
   result?: AIRunResult;
   replay?: Uint8Array;
   error?: string;

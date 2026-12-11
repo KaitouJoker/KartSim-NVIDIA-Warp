@@ -233,7 +233,14 @@ export function showTimeAttackResult(
   const counts = host.getPhysics().timeAttackResultCounts();
   const elapsedMs = ai?.result?.status === "finished" && ai.result.elapsedMs > 0
     ? ai.result.elapsedMs : action.elapsedMs;
-  const bestMs = ai ? elapsedMs : action.bestMs;
+  const aiPreviousBest = ai?.previousBestMs ?? null;
+  const aiIsNewRecord = Boolean(
+    ai && ai.result?.status === "finished" && elapsedMs > 0 &&
+    (aiPreviousBest === null || elapsedMs < aiPreviousBest),
+  );
+  const bestMs = ai
+    ? (aiIsNewRecord || aiPreviousBest === null ? elapsedMs : aiPreviousBest)
+    : action.bestMs;
   result.show({ elapsedMs, bestMs, ...counts });
   // The signed-in account's reward fills the RP/Lucci slots once the data service credits it.
   if (!storyRaceOf(host.session.selection) && !ai) {
@@ -248,8 +255,8 @@ export function showTimeAttackResult(
       ? { modeBestMs: settlement.modeBestMs, modeNewRecord: settlement.modeNewRecord === true,
         rank: settlement.rank ?? 0, topTen: settlement.topTen === true } : undefined);
   }
-  // A story or AI race is not a personal time attack record.
-  if (action.bestMs === action.elapsedMs && !storyRaceOf(host.session.selection) && !ai) {
+  // Show the New Record banner when a normal run or AI run beats its previous best.
+  if ((ai ? aiIsNewRecord : action.bestMs === action.elapsedMs) && !storyRaceOf(host.session.selection)) {
     stage.action2D.showNewRecord(host.session.lifecycle.effectiveTime(rawNowMs));
   }
   // Story and AI races do not touch personal time attack records.

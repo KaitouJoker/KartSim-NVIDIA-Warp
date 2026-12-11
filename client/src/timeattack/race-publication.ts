@@ -345,8 +345,9 @@ export async function publishSoloRace(
   session.physics = nextPhysics;
   session.selection = { ...selection };
   session.vehicleTitle = selectedVehicle.title;
-  const previousRecord = aiRaceOf(selection)
-    ? null
+  const ai = aiRaceOf(selection);
+  const previousRecord = ai
+    ? (ai.previousBestMs ?? null)
     : (host.library.record(
       dependencies.recordKey(selection, host.getReadyOptions()),
     )?.elapsedMs ?? null);

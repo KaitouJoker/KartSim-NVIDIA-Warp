@@ -134,8 +134,15 @@ async function start(controller: ReadyHomeController, state: State, prepared: Pi
   const { input, track, kart } = prepared;
   if (!aiKartAllowed(kart)) throw new Error("不能选择纸箱车，请重新选择原厂车辆。");
   let keys: AIKeyOverlay | undefined;
+  const matchingRuns = [...state.rows.values()].filter(run =>
+    run.status === "finished" && run.elapsedMs > 0 &&
+    run.trackId.toLowerCase() === track.id.toLowerCase() &&
+    run.laps === input.laps && run.speed === input.speed && run.booster === input.booster);
+  const previousBestMs = view
+    ? null
+    : (matchingRuns.length ? Math.min(...matchingRuns.map(run => run.elapsedMs)) : null);
   const ai: AIRaceRequest = {
-    id, input, cursor: 0, clock: view ? new ViewClock(() => keys?.update()) : new AIFrameClock(),
+    id, input, cursor: 0, previousBestMs, clock: view ? new ViewClock(() => keys?.update()) : new AIFrameClock(),
     restore() {
       keys?.dispose(); keys = undefined;
       host.setSelection(previous); host.setReadyOptions(previousOptions);
