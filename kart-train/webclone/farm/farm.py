@@ -160,9 +160,9 @@ def load_gpu_profile(record):
         if gpu_name:
             entry = profiles.get(gpu_name)
             if entry is None:
-                low = gpu_name.lower()
+                norm = " ".join(gpu_name.split()).lower()
                 for key, val in profiles.items():
-                    if str(key).lower() == low:
+                    if " ".join(str(key).split()).lower() == norm:
                         entry = val
                         break
         if entry is None and len(profiles) == 1 and not gpu_name:
@@ -176,6 +176,7 @@ def load_gpu_profile(record):
         if envs <= 0 or rollout <= 0 or minibatch <= 0 or graph_steps < 0:
             return None
         return {
+            "env_backend": "warp",
             "workers": int(entry.get("workers") or 1),
             "envs": envs,
             "rollout": rollout,
@@ -428,9 +429,23 @@ class Hub:
         start_count = max(0, count - len(active))
         queued = sorted((job["submitted"], job_name) for job_name, job in mine.items() if job["status"] == "queued")
         starting = queued[:0 if body.get("draining") or python_wait or python_pending or self.stopping else start_count]
+        gpu_prof = load_gpu_profile(record)
+
+        def _uses_gpu_profile(job_args):
+            if gpu_prof is None:
+                return False
+            if "--race" in job_args or "--sim-for" in job_args:
+                return False
+            for idx, tok in enumerate(job_args):
+                if tok == "--env-backend" and idx + 1 < len(job_args) and job_args[idx + 1] == "node":
+                    return False
+                if tok == "--env-backend=node":
+                    return False
+            return True
+
         managed = [n for n in sorted(active) if mine[n]["status"] != "stopping"
                    and "--auto-load" in mine[n]["args"]]
-        managed += [n for _, n in starting if load_balance.supported(mine[n]["args"])]
+        managed += [n for _, n in starting if not _uses_gpu_profile(mine[n]["args"]) and load_balance.supported(mine[n]["args"])]
         profiles = {}
         if record.get("info", {}).get("worker_version", 0) >= 6:
             record["active_tasks"] = len(managed)
@@ -441,14 +456,18 @@ class Hub:
             if managed and total_tasks > len(managed):
                 # Fixed-topology or pre-upgrade jobs also consume machine CPU.
                 info["cpus"] = max(1, info["cpus"] * len(managed) // total_tasks)
-            record["load_balance"], request = load_balance.balance(
-                record.get("load_balance"), managed, info, reports,
-                time.time(), body.get("available_memory_mb"), load_fingerprint(record))
-            if request:
-                profiles = {n: request for n in managed}
+            if managed:
+                record["load_balance"], request = load_balance.balance(
+                    record.get("load_balance"), managed, info, reports,
+                    time.time(), body.get("available_memory_mb"), load_fingerprint(record))
+                if request:
+                    profiles = {n: request for n in managed}
         assigned = []
         for _, job_name in starting:
-            if job_name in profiles:
+            if _uses_gpu_profile(jobs[job_name]["args"]):
+                cleaned_args = [a for a in jobs[job_name]["args"] if a != "--auto-load"]
+                jobs[job_name]["args"] = replace_profile(cleaned_args, gpu_prof)
+            elif job_name in profiles:
                 jobs[job_name]["args"] = replace_profile(jobs[job_name]["args"], {
                     "workers": profiles[job_name]["workers"], "envs": profiles[job_name]["envs"],
                     "torch_threads": learner_threads(record, len(managed)), "inference_threads": 2})

@@ -490,37 +490,7 @@ class Training:
         flags = (getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0) |
                  getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) |
                  getattr(subprocess, "CREATE_NO_WINDOW", 0))
-        raw_args = list(job["args"])
-        if "--race" not in raw_args and "--sim-for" not in raw_args:
-            # Strip farm auto-load / CPU 192-env overrides so Warp GPU runs at full RTX 5090 batch size.
-            drop_value_flags = {"--workers", "--envs", "--rollout", "--minibatch", "--env-backend", "--graph-steps", "--warp-parity", "--eval-every"}
-            cleaned = []
-            i = 0
-            while i < len(raw_args):
-                tok = raw_args[i]
-                if tok == "--auto-load":
-                    i += 1
-                    continue
-                if tok in drop_value_flags:
-                    i += 2
-                    continue
-                if any(tok.startswith(f + "=") for f in drop_value_flags):
-                    i += 1
-                    continue
-                cleaned.append(tok)
-                i += 1
-            raw_args = [
-                *cleaned,
-                "--env-backend", "warp",
-                "--workers", "1",
-                "--envs", "32768",
-                "--rollout", "256",
-                "--minibatch", "2097152",
-                "--graph-steps", "32",
-                "--warp-parity", "fast",
-                "--eval-every", "20",
-            ]
-        args = [str(self.python), "-u", "train.py", *raw_args, "--name", job["name"]]
+        args = [str(self.python), "-u", "train.py", *job["args"], "--name", job["name"]]
         # A local worker can enforce a conservative CPU profile without changing
         # jobs intended for the larger farm machines, even if a job requests more.
         for option, variable in (("--workers", "KART_FARM_WORKERS"),
