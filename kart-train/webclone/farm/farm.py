@@ -532,6 +532,15 @@ class Hub:
             jobs[job] = {"worker": worker, "args": args, "status": "queued", "submitted": now}
             self.save()
             return {"lines": [f"queued {job} on {worker}"]}
+        if command == "delete-job":
+            name = body.get("job")
+            if not isinstance(name, str) or not name or name not in jobs:
+                return {"error": f"{name} 작업 기록을 찾을 수 없습니다."}
+            if jobs[name].get("status") in ACTIVE:
+                return {"error": f"{name} 작업이 아직 실행 중이거나 대기 중이어서 삭제할 수 없습니다."}
+            removed = jobs.pop(name)
+            self.save()
+            return {"ok": True, "job": removed, "lines": [f"deleted {name}"]}
         if command == "stop":
             job = jobs.get(body.get("job"))
             if not job or job["status"] not in ACTIVE:

@@ -293,6 +293,14 @@
     </div>
   </div>
 </dialog>
+<dialog id="trashConfirmDialog" class="continueDialog trashConfirmDialog" aria-labelledby="trashConfirmTitle">
+  <div class="continueHeader"><div><h2 id="trashConfirmTitle">삭제 확인</h2><p id="trashConfirmMeta"></p></div><button type="button" class="small taskDialogClose" data-act="trash-confirm-cancel" aria-label="삭제 확인 닫기">×</button></div>
+  <div class="trashConfirmBody" id="trashConfirmBody"></div>
+  <div class="trashConfirmActions">
+    <button type="button" class="small" data-act="trash-confirm-cancel">취소</button>
+    <button type="button" class="small danger" id="trashConfirmOk" data-act="trash-confirm-ok">확인</button>
+  </div>
+</dialog>
 <dialog id="cliPreviewDialog" class="analysisDialog cliPreviewDialog" aria-labelledby="cliPreviewTitle">
   <div class="analysisHeader">
     <div><h2 id="cliPreviewTitle">명령줄 백엔드 훈련 인터페이스 (CLI)</h2><p>터미널·스크립트·헤드리스 서버에서 바로 실행할 수 있으며 웹 패널과 models/ · output/ 구조를 공유합니다.</p></div>

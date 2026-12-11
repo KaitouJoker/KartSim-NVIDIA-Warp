@@ -1196,3 +1196,15 @@ body[data-train-mode="base"] .taskPrimaryDock, body[data-train-mode="lora"] .tas
 .strategyActions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 @media(max-width:1050px) { .modeFields, .presetGrid, .strategyGrid, .strategyGrid.three { grid-template-columns: repeat(2, minmax(0, 1fr)); } .matrixGrid { grid-template-columns: 1fr; } .customAddBar { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media(max-width:640px) { .modeFields, .presetGrid, .strategyGrid, .strategyGrid.three { grid-template-columns: 1fr; } .modeFields .field.wide { grid-column: auto; } }
+
+/* ---- Model Trash Dialog & Controls ---- */
+.jobsToolbar .trashEmptyBtn { margin-left: auto; }
+.trashConfirmDialog { width: min(480px, calc(100vw - 32px)); }
+.trashConfirmBody { padding: 14px 18px 6px; display: flex; flex-direction: column; gap: 12px; font-size: 13px; line-height: 1.55; }
+.trashConfirmMeta { display: grid; gap: 6px; padding: 10px 12px; border-radius: 8px; background: rgba(255, 255, 255, 0.04); border: 1px solid rgba(255, 255, 255, 0.08); }
+.trashConfirmMeta > div { display: flex; justify-content: space-between; gap: 12px; }
+.trashConfirmMeta b { color: var(--muted, #9aa4b2); font-weight: 500; flex: 0 0 auto; }
+.trashConfirmMeta span { text-align: right; word-break: break-all; }
+.trashConfirmNote { margin: 0; color: var(--muted, #9aa4b2); }
+.trashConfirmWarn { margin: 0; color: #ff9f9f; }
+.trashConfirmActions { display: flex; justify-content: flex-end; gap: 8px; padding: 12px 18px 16px; }

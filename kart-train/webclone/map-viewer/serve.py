@@ -20,7 +20,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
 LEGACY_TRACKS = ("beach_R04", "village_R01", "mine_R01")
-MISSING_PREVIEW = b'<svg xmlns="http://www.w3.org/2000/svg" width="320" height="180" viewBox="0 0 320 180"><rect width="320" height="180" fill="#26394e"/><path d="M100 125l35-65 40 50 30-35 30 50z" fill="#526d88"/><text x="160" y="155" text-anchor="middle" fill="#b0c4d8" font-family="sans-serif" font-size="14">No preview</text></svg>'
+MISSING_PREVIEW = '<svg xmlns="http://www.w3.org/2000/svg" width="320" height="180" viewBox="0 0 320 180"><rect width="320" height="180" fill="#26394e"/><path d="M100 125l35-65 40 50 30-35 30 50z" fill="#526d88"/><text x="160" y="155" text-anchor="middle" fill="#b0c4d8" font-family="sans-serif" font-size="14">미리보기 없음</text></svg>'.encode("utf-8")
 
 
 def valid_track_id(track):
@@ -321,8 +321,20 @@ def make_handler(resource_root, bundle, sections, default_track="beach_R04", vir
                 if not valid_track_id(track):
                     self.send_error(404, "Invalid preview ID")
                     return
-                key = track.lower()
-                target = previews.get(key) or (previews.get(key[:-4]) if key.endswith("_rvs") else None)
+                canonical = resolve_canonical_track(track).lower()
+                raw_key = track.lower()
+                candidates = []
+                for base_key in dict.fromkeys((raw_key, canonical)):
+                    keys = [base_key]
+                    if base_key.endswith("_rvs"):
+                        keys.append(base_key[:-4])
+                    for k in keys:
+                        candidates.append(k)
+                        for prefix in ("tw_", "tw_facelift_", "cn_", "kr_"):
+                            candidates.append(prefix + k)
+                            if k.startswith(prefix):
+                                candidates.append(k[len(prefix):])
+                target = next((previews[k] for k in dict.fromkeys(candidates) if k in previews), None)
                 if target is None:
                     self.send_response(200)
                     self.send_header("Content-Type", "image/svg+xml")

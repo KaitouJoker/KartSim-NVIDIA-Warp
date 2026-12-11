@@ -1200,6 +1200,7 @@ function historyRowHTML(job) {
     ${job.last ? `<button class="small" data-act="export-model" data-job="${esc(job.name)}" data-which="last">마지막 PT 내보내기</button>` : ""}
     ${job.model ? `<button class="small" data-act="export-keys" data-job="${esc(job.name)}" title="최고 모델로 로컬에서 1회 주행(수 초 소요)해 틱별 키 입력 및 차량 상태 JSON 다운로드">키 입력 내보내기</button>` : ""}
     ${job.evolution ? `<button class="small" data-act="evolution-merge" data-job="${esc(job.name)}">진화전 관전 ${Number(job.evolution)}</button>` : ""}
+    ${!job.active ? `<button class="small danger" data-act="job-trash-open" data-job="${esc(job.name)}" title="이 모델과 작업 기록을 별도 휴지통 폴더(webclone/farm/trash)로 이동합니다">휴지통으로 이동…</button>` : ""}
   </div></details>`;
   return `<div class="historyRow" role="row" data-created="${jobStart(job)}" title="${esc(job.name)}">
     <div class="historyThumbCell" role="cell"><span class="historyThumb"><b aria-hidden="true">맵</b><img src="/img/${encodeURIComponent(job.map)}" alt="" loading="lazy" draggable="false" onerror="this.style.display='none'"></span></div>
@@ -1222,8 +1223,12 @@ function renderGlobalTasks() {
   const history = S.jobFilter === "history";
   if (history) filtered.sort((a, b) => jobStart(b) - jobStart(a) || String(a.name).localeCompare(String(b.name)));
   const openMenu = $("#globalTasksBody details.jobMore[open]")?.dataset.jobMore;
+  const trash = S.o?.trash || { count: 0, bytes: 0, path: "webclone/farm/trash" };
+  const trashLabel = trash.count
+    ? `휴지통 비우기 (${trash.count}개 · ${formatTrashBytes(trash.bytes)})`
+    : "휴지통 비우기 (비어 있음)";
   const toolbar = history
-    ? `<div class="jobsToolbar"><div class="viewFilters"><b>작업 기록</b><span>작업 ${filtered.length}건 · 생성 시각 최신순</span></div></div>`
+    ? `<div class="jobsToolbar"><div class="viewFilters"><b>작업 기록</b><span>작업 ${filtered.length}건 · 생성 시각 최신순</span></div><button type="button" class="small danger trashEmptyBtn" data-act="trash-empty-open" ${trash.count ? "" : "disabled"} title="휴지통 폴더(${esc(trash.path || "webclone/farm/trash")}) 안의 삭제된 모델을 영구 삭제합니다">${esc(trashLabel)}</button></div>`
     : `<div class="jobsToolbar"><div class="viewFilters">${filterButtons()}<span>작업 ${filtered.length}건</span></div></div>`;
   const body = history
     ? filtered.length
@@ -1708,6 +1713,7 @@ function renderJobs() {
       <button class="small" data-act="custom-like" data-job="${esc(job.name)}">훈련 설정 복사</button>
       ${hasBest ? `<button class="small" data-act="replay-job" data-job="${esc(job.name)}" data-kart="${job.kart}" data-which="best" ${exporting ? "disabled" : ""}>리플레이 · 최고 모델</button>` : ""}
       ${job.last ? `<button class="small" data-act="replay-job" data-job="${esc(job.name)}" data-kart="${job.kart}" data-which="last" ${exporting ? "disabled" : ""}>리플레이 · 마지막 모델</button>` : ""}
+      ${!job.active ? `<button class="small danger" data-act="job-trash-open" data-job="${esc(job.name)}" title="이 모델과 작업 기록을 별도 휴지통 폴더(webclone/farm/trash)로 이동합니다">휴지통으로 이동…</button>` : ""}
       ${resourceDetails(job.resources)}<div class="tags">${tags.map(esc).join("<br>")}${paceOf(job)}</div></div></details>`;
     const historyCurve = !job.active && job.best != null ? `<tr class="jobCurveDetails"><td colspan="9"><details data-history-curve="${esc(job.name)}" ${openHistoryCurves.has(job.name) ? "open" : ""}><summary>이 작업의 기록 곡선 보기</summary><div class="jobCurveInline"><div class="curveCard"><div class="curveHead"><div class="curveName"><i class="swatch" style="background:${color}"></i><span title="${esc(job.name)}"><b>${esc(jobKartName(job))}</b><small class="dim"> · #${job.kart}</small><br>${esc(job.name)}</span></div><div class="curveResult"><b class="curveScore" style="color:${color}">${raceTime(job.best)}</b></div></div><div class="curveMeta">펼치면 이 작업의 기록 곡선을 그립니다</div><canvas data-curve-job="${esc(job.name)}" role="img" aria-label="${esc(job.name)} 훈련 기록 곡선, 최고 ${raceTime(job.best)}"></canvas></div></div></details></td></tr>` : "";
     return `<tr><td><b>${esc(jobKartName(job))}</b><small class="dim">#${job.kart}</small></td><td class="jobIdentity"><div>${swatch}<span>${esc(job.name)}</span></div><small>${esc(job.machine || "미할당")} · ${job.stage}단계</small>${!job.active ? `<small>시작 ${startedLabel(job)}</small>` : ""}</td>
@@ -2353,6 +2359,10 @@ document.addEventListener("click", event => {
       "build-reset": () => resetKartBuild(),
       "build-parts-best": () => bestKartBuildParts(),
       "analysis-job": () => openAnalysis(data.job),
+      "job-trash-open": () => openTrashJobDialog(data.job),
+      "trash-empty-open": () => openEmptyTrashDialog(),
+      "trash-confirm-ok": () => confirmTrashAction(),
+      "trash-confirm-cancel": () => closeTrashDialog(),
       "analysis-retry": () => openAnalysis(data.job),
       "analysis-replay": () => startAnalysisReplay(),
       "analysis-replay-refresh": () => startAnalysisReplay(true),
@@ -2536,3 +2546,100 @@ function startCountdownTicker() {
 startCountdownTicker();
 refresh();
 setInterval(refresh, 5000);
+
+let pendingTrashAction = null;
+
+function formatTrashBytes(bytes) {
+  const n = Number(bytes) || 0;
+  if (n >= 1024 ** 3) return `${(n / (1024 ** 3)).toFixed(2)} GB`;
+  if (n >= 1024 ** 2) return `${(n / (1024 ** 2)).toFixed(1)} MB`;
+  if (n >= 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${n} B`;
+}
+
+function closeTrashDialog() {
+  pendingTrashAction = null;
+  const dialog = $("#trashConfirmDialog");
+  if (dialog?.open) dialog.close();
+}
+
+function openTrashJobDialog(jobName) {
+  const dialog = $("#trashConfirmDialog");
+  if (!dialog) return;
+  const job = (S.o?.jobs || []).find(item => item.name === jobName)
+    || allDetailJobs().find(item => item.name === jobName);
+  if (job?.active) {
+    note(false, "실행 중이거나 대기 중인 작업은 먼저 중지한 뒤 삭제할 수 있습니다.");
+    return;
+  }
+  const mapName = job?.mapName || job?.map || "—";
+  const kartName = job?.kartName || (job ? jobKartName(job) : "—");
+  const trashPath = S.o?.trash?.path || "webclone/farm/trash";
+  pendingTrashAction = { kind: "job", job: jobName };
+  $("#trashConfirmTitle").textContent = "모델을 휴지통으로 이동할까요?";
+  $("#trashConfirmMeta").textContent = jobName;
+  $("#trashConfirmBody").innerHTML = `
+    <div class="trashConfirmMeta">
+      <div><b>작업명</b><span>${esc(jobName)}</span></div>
+      <div><b>트랙</b><span>${esc(mapName)}</span></div>
+      <div><b>카트</b><span>${esc(kartName)}</span></div>
+    </div>
+    <p class="trashConfirmNote">이 작업의 모델 파일과 기록이 <code>${esc(trashPath)}</code> 폴더로 이동되고 목록에서 제거됩니다. 완전히 삭제하기 전까지는 휴지통 폴더에서 보관됩니다.</p>`;
+  const okBtn = $("#trashConfirmOk");
+  okBtn.disabled = false;
+  okBtn.textContent = "휴지통으로 이동";
+  if (!dialog.open) dialog.showModal();
+}
+
+function openEmptyTrashDialog() {
+  const dialog = $("#trashConfirmDialog");
+  if (!dialog) return;
+  const trash = S.o?.trash || { count: 0, bytes: 0, path: "webclone/farm/trash" };
+  if (!trash.count) {
+    note(false, "휴지통이 이미 비어 있습니다.");
+    return;
+  }
+  pendingTrashAction = { kind: "empty" };
+  $("#trashConfirmTitle").textContent = "휴지통을 완전히 비울까요?";
+  $("#trashConfirmMeta").textContent = `${trash.count}개 항목 · ${formatTrashBytes(trash.bytes)}`;
+  $("#trashConfirmBody").innerHTML = `
+    <p class="trashConfirmWarn"><code>${esc(trash.path || "webclone/farm/trash")}</code> 폴더 안의 <b>${trash.count}개 모델(${formatTrashBytes(trash.bytes)})</b>을 영구 삭제합니다. 삭제된 파일은 복구할 수 없습니다.</p>`;
+  const okBtn = $("#trashConfirmOk");
+  okBtn.disabled = false;
+  okBtn.textContent = "영구 삭제";
+  if (!dialog.open) dialog.showModal();
+}
+
+async function confirmTrashAction() {
+  if (!pendingTrashAction) return;
+  const action = pendingTrashAction;
+  const okBtn = $("#trashConfirmOk");
+  if (okBtn) {
+    okBtn.disabled = true;
+    okBtn.textContent = action.kind === "empty" ? "비우는 중…" : "이동 중…";
+  }
+  try {
+    const endpoint = action.kind === "empty" ? "/api/trash-empty" : "/api/job-trash";
+    const payload = action.kind === "empty" ? {} : { job: action.job };
+    const response = await fetch(endpoint, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok || !result.ok) throw new Error(result.error || `요청 실패 (${response.status})`);
+    closeTrashDialog();
+    if (action.kind === "empty") {
+      note(true, `휴지통을 비웠습니다: ${result.count}개 삭제 (${formatTrashBytes(result.freedBytes)} 확보)`);
+    } else {
+      note(true, `${result.name} 모델을 휴지통으로 이동했습니다 (${formatTrashBytes(result.bytes)}).`);
+    }
+    await refresh(true);
+  } catch (error) {
+    if (okBtn) {
+      okBtn.disabled = false;
+      okBtn.textContent = action.kind === "empty" ? "영구 삭제" : "휴지통으로 이동";
+    }
+    note(false, `작업 실패: ${error.message}`);
+  }
+}

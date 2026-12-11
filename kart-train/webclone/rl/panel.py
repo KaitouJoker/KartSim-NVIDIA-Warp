@@ -1820,6 +1820,160 @@ def driver_statuses(inventory, tasks):
     return result
 
 
+
+TRASH_DIR = farm.HERE / "trash"
+
+
+def _dir_size(path):
+    total = 0
+    if not path.exists():
+        return 0
+    if path.is_file():
+        try:
+            return path.stat().st_size
+        except OSError:
+            return 0
+    for item in path.rglob("*"):
+        if item.is_file():
+            try:
+                total += item.stat().st_size
+            except OSError:
+                pass
+    return total
+
+
+def trash_summary():
+    if not TRASH_DIR.is_dir():
+        return {"count": 0, "bytes": 0, "path": str(TRASH_DIR)}
+    entries = [p for p in TRASH_DIR.iterdir() if p.name not in (".DS_Store", "Thumbs.db")]
+    return {"count": len(entries), "bytes": sum(_dir_size(p) for p in entries), "path": str(TRASH_DIR)}
+
+
+def _clean_autopilot_job(job_name):
+    state_file = farm.STATE / "autopilot.json"
+    if not state_file.is_file():
+        return
+    try:
+        raw = json.loads(state_file.read_text("utf-8"))
+    except (OSError, ValueError):
+        return
+    if not isinstance(raw, dict):
+        return
+    changed = False
+    plans = raw.get("plans")
+    if isinstance(plans, dict):
+        for plan in plans.values():
+            if not isinstance(plan, dict):
+                continue
+            for key in ("jobs", "current"):
+                val = plan.get(key)
+                if isinstance(val, list) and job_name in val:
+                    plan[key] = [x for x in val if x != job_name]
+                    changed = True
+                elif isinstance(val, str) and val == job_name:
+                    plan[key] = None
+                    changed = True
+    if changed:
+        tmp = state_file.with_suffix(".tmp")
+        try:
+            tmp.write_text(json.dumps(raw, ensure_ascii=False, indent=2), "utf-8")
+            os.replace(tmp, state_file)
+        except OSError:
+            tmp.unlink(missing_ok=True)
+
+
+def trash_job(job_name):
+    if not isinstance(job_name, str) or not re.fullmatch(r"[A-Za-z0-9._-]{1,160}", job_name) or ".." in job_name:
+        raise ValueError("유효하지 않은 작업명입니다.")
+    data = hub_data()
+    hub_job = (data.get("jobs") or {}).get(job_name)
+    if hub_job and hub_job.get("status") in ("queued", "running", "stopping"):
+        raise ValueError("실행 중이거나 대기 중인 작업은 휴지통으로 이동할 수 없습니다. 먼저 중지해 주세요.")
+    removed_hub_job = None
+    if hub_job is not None:
+        if port_status(farm.PORT):
+            resp = farm.ask({"cmd": "delete-job", "job": job_name})
+            if isinstance(resp, dict) and resp.get("error"):
+                raise ValueError(resp["error"])
+            removed_hub_job = resp.get("job") if isinstance(resp, dict) else hub_job
+        else:
+            hub_file = farm.STATE / "hub.json"
+            if hub_file.is_file():
+                raw = json.loads(hub_file.read_text("utf-8"))
+                removed_hub_job = (raw.get("jobs") or {}).pop(job_name, None)
+                tmp = hub_file.with_name(f"hub.{os.getpid()}.tmp")
+                tmp.write_text(json.dumps(raw, ensure_ascii=False, indent=2), "utf-8")
+                os.replace(tmp, hub_file)
+    candidates = []
+    canonical_run = farm.RUNS / job_name
+    if canonical_run.exists():
+        candidates.append(("runs", canonical_run))
+    pack_run = farm.HERE / "pack" / "runs" / job_name
+    if pack_run.exists():
+        candidates.append(("pack-runs", pack_run))
+    local_worker_dir = farm.HERE / "local-worker"
+    if local_worker_dir.is_dir():
+        for child in sorted(local_worker_dir.iterdir()):
+            worker_run = child / "runs" / job_name
+            if worker_run.exists():
+                candidates.append((f"worker-{child.name}-runs", worker_run))
+    if hasattr(model_store, "MODELS_DIR"):
+        model_dir = Path(model_store.MODELS_DIR) / job_name
+        if model_dir.exists():
+            candidates.append(("models", model_dir))
+    if removed_hub_job is None and not candidates:
+        raise KeyError("해당 작업 기록이나 모델 파일을 찾을 수 없습니다.")
+    TRASH_DIR.mkdir(parents=True, exist_ok=True)
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    dest_root = TRASH_DIR / f"{stamp}__{job_name}"
+    suffix = 1
+    while dest_root.exists():
+        suffix += 1
+        dest_root = TRASH_DIR / f"{stamp}__{job_name}_{suffix}"
+    dest_root.mkdir(parents=True, exist_ok=True)
+    moved = []
+    total_bytes = 0
+    for bucket, src in candidates:
+        bucket_dir = dest_root / bucket
+        bucket_dir.mkdir(parents=True, exist_ok=True)
+        total_bytes += _dir_size(src)
+        shutil.move(str(src), str(bucket_dir / src.name))
+        moved.append({"bucket": bucket, "from": str(src)})
+    meta = {
+        "name": job_name,
+        "trashedAt": time.time(),
+        "hubJob": removed_hub_job,
+        "moved": moved,
+        "bytes": total_bytes,
+    }
+    (dest_root / "meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2), "utf-8")
+    _clean_autopilot_job(job_name)
+    return {
+        "ok": True,
+        "name": job_name,
+        "moved": len(moved),
+        "bytes": total_bytes,
+        "trashDir": str(dest_root),
+        "trash": trash_summary(),
+    }
+
+
+def empty_trash():
+    if not TRASH_DIR.is_dir():
+        return {"ok": True, "count": 0, "freedBytes": 0, "trash": trash_summary()}
+    entries = [p for p in TRASH_DIR.iterdir() if p.name not in (".DS_Store", "Thumbs.db")]
+    freed = 0
+    count = 0
+    for entry in entries:
+        freed += _dir_size(entry)
+        if entry.is_dir():
+            shutil.rmtree(entry)
+        else:
+            entry.unlink()
+        count += 1
+    return {"ok": True, "count": count, "freedBytes": freed, "trash": trash_summary()}
+
+
 def overview(kart=0, global_only=False, race=race_options.DEFAULT):
     """Scores for one kart, with machine occupancy and map training presence shared across all karts."""
     race = race_options.normalize(*race)
@@ -1925,7 +2079,7 @@ def overview(kart=0, global_only=False, race=race_options.DEFAULT):
                 "recentWindow": RECENT, "autopilot": autopilot_view(all_rows), "coach": coach_summary(),
                 "jobs": [overview_job(row, kart_names, map_names) for row in all_rows],
                 "tasks": tasks[:6], "canUpdateDrivers": True, "driverInventory": compact_inventory,
-                "serviceStartup": dict(SERVICE_STARTUP), "driverUpdates": [task for task in tasks if task["key"][0].startswith("driver-update")][:6]}
+                "serviceStartup": dict(SERVICE_STARTUP), "trash": trash_summary(), "driverUpdates": [task for task in tasks if task["key"][0].startswith("driver-update")][:6]}
     # rows are already filtered to this kart, so all three buckets below are kart-isolated by construction.
     best, old, active = {}, {}, set()
     for row in rows:
@@ -1977,7 +2131,7 @@ def overview(kart=0, global_only=False, race=race_options.DEFAULT):
             "autopilot": autopilot_view(all_rows), "coach": coach_summary(),
             "jobs": [overview_job(row, kart_names, map_names) for row in all_rows],
             "tasks": tasks[:6], "canUpdateDrivers": True, "driverInventory": compact_inventory,
-            "serviceStartup": dict(SERVICE_STARTUP),
+            "serviceStartup": dict(SERVICE_STARTUP), "trash": trash_summary(),
             "driverUpdates": [task for task in tasks if task["key"][0].startswith("driver-update")][:6]}
 
 
@@ -3521,6 +3675,35 @@ class Handler(BaseHTTPRequestHandler):
                     return self.reply(504, {"error": "KSV 리플레이 분석 시간이 초과되었습니다. 다시 시도해 주세요."})
                 except (OSError, RuntimeError) as error:
                     return self.reply(500, {"error": str(error)})
+                return self.reply(200, result)
+            if self.path == "/api/job-trash":
+                if origin and origin not in OWN_ORIGINS:
+                    return self.reply(403, {"error": "요청 출처가 올바르지 않습니다. 로컬 패널에서 다시 시도해 주세요."})
+                if self.headers.get("Content-Type", "").split(";")[0] != "application/json":
+                    return self.reply(400, {"error": "삭제 요청 형식이 올바르지 않습니다."})
+                try:
+                    size = int(self.headers.get("Content-Length", 0))
+                    if not 0 < size <= 4096:
+                        raise ValueError("삭제 요청 내용이 올바르지 않습니다.")
+                    body = json.loads(self.rfile.read(size))
+                    job_name = body.get("job") if isinstance(body, dict) else None
+                    result = trash_job(job_name)
+                except KeyError as error:
+                    return self.reply(404, {"error": str(error.args[0] if error.args else error)})
+                except ValueError as error:
+                    return self.reply(400, {"error": str(error)})
+                except OSError as error:
+                    return self.reply(500, {"error": f"휴지통 이동 실패: {error}"})
+                return self.reply(200, result)
+            if self.path == "/api/trash-empty":
+                if origin and origin not in OWN_ORIGINS:
+                    return self.reply(403, {"error": "요청 출처가 올바르지 않습니다. 로컬 패널에서 다시 시도해 주세요."})
+                if self.headers.get("Content-Type", "").split(";")[0] != "application/json":
+                    return self.reply(400, {"error": "휴지통 비우기 요청 형식이 올바르지 않습니다."})
+                try:
+                    result = empty_trash()
+                except OSError as error:
+                    return self.reply(500, {"error": f"휴지통 비우기 실패: {error}"})
                 return self.reply(200, result)
             if self.path == "/api/replay-delete":
                 if origin and origin not in OWN_ORIGINS:
