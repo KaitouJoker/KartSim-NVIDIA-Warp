@@ -227,13 +227,16 @@ export function showTimeAttackResult(
   rawNowMs: number,
 ): void {
   const { host } = stage;
-  if (aiRaceOf(host.session.selection)) return;
+  const ai = aiRaceOf(host.session.selection);
   const result = stage.ui?.result;
   if (!result) throw new Error("TimeAttack result renderer 尚未建立。");
   const counts = host.getPhysics().timeAttackResultCounts();
-  result.show({ elapsedMs: action.elapsedMs, bestMs: action.bestMs, ...counts });
+  const elapsedMs = ai?.result?.status === "finished" && ai.result.elapsedMs > 0
+    ? ai.result.elapsedMs : action.elapsedMs;
+  const bestMs = ai ? elapsedMs : action.bestMs;
+  result.show({ elapsedMs, bestMs, ...counts });
   // The signed-in account's reward fills the RP/Lucci slots once the data service credits it.
-  if (!storyRaceOf(host.session.selection)) {
+  if (!storyRaceOf(host.session.selection) && !ai) {
     const trackId = (host.session.selection as { trackId?: unknown } | undefined)?.trackId;
     const ranked = rankedRaceOf(host.session.selection);
     const details = runDetails(stage, typeof trackId === "string" ? trackId : undefined, action.elapsedMs, counts);
@@ -245,12 +248,12 @@ export function showTimeAttackResult(
       ? { modeBestMs: settlement.modeBestMs, modeNewRecord: settlement.modeNewRecord === true,
         rank: settlement.rank ?? 0, topTen: settlement.topTen === true } : undefined);
   }
-  // A story race is not a time attack record.
-  if (action.bestMs === action.elapsedMs && !storyRaceOf(host.session.selection)) {
+  // A story or AI race is not a personal time attack record.
+  if (action.bestMs === action.elapsedMs && !storyRaceOf(host.session.selection) && !ai) {
     stage.action2D.showNewRecord(host.session.lifecycle.effectiveTime(rawNowMs));
   }
-  // Story races do not touch the time attack records.
-  if (action.isNewRecord && !storyRaceOf(host.session.selection)) {
+  // Story and AI races do not touch personal time attack records.
+  if (action.isNewRecord && !storyRaceOf(host.session.selection) && !ai) {
     const options = host.timeAttackReadyOptions as { speed: number; booster: number; version?: string;
       settingSpeed?: number } | undefined;
     const trackId = (host.session.selection as { trackId?: unknown } | undefined)?.trackId;

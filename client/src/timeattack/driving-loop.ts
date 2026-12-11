@@ -157,8 +157,6 @@ export function updateTimeAttackDriving(
     if (host.session.lifecycle.phase === 2) host.handleTimeAttackActions(
       host.session.lifecycle.forceFinish?.(rawNowMs, { failed: true }), rawNowMs);
     captureAIResult(host as unknown as AIRaceResultHost);
-    void host.returnToReady?.();
-    return;
   }
   // 驾照考试: off the course onto its retire/리셋 ground the step fails instead of resetting.
   const resetRequested = host.getPhysics().consumeRailResetRequest();
