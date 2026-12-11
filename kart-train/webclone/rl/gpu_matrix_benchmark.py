@@ -102,11 +102,11 @@ def default_matrix_for_vram(total_gib: float, rollout: int) -> tuple[list[int], 
     elif total_gib <= 28.5:
         envs = [2048, 4096, 8192]
         minibatches = [32768, 65536, 131072]
-        graph_steps = [16, 32, 64, 128]
+        graph_steps = [32, 64, 128]
     else:
-        envs = [2048, 4096, 8192, 16384]
-        minibatches = [65536, 131072, 262144]
-        graph_steps = [16, 32, 64, 128]
+        envs = [2048, 4096, 8192, 16384, 32768]
+        minibatches = [65536, 131072, 262144, 524288, 1048576, 2097152]
+        graph_steps = [32, 64, 128]
     graph_steps = [g for g in graph_steps if g == 0 or (g <= rollout and rollout % g == 0)]
     return envs, minibatches, graph_steps
 
