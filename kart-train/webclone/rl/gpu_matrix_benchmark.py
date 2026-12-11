@@ -475,6 +475,7 @@ def save_gpu_profile(gpu: dict[str, Any], winner: dict[str, Any], track: str) ->
         "steadyFps": float(winner["steadyFps"]),
         "peakVramMib": int(winner["peakVramMib"]),
         "peakVramPct": float(winner["peakVramPct"]),
+        "selectedRank": int(winner.get("rank") or 1),
         "benchmarkTrack": track,
         "updatedAt": now_str(),
     }
@@ -485,6 +486,91 @@ def save_gpu_profile(gpu: dict[str, Any], winner: dict[str, Any], track: str) ->
     tmp.write_text(json.dumps(store, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     os.replace(tmp, GPU_PROFILE_PATH)
     return entry
+
+
+def choose_result_to_apply(
+    evaluated: list[dict[str, Any]],
+    *,
+    select_rank: int | None = None,
+    auto_apply: bool = False,
+) -> dict[str, Any] | None:
+    """Let the user pick an eligible ranked benchmark result to apply (or honor --select-rank / --auto-apply)."""
+    eligible = [r for r in evaluated if r.get("eligible") and int(r.get("rank") or 0) > 0]
+    if not eligible:
+        return None
+    by_rank = {int(r["rank"]): r for r in eligible}
+
+    if select_rank is not None:
+        if select_rank == 0:
+            print("선택된 순위가 0이므로 프로파일을 적용하지 않았습니다.")
+            return None
+        chosen = by_rank.get(select_rank)
+        if chosen is None:
+            valid = ", ".join(str(k) for k in sorted(by_rank))
+            raise ValueError(f"유효하지 않은 순위 번호입니다: {select_rank} (선택 가능: {valid})")
+        return chosen
+
+    if auto_apply or not sys.stdin.isatty():
+        return eligible[0]
+
+    max_rank = max(by_rank)
+    print(f"\n적용할 벤치마크 결과의 순위 번호를 선택하세요 (1~{max_rank}, Enter=1위, 0=적용 안 함).")
+    while True:
+        try:
+            raw = input(f"순위 번호 입력 [1~{max_rank} / Enter=1 / 0=취소]: ").strip().lower()
+        except (EOFError, KeyboardInterrupt):
+            print("\n입력이 취소되어 프로파일을 적용하지 않았습니다.")
+            return None
+        if raw == "":
+            return eligible[0]
+        if raw in ("0", "q", "quit", "n", "no", "cancel"):
+            print("프로파일 적용을 건너뛰었습니다.")
+            return None
+        if raw.startswith("#"):
+            raw = raw[1:].strip()
+        try:
+            num = int(raw)
+        except ValueError:
+            print(f"숫자로 입력해 주세요 (1~{max_rank}, 또는 0=취소).")
+            continue
+        chosen = by_rank.get(num)
+        if chosen is None:
+            print(f"선택 가능한 순위는 1~{max_rank}입니다. 다시 입력해 주세요.")
+            continue
+        return chosen
+
+
+def apply_from_saved_report(select_rank: int | None = None, auto_apply: bool = False) -> int:
+    if not REPORT_JSON_PATH.is_file():
+        print(f"저장된 벤치마크 리포트가 없습니다: {REPORT_JSON_PATH}", file=sys.stderr)
+        print("먼저 benchmark-gpu.bat을 실행해 벤치마크를 완료해 주세요.", file=sys.stderr)
+        return 1
+    try:
+        report = json.loads(REPORT_JSON_PATH.read_text("utf-8"))
+    except (OSError, ValueError) as exc:
+        print(f"리포트 파일을 읽지 못했습니다: {exc}", file=sys.stderr)
+        return 1
+    gpu = report.get("gpu") or detect_gpu()
+    evaluated = report.get("results") or []
+    track = str(report.get("track") or "village_R01")
+    print(f"=== 저장된 벤치마크 결과 선택 ({report.get('generatedAt', '')}) ===")
+    print(f"GPU: {gpu.get('name', 'Unknown GPU')} ({gpu.get('totalGib', 0)} GiB) | 트랙: {track}")
+    print(format_table(evaluated))
+    try:
+        chosen = choose_result_to_apply(evaluated, select_rank=select_rank, auto_apply=auto_apply)
+    except ValueError as exc:
+        print(f"오류: {exc}", file=sys.stderr)
+        return 2
+    if not chosen:
+        return 0
+    saved = save_gpu_profile(gpu, chosen, track)
+    print(
+        f"\n[적용 완료] #{chosen['rank']} 조합이 {GPU_PROFILE_PATH} 에 저장되었습니다 "
+        f"(GPU: {saved['gpu']}, envs={saved['envs']}, rollout={saved['rollout']}, "
+        f"minibatch={saved['minibatch']}, graph-steps={saved['graph_steps']})."
+    )
+    print("허브(start.bat)를 재시작하거나 새 작업을 시작하면 선택한 설정이 자동 적용됩니다.")
+    return 0
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -499,7 +585,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--max-vram-pct", type=float, default=92.0, help="안전 VRAM 상한 백분율 (기본: 92.0)")
     ap.add_argument("--prune-oom", action=argparse.BooleanOptionalAction, default=True,
                     help="특정 envs에서 OOM 발생 시 그 이상 envs 조합 자동 건너뛰기 (기본: 켜짐)")
-    ap.add_argument("--apply", action="store_true", help="최적 조합을 webclone/farm/state/gpu-profile.json에 자동 적용")
+    ap.add_argument("--apply", action="store_true", help="벤치마크 완료 후 선택한 조합을 webclone/farm/state/gpu-profile.json에 적용")
+    ap.add_argument("--auto-apply", action="store_true", help="대화형 선택 없이 1위 조합을 즉시 자동 적용")
+    ap.add_argument("--select-rank", type=int, default=None, help="대화형 입력 대신 지정한 순위 번호(예: 1, 2, 3 / 0=미적용)를 바로 적용")
+    ap.add_argument("--select-from-report", action="store_true", help="벤치마크를 다시 돌리지 않고 마지막 리포트에서 순위를 골라 적용")
     ap.add_argument("--dry-run", action="store_true", help="실제 실행 없이 테스트 대상 매트릭스 조합만 출력")
     ap.add_argument("--show-profile", action="store_true", help="현재 저장된 GPU 프로파일 출력 후 종료")
     ap.add_argument("--reset-profile", action="store_true", help="저장된 GPU 프로파일 삭제(기본 자동 설정 복원)")
@@ -521,6 +610,8 @@ def main(argv: list[str] | None = None) -> int:
         else:
             print("삭제할 GPU 프로파일이 없습니다.")
         return 0
+    if args.select_from_report:
+        return apply_from_saved_report(select_rank=args.select_rank, auto_apply=args.auto_apply)
 
     gpu = detect_gpu()
     if not gpu["cuda"] and not args.dry_run:
@@ -634,12 +725,26 @@ def main(argv: list[str] | None = None) -> int:
         f"(안정 FPS {winner['steadyFps']:.1f}, 피크 VRAM {winner['peakVramMib']} MiB / {winner['peakVramPct']:.1f}%)"
     )
 
-    if args.apply:
-        saved = save_gpu_profile(gpu, winner, args.map)
-        print(f"[적용 완료] {GPU_PROFILE_PATH} 에 저장되었습니다 (GPU: {saved['gpu']}).")
-        print("허브(start.bat)를 재시작하거나 새 작업을 시작하면 이 GPU 최적화 설정이 자동 적용됩니다.")
+    if args.apply or args.auto_apply or args.select_rank is not None:
+        try:
+            chosen = choose_result_to_apply(
+                evaluated,
+                select_rank=args.select_rank,
+                auto_apply=args.auto_apply,
+            )
+        except ValueError as exc:
+            print(f"오류: {exc}", file=sys.stderr)
+            return 2
+        if chosen:
+            saved = save_gpu_profile(gpu, chosen, args.map)
+            print(
+                f"\n[적용 완료] #{chosen['rank']} 조합이 {GPU_PROFILE_PATH} 에 저장되었습니다 "
+                f"(GPU: {saved['gpu']}, envs={saved['envs']}, rollout={saved['rollout']}, "
+                f"minibatch={saved['minibatch']}, graph-steps={saved['graph_steps']})."
+            )
+            print("허브(start.bat)를 재시작하거나 새 작업을 시작하면 선택한 설정이 자동 적용됩니다.")
     else:
-        print("이 설정을 자동 적용하려면 --apply 옵션을 붙여 실행하세요.")
+        print("원하는 순위를 적용하려면 --apply 또는 --select-from-report 옵션을 사용해 주세요.")
     return 0
 
 
