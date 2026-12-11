@@ -140,7 +140,58 @@ def capacity(record):
     return record.get("slots", automatic_parallel_settings(resource_info(record))[0])
 
 
+GPU_PROFILE_FILE = STATE / "gpu-profile.json"
+
+
+def load_gpu_profile(record):
+    """Load per-GPU benchmarked Warp profile from state/gpu-profile.json when present."""
+    runtime = record.get("python_runtime") or {}
+    if runtime.get("device") != "cuda":
+        return None
+    gpu_name = str(runtime.get("gpu") or "").strip()
+    if not GPU_PROFILE_FILE.is_file():
+        return None
+    try:
+        raw = json.loads(GPU_PROFILE_FILE.read_text("utf-8"))
+        profiles = raw.get("profiles") if isinstance(raw, dict) else None
+        if not isinstance(profiles, dict) or not profiles:
+            return None
+        entry = None
+        if gpu_name:
+            entry = profiles.get(gpu_name)
+            if entry is None:
+                low = gpu_name.lower()
+                for key, val in profiles.items():
+                    if str(key).lower() == low:
+                        entry = val
+                        break
+        if entry is None and len(profiles) == 1 and not gpu_name:
+            entry = next(iter(profiles.values()))
+        if not isinstance(entry, dict):
+            return None
+        envs = int(entry.get("envs") or 0)
+        rollout = int(entry.get("rollout") or 0)
+        minibatch = int(entry.get("minibatch") or 0)
+        graph_steps = int(entry.get("graph_steps") if entry.get("graph_steps") is not None else -1)
+        if envs <= 0 or rollout <= 0 or minibatch <= 0 or graph_steps < 0:
+            return None
+        return {
+            "workers": int(entry.get("workers") or 1),
+            "envs": envs,
+            "rollout": rollout,
+            "minibatch": minibatch,
+            "graph_steps": graph_steps,
+            "torch_threads": 2,
+            "inference_threads": 2,
+        }
+    except (OSError, ValueError, TypeError):
+        return None
+
+
 def training_profile(record):
+    gpu_prof = load_gpu_profile(record)
+    if gpu_prof is not None:
+        return gpu_prof
     if record.get("info", {}).get("worker_version", 0) >= 6:
         return automatic_parallel_settings(resource_info(record), record.get("active_tasks", 1))[1]
     if "profile" in record:
