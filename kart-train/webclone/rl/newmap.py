@@ -89,6 +89,8 @@ SWITCHES = [
     ("--finish-drift-guard", "결승선 직전 드리프트 금지", "마지막 랩 결승선 부근에서 불필요한 게이지 충전 드리프트를 금지합니다.", None),
     ("--flying-start", "주행 중 출발 (Flying Start)", "중간 구간 연습 시 일정 속도와 게이지·부스터를 가진 상태로 시작합니다.", None),
     ("--equal-branch-progress", "분기 경로 동일 진행도 (실험)", "병렬 분기 경로가 합류 지점에서 동일한 진행도를 갖도록 계산합니다.", "village_I02"),
+    ("--bf16", "BF16 혼합정밀도 가속", "기본 꺼짐(FP32/TF32). 켜면 Policy MLP 연산만 BF16 Autocast로 가속하고 손실·KL·Adam은 FP32를 유지합니다.", None),
+    ("--fast-lidar", "LiDAR 고속 스캔 (단일 BVH)", "기본 꺼짐(이중 스캔). 켜면 fast 모드에서 도로 밖 레이 미스 시 strict 폴백 스캔을 생략해 속도를 높입니다.", None),
 ]
 TAG = re.compile(r"[A-Za-z][A-Za-z0-9]{0,15}")
 BLOCKERS = {"moving-road": "움직이는 노면이 있음", "road-descriptor": "훈련 환경이 해석하지 못하는 노면 데이터가 포함됨", "runtime-object": "동적 기믹이 있음",

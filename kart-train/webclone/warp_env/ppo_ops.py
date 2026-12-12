@@ -189,8 +189,10 @@ class ZeroSyncPpoLearner:
         T: int,
         B: int,
         device: torch.device,
+        use_bf16: bool = False,
     ):
         self.policy = policy
+        self.use_bf16 = bool(use_bf16 and device.type == "cuda")
         self.optim = optim
         self.T = int(T)
         self.B = int(B)
@@ -326,7 +328,11 @@ class ZeroSyncPpoLearner:
                 mb_adv = flat_adv[idx]
                 mb_ret = flat_ret[idx]
 
-                logp, entropy, value = self.policy.evaluate(mb_obs, mb_act)
+                with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=self.use_bf16):
+                    logp, entropy, value = self.policy.evaluate(mb_obs, mb_act)
+                logp = logp.float()
+                entropy = entropy.float()
+                value = value.float()
                 a = (mb_adv - mb_adv.mean()) / (mb_adv.std() + 1e-8)
                 ratio = (logp - mb_old_logp).exp()
                 pi_loss = -torch.min(ratio * a, ratio.clamp(1.0 - clip, 1.0 + clip) * a).mean()
@@ -373,10 +379,12 @@ class ZeroSyncPpoLearner:
 
                 # Post-step KL latch & metric accumulation on GPU
                 with torch.no_grad():
-                    if hasattr(self.policy, "log_prob"):
-                        updated_logp = self.policy.log_prob(mb_obs, mb_act)
-                    else:
-                        updated_logp = self.policy.evaluate(mb_obs, mb_act)[0]
+                    with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=self.use_bf16):
+                        if hasattr(self.policy, "log_prob"):
+                            updated_logp = self.policy.log_prob(mb_obs, mb_act)
+                        else:
+                            updated_logp = self.policy.evaluate(mb_obs, mb_act)[0]
+                    updated_logp = updated_logp.float()
                     log_ratio = updated_logp - mb_old_logp
                     approx_kl_1d = (log_ratio.exp() - 1.0 - log_ratio).mean().reshape(1)
                     v_loss_1d = v_loss.detach().reshape(1)

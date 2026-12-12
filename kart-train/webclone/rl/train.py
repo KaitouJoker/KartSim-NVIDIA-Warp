@@ -539,25 +539,25 @@ class Policy(nn.Module):
         # Gumbel-max sampling over log-softmax logits. Acting runs once per decision, so its overhead matters.
         actions, logp = [], 0
         for part in self.actor(x).split(self.heads, dim=-1):
-            log_probs = part.log_softmax(-1)
+            log_probs = part.float().log_softmax(-1)
             if deterministic:
                 choice = part.argmax(-1)
             else:
                 choice = (log_probs - torch.empty_like(log_probs).exponential_().log()).argmax(-1)
             actions.append(choice)
             logp = logp + log_probs.gather(-1, choice.unsqueeze(-1)).squeeze(-1)
-        return torch.stack(actions, -1), logp, self.critic(x).squeeze(-1)
+        return torch.stack(actions, -1), logp, self.critic(x).squeeze(-1).float()
 
     @torch.no_grad()
     def value(self, obs):
-        return self.critic(self.norm(obs)).squeeze(-1)
+        return self.critic(self.norm(obs)).squeeze(-1).float()
 
     def log_prob(self, obs, action):
         """Actor-only log-prob (skips critic & entropy; used by ZeroSyncPpoLearner post-step KL)."""
         x = self.norm(obs)
         logp = 0
         for i, part in enumerate(self.actor(x).split(self.heads, dim=-1)):
-            lp = part.log_softmax(-1)
+            lp = part.float().log_softmax(-1)
             logp = logp + lp.gather(-1, action[:, i].unsqueeze(-1)).squeeze(-1)
         return logp
 
@@ -566,10 +566,10 @@ class Policy(nn.Module):
         logp = 0
         entropy = 0
         for i, part in enumerate(self.actor(x).split(self.heads, dim=-1)):
-            lp = part.log_softmax(-1)
+            lp = part.float().log_softmax(-1)
             logp = logp + lp.gather(-1, action[:, i].unsqueeze(-1)).squeeze(-1)
             entropy = entropy - (lp.exp() * lp).sum(-1)
-        return logp, entropy, self.critic(x).squeeze(-1)
+        return logp, entropy, self.critic(x).squeeze(-1).float()
 
 
 def encode(action):
@@ -827,6 +827,10 @@ def main():
                     help="timed evaluation backend (default: authoritative node env-server.mjs)")
     ap.add_argument("--graph-steps", type=int, default=32,
                     help="decisions per CUDA Graph chunk when using --env-backend warp (0 = eager GPU stream)")
+    ap.add_argument("--bf16", action="store_true",
+                    help="enable BF16 autocast for Policy MLP on CUDA (loss/KL/Adam remain FP32)")
+    ap.add_argument("--fast-lidar", action="store_true",
+                    help="skip strict CSR fallback on off-road lidar ray misses when --warp-parity fast")
     ap.add_argument("--warp-parity", choices=("fast", "strict"), default="fast",
                     help="Warp ray-query parity mode: fast (LBVH) or strict (4m CSR cell grid)")
     args = ap.parse_args()
@@ -1195,12 +1199,12 @@ def main():
             ksv_reference=args.ksv_reference, ksv_time_reward=args.ksv_time_reward,
             ksv_route_reward=args.ksv_route_reward,
             virtual_wall_file=str(virtual_wall_file) if virtual_wall_file else "",
-            parity=args.warp_parity, device=device,
+            parity=args.warp_parity, fast_lidar=args.fast_lidar, device=device,
         )
         B, T, D = env.total, args.rollout, env.obs_dim
         groups, spans = [(0, 1)], [(0, B)]
         print(f"map={args.map} track={track} lapLength={env.lap_length:.0f} m envs={B} obsDim={D} device={device} "
-              f"backend=warp graphSteps={effective_graph_steps} parity={args.warp_parity} evalBackend={args.eval_backend} "
+              f"backend=warp graphSteps={effective_graph_steps} parity={args.warp_parity} bf16={int(bool(args.bf16 and device.type == 'cuda'))} fastLidar={int(bool(args.fast_lidar))} evalBackend={args.eval_backend} "
               f"decision={args.repeat * TICK_S * 1000:.0f} ms "
               f"race={race_options.label(*race_setting)} "
               f"actions={args.steer_choices * 24} heads={heads} "
@@ -1260,12 +1264,14 @@ def main():
             policy.update_norm(torch.cat(warm, dim=0))
             env.reset_gpu(force_mode=1)
         torch.cuda.synchronize(device)
+        use_bf16 = bool(args.bf16 and device.type == "cuda")
         runner = RolloutGraphRunner(
             env, policy, T=T, gamma=args.gamma,
             graph_steps=effective_graph_steps,
             ret_var=state["ret_var"], ret_count=state["ret_count"],
+            use_bf16=use_bf16,
         )
-        ppo_learner = ZeroSyncPpoLearner(policy, optim, T=T, B=B, device=device)
+        ppo_learner = ZeroSyncPpoLearner(policy, optim, T=T, B=B, device=device, use_bf16=use_bf16)
         ev_upd_start = torch.cuda.Event(enable_timing=True)
         ev_upd_end = torch.cuda.Event(enable_timing=True)
         obs = env.obs_t

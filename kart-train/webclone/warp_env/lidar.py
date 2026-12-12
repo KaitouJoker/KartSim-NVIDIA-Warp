@@ -33,6 +33,7 @@ N_RAY_STEPS = wp.constant(15)
 @wp.kernel
 def ground_probe_kernel(
     strict_mode: int,
+    fast_lidar: int,
     mesh_all_id: wp.uint64,
     mesh_floor_id: wp.uint64,
     has_floor: int,
@@ -66,7 +67,7 @@ def ground_probe_kernel(
         0,
     )
     below = res[0]
-    if strict_mode == 0 and not (below <= 1.0):
+    if strict_mode == 0 and fast_lidar == 0 and not (below <= 1.0):
         res = query_static_ray_strict(
             tri_verts, tri_normals, cell_x0, cell_y0, cell_w, cell_h,
             cell_offsets, cell_tris, cell_min_y, cell_max_y,
@@ -85,6 +86,7 @@ def ground_probe_kernel(
 @wp.kernel
 def ray_grid_lidar_kernel(
     strict_mode: int,
+    fast_lidar: int,
     mesh_all_id: wp.uint64,
     mesh_floor_id: wp.uint64,
     has_floor: int,
@@ -157,7 +159,7 @@ def ray_grid_lidar_kernel(
             wp.vec3(nx, y + 3.0, nz), down7, 0,
         )
         f = f_res[0]
-        if strict_mode == 0 and not (f <= 1.0):
+        if strict_mode == 0 and fast_lidar == 0 and not (f <= 1.0):
             f_res = query_static_ray_strict(
                 tri_verts, tri_normals, cell_x0, cell_y0, cell_w, cell_h,
                 cell_offsets, cell_tris, cell_min_y, cell_max_y,
@@ -188,7 +190,7 @@ def ray_grid_lidar_kernel(
                     pm, down7, 0,
                 )
                 pf = p_res[0]
-                if strict_mode == 0 and not (pf <= 1.0):
+                if strict_mode == 0 and fast_lidar == 0 and not (pf <= 1.0):
                     p_res = query_static_ray_strict(
                         tri_verts, tri_normals, cell_x0, cell_y0, cell_w, cell_h,
                         cell_offsets, cell_tris, cell_min_y, cell_max_y,
@@ -226,8 +228,9 @@ def ray_grid_lidar_kernel(
 class WarpRayGridLidar:
     """Persistent GPU-side (B, 11) RayGrid lidar launcher."""
 
-    def __init__(self, scene: WarpScene):
+    def __init__(self, scene: WarpScene, *, fast_lidar: bool = False):
         self.scene = scene
+        self.fast_lidar = 1 if fast_lidar else 0
         dev = scene.device
         self.ray_cos = wp.array(RAY_COS_NP, dtype=wp.float32, device=dev)
         self.ray_sin = wp.array(RAY_SIN_NP, dtype=wp.float32, device=dev)
@@ -249,7 +252,7 @@ class WarpRayGridLidar:
             ground_probe_kernel,
             dim=num_envs,
             inputs=[
-                sc.strict_mode, sc.mesh_all.id, sc.mesh_floor.id, sc.has_floor,
+                sc.strict_mode, self.fast_lidar, sc.mesh_all.id, sc.mesh_floor.id, sc.has_floor,
                 sc.wp_floor_to_orig, sc.wp_verts, sc.tri_normals,
                 sc.cell_x0, sc.cell_y0, sc.cell_w, sc.cell_h,
                 sc.cell_offsets, sc.cell_tris, sc.cell_min_y, sc.cell_max_y,
@@ -275,7 +278,7 @@ class WarpRayGridLidar:
             ray_grid_lidar_kernel,
             dim=(num_envs, 11),
             inputs=[
-                sc.strict_mode, sc.mesh_all.id, sc.mesh_floor.id, sc.has_floor,
+                sc.strict_mode, self.fast_lidar, sc.mesh_all.id, sc.mesh_floor.id, sc.has_floor,
                 sc.wp_floor_to_orig, sc.wp_verts, sc.tri_normals,
                 sc.cell_x0, sc.cell_y0, sc.cell_w, sc.cell_h,
                 sc.cell_offsets, sc.cell_tris, sc.cell_min_y, sc.cell_max_y,

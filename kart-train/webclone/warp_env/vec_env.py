@@ -335,6 +335,7 @@ class WarpKartVecEnv:
         nitro_shaping: float = 0.0,
         shaping_gamma: float = 0.9992,
         parity: str = "fast",
+        fast_lidar: bool = False,
         device: str | torch.device = "cuda:0",
         assets: WarpTrackAssets | None = None,
     ):
@@ -393,7 +394,8 @@ class WarpKartVecEnv:
         self.sim.seed_rng(int(seed))
         if self.sim.n_anim > 0:
             prepare_obstacle_templates(self.sim, tick_ms=self.tick_ms)
-        self.lidar = WarpRayGridLidar(self.scene)
+        self.fast_lidar = bool(fast_lidar)
+        self.lidar = WarpRayGridLidar(self.scene, fast_lidar=self.fast_lidar)
 
         rl_opts = {
             "repeat": int(repeat),
@@ -658,8 +660,10 @@ class RolloutGraphRunner:
         graph_steps: int = 32,
         ret_var: float = 1.0,
         ret_count: float = 1e-4,
+        use_bf16: bool = False,
     ):
         self.env = env
+        self.use_bf16 = bool(use_bf16 and env.torch_device.type == "cuda")
         self.policy = policy
         self.T = int(T)
         self.B = env.B
@@ -755,7 +759,8 @@ class RolloutGraphRunner:
 
         with torch.no_grad():
             for k in range(k_steps):
-                act, logp, val = self.policy.act(env.obs_t)
+                with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=self.use_bf16):
+                    act, logp, val = self.policy.act(env.obs_t)
                 env.act_5h_t.copy_(act)
                 self.cur_logp_t.copy_(logp)
                 self.cur_val_t.copy_(val)
@@ -776,7 +781,8 @@ class RolloutGraphRunner:
                 env.step_gpu_wp(env.act_5h_wp, stream=wp_stream)
 
                 # Unconditional critic eval on final_obs avoids host branch on `done == 2`
-                boot_val = self.policy.value(env.final_obs_t)
+                with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=self.use_bf16):
+                    boot_val = self.policy.value(env.final_obs_t)
                 self.boot_val_t.copy_(boot_val)
 
                 self._update_ret_var_parallel(gamma_f64)
@@ -888,7 +894,8 @@ class RolloutGraphRunner:
                 self._run_chunk_ops(self.T)
 
             with torch.no_grad():
-                self.last_value.copy_(self.policy.value(self.env.obs_t))
+                with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=self.use_bf16):
+                    self.last_value.copy_(self.policy.value(self.env.obs_t))
 
             # Pack 11 round-end scalars into GPU scratch & queue single 88-byte pinned D2H
             wp.launch(
@@ -958,8 +965,10 @@ class ProRolloutGraphRunner:
         graph_steps: int = 32,
         ret_var: float = 1.0,
         ret_count: float = 1e-4,
+        use_bf16: bool = False,
     ):
         self.env = env
+        self.use_bf16 = bool(use_bf16 and env.torch_device.type == "cuda")
         self.policy = policy
         self.T = int(T)
         self.B = env.B
@@ -1078,7 +1087,8 @@ class ProRolloutGraphRunner:
 
         with torch.no_grad():
             for k in range(k_steps):
-                act, logp, val = self.policy.act(env.obs_t, self.win_t, deterministic=False)
+                with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=self.use_bf16):
+                    act, logp, val = self.policy.act(env.obs_t, self.win_t, deterministic=False)
                 env.act_5h_t.copy_(act)
                 self.cur_logp_t.copy_(logp)
                 self.cur_val_t.copy_(val)
@@ -1101,7 +1111,8 @@ class ProRolloutGraphRunner:
                 # Compute Twin-Gamma truncation bootstrap on pre-reset final_obs & pre-reset history
                 f_dyn = env.final_obs_t.index_select(-1, self.dyn_idx)
                 f_win = torch.cat([self.win_t[:, 1:, :], f_dyn.unsqueeze(1)], dim=1)
-                boot_val = self.policy.value(env.final_obs_t, f_win)
+                with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=self.use_bf16):
+                    boot_val = self.policy.value(env.final_obs_t, f_win)
                 self.boot_val_t.copy_(boot_val)
 
                 # Branchless causal window update from post-reset obs_t (0 host syncs)
