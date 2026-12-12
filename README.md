@@ -94,6 +94,25 @@ What this means in practice:
 - **Dual-engine coexistence (original Node.js engine fully preserved)**: When an NVIDIA CUDA GPU and `warp-lang` are available, training automatically uses the Warp GPU backend (`--env-backend auto|warp`). The original **Node.js TypeScript physics engine (`env-server.mjs`) remains completely intact** and is used by default for authoritative timed `EVAL`, `--race`, and `.ksv` / fingering export (`--eval-backend node`), CPU-only fallback, and opt-in legacy training (`--env-backend node` or `KART_ENV_BACKEND=node`).
 - **Dual-engine verification**: Verified across 11 behavioral parity categories against the Node.js engine (`python kart-train/webclone/run_tests.py --only warp`) and audited with PyTorch Profiler (`python kart-train/webclone/warp_env/bench_audit.py`). See [`kart-train/README.md`](kart-train/README.md) for full CLI flags and usage examples.
 
+#### KR Branch Optimizations & RTX 5090 Benchmark
+
+The `KR` branch adds further GPU training optimizations, automated VRAM-tier benchmarking, and Korean localization on top of upstream Warp:
+
+- **Training throughput & precision**: Optional BF16 mixed-precision Policy MLP (`--bf16`, keeping loss/KL/Adam in FP32), TF32 matmul/cuDNN, actor-only `log_prob` KL evaluation, parallelized `float64` return variance, optional `--fast-lidar` (skips off-road CSR fallback in `fast` mode), and CUDA-event / CUPTI profilers.
+- **Automated GPU profiling & 4-stage panel UI**: Separate FP32 and BF16 profiles in `gpu-profile.json` via VRAM-tier auto-benchmarking (`gpu_matrix_benchmark.py`, `scale_test_bf16.py`), dynamic 4-stage presets (`1/8 · 4e-4` → `1/16 · 2e-4` → `1/32 · 1e-4` → `1/32 FP32 · 5e-5`), selectable batch ratio (`1/4`–`1/64`) and precision dropdowns, live estimated VRAM & updates-per-round readouts, and an 85% real-training VRAM safety auto-disable guard.
+- **UX & localization**: Full Korean panel/script/README translation, custom `N`-kart merge count (`1–256`) in evolution spectator, model trash/restore UI, and AI time-attack result screen with new-record banner.
+
+**RTX 5090 Measured BF16 Scaling Benchmark** (`NVIDIA GeForce RTX 5090 32,607 MiB`, BF16 + standard LiDAR, `village_R01`, `rollout=256`, `graph-steps=64`, `epochs=4`):
+
+| Rank | envs | minibatch | Steady Throughput (dec/s) | vs 32k | Round (ms) | Rollout (ms) | PPO (ms) | Peak VRAM | Status |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :--- |
+| #1 | 65,536 | 4,194,304 | **2,091,763.7** | +25.6% | 8,020.6 | 5,852.8 | 2,167.2 | 27,256 MiB (83.6%) | Safe |
+| #2 | 65,536 | 2,097,152 | **2,078,893.1** | +24.8% | 8,070.3 | 5,846.8 | 2,222.9 | 17,096 MiB (52.4%) | Safe |
+| #3 | 49,152 | 4,194,304 | **1,833,720.6** | +10.1% | 6,862.0 | 5,228.3 | 1,633.2 | 25,348 MiB (77.7%) | Safe |
+| #4 | 49,152 | 2,097,152 | **1,830,335.2** | +9.9% | 6,874.6 | 5,200.7 | 1,673.5 | 15,188 MiB (46.6%) | Safe |
+| #5 | 32,768 | 4,194,304 | **1,675,462.3** | +0.6% | 5,006.7 | 3,910.0 | 1,096.4 | 23,618 MiB (72.4%) | Safe |
+| #6 | 32,768 | 2,097,152 | **1,665,972.1** | Baseline | 5,035.3 | 3,911.5 | 1,123.3 | 14,322 MiB (43.9%) | Safe |
+
 ### One-click start with Docker
 
 Requirements: Git LFS and Docker (Docker Desktop on macOS and Windows; Docker Engine with the compose plugin on Linux). Three images are built: `kartsim-client` (the web client behind Nginx), `kartsim-data` (data service, global lobby and admin console) and `kartsim-node` (game node). MySQL and Redis use their official images.
@@ -343,6 +362,30 @@ KartSim/
 
 - `client/src/generated/`에는 원본 배포 번들에서 생성한 호환 모듈이 아직 남아 있습니다. 실행에 필요하며, 직접 작성한 모듈로 단계적으로 교체하고 있습니다. 다시 생성(`npm run generate`)하려면 비공개 `recovered/`가 필요합니다.
 - 일부 클라이언트 테스트는 원본과 동작을 비교하고, 일부 데이터 내보내기 도구는 `recovered/`를 읽습니다. 이것들은 관리자 로컬 사본에서만 실행됩니다. `npm run typecheck`, `npm run build`, Go 테스트에는 필요하지 않습니다.
+
+### NVIDIA Warp GPU 물리 엔진 및 KR 브랜치 최적화
+
+`kart-train/`에는 **NVIDIA Warp (`warp-lang >= 1.20.0`) + PyTorch CUDA** 기반 GPU 제로카피 물리 엔진(`kart-train/webclone/warp_env/`)과 원본 Node.js TypeScript 엔진(`env-server.mjs`)의 듀얼 엔진 구조가 내장되어 있으며, `KR` 브랜치에서는 아래 최적화와 기능이 추가되었습니다.
+
+- **GPU 훈련 가속 최적화**: `--bf16` 혼합정밀도 Policy MLP(손실·KL·Adam은 FP32 유지), TF32 matmul/cuDNN, Actor 전용 `log_prob` KL 계산, `float64` return variance 병렬화, 오프로드 CSR 폴백을 생략하는 `--fast-lidar`, CUDA 이벤트/CUPTI 프로파일러.
+- **VRAM 티어별 자동 벤치마크 & 프로파일 분리**: `gpu_matrix_benchmark.py`와 `scale_test_bf16.py`가 GPU VRAM 용량(8~48 GB+)에 맞게 후보를 자동 구성해 `gpu-profile.json`의 `fp32`·`bf16` 슬롯에 분리 저장하고 `farm.py`에서 자동 적용합니다.
+- **4단계 동적 프리셋 · 배치 비율 · VRAM 안전 가드 UI**: 기본·고급 훈련 패널 모두 `gpu-profile.json` 기반으로 1~4단계(`1/8 · 4e-4` → `1/16 · 2e-4` → `1/32 · 1e-4` → `1/32 FP32 · 5e-5`), 배치 비율(`1/4`~`1/64`), 정밀도(`BF16`/`FP32`) 드롭다운과 하단 **예상 VRAM · 라운드당 학습 수** 실시간 수치 표시를 제공하며, 실 학습 VRAM 안전 한도(`85%`) 초과 옵션을 자동 비활성화합니다.
+- **한국어 현지화 및 편의 기능**: 패널·설치/실행 스크립트·문서 한국어화, 진화 관전 사용자 지정 병합 대수(`1~256`대), 모델 휴지통/복구 UI, AI 타임어택 결과 화면 및 신기록 배너.
+
+#### RTX 5090 실측 벤치마크 (BF16 고병렬 스케일링)
+
+- **측정 환경**: NVIDIA GeForce RTX 5090 (`32,607 MiB` VRAM), BF16 + 표준 LiDAR, `village_R01`, `rollout=256`, `graph-steps=64`, `epochs=4`
+
+| 순위 | envs | minibatch | 안정 처리량 (dec/s) | 32k 기준 대비 | 라운드 (ms) | Rollout (ms) | PPO (ms) | 피크 VRAM | 상태 |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :--- |
+| #1 | 65,536 | 4,194,304 | **2,091,763.7** | +25.6% | 8,020.6 | 5,852.8 | 2,167.2 | 27,256 MiB (83.6%) | 안전 |
+| #2 | 65,536 | 2,097,152 | **2,078,893.1** | +24.8% | 8,070.3 | 5,846.8 | 2,222.9 | 17,096 MiB (52.4%) | 안전 |
+| #3 | 49,152 | 4,194,304 | **1,833,720.6** | +10.1% | 6,862.0 | 5,228.3 | 1,633.2 | 25,348 MiB (77.7%) | 안전 |
+| #4 | 49,152 | 2,097,152 | **1,830,335.2** | +9.9% | 6,874.6 | 5,200.7 | 1,673.5 | 15,188 MiB (46.6%) | 안전 |
+| #5 | 32,768 | 4,194,304 | **1,675,462.3** | +0.6% | 5,006.7 | 3,910.0 | 1,096.4 | 23,618 MiB (72.4%) | 안전 |
+| #6 | 32,768 | 2,097,152 | **1,665,972.1** | 기준 | 5,035.3 | 3,911.5 | 1,123.3 | 14,322 MiB (43.9%) | 안전 |
+
+자세한 옵션과 사용법은 [`kart-train/README.md`](kart-train/README.md)를 참고하세요.
 
 ### Docker 원클릭 실행
 
