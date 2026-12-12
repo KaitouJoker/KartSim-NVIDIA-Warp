@@ -143,7 +143,7 @@ def capacity(record):
 GPU_PROFILE_FILE = STATE / "gpu-profile.json"
 
 
-def load_gpu_profile(record):
+def load_gpu_profile(record, precision="fp32"):
     """Load per-GPU benchmarked Warp profile from state/gpu-profile.json when present."""
     runtime = record.get("python_runtime") or {}
     if runtime.get("device") != "cuda":
@@ -169,6 +169,10 @@ def load_gpu_profile(record):
             entry = next(iter(profiles.values()))
         if not isinstance(entry, dict):
             return None
+        if precision == "bf16" and isinstance(entry.get("bf16"), dict):
+            sub = entry["bf16"]
+            if int(sub.get("envs") or 0) > 0 and int(sub.get("minibatch") or 0) > 0:
+                entry = sub
         envs = int(entry.get("envs") or 0)
         rollout = int(entry.get("rollout") or 0)
         minibatch = int(entry.get("minibatch") or 0)
@@ -429,10 +433,16 @@ class Hub:
         start_count = max(0, count - len(active))
         queued = sorted((job["submitted"], job_name) for job_name, job in mine.items() if job["status"] == "queued")
         starting = queued[:0 if body.get("draining") or python_wait or python_pending or self.stopping else start_count]
-        gpu_prof = load_gpu_profile(record)
+        gpu_prof = load_gpu_profile(record, precision="fp32")
+        gpu_prof_bf16 = load_gpu_profile(record, precision="bf16")
+
+        def _select_gpu_profile(job_args):
+            if "--bf16" in job_args and gpu_prof_bf16 is not None:
+                return gpu_prof_bf16
+            return gpu_prof
 
         def _uses_gpu_profile(job_args):
-            if gpu_prof is None:
+            if _select_gpu_profile(job_args) is None:
                 return False
             if "--race" in job_args or "--sim-for" in job_args:
                 return False
@@ -466,7 +476,7 @@ class Hub:
         for _, job_name in starting:
             if _uses_gpu_profile(jobs[job_name]["args"]):
                 cleaned_args = [a for a in jobs[job_name]["args"] if a != "--auto-load"]
-                jobs[job_name]["args"] = replace_profile(cleaned_args, gpu_prof)
+                jobs[job_name]["args"] = replace_profile(cleaned_args, _select_gpu_profile(cleaned_args))
             elif job_name in profiles:
                 jobs[job_name]["args"] = replace_profile(jobs[job_name]["args"], {
                     "workers": profiles[job_name]["workers"], "envs": profiles[job_name]["envs"],

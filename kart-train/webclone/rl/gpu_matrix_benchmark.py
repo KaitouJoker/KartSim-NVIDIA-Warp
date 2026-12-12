@@ -481,7 +481,10 @@ def save_gpu_profile(gpu: dict[str, Any], winner: dict[str, Any], track: str) ->
     }
     store["version"] = 1
     store["activeGpu"] = gpu["name"]
-    store.setdefault("profiles", {})[gpu["name"]] = entry
+    prev_entry = store.setdefault("profiles", {}).get(gpu["name"])
+    if isinstance(prev_entry, dict) and isinstance(prev_entry.get("bf16"), dict):
+        entry["bf16"] = prev_entry["bf16"]
+    store["profiles"][gpu["name"]] = entry
     tmp = GPU_PROFILE_PATH.with_suffix(".tmp")
     tmp.write_text(json.dumps(store, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     os.replace(tmp, GPU_PROFILE_PATH)

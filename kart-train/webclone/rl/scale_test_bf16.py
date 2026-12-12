@@ -225,7 +225,7 @@ def _run_subprocess_trial(
     return parsed
 
 
-def _apply_to_gpu_profile(chosen: dict[str, Any], gpu_name: str, track: str) -> None:
+def _apply_to_gpu_profile(chosen: dict[str, Any], gpu_name: str, track: str, *, bf16: bool = True) -> None:
     FARM_STATE.mkdir(parents=True, exist_ok=True)
     data: dict[str, Any] = {"version": 1, "profiles": {}, "activeGpu": gpu_name}
     if GPU_PROFILE_PATH.is_file():
@@ -234,7 +234,7 @@ def _apply_to_gpu_profile(chosen: dict[str, Any], gpu_name: str, track: str) -> 
         except (OSError, ValueError):
             pass
     profiles = data.setdefault("profiles", {})
-    profiles[gpu_name] = {
+    slot = {
         "gpu": gpu_name,
         "totalVramMib": int(chosen.get("total_vram_mib") or 0),
         "workers": 1,
@@ -249,9 +249,20 @@ def _apply_to_gpu_profile(chosen: dict[str, Any], gpu_name: str, track: str) -> 
         "benchmarkTrack": track,
         "updatedAt": time.strftime("%Y-%m-%d %H:%M:%S"),
     }
+    if bf16:
+        existing = profiles.get(gpu_name)
+        if not isinstance(existing, dict):
+            existing = dict(slot)
+        existing["bf16"] = slot
+        profiles[gpu_name] = existing
+    else:
+        existing = profiles.get(gpu_name)
+        if isinstance(existing, dict) and isinstance(existing.get("bf16"), dict):
+            slot["bf16"] = existing["bf16"]
+        profiles[gpu_name] = slot
     data["activeGpu"] = gpu_name
     tmp = GPU_PROFILE_PATH.with_suffix(".tmp")
-    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     os.replace(tmp, GPU_PROFILE_PATH)
 
 
@@ -305,10 +316,27 @@ def main() -> None:
     ap.add_argument("--no-bf16", dest="bf16", action="store_false")
     ap.add_argument("--fast-lidar", action="store_true", default=False)
     ap.add_argument("--no-prompt", action="store_true", help="종료 후 gpu-profile.json 적용 프롬프트 생략")
+    ap.add_argument("--apply-from-report", type=int, default=0, help="재측정 없이 기존 bf16-scale-report.json의 N순위를 BF16 슬롯에 즉시 적용")
     args = ap.parse_args()
 
     if args.worker:
         _run_worker_trial(args)
+        return
+
+    if args.apply_from_report > 0:
+        if not REPORT_JSON_PATH.is_file():
+            raise SystemExit(f"리포트 파일이 없습니다: {REPORT_JSON_PATH}")
+        rep = json.loads(REPORT_JSON_PATH.read_text("utf-8"))
+        ranked = rep.get("ranked") or []
+        idx = args.apply_from_report - 1
+        if idx < 0 or idx >= len(ranked):
+            raise SystemExit(f"유효하지 않은 순위입니다: {args.apply_from_report} (1~{len(ranked)})")
+        chosen = ranked[idx]
+        gpu_name = str(rep.get("gpu") or "")
+        _apply_to_gpu_profile(chosen, gpu_name, args.track, bf16=bool(args.bf16))
+        slot_name = "BF16 전용 슬롯" if args.bf16 else "FP32 기본 슬롯"
+        print(f"[적용 완료] #{chosen['rank']} (envs={chosen['envs']}, minibatch={chosen['minibatch']}, "
+              f"graph-steps={chosen['graph_steps']}, FPS={chosen['steady_fps']:,.1f}) → {GPU_PROFILE_PATH} ({slot_name})", flush=True)
         return
 
     import torch
@@ -385,7 +413,7 @@ def main() -> None:
         ans = input().strip()
         if ans.isdigit() and 1 <= int(ans) <= len(ok_rows):
             chosen = ok_rows[int(ans) - 1]
-            _apply_to_gpu_profile(chosen, gpu_name, args.track)
+            _apply_to_gpu_profile(chosen, gpu_name, args.track, bf16=bool(args.bf16))
             print(
                 f"[적용 완료] #{chosen['rank']} (envs={chosen['envs']}, minibatch={chosen['minibatch']}, "
                 f"graph-steps={chosen['graph_steps']}) → {GPU_PROFILE_PATH}",
