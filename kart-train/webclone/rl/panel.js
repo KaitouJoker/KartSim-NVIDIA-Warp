@@ -506,9 +506,10 @@ function workerMonitorUrl(machine) {
 
 // ---- 1·2·3단계 배치/정밀도 프리셋 (farm/state/gpu-profile.json 동적 연동 + VRAM 자동 비활성화) ----
 const TRAIN_PHASES = [
-  { id: "stage1", label: "1단계 · 초반 고속 (1/8 · 기본값)", shortLabel: "1단계(1/8)", divisor: 8, defaultPrecision: "bf16", lr: null },
-  { id: "stage2", label: "2단계 · 중후반 정밀화 (1/16)", shortLabel: "2단계(1/16)", divisor: 16, defaultPrecision: "bf16", lr: null },
-  { id: "stage3", label: "3단계 · 최종 미세 조정 (1/32 · FP32 · LR 1e-4)", shortLabel: "3단계(1/32)", divisor: 32, defaultPrecision: "fp32", lr: 1e-4 },
+  { id: "stage1", label: "1단계 · 초반 고속 (1/8 · BF16 · LR 4e-4 · 기본값)", shortLabel: "1단계(1/8)", divisor: 8, defaultPrecision: "bf16", lr: 4e-4, lrLabel: "4e-4" },
+  { id: "stage2", label: "2단계 · 중후반 정밀화 (1/16 · BF16 · LR 3e-4)", shortLabel: "2단계(1/16)", divisor: 16, defaultPrecision: "bf16", lr: 3e-4, lrLabel: "3e-4" },
+  { id: "stage3", label: "3단계 · 후반 고밀도 정밀화 (1/32 · BF16 · LR 2e-4)", shortLabel: "3단계(1/32·BF16)", divisor: 32, defaultPrecision: "bf16", lr: 2e-4, lrLabel: "2e-4" },
+  { id: "stage4", label: "4단계 · 최종 미세 조정 (1/32 · FP32 · LR 1e-4)", shortLabel: "4단계(1/32·FP32)", divisor: 32, defaultPrecision: "fp32", lr: 1e-4, lrLabel: "1e-4" },
 ];
 const PHASE_VRAM_SAFE_PCT = 85.0;
 const PHASE_TRAIN_VRAM_MULT = 1.15; // 실 학습 시 allocator 단편화·체크포인트·eval 오버헤드(+15%)
@@ -559,7 +560,7 @@ function resolveTrainPhase(phaseId, precisionPref = "auto") {
   return {
     phase, phaseId: phase.id, divisor: phase.divisor, precision: bf16 ? "bf16" : "fp32",
     bf16, profile, hasProfile: Boolean(profile), hasBf16, hasFp32,
-    gpu: gp.gpu || "", envs, rollout, graphSteps, totalSamples, minibatch, lr: phase.lr,
+    gpu: gp.gpu || "", envs, rollout, graphSteps, totalSamples, minibatch, lr: phase.lr, lrLabel: phase.lrLabel || (phase.lr != null ? String(phase.lr) : "3e-4"),
     vram, disabled: vram.insufficient,
   };
 }
@@ -588,11 +589,11 @@ function getTrainPhaseId() {
 }
 function phaseSummaryText(resolved) {
   if (!resolved.hasProfile) {
-    return `${resolved.bf16 ? "BF16" : "FP32"} · GPU 벤치마크 프로파일(gpu-profile.json) 없음 (기본 설정 사용${resolved.lr ? ` · LR ${resolved.lr}` : ""})`;
+    return `${resolved.bf16 ? "BF16" : "FP32"} · GPU 벤치마크 프로파일(gpu-profile.json) 없음 (기본 설정 사용${resolved.lrLabel ? ` · LR ${resolved.lrLabel}` : ""})`;
   }
   const updates = Math.max(1, Math.round(resolved.totalSamples / resolved.minibatch)) * 4;
   const vramTxt = resolved.vram?.totalMib > 0 ? ` · 예상 VRAM ${(resolved.vram.estMib / 1024).toFixed(1)}/${(resolved.vram.totalMib / 1024).toFixed(1)} GiB (${resolved.vram.estPct}%)` : "";
-  return `적용값: ${resolved.bf16 ? "BF16" : "FP32"} · envs=${resolved.envs.toLocaleString()} · minibatch=${resolved.minibatch.toLocaleString()} (1/${resolved.divisor}, 라운드당 최대 ${updates}회) · graph=${resolved.graphSteps} · LR ${resolved.lr ? resolved.lr : "3e-4"}${vramTxt}`;
+  return `적용값: ${resolved.bf16 ? "BF16" : "FP32"} · envs=${resolved.envs.toLocaleString()} · minibatch=${resolved.minibatch.toLocaleString()} (1/${resolved.divisor}, 라운드당 최대 ${updates}회) · graph=${resolved.graphSteps} · LR ${resolved.lrLabel || (resolved.lr ? resolved.lr : "3e-4")}${vramTxt}`;
 }
 function applyCustomPhase(phaseId, overrideBf16 = null) {
   const c = S.custom;
@@ -603,7 +604,7 @@ function applyCustomPhase(phaseId, overrideBf16 = null) {
   const resolved = resolveTrainPhase(safeId, pref);
   c.switches["--bf16"] = resolved.bf16;
   c.values["--minibatch"] = resolved.minibatch ? String(resolved.minibatch) : "";
-  c.values["--lr"] = resolved.lr != null ? String(resolved.lr) : "";
+  c.values["--lr"] = resolved.lrLabel || (resolved.lr != null ? String(resolved.lr) : "");
 }
 function ensureCustomPhaseInit() {
   const c = S.custom;
@@ -908,7 +909,7 @@ function renderCustom() {
             : r.minibatch ? ` (${r.bf16 ? "BF16" : "FP32"} · mb=${r.minibatch.toLocaleString()})` : "";
           return `<option value="${p.id}" ${curPhase === p.id ? "selected" : ""}${r.disabled ? " disabled" : ""}>${esc(p.label + detail)}</option>`;
         }).join("") + `<option value="manual" ${curPhase === "manual" ? "selected" : ""}>직접 입력 (수동 지정)</option>`;
-        return `<label class="field"><b>훈련 단계 프리셋 (1/8·1/16·1/32)</b><select id="customPhaseSelect">${opts}</select><span>${esc(resolved ? phaseSummaryText(resolved) : "아래 미니배치·학습률·BF16 스위치를 직접 지정합니다.")}</span></label>`;
+        return `<label class="field"><b>훈련 단계 프리셋 (1~4단계)</b><select id="customPhaseSelect">${opts}</select><span>${esc(resolved ? phaseSummaryText(resolved) : "아래 미니배치·학습률·BF16 스위치를 직접 지정합니다.")}</span></label>`;
       })()}
       ${typeof backbonesCatalog === "function" ? `<label class="field"><b>단일 트랙 백본 아키텍처</b><select id="customArchSelect">${backbonesCatalog().map(row => `<option value="${esc(row.id)}"${row.id === (S.singleArch || "mlp_82") ? " selected" : ""}>${esc(row.label)}</option>`).join("")}</select><span>기본 mlp_82 (mlp_82_wide / pro_137 등 선택 가능).</span></label>` : ""}
     </div>
