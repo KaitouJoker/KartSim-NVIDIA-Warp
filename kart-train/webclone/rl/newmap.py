@@ -428,12 +428,26 @@ def free_machine(name, local, queue=False):
     return ["--workers", str(processes), "--envs", str(max(4, 192 // processes))]
 
 
+def _fit_job_name(base, suffix="", limit=None):
+    max_len = limit or getattr(farm, "MAX_NAME_LEN", 128)
+    candidate = f"{base}{suffix}"
+    if len(candidate) <= max_len:
+        return candidate
+    digest = hashlib.sha1(base.encode("utf-8")).hexdigest()[:6]
+    tail = f"-{digest}{suffix}"
+    keep = max(1, max_len - len(tail))
+    prefix = base[:keep].rstrip("._-") or base[:keep]
+    return f"{prefix}{tail}"
+
+
 def submit(machine, base, args):
     # Persist the new-run default in the job, so queued work has a reviewable mode.
     if not any(flag in args for flag in ("--resume", "--finish-aware", "--no-finish-aware")):
         args = [*args, "--finish-aware"]
     used = hub()["jobs"]
-    job = next(name for name in [base, *(f"{base}-{n}" for n in range(2, 1000))] if name not in used)
+    max_len = getattr(farm, "MAX_NAME_LEN", 128)
+    candidates = (_fit_job_name(base, suffix, max_len) for suffix in ("", *(f"-{n}" for n in range(2, 1000))))
+    job = next(name for name in candidates if name not in used)
     farm.ask({"cmd": "submit", "worker": machine, "job": job, "args": args})
     return job
 

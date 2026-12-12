@@ -57,7 +57,8 @@ PACK = config.FARM_PACK
 STATE = config.FARM_STATE
 RUNS = config.FARM_RUNS
 PORT = config.FARM_PORT
-NAME = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
+MAX_NAME_LEN = 128
+NAME = re.compile(rf"^[A-Za-z0-9_.-]{{1,{MAX_NAME_LEN}}}$")
 UPLOADS = {
     "log.txt", "progress.csv", "config.json", "cohort_spec.json", "metrics.jsonl", "manifest.json",
     "best.pt", "last.pt", "eval.pt", "farthest.pt", "best_lora.pt", "last_lora.pt",

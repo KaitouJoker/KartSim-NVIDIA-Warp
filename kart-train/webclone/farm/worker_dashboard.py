@@ -343,7 +343,7 @@ class Dashboard:
             name = row.get("name", "")
             if stale and name in previous_rows:
                 row = {**previous_rows[name], **row}
-            if isinstance(name, str) and re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", name) and name not in (".", ".."):
+            if isinstance(name, str) and re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", name) and name not in (".", ".."):
                 run = next((root / "pack" / "runs" / name for root in roots
                             if (root / "pack" / "runs" / name / "config.json").is_file()), None)
                 if run is not None and not stale:

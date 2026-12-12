@@ -259,7 +259,7 @@ def collect_entries():
                        key=lambda pair: pair[1].get("ended", 0), reverse=True)[:3]
     runs = (farm.RUNS if farm else ROOT / "webclone" / "farm" / "state" / "runs")
     for name, _job in selected:
-        if not re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", str(name)):
+        if not re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", str(name)):
             continue
         folder = runs / name
         entries.append((f"tasks/{name}/log.txt", _tail(folder / "log.txt", TASK_LOG_LINES, secrets=secrets), True))
@@ -341,7 +341,7 @@ def collect_worker_entries(worker_dir):
         active_names = {name for name in active if isinstance(name, str)} if isinstance(active, list) else set()
         run_by_name = {name: run for _root, name, run in runs}
         for name in sorted(active_names):
-            if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", name):
+            if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", name):
                 continue
             run = run_by_name.get(name, worker_dir / "pack" / "runs" / name)
             entries.append((f"tasks/{name}/log.txt", _tail(run / "log.txt", TASK_LOG_LINES, secrets=secrets), True))
