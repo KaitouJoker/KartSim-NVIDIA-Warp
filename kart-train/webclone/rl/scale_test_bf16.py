@@ -40,6 +40,45 @@ def _query_vram_mib() -> tuple[int, int]:
         return 0, 0
 
 
+def default_bf16_matrix_for_vram(total_gib: float, rollout: int) -> tuple[list[int], list[int], int, str]:
+    """Select calibrated BF16 (envs, minibatch, graph_steps, tier_label) candidates by GPU VRAM."""
+    if total_gib <= 9.5:
+        tier = "8GB급"
+        envs = [2048, 4096, 8192]
+        minibatches = [262144, 524288]
+        graph_steps = 32
+    elif total_gib <= 13.5:
+        tier = "12GB급"
+        envs = [4096, 8192, 16384]
+        minibatches = [524288, 1048576]
+        graph_steps = 64
+    elif total_gib <= 18.5:
+        tier = "16GB급"
+        envs = [8192, 16384, 32768]
+        minibatches = [524288, 1048576, 2097152]
+        graph_steps = 64
+    elif total_gib <= 26.5:
+        tier = "24GB급"
+        envs = [16384, 32768, 49152]
+        minibatches = [1048576, 2097152]
+        graph_steps = 64
+    elif total_gib <= 36.5:
+        tier = "32GB급"
+        envs = [32768, 49152, 65536]
+        minibatches = [2097152, 4194304]
+        graph_steps = 64
+    else:
+        tier = "48GB+급"
+        envs = [32768, 49152, 65536, 98304]
+        minibatches = [2097152, 4194304]
+        graph_steps = 64
+
+    if graph_steps > rollout or rollout % graph_steps != 0:
+        valid_g = [g for g in (64, 32, 16, 8, 4, 2, 1) if g <= rollout and rollout % g == 0]
+        graph_steps = valid_g[0] if valid_g else 0
+    return envs, minibatches, graph_steps, tier
+
+
 def _run_worker_trial(args: argparse.Namespace) -> None:
     """Single-trial subprocess entry point: prints JSON line prefixed with SCALE_RESULT:."""
     import numpy as np
@@ -267,8 +306,11 @@ def _apply_to_gpu_profile(chosen: dict[str, Any], gpu_name: str, track: str, *, 
 
 
 def _format_md(gpu_name: str, total_vram_mib: int, args: argparse.Namespace, ranked: list[dict[str, Any]], failed: list[dict[str, Any]]) -> str:
-    base = next((r for r in ranked if r["envs"] == 32768 and r["minibatch"] == 2097152), ranked[0] if ranked else None)
+    base = next((r for r in ranked if r["envs"] == 32768 and r["minibatch"] == 2097152), None)
+    if base is None and ranked:
+        base = min(ranked, key=lambda r: (r["envs"], r["minibatch"]))
     base_fps = float(base["steady_fps"]) if base else 1.0
+    base_key = (base["envs"], base["minibatch"]) if base else None
     mode_str = ("BF16" if args.bf16 else "FP32(TF32)") + (" + 고속 LiDAR" if args.fast_lidar else " + 표준 LiDAR")
     lines = [
         "# KartSim BF16 고병렬 스케일링 테스트 리포트",
@@ -278,12 +320,12 @@ def _format_md(gpu_name: str, total_vram_mib: int, args: argparse.Namespace, ran
         "",
         "## 결과 순위",
         "",
-        "| 순위 | envs | minibatch | 안정 FPS (dec/s) | 32k 기준 대비 | 라운드 (ms) | Rollout (ms) | PPO (ms) | 피크 VRAM | 상태 |",
+        "| 순위 | envs | minibatch | 안정 FPS (dec/s) | 기준 대비 | 라운드 (ms) | Rollout (ms) | PPO (ms) | 피크 VRAM | 상태 |",
         "| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :--- |",
     ]
     for r in ranked:
         gain = 100.0 * (r["steady_fps"] / max(base_fps, 1e-9) - 1.0)
-        gain_s = "기준" if (r["envs"] == 32768 and r["minibatch"] == 2097152) else f"{gain:+.1f}%"
+        gain_s = "기준" if (r["envs"], r["minibatch"]) == base_key else f"{gain:+.1f}%"
         status = "안전" if r["peak_vram_pct"] < 88.0 else "주의(VRAM 높음)"
         lines.append(
             f"| #{r['rank']} | {r['envs']} | {r['minibatch']} | **{r['steady_fps']:,.1f}** | {gain_s} | "
@@ -306,10 +348,10 @@ def main() -> None:
     ap.add_argument("--track", default="village_R01")
     ap.add_argument("--envs", type=int, default=32768, help=argparse.SUPPRESS)
     ap.add_argument("--minibatch", type=int, default=2097152, help=argparse.SUPPRESS)
-    ap.add_argument("--envs-list", default="32768,49152,65536")
-    ap.add_argument("--minibatch-list", default="2097152,4194304")
+    ap.add_argument("--envs-list", default="", help="쉼표 구분 envs 후보 (미지정 시 GPU VRAM 구간별 자동 선택)")
+    ap.add_argument("--minibatch-list", default="", help="쉼표 구분 minibatch 후보 (미지정 시 GPU VRAM 구간별 자동 선택)")
     ap.add_argument("--rollout", type=int, default=256)
-    ap.add_argument("--graph-steps", type=int, default=64)
+    ap.add_argument("--graph-steps", type=int, default=0, help="CUDA Graph 스텝 수 (0이면 GPU VRAM 구간별 자동 선택)")
     ap.add_argument("--epochs", type=int, default=4)
     ap.add_argument("--rounds", type=int, default=3)
     ap.add_argument("--bf16", action="store_true", default=True)
@@ -347,16 +389,23 @@ def main() -> None:
     if total_vram_mib <= 0:
         total_vram_mib = int(round(torch.cuda.get_device_properties(0).total_memory / (1024 * 1024)))
 
-    envs_list = [int(x.strip()) for x in args.envs_list.split(",") if x.strip()]
-    mb_list = [int(x.strip()) for x in args.minibatch_list.split(",") if x.strip()]
-    combos = [(e, m) for e in envs_list for m in mb_list]
+    total_gib = total_vram_mib / 1024.0 if total_vram_mib > 0 else 0.0
+    auto_envs, auto_mbs, auto_g, vram_tier = default_bf16_matrix_for_vram(total_gib, args.rollout)
+    envs_list = [int(x.strip()) for x in args.envs_list.split(",") if x.strip()] if args.envs_list.strip() else auto_envs
+    mb_list = [int(x.strip()) for x in args.minibatch_list.split(",") if x.strip()] if args.minibatch_list.strip() else auto_mbs
+    if args.graph_steps <= 0:
+        args.graph_steps = auto_g
+    combos = [(e, m) for e in envs_list for m in mb_list if m <= e * args.rollout]
+    if not combos:
+        raise SystemExit(f"유효한 (envs, minibatch) 조합이 없습니다 (minibatch <= envs * rollout={args.rollout} 조건 확인).")
 
     mode_str = ("BF16" if args.bf16 else "FP32(TF32)") + (" + 고속 LiDAR" if args.fast_lidar else " + 표준 LiDAR")
+    auto_note = f"VRAM 자동 구간({vram_tier})" if (not args.envs_list.strip() and not args.minibatch_list.strip()) else "사용자 지정"
     print(
         f"=== KartSim BF16 고병렬 스케일링 테스트 ===\n"
-        f"GPU: {gpu_name} ({total_vram_mib} MiB)\n"
+        f"GPU: {gpu_name} ({total_vram_mib} MiB / {total_gib:.1f} GiB, {auto_note})\n"
         f"모드: {mode_str} | 트랙: {args.track} | rollout={args.rollout} | graph-steps={args.graph_steps}\n"
-        f"후보: envs={envs_list} × minibatch={mb_list} (총 {len(combos)}개 조합)\n",
+        f"후보: envs={envs_list} × minibatch={mb_list} (유효 {len(combos)}개 조합)\n",
         flush=True,
     )
 
