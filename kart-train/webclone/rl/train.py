@@ -30,6 +30,10 @@ from pathlib import Path
 import numpy as np
 import torch
 import torch.nn as nn
+if torch.cuda.is_available():
+    torch.backends.cuda.matmul.allow_tf32 = True
+    torch.backends.cudnn.allow_tf32 = True
+    torch.set_float32_matmul_precision("high")
 
 import flying_pet
 import kart_build
@@ -548,11 +552,23 @@ class Policy(nn.Module):
     def value(self, obs):
         return self.critic(self.norm(obs)).squeeze(-1)
 
+    def log_prob(self, obs, action):
+        """Actor-only log-prob (skips critic & entropy; used by ZeroSyncPpoLearner post-step KL)."""
+        x = self.norm(obs)
+        logp = 0
+        for i, part in enumerate(self.actor(x).split(self.heads, dim=-1)):
+            lp = part.log_softmax(-1)
+            logp = logp + lp.gather(-1, action[:, i].unsqueeze(-1)).squeeze(-1)
+        return logp
+
     def evaluate(self, obs, action):
         x = self.norm(obs)
-        dists = self.dists(x)
-        logp = sum(d.log_prob(action[:, i]) for i, d in enumerate(dists))
-        entropy = sum(d.entropy() for d in dists)
+        logp = 0
+        entropy = 0
+        for i, part in enumerate(self.actor(x).split(self.heads, dim=-1)):
+            lp = part.log_softmax(-1)
+            logp = logp + lp.gather(-1, action[:, i].unsqueeze(-1)).squeeze(-1)
+            entropy = entropy - (lp.exp() * lp).sum(-1)
         return logp, entropy, self.critic(x).squeeze(-1)
 
 

@@ -373,7 +373,10 @@ class ZeroSyncPpoLearner:
 
                 # Post-step KL latch & metric accumulation on GPU
                 with torch.no_grad():
-                    updated_logp = self.policy.evaluate(mb_obs, mb_act)[0]
+                    if hasattr(self.policy, "log_prob"):
+                        updated_logp = self.policy.log_prob(mb_obs, mb_act)
+                    else:
+                        updated_logp = self.policy.evaluate(mb_obs, mb_act)[0]
                     log_ratio = updated_logp - mb_old_logp
                     approx_kl_1d = (log_ratio.exp() - 1.0 - log_ratio).mean().reshape(1)
                     v_loss_1d = v_loss.detach().reshape(1)

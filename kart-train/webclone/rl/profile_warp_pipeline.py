@@ -258,17 +258,20 @@ def profile_rollout_stages(
             runner.boot_val_t.copy_(boot_val)
             timer.stop("policy.value(final_obs) [bootstrap]", ev, stream)
 
-            ev = timer.start("ret_var_update_f64 [dim=1!]", stream)
-            wp.launch(
-                ret_var_update_f64_kernel,
-                dim=1, block_dim=128,
-                inputs=[
-                    B, gamma_f64, env.rew_wp,
-                    runner.returns_acc_wp, runner.ret_var_wp, runner.ret_count_wp,
-                ],
-                device=wp_dev, stream=wp_stream,
-            )
-            timer.stop("ret_var_update_f64 [dim=1!]", ev, stream)
+            ev = timer.start("ret_var_update_f64 [parallel]", stream)
+            if hasattr(runner, "_update_ret_var_parallel"):
+                runner._update_ret_var_parallel(gamma_f64)
+            else:
+                wp.launch(
+                    ret_var_update_f64_kernel,
+                    dim=1, block_dim=128,
+                    inputs=[
+                        B, gamma_f64, env.rew_wp,
+                        runner.returns_acc_wp, runner.ret_var_wp, runner.ret_count_wp,
+                    ],
+                    device=wp_dev, stream=wp_stream,
+                )
+            timer.stop("ret_var_update_f64 [parallel]", ev, stream)
 
             ev = timer.start("rollout_store_post_step", stream)
             wp.launch(
@@ -421,7 +424,10 @@ def profile_ppo_stages(
 
             ev = timer.start("ppo_post_step_kl_eval (2nd evaluate)", stream)
             with torch.no_grad():
-                updated_logp = learner.policy.evaluate(mb_obs, mb_act)[0]
+                if hasattr(learner.policy, "log_prob"):
+                    updated_logp = learner.policy.log_prob(mb_obs, mb_act)
+                else:
+                    updated_logp = learner.policy.evaluate(mb_obs, mb_act)[0]
                 log_ratio = updated_logp - mb_old_logp
                 approx_kl_1d = (log_ratio.exp() - 1.0 - log_ratio).mean().reshape(1)
                 v_loss_1d = v_loss.detach().reshape(1)

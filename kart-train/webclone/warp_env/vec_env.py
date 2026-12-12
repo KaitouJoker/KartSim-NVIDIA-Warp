@@ -734,6 +734,16 @@ class RolloutGraphRunner:
             if reset_acc:
                 self.returns_acc_t.zero_()
 
+    def _update_ret_var_parallel(self, gamma_f64: float) -> None:
+        """Parallel exact float64 return-variance update (replaces dim=1 serial loop; CUDA-Graph safe)."""
+        self.returns_acc_t.mul_(gamma_f64).add_(self.env.rew_t)
+        batch_var = self.returns_acc_t.var(unbiased=False)
+        n_f = float(self.B)
+        old_cnt = self.ret_count_t
+        total = old_cnt + n_f
+        self.ret_var_t.copy_((self.ret_var_t * old_cnt + batch_var * n_f) / total)
+        self.ret_count_t.copy_(total)
+
     def _run_chunk_ops(self, k_steps: int) -> None:
         """Issue `k_steps` rollout steps on `self.stream` using only pre-bound buffers."""
         env = self.env
@@ -769,17 +779,7 @@ class RolloutGraphRunner:
                 boot_val = self.policy.value(env.final_obs_t)
                 self.boot_val_t.copy_(boot_val)
 
-                wp.launch(
-                    ret_var_update_f64_kernel,
-                    dim=1,
-                    block_dim=128,
-                    inputs=[
-                        B, gamma_f64, env.rew_wp,
-                        self.returns_acc_wp, self.ret_var_wp, self.ret_count_wp,
-                    ],
-                    device=wp_dev,
-                    stream=wp_stream,
-                )
+                self._update_ret_var_parallel(gamma_f64)
                 wp.launch(
                     rollout_store_post_step_kernel,
                     dim=B,
@@ -1059,6 +1059,16 @@ class ProRolloutGraphRunner:
                 gauge_reward, time_penalty, kinetic_shaping, nitro_shaping, stream=self.wp_stream,
             )
 
+    def _update_ret_var_parallel(self, gamma_f64: float) -> None:
+        """Parallel exact float64 return-variance update (replaces dim=1 serial loop; CUDA-Graph safe)."""
+        self.returns_acc_t.mul_(gamma_f64).add_(self.env.rew_t)
+        batch_var = self.returns_acc_t.var(unbiased=False)
+        n_f = float(self.B)
+        old_cnt = self.ret_count_t
+        total = old_cnt + n_f
+        self.ret_var_t.copy_((self.ret_var_t * old_cnt + batch_var * n_f) / total)
+        self.ret_count_t.copy_(total)
+
     def _run_chunk_ops(self, k_steps: int) -> None:
         env = self.env
         wp_stream = self.wp_stream
@@ -1101,17 +1111,7 @@ class ProRolloutGraphRunner:
                 rst = (env.done_t != 0).view(-1, 1, 1)
                 self.win_t.copy_(torch.where(rst, fresh, rolled))
 
-                wp.launch(
-                    ret_var_update_f64_kernel,
-                    dim=1,
-                    block_dim=128,
-                    inputs=[
-                        B, gamma_f64, env.rew_wp,
-                        self.returns_acc_wp, self.ret_var_wp, self.ret_count_wp,
-                    ],
-                    device=wp_dev,
-                    stream=wp_stream,
-                )
+                self._update_ret_var_parallel(gamma_f64)
                 wp.launch(
                     pro_rollout_store_post_step_kernel,
                     dim=B,
