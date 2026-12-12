@@ -511,6 +511,7 @@ const TRAIN_PHASES = [
   { id: "stage3", label: "3단계 · 후반 고밀도 정밀화 (1/32 · BF16 · LR 1e-4)", shortLabel: "3단계(1/32·BF16)", divisor: 32, defaultPrecision: "bf16", lr: 1e-4, lrLabel: "1e-4" },
   { id: "stage4", label: "4단계 · 최종 미세 조정 (1/32 · FP32 · LR 5e-5)", shortLabel: "4단계(1/32·FP32)", divisor: 32, defaultPrecision: "fp32", lr: 5e-5, lrLabel: "5e-5" },
 ];
+const PHASE_BATCH_RATIOS = [4, 8, 16, 32, 64];
 const PHASE_VRAM_SAFE_PCT = 85.0;
 const PHASE_TRAIN_VRAM_MULT = 1.15; // 실 학습 시 allocator 단편화·체크포인트·eval 오버헤드(+15%)
 function estimatePhaseVram(profile, targetMb, bf16, oomPairs) {
@@ -541,7 +542,7 @@ function estimatePhaseVram(profile, targetMb, bf16, oomPairs) {
   const reason = insufficient ? `실 학습 VRAM 여유 부족 (${(estMib / 1024).toFixed(1)}/${(totalMib / 1024).toFixed(1)} GiB)` : "";
   return { insufficient, estMib: Math.round(estMib), totalMib, estPct: Math.round(estPct * 10) / 10, reason };
 }
-function resolveTrainPhase(phaseId, precisionPref = "auto") {
+function resolveTrainPhase(phaseId, precisionPref = "auto", ratioOverride = null) {
   const phase = TRAIN_PHASES.find(p => p.id === phaseId) || TRAIN_PHASES[0];
   const gp = S.o?.gpuProfiles || {};
   const hasBf16 = Boolean(gp.bf16 && Number(gp.bf16.envs) > 0);
@@ -552,15 +553,21 @@ function resolveTrainPhase(phaseId, precisionPref = "auto") {
   const envs = profile ? Number(profile.envs) : 0;
   const rollout = profile ? (Number(profile.rollout) || 256) : 256;
   const graphSteps = profile ? Number(profile.graph_steps ?? 64) : 64;
+  const divisor = PHASE_BATCH_RATIOS.includes(Number(ratioOverride)) ? Number(ratioOverride) : phase.divisor;
   const totalSamples = envs > 0 ? envs * rollout : 0;
-  const minibatch = totalSamples > 0 ? Math.max(4096, Math.min(totalSamples, Math.floor(totalSamples / phase.divisor))) : null;
+  const minibatch = totalSamples > 0 ? Math.max(4096, Math.min(totalSamples, Math.floor(totalSamples / divisor))) : null;
+  const updatesPerEpoch = (totalSamples > 0 && minibatch > 0) ? Math.max(1, Math.round(totalSamples / minibatch)) : divisor;
+  const updatesPerRound = updatesPerEpoch * 4;
   const bf16 = precision === "bf16" && (hasBf16 || precisionPref === "bf16");
   const oomPairs = (gp.oom && gp.oom[bf16 ? "bf16" : "fp32"]) || [];
   const vram = estimatePhaseVram(profile, minibatch, bf16, oomPairs);
   return {
-    phase, phaseId: phase.id, divisor: phase.divisor, precision: bf16 ? "bf16" : "fp32",
+    phase, phaseId: phase.id, divisor, ratioOverridden: PHASE_BATCH_RATIOS.includes(Number(ratioOverride)),
+    precision: bf16 ? "bf16" : "fp32",
     bf16, profile, hasProfile: Boolean(profile), hasBf16, hasFp32,
-    gpu: gp.gpu || "", envs, rollout, graphSteps, totalSamples, minibatch, lr: phase.lr, lrLabel: phase.lrLabel || (phase.lr != null ? String(phase.lr) : "3e-4"),
+    gpu: gp.gpu || "", envs, rollout, graphSteps, totalSamples, minibatch,
+    updatesPerEpoch, updatesPerRound,
+    lr: phase.lr, lrLabel: phase.lrLabel || (phase.lr != null ? String(phase.lr) : "3e-4"),
     vram, disabled: vram.insufficient,
   };
 }
@@ -570,6 +577,16 @@ function pickAvailablePhaseId(preferredId, precisionPref = "auto") {
   if (wanted && !wanted.disabled) return wanted.phaseId;
   const firstOk = all.find(r => !r.disabled);
   return firstOk ? firstOk.phaseId : TRAIN_PHASES[TRAIN_PHASES.length - 1].id;
+}
+function pickAvailableRatio(phaseId, precisionPref, preferredDivisor) {
+  const div = Number(preferredDivisor);
+  if (!PHASE_BATCH_RATIOS.includes(div)) return null;
+  const startIdx = PHASE_BATCH_RATIOS.indexOf(div);
+  for (let i = startIdx; i < PHASE_BATCH_RATIOS.length; i++) {
+    const r = resolveTrainPhase(phaseId, precisionPref, PHASE_BATCH_RATIOS[i]);
+    if (!r.disabled) return PHASE_BATCH_RATIOS[i];
+  }
+  return PHASE_BATCH_RATIOS[PHASE_BATCH_RATIOS.length - 1];
 }
 function getTrainPrecisionPref() {
   if (!S.trainPrecision) {
@@ -583,25 +600,64 @@ function getTrainPhaseId() {
     const saved = localStorage.getItem("panel.trainPhase");
     S.trainPhase = TRAIN_PHASES.some(p => p.id === saved) ? saved : "stage1";
   }
-  const safeId = pickAvailablePhaseId(S.trainPhase, getTrainPrecisionPref());
-  if (safeId !== S.trainPhase) S.trainPhase = safeId;
+  if (!S.trainRatio) {
+    const safeId = pickAvailablePhaseId(S.trainPhase, getTrainPrecisionPref());
+    if (safeId !== S.trainPhase) S.trainPhase = safeId;
+  }
   return S.trainPhase;
+}
+function getTrainRatioOverride() {
+  if (S.trainRatio === undefined) {
+    const saved = Number(localStorage.getItem("panel.trainRatio"));
+    S.trainRatio = PHASE_BATCH_RATIOS.includes(saved) ? saved : null;
+  }
+  if (S.trainRatio != null) {
+    const safeRatio = pickAvailableRatio(getTrainPhaseId(), getTrainPrecisionPref(), S.trainRatio);
+    if (safeRatio !== S.trainRatio) S.trainRatio = safeRatio;
+  }
+  return S.trainRatio;
+}
+function phaseMetricsHtml(resolved) {
+  if (!resolved) return "";
+  const vram = resolved.vram || {};
+  const vramCls = vram.insufficient ? "bad" : (vram.estPct >= 78 ? "warn" : "");
+  const vramVal = vram.totalMib > 0
+    ? `${(vram.estMib / 1024).toFixed(1)} / ${(vram.totalMib / 1024).toFixed(1)} GiB (${vram.estPct}%)`
+    : "프로파일 미측정";
+  const mbVal = resolved.minibatch ? `${resolved.minibatch.toLocaleString()} (1/${resolved.divisor})` : `1/${resolved.divisor}`;
+  return `<div class="phaseMetrics">
+    <span class="phaseMetric ${vramCls}">예상 VRAM <b>${esc(vramVal)}</b></span>
+    <span class="phaseMetric">라운드당 학습 수 <b>최대 ${resolved.updatesPerRound.toLocaleString()}회</b> (${resolved.updatesPerEpoch}×4에폭)</span>
+    <span class="phaseMetric">미니배치 <b>${esc(mbVal)}</b></span>
+    <span class="phaseMetric">LR <b>${esc(resolved.lrLabel)}</b></span>
+  </div>`;
 }
 function phaseSummaryText(resolved) {
   if (!resolved.hasProfile) {
     return `${resolved.bf16 ? "BF16" : "FP32"} · GPU 벤치마크 프로파일(gpu-profile.json) 없음 (기본 설정 사용${resolved.lrLabel ? ` · LR ${resolved.lrLabel}` : ""})`;
   }
-  const updates = Math.max(1, Math.round(resolved.totalSamples / resolved.minibatch)) * 4;
-  const vramTxt = resolved.vram?.totalMib > 0 ? ` · 예상 VRAM ${(resolved.vram.estMib / 1024).toFixed(1)}/${(resolved.vram.totalMib / 1024).toFixed(1)} GiB (${resolved.vram.estPct}%)` : "";
-  return `적용값: ${resolved.bf16 ? "BF16" : "FP32"} · envs=${resolved.envs.toLocaleString()} · minibatch=${resolved.minibatch.toLocaleString()} (1/${resolved.divisor}, 라운드당 최대 ${updates}회) · graph=${resolved.graphSteps} · LR ${resolved.lrLabel || (resolved.lr ? resolved.lr : "3e-4")}${vramTxt}`;
+  return `적용값: ${resolved.bf16 ? "BF16" : "FP32"} · envs=${resolved.envs.toLocaleString()} · minibatch=${resolved.minibatch.toLocaleString()} (1/${resolved.divisor}) · graph=${resolved.graphSteps} · LR ${resolved.lrLabel}`;
 }
-function applyCustomPhase(phaseId, overrideBf16 = null) {
+function applyCustomPhase(phaseId, overrideBf16 = null, overrideDivisor = null) {
   const c = S.custom;
-  if (phaseId === "manual") { c.phase = "manual"; return; }
+  if (phaseId === "manual") {
+    c.phase = "manual";
+    if (PHASE_BATCH_RATIOS.includes(Number(overrideDivisor))) {
+      const pref = overrideBf16 === null ? (c.switches["--bf16"] ? "bf16" : "fp32") : (overrideBf16 ? "bf16" : "fp32");
+      const safeRatio = pickAvailableRatio("stage1", pref, Number(overrideDivisor));
+      c.ratioDivisor = safeRatio;
+      const r = resolveTrainPhase("stage1", pref, safeRatio);
+      c.switches["--bf16"] = r.bf16;
+      if (r.minibatch) c.values["--minibatch"] = String(r.minibatch);
+    }
+    return;
+  }
   const pref = overrideBf16 === null ? "auto" : (overrideBf16 ? "bf16" : "fp32");
-  const safeId = pickAvailablePhaseId(phaseId, pref);
+  const safeId = overrideDivisor == null ? pickAvailablePhaseId(phaseId, pref) : phaseId;
+  const safeRatio = overrideDivisor == null ? null : pickAvailableRatio(safeId, pref, overrideDivisor);
   c.phase = safeId;
-  const resolved = resolveTrainPhase(safeId, pref);
+  c.ratioDivisor = safeRatio;
+  const resolved = resolveTrainPhase(safeId, pref, safeRatio);
   c.switches["--bf16"] = resolved.bf16;
   c.values["--minibatch"] = resolved.minibatch ? String(resolved.minibatch) : "";
   c.values["--lr"] = resolved.lrLabel || (resolved.lr != null ? String(resolved.lr) : "");
@@ -651,22 +707,30 @@ function renderTrain() {
     <div class="steps">${(() => {
       const precPref = getTrainPrecisionPref();
       const phaseId = getTrainPhaseId();
-      const resolved = resolveTrainPhase(phaseId, precPref);
+      const ratioOverride = getTrainRatioOverride();
+      const resolved = resolveTrainPhase(phaseId, precPref, ratioOverride);
       const phaseOpts = TRAIN_PHASES.map(p => {
-        const r = resolveTrainPhase(p.id, precPref);
+        const r = resolveTrainPhase(p.id, "auto");
         const detail = r.disabled ? ` — ${r.vram.reason || "VRAM 부족"}`
           : r.minibatch ? ` — ${r.bf16 ? "BF16" : "FP32"} mb=${r.minibatch.toLocaleString()}` : "";
         return `<option value="${p.id}" ${p.id === phaseId ? "selected" : ""}${r.disabled ? " disabled" : ""}>${esc(p.label + detail)}</option>`;
+      }).join("");
+      const ratioOpts = PHASE_BATCH_RATIOS.map(div => {
+        const r = resolveTrainPhase(phaseId, resolved.precision, div);
+        const tag = r.disabled ? ` — ${r.vram.reason || "VRAM 부족"}` : ` (라운드당 최대 ${r.updatesPerRound}회)`;
+        return `<option value="${div}" ${resolved.divisor === div ? "selected" : ""}${r.disabled ? " disabled" : ""}>배치 비율 1/${div}${esc(tag)}</option>`;
       }).join("");
       return `<div class="phaseCard">
         <div class="phaseCardHead"><b>훈련 단계 프리셋 (배치 비율 · 정밀도)</b><span>${esc(resolved.gpu ? `${resolved.gpu} 프로파일 연동` : "gpu-profile.json 동적 연동")}</span></div>
         <div class="phaseControls">
           <select id="trainPhaseSelect" aria-label="훈련 배치·정밀도 단계">${phaseOpts}</select>
+          <select id="trainRatioSelect" aria-label="미니배치 비율">${ratioOpts}</select>
           <select id="trainPrecisionSelect" aria-label="연산 정밀도 프로파일">
             <option value="bf16" ${resolved.precision === "bf16" ? "selected" : ""}${!resolved.hasBf16 && resolved.hasFp32 ? " disabled" : ""}>BF16 프로파일${resolved.hasBf16 ? "" : " (미측정)"}</option>
             <option value="fp32" ${resolved.precision === "fp32" ? "selected" : ""}${!resolved.hasFp32 && resolved.hasBf16 ? " disabled" : ""}>FP32 프로파일${resolved.hasFp32 ? "" : " (미측정)"}</option>
           </select>
         </div>
+        ${phaseMetricsHtml(resolved)}
         <p class="phaseSummary ${resolved.hasProfile ? "" : "dim"}" id="trainPhaseSummary">${esc(phaseSummaryText(resolved))}</p>
       </div>`;
     })()}<div class="step stack"><div class="head"><b>1단계: 처음부터 학습</b><br><span>완주와 드리프트·부스터 충전을 처음부터 학습합니다. 이미 모델이 있다면 2단계로 이어서 훈련하는 편이 좋습니다.</span></div>
@@ -901,7 +965,10 @@ function renderCustom() {
       ${(() => {
         const curPhase = c.phase || "stage1";
         const curPref = c.switches["--bf16"] ? "bf16" : "fp32";
-        const resolved = curPhase === "manual" ? null : resolveTrainPhase(curPhase, curPref);
+        const resolved = curPhase === "manual"
+          ? (c.ratioDivisor ? resolveTrainPhase("stage1", curPref, c.ratioDivisor) : null)
+          : resolveTrainPhase(curPhase, curPref, c.ratioDivisor);
+        const activeDiv = resolved ? resolved.divisor : null;
         const gp = S.o?.gpuProfiles || {};
         const hasBf16 = Boolean(gp.bf16 && Number(gp.bf16.envs) > 0);
         const hasFp32 = Boolean(gp.fp32 && Number(gp.fp32.envs) > 0);
@@ -911,7 +978,13 @@ function renderCustom() {
             : r.minibatch ? ` (${r.bf16 ? "BF16" : "FP32"} · mb=${r.minibatch.toLocaleString()})` : "";
           return `<option value="${p.id}" ${curPhase === p.id ? "selected" : ""}${r.disabled ? " disabled" : ""}>${esc(p.label + detail)}</option>`;
         }).join("") + `<option value="manual" ${curPhase === "manual" ? "selected" : ""}>직접 입력 (수동 지정)</option>`;
+        const ratioOpts = (activeDiv == null ? `<option value="" selected>직접 입력 (수동)</option>` : "") + PHASE_BATCH_RATIOS.map(div => {
+          const r = resolveTrainPhase(curPhase === "manual" ? "stage1" : curPhase, curPref, div);
+          const tag = r.disabled ? ` (${r.vram.reason || "VRAM 부족"})` : ` (최대 ${r.updatesPerRound}회)`;
+          return `<option value="${div}" ${activeDiv === div ? "selected" : ""}${r.disabled ? " disabled" : ""}>1/${div}${esc(tag)}</option>`;
+        }).join("");
         return `<label class="field"><b>훈련 단계 프리셋 (1~4단계)</b><select id="customPhaseSelect">${opts}</select><span>${esc(resolved ? phaseSummaryText(resolved) : "아래 미니배치·학습률과 우측 정밀도를 직접 지정합니다.")}</span></label>
+      <label class="field"><b>미니배치 비율</b><select id="customRatioSelect" aria-label="고급 설정 미니배치 비율">${ratioOpts}</select><span>단계 변경 시 자동 연동되며, 이후 직접 변경하면 선택한 비율로 적용됩니다.${resolved ? phaseMetricsHtml(resolved) : ""}</span></label>
       <label class="field"><b>연산 정밀도 프로파일</b><select id="customPrecisionSelect" aria-label="고급 설정 연산 정밀도 프로파일">
         <option value="bf16" ${curPref === "bf16" ? "selected" : ""}>BF16 프로파일${hasBf16 ? "" : " (미측정)"}</option>
         <option value="fp32" ${curPref === "fp32" ? "selected" : ""}>FP32 프로파일${hasFp32 ? "" : " (미측정)"}</option>
@@ -2498,7 +2571,7 @@ document.addEventListener("click", event => {
       "driver-update-all": () => updateDriver(),
       "worker-environment": () => act(target, { action: "worker-environment", machine: data.name }),
       start: () => {
-        const ph = resolveTrainPhase(getTrainPhaseId(), getTrainPrecisionPref());
+        const ph = resolveTrainPhase(getTrainPhaseId(), getTrainPrecisionPref(), getTrainRatioOverride());
         return act(target, { action: "start", track, machine: S.machine, hours: S.hours.start, kart: S.kart,
                              repeat: taskRepeatNow(), ...taskRaceNow(),
                              bf16: ph.bf16, ...(ph.minibatch ? { minibatch: ph.minibatch } : {}), ...(ph.lr != null ? { lr: ph.lr } : {}),
@@ -2507,7 +2580,7 @@ document.addEventListener("click", event => {
           + `로컬에서 [${name}] · ${kartName()} 1단계 훈련을 시작할까요? (${S.hours.start}시간, ${taskRaceLabel()}, ${taskFrequencyNow()} Hz)\n프리셋: ${ph.phase.label}\n${phaseSummaryText(ph)}`);
       },
        next: () => {
-        const ph = resolveTrainPhase(getTrainPhaseId(), getTrainPrecisionPref());
+        const ph = resolveTrainPhase(getTrainPhaseId(), getTrainPrecisionPref(), getTrainRatioOverride());
         return act(target, { action: "next", track, machine: S.machine, hours: S.hours.next, kart: S.kart,
                              borrow: S.borrow, fromFirst: S.fromFirst ? S.d.latestFirst.name : null, repeat: taskRepeatNow(), ...taskRaceNow(),
                              bf16: ph.bf16, ...(ph.minibatch ? { minibatch: ph.minibatch } : {}), ...(ph.lr != null ? { lr: ph.lr } : {}) },
@@ -2526,7 +2599,7 @@ document.addEventListener("click", event => {
       "task-custom": () => customSubmit(target, track, name),
       "custom-refresh": () => refreshTrainingLists(),
       "borrow-refresh": () => refreshTrainingLists(),
-      "custom-reset": () => { S.custom = { ...freshCustom(), machine: S.custom.machine, phase: "stage1", phaseInitialized: false }; renderCustom(); },
+      "custom-reset": () => { S.custom = { ...freshCustom(), machine: S.custom.machine, phase: "stage1", ratioDivisor: null, phaseInitialized: false }; renderCustom(); },
       "custom-ksv-pick": () => $("#customKsvFile")?.click(),
       "custom-ksv-clear": () => {
         S.custom.ksvRef = null;
@@ -2723,29 +2796,50 @@ document.addEventListener("change", event => {
   } else if (event.target.id === "trainPhaseSelect") {
     S.trainPhase = event.target.value;
     S.trainPrecision = "auto";
+    S.trainRatio = null;
     localStorage.setItem("panel.trainPhase", S.trainPhase);
     localStorage.setItem("panel.trainPrecision", "auto");
+    localStorage.removeItem("panel.trainRatio");
+    event.target.blur(); renderTrain();
+  } else if (event.target.id === "trainRatioSelect") {
+    const div = Number(event.target.value);
+    S.trainRatio = PHASE_BATCH_RATIOS.includes(div) ? div : null;
+    if (S.trainRatio != null) localStorage.setItem("panel.trainRatio", String(S.trainRatio));
+    else localStorage.removeItem("panel.trainRatio");
     event.target.blur(); renderTrain();
   } else if (event.target.id === "trainPrecisionSelect") {
     S.trainPrecision = event.target.value;
     localStorage.setItem("panel.trainPrecision", S.trainPrecision);
-    S.trainPhase = pickAvailablePhaseId(S.trainPhase || "stage1", S.trainPrecision);
-    localStorage.setItem("panel.trainPhase", S.trainPhase);
+    if (S.trainRatio != null) {
+      S.trainRatio = pickAvailableRatio(S.trainPhase || "stage1", S.trainPrecision, S.trainRatio);
+      localStorage.setItem("panel.trainRatio", String(S.trainRatio));
+    } else {
+      S.trainPhase = pickAvailablePhaseId(S.trainPhase || "stage1", S.trainPrecision);
+      localStorage.setItem("panel.trainPhase", S.trainPhase);
+    }
     event.target.blur(); renderTrain();
   } else if (event.target.id === "customPhaseSelect") {
-    applyCustomPhase(event.target.value);
+    applyCustomPhase(event.target.value, null, null);
+    event.target.blur(); renderCustom();
+  } else if (event.target.id === "customRatioSelect") {
+    const div = Number(event.target.value);
+    if (PHASE_BATCH_RATIOS.includes(div)) {
+      applyCustomPhase(S.custom.phase || "stage1", Boolean(S.custom.switches["--bf16"]), div);
+    }
     event.target.blur(); renderCustom();
   } else if (event.target.id === "customPrecisionSelect") {
     const useBf16 = event.target.value === "bf16";
     if (S.custom.phase && S.custom.phase !== "manual") {
-      applyCustomPhase(S.custom.phase, useBf16);
+      applyCustomPhase(S.custom.phase, useBf16, S.custom.ratioDivisor ?? null);
+    } else if (S.custom.ratioDivisor) {
+      applyCustomPhase("manual", useBf16, S.custom.ratioDivisor);
     } else {
       S.custom.switches["--bf16"] = useBf16;
     }
     event.target.blur(); renderCustom();
   } else if (event.target.dataset.knob) {
     S.custom.values[event.target.dataset.knob] = event.target.value;
-    if (event.target.dataset.knob === "--minibatch") S.custom.phase = "manual";
+    if (event.target.dataset.knob === "--minibatch") { S.custom.phase = "manual"; S.custom.ratioDivisor = null; }
     if (POSITION_FLAGS.includes(event.target.dataset.knob)) { event.target.blur(); renderPositions(); }
     customNote();
   } else if (event.target.dataset.switch) {

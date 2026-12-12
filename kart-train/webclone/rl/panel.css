@@ -1236,8 +1236,13 @@ body[data-train-mode="base"] .taskPrimaryDock, body[data-train-mode="lora"] .tas
 .phaseCardHead { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
 .phaseCardHead b { font-size: 13px; color: #dce8f8; }
 .phaseCardHead span { font-size: 11.5px; color: var(--dim); }
-.phaseControls { display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr); gap: 8px; }
+.phaseControls { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(0, 0.95fr) minmax(0, 0.95fr); gap: 8px; }
 .phaseControls select { width: 100%; min-width: 0; }
+.phaseMetrics { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; margin-top: 2px; }
+.phaseMetric { display: inline-flex; align-items: baseline; gap: 5px; padding: 3px 8px; border-radius: 6px; background: rgba(255, 255, 255, 0.04); border: 1px solid rgba(255, 255, 255, 0.08); font-size: 11.5px; color: var(--dim); font-variant-numeric: tabular-nums; }
+.phaseMetric b { color: #dce8f8; font-weight: 700; font-size: 12px; }
+.phaseMetric.warn b { color: #f0c36b; }
+.phaseMetric.bad b { color: #ff8e8e; }
 .phaseSummary { margin: 0; font-size: 12px; color: #a7c4e6; font-variant-numeric: tabular-nums; line-height: 1.5; }
 .phaseSummary.dim { color: var(--dim); }
-@media(max-width:560px) { .phaseControls { grid-template-columns: minmax(0, 1fr); } }
+@media(max-width:720px) { .phaseControls { grid-template-columns: minmax(0, 1fr); } }
