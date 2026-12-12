@@ -510,7 +510,8 @@ const TRAIN_PHASES = [
   { id: "stage2", label: "2단계 · 중후반 정밀화 (1/16)", shortLabel: "2단계(1/16)", divisor: 16, defaultPrecision: "bf16", lr: null },
   { id: "stage3", label: "3단계 · 최종 미세 조정 (1/32 · FP32 · LR 1e-4)", shortLabel: "3단계(1/32)", divisor: 32, defaultPrecision: "fp32", lr: 1e-4 },
 ];
-const PHASE_VRAM_SAFE_PCT = 92.0;
+const PHASE_VRAM_SAFE_PCT = 85.0;
+const PHASE_TRAIN_VRAM_MULT = 1.15; // 실 학습 시 allocator 단편화·체크포인트·eval 오버헤드(+15%)
 function estimatePhaseVram(profile, targetMb, bf16, oomPairs) {
   if (!profile || !targetMb) return { insufficient: false, estMib: 0, totalMib: 0, estPct: 0, reason: "" };
   const totalMib = Number(profile.totalVramMib) || 0;
@@ -524,17 +525,19 @@ function estimatePhaseVram(profile, targetMb, bf16, oomPairs) {
   if (totalMib <= 0 || peakMib <= 0 || benchMb <= 0) {
     return { insufficient: false, estMib: peakMib, totalMib, estPct: totalMib > 0 ? (100 * peakMib / totalMib) : 0, reason: "" };
   }
-  // 2) If targetMb <= benchMb, benchmark already proved this (envs, minibatch) fits
+  // 2) Estimate benchmark-equivalent VRAM, then add real-training overhead (+15% + up to 1.5 GiB)
   const mibPerSample = bf16 ? (4864 / 1048576) : (6963 / 1048576);
-  let estMib;
+  let benchEstMib;
   if (targetMb <= benchMb) {
-    estMib = Math.max(2048, peakMib - (benchMb - targetMb) * mibPerSample * 0.85);
+    benchEstMib = Math.max(2048, peakMib - (benchMb - targetMb) * mibPerSample * 0.85);
   } else {
-    estMib = peakMib + (targetMb - benchMb) * mibPerSample;
+    benchEstMib = peakMib + (targetMb - benchMb) * mibPerSample;
   }
+  const runtimeMarginMib = Math.min(1536, totalMib * 0.06);
+  const estMib = benchEstMib * PHASE_TRAIN_VRAM_MULT + runtimeMarginMib;
   const estPct = (100 * estMib) / totalMib;
-  const insufficient = targetMb > benchMb && estPct > PHASE_VRAM_SAFE_PCT;
-  const reason = insufficient ? `VRAM 부족 예상 (${(estMib / 1024).toFixed(1)}/${(totalMib / 1024).toFixed(1)} GiB)` : "";
+  const insufficient = estPct > PHASE_VRAM_SAFE_PCT;
+  const reason = insufficient ? `실 학습 VRAM 여유 부족 (${(estMib / 1024).toFixed(1)}/${(totalMib / 1024).toFixed(1)} GiB)` : "";
   return { insufficient, estMib: Math.round(estMib), totalMib, estPct: Math.round(estPct * 10) / 10, reason };
 }
 function resolveTrainPhase(phaseId, precisionPref = "auto") {
