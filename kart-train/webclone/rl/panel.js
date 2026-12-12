@@ -663,9 +663,8 @@ function renderTrain() {
         <div class="phaseControls">
           <select id="trainPhaseSelect" aria-label="훈련 배치·정밀도 단계">${phaseOpts}</select>
           <select id="trainPrecisionSelect" aria-label="연산 정밀도 프로파일">
-            <option value="auto" ${precPref === "auto" ? "selected" : ""}>정밀도: 단계 기본</option>
-            <option value="bf16" ${precPref === "bf16" ? "selected" : ""}${!resolved.hasBf16 ? " disabled" : ""}>BF16 프로파일${resolved.hasBf16 ? "" : " (미측정)"}</option>
-            <option value="fp32" ${precPref === "fp32" ? "selected" : ""}${!resolved.hasFp32 ? " disabled" : ""}>FP32 프로파일${resolved.hasFp32 ? "" : " (미측정)"}</option>
+            <option value="bf16" ${resolved.precision === "bf16" ? "selected" : ""}${!resolved.hasBf16 && resolved.hasFp32 ? " disabled" : ""}>BF16 프로파일${resolved.hasBf16 ? "" : " (미측정)"}</option>
+            <option value="fp32" ${resolved.precision === "fp32" ? "selected" : ""}${!resolved.hasFp32 && resolved.hasBf16 ? " disabled" : ""}>FP32 프로파일${resolved.hasFp32 ? "" : " (미측정)"}</option>
           </select>
         </div>
         <p class="phaseSummary ${resolved.hasProfile ? "" : "dim"}" id="trainPhaseSummary">${esc(phaseSummaryText(resolved))}</p>
@@ -903,13 +902,20 @@ function renderCustom() {
         const curPhase = c.phase || "stage1";
         const curPref = c.switches["--bf16"] ? "bf16" : "fp32";
         const resolved = curPhase === "manual" ? null : resolveTrainPhase(curPhase, curPref);
+        const gp = S.o?.gpuProfiles || {};
+        const hasBf16 = Boolean(gp.bf16 && Number(gp.bf16.envs) > 0);
+        const hasFp32 = Boolean(gp.fp32 && Number(gp.fp32.envs) > 0);
         const opts = TRAIN_PHASES.map(p => {
           const r = resolveTrainPhase(p.id, "auto");
           const detail = r.disabled ? ` (${r.vram.reason || "VRAM 부족"})`
             : r.minibatch ? ` (${r.bf16 ? "BF16" : "FP32"} · mb=${r.minibatch.toLocaleString()})` : "";
           return `<option value="${p.id}" ${curPhase === p.id ? "selected" : ""}${r.disabled ? " disabled" : ""}>${esc(p.label + detail)}</option>`;
         }).join("") + `<option value="manual" ${curPhase === "manual" ? "selected" : ""}>직접 입력 (수동 지정)</option>`;
-        return `<label class="field"><b>훈련 단계 프리셋 (1~4단계)</b><select id="customPhaseSelect">${opts}</select><span>${esc(resolved ? phaseSummaryText(resolved) : "아래 미니배치·학습률·BF16 스위치를 직접 지정합니다.")}</span></label>`;
+        return `<label class="field"><b>훈련 단계 프리셋 (1~4단계)</b><select id="customPhaseSelect">${opts}</select><span>${esc(resolved ? phaseSummaryText(resolved) : "아래 미니배치·학습률과 우측 정밀도를 직접 지정합니다.")}</span></label>
+      <label class="field"><b>연산 정밀도 프로파일</b><select id="customPrecisionSelect" aria-label="고급 설정 연산 정밀도 프로파일">
+        <option value="bf16" ${curPref === "bf16" ? "selected" : ""}>BF16 프로파일${hasBf16 ? "" : " (미측정)"}</option>
+        <option value="fp32" ${curPref === "fp32" ? "selected" : ""}>FP32 프로파일${hasFp32 ? "" : " (미측정)"}</option>
+      </select><span>단계 변경 시 자동 연동되며, 단계 선택 후 변경하면 선택한 정밀도로 덮어씁니다.</span></label>`;
       })()}
       ${typeof backbonesCatalog === "function" ? `<label class="field"><b>단일 트랙 백본 아키텍처</b><select id="customArchSelect">${backbonesCatalog().map(row => `<option value="${esc(row.id)}"${row.id === (S.singleArch || "mlp_82") ? " selected" : ""}>${esc(row.label)}</option>`).join("")}</select><span>기본 mlp_82 (mlp_82_wide / pro_137 등 선택 가능).</span></label>` : ""}
     </div>
@@ -928,7 +934,7 @@ function renderCustom() {
         : "현재 트랙의 .ksv 리플레이를 경로/속도 참고용으로 업로드합니다. KSV 속도 보상 또는 KSV 경로 보상(> 0)과 함께 적용됩니다."}</span>
     </div>
     <details class="positionPicker" ${c.positionsOpen ? "open" : ""}><summary>고급 설정: 트랙 시작 구간 및 국소 벽 페널티</summary><div id="customPositions"></div></details>
-    ${d.switches.map(item => `<label class="switch"><input type="checkbox" data-switch="${esc(item.name)}" ${c.switches[item.name] ? "checked" : ""}><span><b>${esc(item.label)}</b>${esc(item.help)}</span></label>`).join("")}
+    ${d.switches.filter(item => item.name !== "--bf16").map(item => `<label class="switch"><input type="checkbox" data-switch="${esc(item.name)}" ${c.switches[item.name] ? "checked" : ""}><span><b>${esc(item.label)}</b>${esc(item.help)}</span></label>`).join("")}
     <p id="customDiff">${customDiff()}</p>
     <div class="row"><button data-act="custom-reset">기본값으로 복원</button><span class="taskControlHint">우측 하단 버튼으로 고급 훈련 시작</span></div>`);
   put("customMachine", machineOptions, true);  // update options in place, including when this select has focus
@@ -2716,7 +2722,9 @@ document.addEventListener("change", event => {
     event.target.blur(); renderCustom();  // the standard gauge reward, shown in its empty box, follows the start
   } else if (event.target.id === "trainPhaseSelect") {
     S.trainPhase = event.target.value;
+    S.trainPrecision = "auto";
     localStorage.setItem("panel.trainPhase", S.trainPhase);
+    localStorage.setItem("panel.trainPrecision", "auto");
     event.target.blur(); renderTrain();
   } else if (event.target.id === "trainPrecisionSelect") {
     S.trainPrecision = event.target.value;
@@ -2726,6 +2734,14 @@ document.addEventListener("change", event => {
     event.target.blur(); renderTrain();
   } else if (event.target.id === "customPhaseSelect") {
     applyCustomPhase(event.target.value);
+    event.target.blur(); renderCustom();
+  } else if (event.target.id === "customPrecisionSelect") {
+    const useBf16 = event.target.value === "bf16";
+    if (S.custom.phase && S.custom.phase !== "manual") {
+      applyCustomPhase(S.custom.phase, useBf16);
+    } else {
+      S.custom.switches["--bf16"] = useBf16;
+    }
     event.target.blur(); renderCustom();
   } else if (event.target.dataset.knob) {
     S.custom.values[event.target.dataset.knob] = event.target.value;
