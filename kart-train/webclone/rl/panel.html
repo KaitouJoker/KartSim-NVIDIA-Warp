@@ -252,8 +252,16 @@
 <dialog id="evolutionDialog" class="continueDialog evolutionDialog" aria-labelledby="evolutionTitle">
   <div class="continueHeader"><div><h2 id="evolutionTitle">훈련 기록 관전</h2><p id="evolutionMeta"></p></div><button type="button" class="small taskDialogClose" data-act="evolution-close" aria-label="훈련 기록 관전 닫기">×</button></div>
   <div class="continueBody">
-    <div class="nextBlock"><b class="nextLabel">관전할 경기 선택</b><div class="nextChoices" id="evolutionChoices" role="group" aria-label="관전 회차"></div></div>
-    <p class="dim" id="evolutionNote">최고 기록이 갱신될 때마다 리플레이가 저장됩니다. 한 경기에는 최대 8대의 카트가 동시에 주행합니다.</p>
+    <div class="nextBlock">
+      <b class="nextLabel">관전할 경기 선택</b>
+      <div class="evolutionCountRow" id="evolutionCountRow">
+        <label for="evolutionCount">동시 합성 수 (N)</label>
+        <input id="evolutionCount" type="number" min="1" max="256" step="1" value="8" inputmode="numeric">
+        <span class="evolutionCountHint" id="evolutionCountHint">최대 8개</span>
+      </div>
+      <div class="nextChoices" id="evolutionChoices" role="group" aria-label="관전 회차"></div>
+    </div>
+    <p class="dim" id="evolutionNote">최고 기록을 경신할 때마다 리플레이가 저장됩니다. 원하는 수(N ≤ 최대 리플레이 개수)만큼 동시 합성할 수 있으며, 9대 이상은 페인트 팔레트 색상을 순회하여 적용합니다.</p>
   </div>
 </dialog>
 <dialog id="continueDialog" class="continueDialog" aria-labelledby="continueTitle">

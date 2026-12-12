@@ -257,9 +257,9 @@ def _check_record(detail: dict | None, path: Path, track: str, kart: int, race_l
         raise ValueError(f"진화 리플레이 {path.name}의 경기 모드 및 속도 등급이 현재 학습 체인과 일치하지 않아 병합을 중단했습니다.")
 
 
-# One race shows at most eight karts, the game's own grid. With that many the viewer draws every kart in full
-# detail, so the training records are watched the way the game shows a race.
+# Default comparison size is 8 (the game's standard grid), while merged KSV startSlot supports up to 256 racers.
 EVOLUTION_LIMIT = 8
+EVOLUTION_MAX = 256
 
 
 def evolution_records(job: str, data) -> list[dict]:
@@ -283,22 +283,28 @@ def evolution_records(job: str, data) -> list[dict]:
 
 
 def evolution_recent(job: str, data, count=EVOLUTION_LIMIT) -> list[dict]:
-    """The newest `count` records of the chain (1 to EVOLUTION_LIMIT), newest first."""
-    if isinstance(count, bool) or not isinstance(count, int) or not 1 <= count <= EVOLUTION_LIMIT:
-        raise ValueError(f"한 번에 최대 {EVOLUTION_LIMIT}개의 학습 기록을 동시에 시청할 수 있습니다. 1개에서 {EVOLUTION_LIMIT}개 사이로 선택하세요.")
-    return evolution_records(job, data)[-count:][::-1]
+    """The newest `count` records of the chain (1 to min(total, EVOLUTION_MAX)), newest first."""
+    if isinstance(count, bool) or not isinstance(count, int) or not 1 <= count <= EVOLUTION_MAX:
+        raise ValueError(f"한 번에 1개에서 최대 {EVOLUTION_MAX}개의 학습 기록을 동시에 합성할 수 있습니다.")
+    records = evolution_records(job, data)
+    if not records:
+        return []
+    if count > len(records):
+        raise ValueError(f"요청한 합성 수({count}개)가 현재 리플레이 개수({len(records)}개)를 초과했습니다. 1개에서 {len(records)}개 사이로 입력하세요.")
+    return records[-count:][::-1]
 
 
 def evolution_summary(job: str, data) -> dict:
-    """What the panel offers to watch: how many records the chain has, and the newest ones it can put in one race."""
+    """What the panel offers to watch: how many records the chain has, and up to EVOLUTION_MAX newest ones."""
     records = evolution_records(job, data)
-    recent = records[-EVOLUTION_LIMIT:][::-1]
-    return {"ok": True, "job": job, "total": len(records), "limit": EVOLUTION_LIMIT,
+    recent = records[-EVOLUTION_MAX:][::-1]
+    return {"ok": True, "job": job, "total": len(records), "limit": EVOLUTION_MAX,
+            "defaultCount": EVOLUTION_LIMIT, "maxLimit": EVOLUTION_MAX,
             "recent": [{key: row[key] for key in ("job", "generation", "label", "round", "seconds")} for row in recent]}
 
 
 def merge_evolution(job: str, data, count=EVOLUTION_LIMIT) -> dict:
-    """One race of the newest `count` records of the training chain (at most EVOLUTION_LIMIT), the newest in front."""
+    """One race of the newest `count` records of the training chain (up to min(total, EVOLUTION_MAX)), the newest in front."""
     chosen = evolution_recent(job, data, count)
     target = data["jobs"][job]
     track = virtual_walls.base_track(

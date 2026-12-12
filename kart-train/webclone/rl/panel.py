@@ -3955,9 +3955,9 @@ class Handler(BaseHTTPRequestHandler):
                     if not SPECTATE_LOCK.acquire(blocking=False):
                         return self.reply(409, {"error": "다른 KSV 경기를 병합하는 중입니다. 완료된 후 다시 시도해 주세요."})
                     try:
-                        # count: how many of the newest records share the race, 1 to spectate.EVOLUTION_LIMIT.
-                        result = spectate.merge_evolution(payload.get("job", ""), hub_data(),
-                                                          payload.get("count", spectate.EVOLUTION_LIMIT))
+                        # count: how many of the newest records share the race, 1 to min(total, spectate.EVOLUTION_MAX).
+                        raw_count = payload.get("count", spectate.EVOLUTION_LIMIT)
+                        result = spectate.merge_evolution(payload.get("job", ""), hub_data(), raw_count)
                     finally:
                         SPECTATE_LOCK.release()
                 except ValueError as error:

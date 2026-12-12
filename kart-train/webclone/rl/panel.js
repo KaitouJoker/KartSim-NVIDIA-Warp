@@ -1404,34 +1404,75 @@ function scheduleTaskCurves(rootId, jobs) {
   else setTimeout(draw, 0);
 }
 
-// "진화전 관전": the newest record-breaking races of a training chain in one race. One race holds at most eight karts,
-// like the game, so the choice is the newest one alone or the newest eight together.
-const EVOLUTION_LIMIT = 8;
+// "진화전 관전": merge any user-selected N newest record-breaking races of a training chain (1 <= N <= total, up to 256).
+// 9+ karts cycle through the spectator paint palette in race-viewer/native-kart.js.
+const EVOLUTION_DEFAULT = 8;
+const EVOLUTION_MAX = 256;
 const evolutionTime = seconds => Number.isFinite(seconds) ? sec(seconds) + "초" : "기록 미상";
+function evolutionCountState(view) {
+  const total = view.total ?? view.fallbackTotal ?? 0;
+  const maxAllowed = Math.min(Number(view.maxLimit) || EVOLUTION_MAX, total);
+  const raw = String(view.countInput ?? "").trim();
+  const parsed = raw === "" ? NaN : Number(raw);
+  const valid = total >= 1 && Number.isInteger(parsed) && parsed >= 1 && parsed <= maxAllowed;
+  return { total, maxAllowed, raw, parsed, valid };
+}
 function renderEvolutionDialog() {
   const view = S.evolution;
   if (!view) return;
-  const recent = view.recent || [], total = view.total ?? view.fallbackTotal ?? 0;
-  const many = Math.min(EVOLUTION_LIMIT, total);
+  const recent = view.recent || [];
+  const { total, maxAllowed, parsed, valid } = evolutionCountState(view);
   put("evolutionMeta", esc(view.error ? view.error
     : view.loading ? `${view.job} · 리플레이 불러오는 중…`
     : `${view.job} · 이 훈련 체인에 총 ${total}개의 기록 경신 리플레이가 있습니다`));
-  const newest = recent[0], oldest = recent[many - 1];
+  const countRow = $("#evolutionCountRow");
+  const countInput = $("#evolutionCount");
+  const countHint = $("#evolutionCountHint");
+  if (countInput) {
+    countInput.min = "1";
+    countInput.max = String(Math.max(1, maxAllowed));
+    countInput.disabled = total < 1 || Boolean(view.busy);
+    if (document.activeElement !== countInput) countInput.value = String(view.countInput ?? "");
+  }
+  const showInvalid = total >= 1 && !valid;
+  if (countRow) countRow.classList.toggle("invalid", showInvalid);
+  if (countHint) {
+    countHint.textContent = total < 1 ? "리플레이 없음"
+      : showInvalid ? (Number.isInteger(parsed) && parsed > maxAllowed
+        ? `최대 ${maxAllowed}개 이하로 입력하세요`
+        : `1~${maxAllowed} 사이의 정수를 입력하세요`)
+      : `/ 최대 ${maxAllowed}개`;
+  }
+  const newest = recent[0];
+  const oldest = valid ? recent[parsed - 1] : null;
   const one = `<button type="button" class="nextChoice" data-act="evolution-watch" data-count="1" ${total < 1 || view.busy ? "disabled" : ""}>
     <b>최근 1회</b><small>${newest ? `가장 최근 1회만 보기: ${esc(evolutionTime(newest.seconds))}` : "가장 최근 1회만 보기"}</small></button>`;
-  const several = `<button type="button" class="nextChoice" data-act="evolution-watch" data-count="${many}" ${many < 2 || view.busy ? "disabled" : ""}>
-    <b>최근 ${many < 2 ? EVOLUTION_LIMIT : many}회 동시 비교</b><small>${many < 2 ? "아직 리플레이가 1개뿐입니다. 기록을 몇 차례 더 경신하면 사용할 수 있습니다"
-      : newest && oldest ? `동시 출발: ${esc(evolutionTime(oldest.seconds))} → ${esc(evolutionTime(newest.seconds))}`
-      : "최근 기록들을 동시에 출발시켜 발전 과정을 비교합니다"}</small></button>`;
+  const severalTitle = !valid ? "N회 동시 비교"
+    : parsed === 1 ? "최근 1회 보기" : `최근 ${parsed}회 동시 비교`;
+  const severalDesc = total < 1 ? "아직 저장된 리플레이가 없습니다"
+    : !valid ? (Number.isInteger(parsed) && parsed > maxAllowed
+      ? `설정한 수(${parsed}개)가 최대 리플레이 개수(${maxAllowed}개)를 초과합니다`
+      : `1~${maxAllowed} 사이의 숫자를 입력하세요`)
+    : parsed === 1 ? (newest ? `가장 최근 1회만 보기: ${esc(evolutionTime(newest.seconds))}` : "가장 최근 1회만 보기")
+    : newest && oldest ? `동시 출발: ${esc(evolutionTime(oldest.seconds))} → ${esc(evolutionTime(newest.seconds))}`
+    : `최근 ${parsed}개 기록을 동시에 출발시켜 발전 과정을 비교합니다`;
+  const several = `<button type="button" class="nextChoice" data-act="evolution-watch" data-count="${valid ? parsed : ""}" ${!valid || view.busy ? "disabled" : ""}>
+    <b>${severalTitle}</b><small>${severalDesc}</small></button>`;
   put("evolutionChoices", one + several);
   $("#evolutionNote").textContent = view.busy ? "경기 합성 중입니다. 잠시만 기다리세요…"
-    : total > EVOLUTION_LIMIT ? `최고 기록을 경신할 때마다 리플레이가 저장됩니다. 한 경기에 최대 ${EVOLUTION_LIMIT}대까지 출전할 수 있어 최신 ${EVOLUTION_LIMIT}개 기록만 사용하며, 모든 차량이 완전한 그래픽 효과로 표시됩니다.`
-    : `최고 기록을 경신할 때마다 리플레이가 저장됩니다. 한 경기에 최대 ${EVOLUTION_LIMIT}대까지 출전할 수 있으며, 모든 차량이 완전한 그래픽 효과로 표시됩니다.`;
+    : valid && parsed > EVOLUTION_DEFAULT
+      ? `최고 기록을 경신할 때마다 리플레이가 저장됩니다. ${parsed}대 동시 합성 시 9번째 차량부터는 페인트 색상이 팔레트 색상을 순회하여 적용됩니다.`
+      : `최고 기록을 경신할 때마다 리플레이가 저장됩니다. 원하는 수(N ≤ 최대 리플레이 개수)만큼 동시 합성할 수 있으며, 9대 이상은 페인트 팔레트 색상을 순회하여 적용합니다.`;
 }
 async function openEvolution(jobName) {
   if (!jobName) return;
   const row = (S.d?.jobs || []).find(job => job.name === jobName);
-  S.evolution = { job: jobName, loading: true, fallbackTotal: Number(row?.evolution) || 0 };
+  const fallbackTotal = Number(row?.evolution) || 0;
+  const initialCount = Math.max(1, Math.min(EVOLUTION_DEFAULT, fallbackTotal || EVOLUTION_DEFAULT));
+  S.evolution = {
+    job: jobName, loading: true, fallbackTotal,
+    maxLimit: EVOLUTION_MAX, countInput: String(initialCount), userEdited: false,
+  };
   renderEvolutionDialog();
   const dialog = $("#evolutionDialog");
   if (!dialog.open) dialog.showModal();
@@ -1439,10 +1480,26 @@ async function openEvolution(jobName) {
     const response = await fetch("/api/evolution?" + new URLSearchParams({ job: jobName }));
     const result = await response.json().catch(() => ({}));
     if (!response.ok || !result.ok) throw new Error(result.error || `불러오기 실패 (${response.status})`);
-    if (S.evolution?.job === jobName) S.evolution = { job: jobName, total: result.total, recent: result.recent };
+    if (S.evolution?.job === jobName) {
+      const total = Number(result.total) || 0;
+      const maxLimit = Number(result.maxLimit || result.limit) || EVOLUTION_MAX;
+      const defaultN = Number(result.defaultCount) || EVOLUTION_DEFAULT;
+      const nextCount = S.evolution.userEdited ? S.evolution.countInput : String(Math.max(1, Math.min(defaultN, total || 1)));
+      S.evolution = {
+        job: jobName, total, maxLimit, recent: result.recent || [],
+        countInput: nextCount, userEdited: S.evolution.userEdited,
+      };
+    }
   } catch (error) {
     // The count on the button is enough to offer both choices; only the times are missing.
-    if (S.evolution?.job === jobName) S.evolution = { job: jobName, total: S.evolution.fallbackTotal, recent: [] };
+    if (S.evolution?.job === jobName) {
+      const total = S.evolution.fallbackTotal;
+      const nextCount = S.evolution.userEdited ? S.evolution.countInput : String(Math.max(1, Math.min(EVOLUTION_DEFAULT, total || 1)));
+      S.evolution = {
+        job: jobName, total, maxLimit: EVOLUTION_MAX, recent: [],
+        countInput: nextCount, userEdited: S.evolution.userEdited,
+      };
+    }
   }
   renderEvolutionDialog();
 }
@@ -1450,9 +1507,17 @@ function closeEvolution() {
   S.evolution = null;
   if ($("#evolutionDialog").open) $("#evolutionDialog").close();
 }
-async function mergeEvolution(jobName, count = EVOLUTION_LIMIT) {
+async function mergeEvolution(jobName, count = EVOLUTION_DEFAULT) {
   if (!jobName) return;
-  count = Math.max(1, Math.min(EVOLUTION_LIMIT, Number(count) || EVOLUTION_LIMIT));
+  const parsed = Number(count);
+  const maxAllowed = S.evolution?.job === jobName
+    ? Math.min(Number(S.evolution.maxLimit) || EVOLUTION_MAX, S.evolution.total ?? S.evolution.fallbackTotal ?? EVOLUTION_MAX)
+    : EVOLUTION_MAX;
+  if (!Number.isInteger(parsed) || parsed < 1 || parsed > maxAllowed) {
+    note(false, `합성 수(N)는 1~${Math.max(1, maxAllowed)} 사이의 정수로 입력해 주세요.`);
+    return;
+  }
+  count = parsed;
   if (S.evolution) { S.evolution.busy = true; renderEvolutionDialog(); }
   note(true, count === 1 ? `${jobName} 최근 1회 리플레이 준비 중…` : `${jobName} 최근 ${count}회 동시 출발 경기 합성 중…`);
   try {
@@ -2445,9 +2510,16 @@ document.addEventListener("input", event => {
   else if (event.target.id === "customHours") { S.custom.hours = parseFloat(event.target.value); syncTaskPrimary(); }
   else if (event.target.id === "customTag") S.custom.tag = event.target.value.trim();
   else if (event.target.id === "continueHours") $("#continueHoursOut").textContent = hoursText(event.target.value);
+  else if (event.target.id === "evolutionCount" && S.evolution) { S.evolution.countInput = event.target.value; S.evolution.userEdited = true; renderEvolutionDialog(); }
   else if (event.target.dataset.coachField && event.target.dataset.coachField !== "apiKey" && S.coachForm) S.coachForm[event.target.dataset.coachField] = event.target.value.trim();
 });
 document.addEventListener("keydown", event => {
+  if (event.target.id === "evolutionCount" && event.key === "Enter" && S.evolution && !S.evolution.busy) {
+    event.preventDefault();
+    const st = evolutionCountState(S.evolution);
+    if (st.valid) mergeEvolution(S.evolution.job, st.parsed);
+    return;
+  }
   if (event.target.matches("[data-view][role=tab]") && ["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) {
     event.preventDefault();
     const index = PAGE_VIEWS.indexOf(S.view), next = event.key === "Home" ? 0 : event.key === "End" ? PAGE_VIEWS.length - 1 : (index + (event.key === "ArrowRight" ? 1 : PAGE_VIEWS.length - 1)) % PAGE_VIEWS.length;
