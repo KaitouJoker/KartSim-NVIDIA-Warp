@@ -507,9 +507,9 @@ function workerMonitorUrl(machine) {
 // ---- 1·2·3단계 배치/정밀도 프리셋 (farm/state/gpu-profile.json 동적 연동 + VRAM 자동 비활성화) ----
 const TRAIN_PHASES = [
   { id: "stage1", label: "1단계 · 초반 고속 (1/8 · BF16 · LR 4e-4 · 기본값)", shortLabel: "1단계(1/8)", divisor: 8, defaultPrecision: "bf16", lr: 4e-4, lrLabel: "4e-4" },
-  { id: "stage2", label: "2단계 · 중후반 정밀화 (1/16 · BF16 · LR 3e-4)", shortLabel: "2단계(1/16)", divisor: 16, defaultPrecision: "bf16", lr: 3e-4, lrLabel: "3e-4" },
-  { id: "stage3", label: "3단계 · 후반 고밀도 정밀화 (1/32 · BF16 · LR 2e-4)", shortLabel: "3단계(1/32·BF16)", divisor: 32, defaultPrecision: "bf16", lr: 2e-4, lrLabel: "2e-4" },
-  { id: "stage4", label: "4단계 · 최종 미세 조정 (1/32 · FP32 · LR 1e-4)", shortLabel: "4단계(1/32·FP32)", divisor: 32, defaultPrecision: "fp32", lr: 1e-4, lrLabel: "1e-4" },
+  { id: "stage2", label: "2단계 · 중후반 정밀화 (1/16 · BF16 · LR 2e-4)", shortLabel: "2단계(1/16)", divisor: 16, defaultPrecision: "bf16", lr: 2e-4, lrLabel: "2e-4" },
+  { id: "stage3", label: "3단계 · 후반 고밀도 정밀화 (1/32 · BF16 · LR 1e-4)", shortLabel: "3단계(1/32·BF16)", divisor: 32, defaultPrecision: "bf16", lr: 1e-4, lrLabel: "1e-4" },
+  { id: "stage4", label: "4단계 · 최종 미세 조정 (1/32 · FP32 · LR 5e-5)", shortLabel: "4단계(1/32·FP32)", divisor: 32, defaultPrecision: "fp32", lr: 5e-5, lrLabel: "5e-5" },
 ];
 const PHASE_VRAM_SAFE_PCT = 85.0;
 const PHASE_TRAIN_VRAM_MULT = 1.15; // 실 학습 시 allocator 단편화·체크포인트·eval 오버헤드(+15%)
