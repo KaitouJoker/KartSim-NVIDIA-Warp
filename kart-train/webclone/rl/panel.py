@@ -2228,13 +2228,15 @@ def overview(kart=0, global_only=False, race=race_options.DEFAULT):
                              {"state": "untrained", "reason": "사용 가능한 완주 모델이 아직 없음"})
     active_jobs.sort(key=lambda job: job["name"])
     base_models = model_store.list_base_models(hub_jobs=data["jobs"])
+    local_worker_rec = next((rec for wname, rec in (data.get("workers") or {}).items() if farm.is_local_worker(wname, rec)), None)
+    gpu_profiles = farm.read_gpu_profiles(local_worker_rec) if hasattr(farm, "read_gpu_profiles") else {"gpu": "", "fp32": None, "bf16": None, "oom": {"fp32": [], "bf16": []}}
     if global_only:
         return {"hub": hub, "web": web, "webPort": WEB_PORT, "live": live, "livePort": LIVE_PORT,
                 "panelPort": PORT, "workerPort": WORKER_DASHBOARD_PORT,
                 "aiExport": cached_live_status(live), "join": "" if farm.LOCAL_ONLY else f"irm http://{lan_address()}:{farm.PORT}/join | iex",
                 "localOnly": farm.LOCAL_ONLY,
                 "machines": machines, "maps": [], "staticVersion": static_version(), "activeJobs": active_jobs,
-                "baseModels": base_models,
+                "baseModels": base_models, "gpuProfiles": gpu_profiles,
                 "recentWindow": RECENT, "autopilot": autopilot_view(all_rows), "coach": coach_summary(),
                 "jobs": [overview_job(row, kart_names, map_names) for row in all_rows],
                 "tasks": tasks[:6], "canUpdateDrivers": True, "driverInventory": compact_inventory,
@@ -2286,7 +2288,7 @@ def overview(kart=0, global_only=False, race=race_options.DEFAULT):
             "aiExport": cached_live_status(live),
             "join": "" if farm.LOCAL_ONLY else f"irm http://{lan_address()}:{farm.PORT}/join | iex",
             "localOnly": farm.LOCAL_ONLY, "machines": machines, "maps": maps,
-            "staticVersion": static_version(), "activeJobs": active_jobs, "baseModels": base_models, "recentWindow": RECENT,
+            "staticVersion": static_version(), "activeJobs": active_jobs, "baseModels": base_models, "gpuProfiles": gpu_profiles, "recentWindow": RECENT,
             "autopilot": autopilot_view(all_rows), "coach": coach_summary(),
             "jobs": [overview_job(row, kart_names, map_names) for row in all_rows],
             "tasks": tasks[:6], "canUpdateDrivers": True, "driverInventory": compact_inventory,
@@ -3277,6 +3279,12 @@ def act(body):
                 direct_args += ["--repeat", str(repeat)]
             if kart:
                 direct_args += ["--kart", str(kart)]
+            if body.get("bf16"):
+                direct_args.append("--bf16")
+            if body.get("minibatch") is not None and not isinstance(body.get("minibatch"), bool):
+                direct_args += ["--minibatch", str(int(body["minibatch"]))]
+            if body.get("lr") is not None and not isinstance(body.get("lr"), bool):
+                direct_args += ["--lr", f"{float(body['lr']):g}"]
             farm.pack([track])
             farm.ask({"cmd": "submit", "worker": body["machine"], "job": job_slug, "args": direct_args})
             mdir = model_store.resolve_model_dir(job_slug, {"train_mode": "single", "arch": arch}, runs_dir=farm.RUNS, create=True)
@@ -3294,6 +3302,18 @@ def act(body):
             if borrow not in {entry["id"] for entry in borrowable(track, kart, repeat, race)}:
                 return {"ok": False, "text": "이 트랙에서 이미 기록을 낸 다른 카트(튜닝 적용 시 현재 카트 순정 모델 포함)만 빌려올 수 있습니다. 페이지를 새로고침한 뒤 다시 선택해 주세요."}
             args += ["--borrow-kart", str(borrow)]
+        if body.get("bf16"):
+            args.append("--bf16")
+        if body.get("minibatch") is not None:
+            mb_val = body.get("minibatch")
+            if isinstance(mb_val, bool) or not isinstance(mb_val, (int, float)) or int(mb_val) != mb_val or not 4096 <= int(mb_val) <= 16777216:
+                return {"ok": False, "text": "미니배치 크기는 4096~16777216 사이의 정수여야 합니다."}
+            args += ["--minibatch", str(int(mb_val))]
+        if body.get("lr") is not None:
+            lr_val = body.get("lr")
+            if isinstance(lr_val, bool) or not isinstance(lr_val, (int, float)) or not math.isfinite(lr_val) or not 1e-6 <= float(lr_val) <= 0.01:
+                return {"ok": False, "text": "학습률(LR)은 1e-6~0.01 사이의 숫자여야 합니다."}
+            args += ["--lr", f"{float(lr_val):g}"]
         seed = body.get("seed")
         if seed is None:
             seed = secrets.randbelow(1_000_000)

@@ -193,6 +193,84 @@ def load_gpu_profile(record, precision="fp32"):
         return None
 
 
+def _extract_profile_meta(entry, parent_total_vram=0):
+    if not isinstance(entry, dict):
+        return None
+    envs = int(entry.get("envs") or 0)
+    rollout = int(entry.get("rollout") or 0)
+    minibatch = int(entry.get("minibatch") or 0)
+    graph_steps = int(entry.get("graph_steps") if entry.get("graph_steps") is not None else -1)
+    if envs <= 0 or rollout <= 0 or minibatch <= 0 or graph_steps < 0:
+        return None
+    total_vram = int(entry.get("totalVramMib") or parent_total_vram or 0)
+    peak_vram = int(entry.get("peakVramMib") or 0)
+    peak_pct = float(entry.get("peakVramPct") or 0.0)
+    if total_vram > 0 and peak_vram > 0 and peak_pct <= 0.0:
+        peak_pct = round(100.0 * peak_vram / total_vram, 1)
+    return {
+        "envs": envs,
+        "rollout": rollout,
+        "minibatch": minibatch,
+        "graph_steps": graph_steps,
+        "totalVramMib": total_vram,
+        "peakVramMib": peak_vram,
+        "peakVramPct": peak_pct,
+    }
+
+
+def _read_oom_limits():
+    """Return {precision: [(envs, minibatch), ...]} of benchmark trials that hit OOM."""
+    oom = {"fp32": [], "bf16": []}
+    for fname, prec in (("gpu-matrix-report.json", "fp32"), ("bf16-scale-report.json", "bf16")):
+        path = STATE / fname
+        if not path.is_file():
+            continue
+        try:
+            rep = json.loads(path.read_text("utf-8"))
+        except (OSError, ValueError):
+            continue
+        rows = rep.get("failed") if isinstance(rep.get("failed"), list) else rep.get("results")
+        if not isinstance(rows, list):
+            continue
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            if row.get("oom") or str(row.get("status", "")).lower() == "oom":
+                e = int(row.get("envs") or 0)
+                m = int(row.get("minibatch") or 0)
+                if e > 0 and m > 0:
+                    oom[prec].append([e, m])
+    return oom
+
+
+def read_gpu_profiles(record=None):
+    """Return both FP32 and BF16 GPU profiles (with VRAM metadata & OOM limits) for UI display."""
+    rec = record if isinstance(record, dict) else {}
+    fp32 = None
+    bf16 = None
+    gpu_name = str((rec.get("python_runtime") or {}).get("gpu") or "").strip()
+    if GPU_PROFILE_FILE.is_file():
+        try:
+            raw = json.loads(GPU_PROFILE_FILE.read_text("utf-8"))
+            profiles = raw.get("profiles") if isinstance(raw, dict) else None
+            if not gpu_name and isinstance(raw, dict):
+                gpu_name = str(raw.get("activeGpu") or "").strip()
+            if isinstance(profiles, dict):
+                entry = profiles.get(gpu_name) if gpu_name else None
+                if not isinstance(entry, dict) and isinstance(raw.get("activeGpu"), str):
+                    entry = profiles.get(raw["activeGpu"])
+                if not isinstance(entry, dict) and len(profiles) == 1:
+                    entry = next(iter(profiles.values()))
+                if isinstance(entry, dict):
+                    parent_total = int(entry.get("totalVramMib") or 0)
+                    fp32 = _extract_profile_meta(entry, parent_total)
+                    if isinstance(entry.get("bf16"), dict):
+                        bf16 = _extract_profile_meta(entry["bf16"], parent_total)
+        except (OSError, ValueError, TypeError):
+            pass
+    return {"gpu": gpu_name, "fp32": fp32, "bf16": bf16, "oom": _read_oom_limits()}
+
+
 def training_profile(record):
     gpu_prof = load_gpu_profile(record)
     if gpu_prof is not None:
@@ -215,8 +293,29 @@ def learner_threads(record, tasks):
     return max(2, min(16, cpus // 2 // max(1, tasks)))
 
 
-def replace_profile(args, profile):
-    """An explicit machine mode owns queued jobs' resource options at dispatch."""
+def replace_profile(args, profile, preserve=()):
+    """An explicit machine mode owns queued jobs' resource options at dispatch.
+
+    Flags listed in `preserve` (e.g. `("minibatch",)`) keep an explicit job-supplied
+    value instead of being overwritten by the GPU profile default.
+    """
+    preserve_flags = {"--" + key.replace("_", "-") for key in preserve}
+    explicit_values = {}
+    idx = 0
+    while idx < len(args):
+        tok = args[idx]
+        name = tok.split("=", 1)[0]
+        if name in preserve_flags:
+            if "=" in tok:
+                explicit_values[name] = tok.split("=", 1)[1]
+                idx += 1
+            elif idx + 1 < len(args):
+                explicit_values[name] = args[idx + 1]
+                idx += 2
+            else:
+                idx += 1
+        else:
+            idx += 1
     flags = {"--" + key.replace("_", "-") for key in profile}
     result, index = [], 0
     while index < len(args):
@@ -226,8 +325,27 @@ def replace_profile(args, profile):
         else:
             result.append(arg)
             index += 1
-    return result + [arg for key, value in profile.items()
-                     for arg in ("--" + key.replace("_", "-"), str(value))]
+    max_batch = None
+    if "envs" in profile and "rollout" in profile:
+        try:
+            max_batch = int(profile["envs"]) * int(profile["rollout"])
+        except (TypeError, ValueError):
+            max_batch = None
+    out = list(result)
+    for key, value in profile.items():
+        flag = "--" + key.replace("_", "-")
+        if flag in explicit_values:
+            raw_val = explicit_values[flag]
+            if key == "minibatch" and max_batch and max_batch > 0:
+                try:
+                    clamped = max(4096, min(max_batch, int(raw_val)))
+                    raw_val = str(clamped)
+                except ValueError:
+                    raw_val = str(value)
+            out.extend((flag, raw_val))
+        else:
+            out.extend((flag, str(value)))
+    return out
 
 # HTTP charset handles UTF-8; a BOM survives `irm` and breaks `iex` on the first line.
 JOIN = """$dir = Join-Path $env:USERPROFILE 'kart-farmDASH'
@@ -476,7 +594,7 @@ class Hub:
         for _, job_name in starting:
             if _uses_gpu_profile(jobs[job_name]["args"]):
                 cleaned_args = [a for a in jobs[job_name]["args"] if a != "--auto-load"]
-                jobs[job_name]["args"] = replace_profile(cleaned_args, _select_gpu_profile(cleaned_args))
+                jobs[job_name]["args"] = replace_profile(cleaned_args, _select_gpu_profile(cleaned_args), preserve=("minibatch",))
             elif job_name in profiles:
                 jobs[job_name]["args"] = replace_profile(jobs[job_name]["args"], {
                     "workers": profiles[job_name]["workers"], "envs": profiles[job_name]["envs"],

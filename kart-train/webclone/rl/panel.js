@@ -504,6 +504,112 @@ function workerMonitorUrl(machine) {
   } catch { return null; }
 }
 
+// ---- 1·2·3단계 배치/정밀도 프리셋 (farm/state/gpu-profile.json 동적 연동 + VRAM 자동 비활성화) ----
+const TRAIN_PHASES = [
+  { id: "stage1", label: "1단계 · 초반 고속 (1/8 · 기본값)", shortLabel: "1단계(1/8)", divisor: 8, defaultPrecision: "bf16", lr: null },
+  { id: "stage2", label: "2단계 · 중후반 정밀화 (1/16)", shortLabel: "2단계(1/16)", divisor: 16, defaultPrecision: "bf16", lr: null },
+  { id: "stage3", label: "3단계 · 최종 미세 조정 (1/32 · FP32 · LR 1e-4)", shortLabel: "3단계(1/32)", divisor: 32, defaultPrecision: "fp32", lr: 1e-4 },
+];
+const PHASE_VRAM_SAFE_PCT = 92.0;
+function estimatePhaseVram(profile, targetMb, bf16, oomPairs) {
+  if (!profile || !targetMb) return { insufficient: false, estMib: 0, totalMib: 0, estPct: 0, reason: "" };
+  const totalMib = Number(profile.totalVramMib) || 0;
+  const peakMib = Number(profile.peakVramMib) || 0;
+  const benchMb = Number(profile.minibatch) || 0;
+  const envs = Number(profile.envs) || 0;
+  // 1) Explicit OOM recorded in benchmark report for same/smaller (envs, minibatch)
+  if (Array.isArray(oomPairs) && oomPairs.some(([e, m]) => e <= envs && m <= targetMb)) {
+    return { insufficient: true, estMib: totalMib, totalMib, estPct: 100, reason: "벤치마크 OOM 이력" };
+  }
+  if (totalMib <= 0 || peakMib <= 0 || benchMb <= 0) {
+    return { insufficient: false, estMib: peakMib, totalMib, estPct: totalMib > 0 ? (100 * peakMib / totalMib) : 0, reason: "" };
+  }
+  // 2) If targetMb <= benchMb, benchmark already proved this (envs, minibatch) fits
+  const mibPerSample = bf16 ? (4864 / 1048576) : (6963 / 1048576);
+  let estMib;
+  if (targetMb <= benchMb) {
+    estMib = Math.max(2048, peakMib - (benchMb - targetMb) * mibPerSample * 0.85);
+  } else {
+    estMib = peakMib + (targetMb - benchMb) * mibPerSample;
+  }
+  const estPct = (100 * estMib) / totalMib;
+  const insufficient = targetMb > benchMb && estPct > PHASE_VRAM_SAFE_PCT;
+  const reason = insufficient ? `VRAM 부족 예상 (${(estMib / 1024).toFixed(1)}/${(totalMib / 1024).toFixed(1)} GiB)` : "";
+  return { insufficient, estMib: Math.round(estMib), totalMib, estPct: Math.round(estPct * 10) / 10, reason };
+}
+function resolveTrainPhase(phaseId, precisionPref = "auto") {
+  const phase = TRAIN_PHASES.find(p => p.id === phaseId) || TRAIN_PHASES[0];
+  const gp = S.o?.gpuProfiles || {};
+  const hasBf16 = Boolean(gp.bf16 && Number(gp.bf16.envs) > 0);
+  const hasFp32 = Boolean(gp.fp32 && Number(gp.fp32.envs) > 0);
+  let precision = precisionPref === "auto" ? phase.defaultPrecision : precisionPref;
+  if (precision === "bf16" && !hasBf16 && hasFp32) precision = "fp32";
+  const profile = precision === "bf16" ? (gp.bf16 || gp.fp32 || null) : (gp.fp32 || gp.bf16 || null);
+  const envs = profile ? Number(profile.envs) : 0;
+  const rollout = profile ? (Number(profile.rollout) || 256) : 256;
+  const graphSteps = profile ? Number(profile.graph_steps ?? 64) : 64;
+  const totalSamples = envs > 0 ? envs * rollout : 0;
+  const minibatch = totalSamples > 0 ? Math.max(4096, Math.min(totalSamples, Math.floor(totalSamples / phase.divisor))) : null;
+  const bf16 = precision === "bf16" && (hasBf16 || precisionPref === "bf16");
+  const oomPairs = (gp.oom && gp.oom[bf16 ? "bf16" : "fp32"]) || [];
+  const vram = estimatePhaseVram(profile, minibatch, bf16, oomPairs);
+  return {
+    phase, phaseId: phase.id, divisor: phase.divisor, precision: bf16 ? "bf16" : "fp32",
+    bf16, profile, hasProfile: Boolean(profile), hasBf16, hasFp32,
+    gpu: gp.gpu || "", envs, rollout, graphSteps, totalSamples, minibatch, lr: phase.lr,
+    vram, disabled: vram.insufficient,
+  };
+}
+function pickAvailablePhaseId(preferredId, precisionPref = "auto") {
+  const all = TRAIN_PHASES.map(p => resolveTrainPhase(p.id, precisionPref));
+  const wanted = all.find(r => r.phaseId === preferredId);
+  if (wanted && !wanted.disabled) return wanted.phaseId;
+  const firstOk = all.find(r => !r.disabled);
+  return firstOk ? firstOk.phaseId : TRAIN_PHASES[TRAIN_PHASES.length - 1].id;
+}
+function getTrainPrecisionPref() {
+  if (!S.trainPrecision) {
+    const saved = localStorage.getItem("panel.trainPrecision");
+    S.trainPrecision = ["auto", "bf16", "fp32"].includes(saved) ? saved : "auto";
+  }
+  return S.trainPrecision;
+}
+function getTrainPhaseId() {
+  if (!S.trainPhase) {
+    const saved = localStorage.getItem("panel.trainPhase");
+    S.trainPhase = TRAIN_PHASES.some(p => p.id === saved) ? saved : "stage1";
+  }
+  const safeId = pickAvailablePhaseId(S.trainPhase, getTrainPrecisionPref());
+  if (safeId !== S.trainPhase) S.trainPhase = safeId;
+  return S.trainPhase;
+}
+function phaseSummaryText(resolved) {
+  if (!resolved.hasProfile) {
+    return `${resolved.bf16 ? "BF16" : "FP32"} · GPU 벤치마크 프로파일(gpu-profile.json) 없음 (기본 설정 사용${resolved.lr ? ` · LR ${resolved.lr}` : ""})`;
+  }
+  const updates = Math.max(1, Math.round(resolved.totalSamples / resolved.minibatch)) * 4;
+  const vramTxt = resolved.vram?.totalMib > 0 ? ` · 예상 VRAM ${(resolved.vram.estMib / 1024).toFixed(1)}/${(resolved.vram.totalMib / 1024).toFixed(1)} GiB (${resolved.vram.estPct}%)` : "";
+  return `적용값: ${resolved.bf16 ? "BF16" : "FP32"} · envs=${resolved.envs.toLocaleString()} · minibatch=${resolved.minibatch.toLocaleString()} (1/${resolved.divisor}, 라운드당 최대 ${updates}회) · graph=${resolved.graphSteps} · LR ${resolved.lr ? resolved.lr : "3e-4"}${vramTxt}`;
+}
+function applyCustomPhase(phaseId, overrideBf16 = null) {
+  const c = S.custom;
+  if (phaseId === "manual") { c.phase = "manual"; return; }
+  const pref = overrideBf16 === null ? "auto" : (overrideBf16 ? "bf16" : "fp32");
+  const safeId = pickAvailablePhaseId(phaseId, pref);
+  c.phase = safeId;
+  const resolved = resolveTrainPhase(safeId, pref);
+  c.switches["--bf16"] = resolved.bf16;
+  c.values["--minibatch"] = resolved.minibatch ? String(resolved.minibatch) : "";
+  c.values["--lr"] = resolved.lr != null ? String(resolved.lr) : "";
+}
+function ensureCustomPhaseInit() {
+  const c = S.custom;
+  if (!c.phaseInitialized && S.o?.gpuProfiles) {
+    c.phaseInitialized = true;
+    applyCustomPhase(c.phase || "stage1");
+  }
+}
+
 function renderTrain() {
   const o = S.o, d = S.d, hasModel = d.jobs.some(job => jobAtSelection(job) && job.model && job.best != null);
   const machines = panelMachines(o);
@@ -538,7 +644,29 @@ function renderTrain() {
       <div class="machines" id="trainMachines">${machineCards}</div>
       <p id="trainStatusNote">${statusNote}</p>
       <p class="dim" id="trainDestination">${destination}</p></div>
-    <div class="steps"><div class="step stack"><div class="head"><b>1단계: 처음부터 학습</b><br><span>완주와 드리프트·부스터 충전을 처음부터 학습합니다. 이미 모델이 있다면 2단계로 이어서 훈련하는 편이 좋습니다.</span></div>
+    <div class="steps">${(() => {
+      const precPref = getTrainPrecisionPref();
+      const phaseId = getTrainPhaseId();
+      const resolved = resolveTrainPhase(phaseId, precPref);
+      const phaseOpts = TRAIN_PHASES.map(p => {
+        const r = resolveTrainPhase(p.id, precPref);
+        const detail = r.disabled ? ` — ${r.vram.reason || "VRAM 부족"}`
+          : r.minibatch ? ` — ${r.bf16 ? "BF16" : "FP32"} mb=${r.minibatch.toLocaleString()}` : "";
+        return `<option value="${p.id}" ${p.id === phaseId ? "selected" : ""}${r.disabled ? " disabled" : ""}>${esc(p.label + detail)}</option>`;
+      }).join("");
+      return `<div class="phaseCard">
+        <div class="phaseCardHead"><b>훈련 단계 프리셋 (배치 비율 · 정밀도)</b><span>${esc(resolved.gpu ? `${resolved.gpu} 프로파일 연동` : "gpu-profile.json 동적 연동")}</span></div>
+        <div class="phaseControls">
+          <select id="trainPhaseSelect" aria-label="훈련 배치·정밀도 단계">${phaseOpts}</select>
+          <select id="trainPrecisionSelect" aria-label="연산 정밀도 프로파일">
+            <option value="auto" ${precPref === "auto" ? "selected" : ""}>정밀도: 단계 기본</option>
+            <option value="bf16" ${precPref === "bf16" ? "selected" : ""}${!resolved.hasBf16 ? " disabled" : ""}>BF16 프로파일${resolved.hasBf16 ? "" : " (미측정)"}</option>
+            <option value="fp32" ${precPref === "fp32" ? "selected" : ""}${!resolved.hasFp32 ? " disabled" : ""}>FP32 프로파일${resolved.hasFp32 ? "" : " (미측정)"}</option>
+          </select>
+        </div>
+        <p class="phaseSummary ${resolved.hasProfile ? "" : "dim"}" id="trainPhaseSummary">${esc(phaseSummaryText(resolved))}</p>
+      </div>`;
+    })()}<div class="step stack"><div class="head"><b>1단계: 처음부터 학습</b><br><span>완주와 드리프트·부스터 충전을 처음부터 학습합니다. 이미 모델이 있다면 2단계로 이어서 훈련하는 편이 좋습니다.</span></div>
       <div class="controls"><label class="hours"><input type="number" data-hours="start" min="0.1" max="24" step="0.5" value="${S.hours.start}"> 시간</label><span class="taskControlHint">우측 하단 버튼으로 시작</span></div></div>
     <div class="step stack"><div class="head"><b>2단계: 이어서 훈련 (기록 단축)</b><br><span>기본적으로 현재 카트의 최고 모델에서 이어서 훈련합니다. 다른 카트의 주행 라인을 시작점으로 빌려올 수도 있습니다(원본 모델은 변경되지 않음).</span></div>
       <div class="controls"><label>라인 참고 카트: <select id="borrowSelect" data-borrow>
@@ -745,13 +873,14 @@ function choosePosition(id) {
 }
 
 function renderCustom() {
+  ensureCustomPhaseInit();
   const d = S.d, c = S.custom, starts = customStarts(), machines = customMachines();
   if (d.outdated) return put("custom", `<h2>고급 훈련 설정</h2><p class="warnText" style="margin-top:8px">업데이트 이전에 실행된 패널 프로그램입니다. 콘솔 창을 닫고 start.bat을 다시 실행해야 이 영역과 작업 표의 새 버튼을 사용할 수 있습니다 (진행 중인 훈련에는 영향 없음).</p>`);
   if (c.start === undefined || (c.start && !starts.some(([value]) => value === c.start))) c.start = starts.length ? starts[0][0] : "";
   if (!machines.some(m => m.name === c.machine)) c.machine = (machines.find(m => freeSlots(m) > 0) || machines[0] || {}).name || null;
   const machineOptions = machines.map(m => `<option value="${esc(m.name)}" ${m.name === c.machine ? "selected" : ""}>${esc(workerAddress(m) || "로컬")} · ${esc(m.name)} · ${freeSlots(m) > 0 ? `여유 슬롯 ${freeSlots(m)}개` : "슬롯 가득 참, 새 작업 대기열 등록"}</option>`).join("") || `<option value="">로컬 워커 오프라인</option>`;
   const box = knob => `<label class="field ${customChanged(knob) ? "changed" : ""}"><b>${esc(knob.label)}</b>
-      <input type="number" step="any" min="${knob.low}" max="${knob.high}" data-knob="${esc(knob.name)}" value="${esc(c.values[knob.name] ?? "")}" placeholder="${knob.name === "--seed" ? "자동 랜덤" : `표준 ${customStandard(knob)}`}">
+      <input type="number" step="any" min="${knob.low}" max="${knob.high}" data-knob="${esc(knob.name)}" value="${esc(c.values[knob.name] ?? "")}" placeholder="${knob.name === "--seed" ? "자동 랜덤" : knob.name === "--minibatch" ? "자동 (GPU 프로파일)" : `표준 ${customStandard(knob)}`}">
       <span>${esc(knob.help)}</span></label>`;
   put("custom", `<div class="row between"><h2>고급 훈련 설정</h2></div>
     <p class="dim">${d.finishVersion === 1 ? "새 작업은 기본적으로 결승선 정보가 활성화되며 기존 모델에서 이어서 훈련할 수 있습니다. 활성화 여부 및 세부 기록은 작업 목록에서 확인할 수 있습니다." : "패널 서비스가 최신 버전이 아닙니다. 콘솔 창을 닫고 start.bat을 다시 실행하세요."}</p>
@@ -766,6 +895,18 @@ function renderCustom() {
         <span>0.05 ~ 24시간</span></label>
       <label class="field"><b>메모 태그 (선택)</b><input id="customTag" maxlength="16" value="${esc(c.tag)}" placeholder="예: wsp2">
         <span>작업 이름에 포함되어 구분하기 쉬워집니다. 영문자로 시작하는 영문/숫자만 가능합니다.</span></label>
+      ${(() => {
+        const curPhase = c.phase || "stage1";
+        const curPref = c.switches["--bf16"] ? "bf16" : "fp32";
+        const resolved = curPhase === "manual" ? null : resolveTrainPhase(curPhase, curPref);
+        const opts = TRAIN_PHASES.map(p => {
+          const r = resolveTrainPhase(p.id, "auto");
+          const detail = r.disabled ? ` (${r.vram.reason || "VRAM 부족"})`
+            : r.minibatch ? ` (${r.bf16 ? "BF16" : "FP32"} · mb=${r.minibatch.toLocaleString()})` : "";
+          return `<option value="${p.id}" ${curPhase === p.id ? "selected" : ""}${r.disabled ? " disabled" : ""}>${esc(p.label + detail)}</option>`;
+        }).join("") + `<option value="manual" ${curPhase === "manual" ? "selected" : ""}>직접 입력 (수동 지정)</option>`;
+        return `<label class="field"><b>훈련 단계 프리셋 (1/8·1/16·1/32)</b><select id="customPhaseSelect">${opts}</select><span>${esc(resolved ? phaseSummaryText(resolved) : "아래 미니배치·학습률·BF16 스위치를 직접 지정합니다.")}</span></label>`;
+      })()}
       ${typeof backbonesCatalog === "function" ? `<label class="field"><b>단일 트랙 백본 아키텍처</b><select id="customArchSelect">${backbonesCatalog().map(row => `<option value="${esc(row.id)}"${row.id === (S.singleArch || "mlp_82") ? " selected" : ""}>${esc(row.label)}</option>`).join("")}</select><span>기본 mlp_82 (mlp_82_wide / pro_137 등 선택 가능).</span></label>` : ""}
     </div>
     <div class="fields">${d.knobs.filter(k => !POSITION_FLAGS.includes(k.name) && k.name !== "--local-wall-penalty").map(box).join("")}</div>
@@ -2346,15 +2487,24 @@ document.addEventListener("click", event => {
       "live-restart": () => act(target, { action: "live-restart" }, "게임 본체와 AI 드라이버 서비스를 재시작할까요? 현재 게임 페이지 연결이 끊기며 최신 AI 드라이버를 다시 패키징해 불러옵니다."),
       "driver-update-all": () => updateDriver(),
       "worker-environment": () => act(target, { action: "worker-environment", machine: data.name }),
-      start: () => act(target, { action: "start", track, machine: S.machine, hours: S.hours.start, kart: S.kart,
-                                 repeat: taskRepeatNow(), ...taskRaceNow(),
-                                 ...(S.singleArch && S.singleArch !== "mlp_82" ? { arch: S.singleArch } : {}) },
-        (S.d && S.d.jobs.some(job => jobAtSelection(job) && job.model && job.best != null) ? `${name} (이 카트)는 이미 기록이 있습니다. 1단계를 다시 실행하면 처음부터 새로 훈련하므로 보통 2단계를 바로 실행하면 됩니다.\n그래도 ` : "") + `로컬에서 [${name}] · ${kartName()} 1단계 훈련을 시작할까요? (${S.hours.start}시간, ${taskRaceLabel()}, ${taskFrequencyNow()} Hz)`),
-       next: () => act(target, { action: "next", track, machine: S.machine, hours: S.hours.next, kart: S.kart,
-                                  borrow: S.borrow, fromFirst: S.fromFirst ? S.d.latestFirst.name : null, repeat: taskRepeatNow(), ...taskRaceNow() },
-        `로컬에서 [${name}] · ${kartName()} 2단계 이어서 훈련을 시작할까요? (${S.hours.next}시간, ${taskRaceLabel()}, ${taskFrequencyNow()} Hz)`
-          + (S.fromFirst ? `\n이 카트의 가장 최근 1단계 결과(${S.d.latestFirst.name})에서 이어갑니다.` :
-             S.borrow !== null ? `\n${S.d.borrowable.find(k => k.id === S.borrow)?.name || `카트 ${S.borrow}`}의 주행 라인을 시작점으로 참고합니다 (주행법만 참고하며 기록은 현재 카트 물리로 새로 훈련됩니다).` : "")),
+      start: () => {
+        const ph = resolveTrainPhase(getTrainPhaseId(), getTrainPrecisionPref());
+        return act(target, { action: "start", track, machine: S.machine, hours: S.hours.start, kart: S.kart,
+                             repeat: taskRepeatNow(), ...taskRaceNow(),
+                             bf16: ph.bf16, ...(ph.minibatch ? { minibatch: ph.minibatch } : {}), ...(ph.lr != null ? { lr: ph.lr } : {}),
+                             ...(S.singleArch && S.singleArch !== "mlp_82" ? { arch: S.singleArch } : {}) },
+          (S.d && S.d.jobs.some(job => jobAtSelection(job) && job.model && job.best != null) ? `${name} (이 카트)는 이미 기록이 있습니다. 1단계를 다시 실행하면 처음부터 새로 훈련하므로 보통 2단계를 바로 실행하면 됩니다.\n그래도 ` : "")
+          + `로컬에서 [${name}] · ${kartName()} 1단계 훈련을 시작할까요? (${S.hours.start}시간, ${taskRaceLabel()}, ${taskFrequencyNow()} Hz)\n프리셋: ${ph.phase.label}\n${phaseSummaryText(ph)}`);
+      },
+       next: () => {
+        const ph = resolveTrainPhase(getTrainPhaseId(), getTrainPrecisionPref());
+        return act(target, { action: "next", track, machine: S.machine, hours: S.hours.next, kart: S.kart,
+                             borrow: S.borrow, fromFirst: S.fromFirst ? S.d.latestFirst.name : null, repeat: taskRepeatNow(), ...taskRaceNow(),
+                             bf16: ph.bf16, ...(ph.minibatch ? { minibatch: ph.minibatch } : {}), ...(ph.lr != null ? { lr: ph.lr } : {}) },
+          `로컬에서 [${name}] · ${kartName()} 2단계 이어서 훈련을 시작할까요? (${S.hours.next}시간, ${taskRaceLabel()}, ${taskFrequencyNow()} Hz)\n프리셋: ${ph.phase.label}\n${phaseSummaryText(ph)}`
+            + (S.fromFirst ? `\n이 카트의 가장 최근 1단계 결과(${S.d.latestFirst.name})에서 이어갑니다.` :
+               S.borrow !== null ? `\n${S.d.borrowable.find(k => k.id === S.borrow)?.name || `카트 ${S.borrow}`}의 주행 라인을 시작점으로 참고합니다 (주행법만 참고하며 기록은 현재 카트 물리로 새로 훈련됩니다).` : ""));
+      },
       stop: () => act(target, { action: "stop", job: data.job }, `${data.job} 작업을 중지할까요? 지금까지 훈련된 모델은 보존됩니다.`),
       replay: () => act(target, { action: "replay", track, kart: S.kart, repeat: taskRepeatNow(), ...taskRaceNow() }),
       probe: () => act(target, { action: "probe", track, kart: S.kart, repeat: taskRepeatNow(), ...taskRaceNow() },
@@ -2366,7 +2516,7 @@ document.addEventListener("click", event => {
       "task-custom": () => customSubmit(target, track, name),
       "custom-refresh": () => refreshTrainingLists(),
       "borrow-refresh": () => refreshTrainingLists(),
-      "custom-reset": () => { S.custom = { ...freshCustom(), machine: S.custom.machine }; renderCustom(); },
+      "custom-reset": () => { S.custom = { ...freshCustom(), machine: S.custom.machine, phase: "stage1", phaseInitialized: false }; renderCustom(); },
       "custom-ksv-pick": () => $("#customKsvFile")?.click(),
       "custom-ksv-clear": () => {
         S.custom.ksvRef = null;
@@ -2560,12 +2710,32 @@ document.addEventListener("change", event => {
   } else if (event.target.id === "customStart" || event.target.id === "customMachine") {
     S.custom[event.target.id === "customStart" ? "start" : "machine"] = event.target.value;
     event.target.blur(); renderCustom();  // the standard gauge reward, shown in its empty box, follows the start
+  } else if (event.target.id === "trainPhaseSelect") {
+    S.trainPhase = event.target.value;
+    localStorage.setItem("panel.trainPhase", S.trainPhase);
+    event.target.blur(); renderTrain();
+  } else if (event.target.id === "trainPrecisionSelect") {
+    S.trainPrecision = event.target.value;
+    localStorage.setItem("panel.trainPrecision", S.trainPrecision);
+    S.trainPhase = pickAvailablePhaseId(S.trainPhase || "stage1", S.trainPrecision);
+    localStorage.setItem("panel.trainPhase", S.trainPhase);
+    event.target.blur(); renderTrain();
+  } else if (event.target.id === "customPhaseSelect") {
+    applyCustomPhase(event.target.value);
+    event.target.blur(); renderCustom();
   } else if (event.target.dataset.knob) {
     S.custom.values[event.target.dataset.knob] = event.target.value;
+    if (event.target.dataset.knob === "--minibatch") S.custom.phase = "manual";
     if (POSITION_FLAGS.includes(event.target.dataset.knob)) { event.target.blur(); renderPositions(); }
     customNote();
   } else if (event.target.dataset.switch) {
-    S.custom.switches[event.target.dataset.switch] = event.target.checked; customNote();
+    S.custom.switches[event.target.dataset.switch] = event.target.checked;
+    if (event.target.dataset.switch === "--bf16" && S.custom.phase && S.custom.phase !== "manual") {
+      applyCustomPhase(S.custom.phase, event.target.checked);
+      renderCustom();
+    } else {
+      customNote();
+    }
   }
 });
 $("#evolutionDialog").addEventListener("close", () => { S.evolution = null; });

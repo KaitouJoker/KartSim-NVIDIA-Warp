@@ -1230,3 +1230,14 @@ body[data-train-mode="base"] .taskPrimaryDock, body[data-train-mode="lora"] .tas
 .trashConflictBadge { font-size: 11px; font-weight: 600; padding: 1px 6px; border-radius: 4px; background: rgba(255, 120, 120, 0.18); color: #ff9f9f; }
 .trashManagerFooter { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 12px 18px 16px; border-top: 1px solid rgba(255, 255, 255, 0.08); }
 .trashManagerFooterRight { display: flex; align-items: center; gap: 8px; }
+
+/* 3-stage dynamic batch/precision preset selector (gpu-profile.json + VRAM guard) */
+.phaseCard { display: grid; gap: 8px; padding: 11px 13px; border: 1px solid #2b425f; border-radius: 10px; background: var(--inset); }
+.phaseCardHead { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.phaseCardHead b { font-size: 13px; color: #dce8f8; }
+.phaseCardHead span { font-size: 11.5px; color: var(--dim); }
+.phaseControls { display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr); gap: 8px; }
+.phaseControls select { width: 100%; min-width: 0; }
+.phaseSummary { margin: 0; font-size: 12px; color: #a7c4e6; font-variant-numeric: tabular-nums; line-height: 1.5; }
+.phaseSummary.dim { color: var(--dim); }
+@media(max-width:560px) { .phaseControls { grid-template-columns: minmax(0, 1fr); } }

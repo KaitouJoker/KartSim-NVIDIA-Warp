@@ -76,6 +76,7 @@ KNOBS = [
     ("--entropy", "탐색 강도 (Entropy)", float, 0.01, 0, 0.2, "클수록 새로운 조작을 더 자주 시도하지만 기록 변동이 커집니다"),
     ("--seed", "랜덤 시드", int, 1, 0, 999999, "다른 설정은 유지하고 시드만 바꿔 재현성을 확인할 때 사용합니다"),
     ("--lr", "학습률 (LR)", float, 3e-4, 1e-6, 0.01, "매 업데이트의 가중치 변화 폭. 작으면 안정적이지만 느리고, 크면 빠르지만 불안정해질 수 있습니다"),
+    ("--minibatch", "미니배치 크기", int, 0, 4096, 16777216, "비워두면 GPU 프로파일/단계 비율(1/8·1/16·1/32)로 자동 계산됩니다"),
     ("--official", "정식 출발선 시작 비율", float, 0.25, 0, 1, "연습 주행 중 정식 출발선에서 시작하는 비율(나머지는 트랙 중간 구간에서 시작)"),
     ("--start-section", "중간 연습 시작점", int, -1, -1, 9999, "트랙 맵에서 시작 구간 선택(미지정 시 랜덤). 연습 주행에만 적용되며 타임어택은 항상 정식 출발선에서 시작"),
     ("--local-wall-penalty", "선택 구간 추가 벽 페널티", float, 0.0, 0, 50, "트랙 맵에서 강조된 구간 내에서만 벽 충돌 시 틱당 추가로 차감하는 진행도(m). 0은 미사용"),
@@ -473,7 +474,7 @@ def kart_suffix(kart):
 
 
 def cmd_train(command, key, machine, hours, local, kart=0, borrow_kart=None, from_first=None, seed=None,
-              repeat=frequency.DEFAULT_REPEAT, race=race_options.DEFAULT):
+              repeat=frequency.DEFAULT_REPEAT, race=race_options.DEFAULT, bf16=False, minibatch=None, lr=None):
     row = find_map(key)
     size = free_machine(machine, local)
     suffix = kart_suffix(kart) + race_options.tag(*race)
@@ -485,6 +486,12 @@ def cmd_train(command, key, machine, hours, local, kart=0, borrow_kart=None, fro
         args += ["--kart", str(kart)]
     if seed is not None:
         args += ["--seed", str(seed)]
+    if bf16:
+        args.append("--bf16")
+    if minibatch is not None and int(minibatch) > 0:
+        args += ["--minibatch", str(int(minibatch))]
+    if lr is not None and float(lr) > 0:
+        args += ["--lr", f"{float(lr):g}"]
     if command == "start":
         farm.pack([row["track"]])
         job = submit(machine, f"{row['track']}-s1{suffix}{rhythm}", [*args, "--gauge-reward", str(GAUGE_REWARD)])
@@ -1013,17 +1020,46 @@ def main():
         argv = argv[:at] + argv[at + 2:]
     command, *rest = argv or [""]
     seed = None
-    if command in HOURS and "--seed" in rest:
-        at = rest.index("--seed")
-        if at + 1 >= len(rest):
-            raise SystemExit("--seed 뒤에 0~999999 사이의 정수를 지정해야 합니다.")
-        try:
-            seed = int(rest[at + 1])
-        except ValueError:
-            raise SystemExit("--seed 뒤에 0~999999 사이의 정수를 지정해야 합니다.")
-        if not 0 <= seed <= 999_999:
-            raise SystemExit("--seed 값은 0~999999 범위여야 합니다.")
-        rest = rest[:at] + rest[at + 2:]
+    train_bf16 = False
+    train_minibatch = None
+    train_lr = None
+    if command in HOURS:
+        if "--bf16" in rest:
+            train_bf16 = True
+            rest = [a for a in rest if a != "--bf16"]
+        if "--minibatch" in rest:
+            at = rest.index("--minibatch")
+            if at + 1 >= len(rest):
+                raise SystemExit("--minibatch 뒤에 정수를 지정해야 합니다.")
+            try:
+                train_minibatch = int(rest[at + 1])
+            except ValueError:
+                raise SystemExit("--minibatch 뒤에 정수를 지정해야 합니다.")
+            if not 4096 <= train_minibatch <= 16777216:
+                raise SystemExit("--minibatch 값은 4096~16777216 범위여야 합니다.")
+            rest = rest[:at] + rest[at + 2:]
+        if "--lr" in rest:
+            at = rest.index("--lr")
+            if at + 1 >= len(rest):
+                raise SystemExit("--lr 뒤에 숫자를 지정해야 합니다.")
+            try:
+                train_lr = float(rest[at + 1])
+            except ValueError:
+                raise SystemExit("--lr 뒤에 숫자를 지정해야 합니다.")
+            if not 1e-6 <= train_lr <= 0.01:
+                raise SystemExit("--lr 값은 1e-6~0.01 범위여야 합니다.")
+            rest = rest[:at] + rest[at + 2:]
+        if "--seed" in rest:
+            at = rest.index("--seed")
+            if at + 1 >= len(rest):
+                raise SystemExit("--seed 뒤에 0~999999 사이의 정수를 지정해야 합니다.")
+            try:
+                seed = int(rest[at + 1])
+            except ValueError:
+                raise SystemExit("--seed 뒤에 0~999999 사이의 정수를 지정해야 합니다.")
+            if not 0 <= seed <= 999_999:
+                raise SystemExit("--seed 값은 0~999999 범위여야 합니다.")
+            rest = rest[:at] + rest[at + 2:]
     if from_first is not None and (command != "next" or borrow_kart is not None):
         raise SystemExit("--from-first 는 2단계에서만 사용할 수 있으며 다른 카트에서 라인을 빌려올 수 없습니다.")
     if command == "list" and len(rest) <= 1:
@@ -1079,7 +1115,8 @@ def main():
         if borrow_kart == kart and not race_options.build_of(race):
             raise SystemExit("자기 자신에게 빌려올 수는 없습니다. --borrow-kart 에는 다른 카트 번호를 입력하세요.")
         cmd_train(command, rest[0], rest[1], float(rest[2]) if len(rest) == 3 else HOURS[command],
-                  local, kart, borrow_kart, from_first, seed, repeat, race)
+                  local, kart, borrow_kart, from_first, seed, repeat, race,
+                  bf16=train_bf16, minibatch=train_minibatch, lr=train_lr)
     elif command == "status" and len(rest) <= 1:
         cmd_status(*rest)
     elif command == "replay" and (len(rest) == 1 or len(rest) == 3 and rest[1] == "--job"):
