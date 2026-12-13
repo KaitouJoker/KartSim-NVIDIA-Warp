@@ -1199,8 +1199,22 @@ def static_catalog():
              "why": "" if row.get("trainable") else newmap.why_not(row),
              "notes": notes(row)} for row in rows]
     # The option tables of the 改装 editor (parts, cube functions, 迅 skills) come from the game's own library.
+    raw_tables = kart_build.catalog(newmap.CLIENT).get("tables") or {}
+    localized_tables = dict(raw_tables)
+    if isinstance(raw_tables.get("skills"), list):
+        localized_tables["skills"] = [
+            {**item, "label": kart_build.SKILL_NAMES.get(int(item["id"]), item.get("label", ""))}
+            if isinstance(item, dict) and item.get("id") is not None else item
+            for item in raw_tables["skills"]
+        ]
+    if isinstance(raw_tables.get("cube"), list):
+        localized_tables["cube"] = [
+            {**item, "label": kart_build.CUBE_NAMES.get(int(item["function"]), item.get("label", ""))}
+            if isinstance(item, dict) and item.get("function") is not None else item
+            for item in raw_tables["cube"]
+        ]
     return {"version": version, "maps": maps, "karts": karts(),
-            "builds": kart_build.catalog(newmap.CLIENT).get("tables") or {},
+            "builds": localized_tables,
             "flyingPets": flying_pets(),
             "backbones": model_registry.list_backbones(),
             "buildPresets": cohort_builder.list_build_presets(),

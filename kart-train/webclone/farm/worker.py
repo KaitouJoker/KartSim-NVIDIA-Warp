@@ -945,7 +945,19 @@ class Worker:
                     write_dashboard_state(self.folder, self.trainings, self.dashboard_port)
                 except OSError as error:
                     say(f"학습 상태 페이지 스냅샷 저장 실패: {error}")
-            time.sleep(5)
+            self._wait_next_poll(5.0)
+
+    def _wait_next_poll(self, seconds=5.0):
+        deadline = time.monotonic() + seconds
+        while True:
+            if any(t.process is not None and t.process.poll() is not None for t in self.trainings):
+                return
+            if any(t.finished is not None for t in self.trainings):
+                return
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return
+            time.sleep(min(0.4, remaining))
 
     def stop_dashboard(self):
         if not self.dashboard or self.dashboard.poll() is not None:

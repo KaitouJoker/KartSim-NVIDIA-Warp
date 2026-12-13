@@ -125,6 +125,23 @@ async function act(button, body, question) {
   button.textContent = label;
   button.disabled = false;
   await refresh();
+  if (["stop", "start", "next", "custom", "drill", "extend"].includes(body?.action)) {
+    scheduleFastRefresh(6, 1000);
+  }
+}
+
+let fastRefreshTimer = null;
+function scheduleFastRefresh(times = 6, delayMs = 1000) {
+  if (fastRefreshTimer) { clearTimeout(fastRefreshTimer); fastRefreshTimer = null; }
+  if (times <= 0) return;
+  fastRefreshTimer = setTimeout(async () => {
+    fastRefreshTimer = null;
+    await refresh();
+    const transitional = (S.o?.activeJobs || []).some(j => j.status === "stopping" || j.status === "queued");
+    if (times > 1 && (transitional || times > 4)) {
+      scheduleFastRefresh(times - 1, delayMs);
+    }
+  }, delayMs);
 }
 
 async function updateDriver() {
@@ -2569,6 +2586,9 @@ async function refresh() {
     appliedOverview = request;
     S.o = o; S.overviewKart = kart;
     notifyJobChanges(o.jobs || []);
+    if (!fastRefreshTimer && (o.activeJobs || []).some(j => j.status === "stopping" || j.status === "queued")) {
+      scheduleFastRefresh(4, 1000);
+    }
     renderOverview();
     maybeAlertWorkerUnavailable();
     if (!S.environment) {
