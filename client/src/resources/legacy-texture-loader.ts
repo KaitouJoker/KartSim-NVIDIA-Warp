@@ -23,6 +23,7 @@ import {
 import { DDSLoader } from "three/addons/loaders/DDSLoader.js";
 import { TGALoader } from "three/addons/loaders/TGALoader.js";
 
+import { loadKoreaTrackBannerBytes, resolveKoreaTrackBanner } from "./korea-track-banners";
 import { decodePngRgba } from "./png-decoder";
 import { hasVisibleTexel, normalizeLegacyTextureAlpha } from "./texture-alpha";
 
@@ -72,11 +73,33 @@ function minificationFilter(filter: number, mipFilter: number) {
 export async function loadLegacyTexture(resource: TextureResource,
   sampler: LegacyTextureSampler, skipPngDecode = false): Promise<Texture> {
   const extension = resource.extension.toLowerCase();
-  const bytes = await resource.bytes();
+  const rawPath = resource.canonicalPath ?? resource.virtualPath;
+  const bannerOverride = !skipPngDecode ? resolveKoreaTrackBanner(rawPath) : undefined;
+  let overrideBytes: Uint8Array | undefined;
+  if (bannerOverride) {
+    try {
+      overrideBytes = await loadKoreaTrackBannerBytes(bannerOverride.url);
+    } catch {
+      overrideBytes = undefined;
+    }
+  }
+  const bytes = overrideBytes ?? await resource.bytes();
   let texture: Texture;
   let visible = true;
 
-  if (extension === "png") {
+  if (overrideBytes) {
+    let image: Awaited<ReturnType<typeof decodePngRgba>>;
+    try {
+      image = await decodePngRgba(overrideBytes);
+    } catch (error) {
+      throw new Error(`${resource.virtualPath} Korea banner PNG decode：${error instanceof Error ? error.message : String(error)}`);
+    }
+    texture = new DataTexture(image.pixels, image.width, image.height,
+      RGBAFormat, UnsignedByteType);
+    texture.premultiplyAlpha = false;
+    texture.flipY = false;
+    visible = hasVisibleTexel(image.pixels, "rgba");
+  } else if (extension === "png") {
     // The third argument is retained for compatibility with the release
     // signature. Callers normally omit it; true leaves the original decode
     // bypass behavior intact.
@@ -135,7 +158,7 @@ export async function loadLegacyTexture(resource: TextureResource,
 
   texture.name = resource.canonicalPath ?? resource.virtualPath;
   texture.colorSpace = NoColorSpace;
-  if (extension !== "tga" && extension !== "jpg") texture.flipY = false;
+  if (overrideBytes || (extension !== "tga" && extension !== "jpg")) texture.flipY = false;
   texture.generateMipmaps = sampler.mipFilter !== 0 &&
     !(texture instanceof CompressedTexture);
   texture.wrapS = wrapping(sampler.addressU);
