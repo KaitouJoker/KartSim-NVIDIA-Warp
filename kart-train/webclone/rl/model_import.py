@@ -20,7 +20,7 @@ FILENAME = re.compile(
     rf"(?P<track>[A-Za-z0-9_]+)-k(?P<kart>\d+)(?P<race>(?:-{race_options.TAG_PATTERN})*)(?:-rpt(?P<repeat>\d+))?"
     r"-(?P<which>best|last)-(?P<score>\d+\.\d{3}|unknown|unfinished)\.pt", re.I)
 BASE_FILENAME = re.compile(
-    r"^(?P<stem>[A-Za-z0-9_.-]{1,64}?)(?:-(?P<which>best|last)(?:-(?P<score>\d+\.\d{3}|unknown|unfinished))?)?\.pt$", re.I)
+    r"^(?P<stem>[A-Za-z0-9_.-]{1,128}?)(?:-(?P<which>best|last)(?:-(?P<score>\d+\.\d{3}|unknown|unfinished))?)?\.pt$", re.I)
 
 
 def imported_jobs(state, runs):

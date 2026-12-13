@@ -25,7 +25,7 @@ PARAMETERS = [
 PARAMETERS = [(key, label) for key, label in PARAMETERS if key not in HIDDEN]
 PARAMETERS = list(dict(PARAMETERS).items())
 SWITCHES = {"resume", "race", "flying_start", "equal_branch_progress"}
-SAFE_NAME = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
+SAFE_NAME = re.compile(r"^[A-Za-z0-9_.-]{1,128}$")
 
 
 def argument_config(args):

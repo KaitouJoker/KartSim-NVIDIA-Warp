@@ -146,7 +146,7 @@ def inspect_bytes(name: str, data: bytes) -> dict:
 
 
 def evolution_files(job: str) -> list[Path]:
-    if not isinstance(job, str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", job):
+    if not isinstance(job, str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", job):
         raise ValueError("학습 작업 이름이 유효하지 않습니다.")
     folder = model_store.records_dir(job, runs_dir=config.FARM_RUNS)
     return sorted(path for path in folder.glob("*.ksv") if not path.name.startswith(".")) if folder.is_dir() else []
@@ -160,7 +160,7 @@ def _evolution_signature(job: dict) -> tuple[str, int, str, str, str]:
 
 def evolution_chain(job: str, data, memo: dict | None = None) -> list[str]:
     """Compatible task names from the oldest ancestor to this job, never crossing a settings change."""
-    if not isinstance(job, str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", job):
+    if not isinstance(job, str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", job):
         raise ValueError("학습 작업 이름이 유효하지 않습니다.")
     jobs = data.get("jobs") if isinstance(data, dict) else None
     if not isinstance(jobs, dict) or job not in jobs:
