@@ -6,16 +6,26 @@
 
   const CODE_RE = /^(?:e(\d{1,4}))?(?:h(\d{1,4}))?(?:w(\d{1,4}))?(?:b(\d{1,4}))?(?:x(\d{1,2}))?(?:p([0-9a]{4})|s((?:[1-9][0-5]){3}))?(?:c((?:[1-9][1-3]){3}))?$/;
 
-  const XUN_SKILL_NAMES = {
-    1: "드리프트 탈출력",
+  const FALLBACK_SKILL_NAMES = {
+    1: "일반 주행 가속",
     2: "코너 가속",
-    3: "부스터 지속 시간",
-    4: "전진 가속력",
-    5: "게이지 충전량",
-    6: "출발 부스터 시간",
-    7: "익시드 충전/출력",
-    8: "드리프트 안정/보정",
-    9: "충돌 방어/게이지 보존",
+    3: "최고 속도",
+    4: "부스터 시간",
+    5: "팀 부스터 시간",
+    6: "스타트 부스터 시간",
+    7: "변신 가속도",
+    8: "드리프트 최적화",
+    9: "게이지 충전",
+  };
+
+  const resolveSkillName = id => {
+    if (typeof buildSkillName === "function") return buildSkillName(id);
+    return FALLBACK_SKILL_NAMES[id] || `스킬 ${id}`;
+  };
+
+  const resolveCubeName = group => {
+    if (typeof buildCubeName === "function") return buildCubeName(group);
+    return `옵션 ${group}`;
   };
 
   function ensureStyle() {
@@ -23,7 +33,8 @@
     const style = document.createElement("style");
     style.id = STYLE_ID;
     style.textContent = `
-      #${DIALOG_ID} { width: min(760px, calc(100vw - 28px)); max-height: 86vh; }
+      #${DIALOG_ID} { width: min(680px, calc(100vw - 12px)); }
+      #${DIALOG_ID} .drawerBody { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding-bottom: 28px; }
       .specGrid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-bottom: 12px; }
       .specCard { background: var(--raised); border: 1px solid var(--line); border-radius: var(--radius-sm); padding: 10px 12px; }
       .specCardHead { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 6px; font-size: 12px; color: var(--dim); }
@@ -69,13 +80,16 @@
       const pairs = [];
       for (let i = 0; i < s.length; i += 2) {
         const id = Number(s[i]), lv = Number(s[i + 1]);
-        pairs.push(`#${id} ${XUN_SKILL_NAMES[id] || "스킬"} Lv.${lv}`);
+        pairs.push(`#${id} ${resolveSkillName(id)} Lv.${lv}`);
       }
-      rows.push({ part: "迅 스킬 (s)", value: s, note: pairs.join(" / ") });
+      rows.push({ part: "迅 강화 스킬 (s)", value: s, note: pairs.join(" / ") });
     }
     if (c) {
       const cubes = [];
-      for (let i = 0; i < c.length; i += 2) cubes.push(`기능 ${c[i]} Lv.${c[i + 1]}`);
+      for (let i = 0; i < c.length; i += 2) {
+        const group = Number(c[i]), lv = Number(c[i + 1]);
+        cubes.push(`${resolveCubeName(group)} Lv.${lv}`);
+      }
       rows.push({ part: "파츠 큐브 (c)", value: c, note: cubes.join(" / ") });
     }
     return rows;
@@ -91,6 +105,9 @@
     const track = typeof S !== "undefined" ? S.track : null;
     const storedBuilds = readStorageBuilds();
     const storedBuild = kartId != null ? (storedBuilds[kartId] || storedBuilds[String(kartId)] || "") : "";
+    const storedPetRaw = localStorage.getItem("panel.taskPet");
+    const storedPet = Number.parseInt(String(storedPetRaw || "0"), 10) || 0;
+    const storedFreq = localStorage.getItem("panel.taskFreq");
     const activeBuild = typeof taskBuildNow === "function" ? taskBuildNow() : "";
     const activePet = typeof taskPetNow === "function" ? taskPetNow() : 0;
     const racePayload = typeof taskRaceNow === "function" ? taskRaceNow() : null;
@@ -105,8 +122,8 @@
     if (storedBuild && storedBuild !== activeBuild) {
       issues.push(`localStorage 저장 빌드(${storedBuild})와 실제 전송 빌드(${activeBuild || "없음"})가 다릅니다.`);
     }
-    if (!activePet) {
-      issues.push("현재 플라잉펫이 0(없음)입니다. panel-task-setup.js가 pet을 localStorage에 저장하지 않아 새로고침 시 0으로 초기화됩니다.");
+    if (storedPet !== activePet) {
+      issues.push(`localStorage 저장 플라잉펫(#${storedPet})과 현재 적용 플라잉펫(#${activePet})이 다릅니다.`);
     }
     if (!kartRow) {
       issues.push("카트 카탈로그가 아직 로드되지 않아 빌드 검증(kartBuildAble)이 기본값으로 처리될 수 있습니다.");
@@ -124,6 +141,7 @@
       activeBuild,
       buildLabelText,
       buildBreakdown: decodeBuildDetailed(activeBuild),
+      storedPet,
       activePet,
       petRow,
       taskDraft: S?.taskDraft || null,
@@ -131,6 +149,8 @@
       localStorageState: {
         "panel.track": localStorage.getItem("panel.track"),
         "panel.kart": localStorage.getItem("panel.kart"),
+        "panel.taskPet": storedPetRaw ?? "(없음)",
+        "panel.taskFreq": storedFreq ?? "(없음)",
         "panel.kartBuildsCount": Object.keys(storedBuilds).length,
         "panel.kartBuildsForCurrent": storedBuild || "(없음)",
       },
@@ -151,12 +171,13 @@
       : `<tr><td colspan="3" class="dim" style="text-align:center">적용된 파츠/강화 없음 (순정 카트)</td></tr>`;
 
     const buildMatch = !d.storedBuild || d.storedBuild === d.activeBuild;
+    const petMatch = d.storedPet === d.activePet;
 
     body.innerHTML = `
       <div class="specAlert ${d.issues.length ? "warn" : "good"}">
         ${d.issues.length
           ? d.issues.map(msg => `<div>• ${escHtml(msg)}</div>`).join("")
-          : "<div>• localStorage 저장 빌드와 실제 서버 전송 값이 일치하며, 플라잉펫도 정상 선택되어 있습니다.</div>"}
+          : "<div>• localStorage 저장값(파츠·강화·플라잉펫)과 실제 백엔드 전송 값이 모두 일치합니다.</div>"}
       </div>
 
       <div class="specGrid">
@@ -176,9 +197,9 @@
           <div class="specCardSub">localStorage 원본: <span class="specMono">${escHtml(d.storedBuild || "(없음)")}</span>${d.buildLabelText ? `<br>${escHtml(d.buildLabelText)}` : ""}</div>
         </div>
         <div class="specCard">
-          <div class="specCardHead"><span>플라잉펫</span><span class="specPill ${d.activePet ? "good" : "warn"}">${d.activePet ? `#${d.activePet} 장착` : "미장착(0)"}</span></div>
-          <div class="specCardMain">${d.activePet ? escHtml(`#${d.activePet} ${d.petRow?.name || ""}`) : "없음 (새로고침 시 초기화됨)"}</div>
-          <div class="specCardSub">${d.petRow?.summary ? escHtml(d.petRow.summary) : "적용되는 플라잉펫 물리 보정 없음"}</div>
+          <div class="specCardHead"><span>플라잉펫</span><span class="specPill ${d.activePet ? (petMatch ? "good" : "bad") : "warn"}">${d.activePet ? (petMatch ? `#${d.activePet} 장착` : "불일치") : "미장착(0)"}</span></div>
+          <div class="specCardMain">${d.activePet ? escHtml(`#${d.activePet} ${d.petRow?.name || ""}`) : "없음 (0)"}</div>
+          <div class="specCardSub">localStorage[panel.taskPet]: <span class="specMono">${escHtml(d.localStorageState["panel.taskPet"])}</span>${d.petRow?.summary ? `<br>${escHtml(d.petRow.summary)}` : ""}</div>
         </div>
       </div>
 
@@ -194,12 +215,13 @@
       <div class="specTableWrap">
         <table class="specTable">
           <thead>
-            <tr><th style="width:200px">상태 비교 항목</th><th>현재 값</th><th style="width:120px">유지 여부</th></tr>
+            <tr><th style="width:210px">상태 비교 항목</th><th>현재 값</th><th style="width:120px">유지 여부</th></tr>
           </thead>
           <tbody>
             <tr><td>localStorage[panel.kart]</td><td class="specMono">${escHtml(d.localStorageState["panel.kart"] ?? "(없음)")}</td><td><span class="specPill good">새로고침 유지</span></td></tr>
             <tr><td>localStorage[panel.kartBuilds]</td><td class="specMono">${escHtml(d.localStorageState["panel.kartBuildsForCurrent"])}</td><td><span class="specPill good">새로고침 유지</span></td></tr>
-            <tr><td>S.taskDraft.pet (플라잉펫)</td><td class="specMono">${escHtml(d.activePet)}</td><td><span class="specPill warn">새로고침 초기화</span></td></tr>
+            <tr><td>localStorage[panel.taskPet]</td><td class="specMono">${escHtml(d.localStorageState["panel.taskPet"])}</td><td><span class="specPill good">새로고침 유지</span></td></tr>
+            <tr><td>localStorage[panel.taskFreq]</td><td class="specMono">${escHtml(d.localStorageState["panel.taskFreq"])}</td><td><span class="specPill good">새로고침 유지</span></td></tr>
             <tr><td>실제 전송 build (taskRaceNow)</td><td class="specMono">${escHtml(d.racePayload?.build || "(생략 → 순정)")}</td><td><span class="specPill ${d.racePayload?.build ? "good" : "warn"}">${d.racePayload?.build ? "전송됨" : "순정 전송"}</span></td></tr>
             <tr><td>실제 전송 pet (taskRaceNow)</td><td class="specMono">${escHtml(d.racePayload?.pet ?? "(생략 → 없음)")}</td><td><span class="specPill ${d.racePayload?.pet ? "good" : "warn"}">${d.racePayload?.pet ? "전송됨" : "미전송"}</span></td></tr>
           </tbody>

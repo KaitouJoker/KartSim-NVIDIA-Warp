@@ -142,7 +142,7 @@ function ensureStyles(): void {
       background: #171c23; color: #e8ecf2; font: 500 12px/18px inherit; cursor: pointer;
     }
     #${PANEL_ID} .ks-btn:hover { background: #1d232c; border-color: #7db1ff; }
-    #${PANEL_ID} .ks-body { padding: 12px 16px 16px; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; }
+    #${PANEL_ID} .ks-body { flex: 1 1 auto; min-height: 0; padding: 12px 16px 24px; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; }
     #${PANEL_ID} .ks-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
     #${PANEL_ID} .ks-card {
       background: #171c23; border: 1px solid #242b35; border-radius: 8px; padding: 9px 11px;
@@ -201,7 +201,8 @@ function summarizeGarage(garageState: unknown): { active: boolean; lines: string
   if (g.progression) {
     const pr = g.progression;
     if (Array.isArray(pr.skills)) {
-      lines.push(`迅 스킬 (Lv.${pr.level ?? "?"}): ` + pr.skills.map((s: any) => `#${s.id}×${s.points}`).join(", "));
+      const SKILL_LABEL: Record<number, string> = { 1: "일반 주행 가속", 2: "코너 가속", 3: "최고 속도", 4: "부스터 시간", 5: "팀 부스터 시간", 6: "스타트 부스터 시간", 7: "변신 가속도", 8: "드리프트 최적화", 9: "게이지 충전" };
+      lines.push(`迅 강화 스킬 (Lv.${pr.level ?? "?"}): ` + pr.skills.map((s: any) => `${SKILL_LABEL[s.id] ?? `#${s.id}`} ${s.points}`).join(" · "));
     } else if (Array.isArray(pr.points)) {
       lines.push(`강화 포인트 (Lv.${pr.level ?? "?"}): [${pr.points.join(", ")}]`);
     }
