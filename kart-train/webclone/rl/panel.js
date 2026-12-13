@@ -2702,6 +2702,8 @@ document.addEventListener("click", event => {
     return;
   }
   if (typeof handleModeClick === "function" && handleModeClick(event)) return;
+  const inboxFilterBtn = event.target.closest("[data-inbox-filter]");
+  if (inboxFilterBtn) { setInboxFilter(inboxFilterBtn.dataset.inboxFilter); return; }
   const viewTab = event.target.closest("[data-view][role=tab]");
   if (viewTab) { setView(viewTab.dataset.view); return; }
   const taskLevel = event.target.closest("button[data-task-level]");
@@ -2848,6 +2850,9 @@ document.addEventListener("click", event => {
       "analysis-job": () => openAnalysis(data.job),
       "job-trash-open": () => openTrashJobDialog(data.job),
       "job-trash-batch-open": () => openBatchTrashDialog(),
+      "inbox-open": () => openInboxDialog(),
+      "inbox-close": () => closeInboxDialog(),
+      "inbox-clear": () => clearInboxNotes(),
       "history-clear-selection": () => clearHistorySelection(),
       "trash-manager-open": () => openTrashManager(),
       "trash-manager-close": () => closeTrashManager(),

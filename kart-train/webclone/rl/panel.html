@@ -19,7 +19,7 @@
     <button type="button" role="tab" data-view="spectate" aria-selected="false">경기 관전</button>
     <button type="button" role="tab" data-view="dimensions" aria-selected="false">관측 차원</button>
   </nav>
-  <div class="pageTools"><div class="liveTop" id="liveTop" aria-label="게임 본체 및 AI 드라이버"><div class="liveTopControls off"><span class="liveTopState"><i></i><b>게임 본체 / AI 드라이버</b><span>불러오는 중…</span></span></div></div><button type="button" class="pageTool coachTool" id="coachTool" data-act="coach-open" title="DeepSeek / OpenAI를 연동해 AI가 기록을 분석하고 다음 라운드를 제안합니다">AI 코치</button><button type="button" class="pageTool" data-act="maps-open">맵 구간 / 가상 벽</button><button type="button" class="pageTool" data-act="diagnostics-open">서비스 진단</button><button type="button" class="pageTool" data-act="appearance-open">외형 설정</button></div>
+  <div class="pageTools"><div class="liveTop" id="liveTop" aria-label="게임 본체 및 AI 드라이버"><div class="liveTopControls off"><span class="liveTopState"><i></i><b>게임 본체 / AI 드라이버</b><span>불러오는 중…</span></span></div></div><button type="button" class="pageTool coachTool" id="coachTool" data-act="coach-open" title="DeepSeek / OpenAI를 연동해 AI가 기록을 분석하고 다음 라운드를 제안합니다">AI 코치</button><button type="button" class="pageTool" data-act="maps-open">맵 구간 / 가상 벽</button><button type="button" class="pageTool" data-act="diagnostics-open">서비스 진단</button><button type="button" class="pageTool" data-act="appearance-open">외형 설정</button><button type="button" class="pageTool inboxTool" id="inboxTool" data-act="inbox-open" title="작업 알림 및 실행 로그를 확인합니다">Inbox<span class="inboxBadge" id="inboxBadge" hidden>0</span></button></div>
 </div>
 <div class="layout">
   <main id="main">
@@ -329,6 +329,20 @@
     <button type="button" class="small taskDialogClose" data-act="cli-close" aria-label="명령줄 미리보기 닫기">×</button>
   </div>
   <div class="analysisBody" id="cliPreviewBody"></div>
+</dialog>
+<dialog id="inboxDialog" class="inboxDialog" aria-labelledby="inboxDialogTitle">
+  <div class="inboxDialogHead">
+    <div><h2 id="inboxDialogTitle">작업 로그 · Inbox</h2><p class="dim" id="inboxDialogMeta">최근 작업 알림과 오류 기록</p></div>
+    <div class="inboxDialogTools">
+      <div class="segmented inboxFilterSwitch" role="group" aria-label="로그 필터">
+        <button type="button" class="on" data-inbox-filter="all" aria-pressed="true">전체</button>
+        <button type="button" data-inbox-filter="bad" aria-pressed="false">오류만</button>
+      </div>
+      <button type="button" class="small" data-act="inbox-clear">비우기</button>
+      <button type="button" class="small" data-act="inbox-close">닫기</button>
+    </div>
+  </div>
+  <div class="inboxDialogBody" id="inboxList"></div>
 </dialog>
 <div id="toasts"></div>
 

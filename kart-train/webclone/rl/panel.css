@@ -876,7 +876,7 @@ section { scroll-margin-top: calc(var(--top-height) + 16px); }
 .note time { flex: none; color: var(--dim); font: 12px Consolas, monospace; padding-top: 2px; }
 .note pre { margin: 0; white-space: pre-wrap; word-break: break-word; font: inherit; }
 .note.bad pre { color: #ff9c96; }
-#toasts { position: fixed; right: 18px; bottom: 18px; z-index: 9; display: flex; flex-direction: column; gap: 8px; max-width: 460px; }
+#toasts { position: fixed; left: 18px; bottom: 18px; z-index: 15; display: flex; flex-direction: column; gap: 8px; max-width: min(460px, calc(100vw - 36px)); }
 .toast { padding: 10px 14px; border-radius: 10px; background: var(--raised); border: 1px solid var(--good); box-shadow: 0 8px 24px rgba(0, 0, 0, .45); white-space: pre-wrap; word-break: break-word; }
 .toast.bad { border-color: var(--bad); }
 .toast.warn { border-color: var(--warn); }
@@ -1273,3 +1273,26 @@ body[data-train-mode="base"] .taskPrimaryDock, body[data-train-mode="lora"] .tas
 .historyRow.selected:hover { background: #4c9aff1c; }
 .trashBatchList { margin: 0 0 10px; padding: 8px 12px 8px 24px; max-height: 180px; overflow-y: auto; border: 1px solid var(--line); border-radius: 8px; background: #0b1019; font-size: 12px; line-height: 1.6; }
 .trashBatchList code { word-break: break-all; }
+
+/* Top-right Inbox button & work log dialog */
+.inboxTool { display: inline-flex; align-items: center; gap: 6px; }
+.inboxTool.hasUnread { border-color: #4c9aff66; color: #cfe2ff; }
+.inboxBadge { display: inline-flex; align-items: center; justify-content: center; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 999px; background: #4c9aff; color: #08111f; font-size: 11px; font-weight: 700; line-height: 1; font-variant-numeric: tabular-nums; }
+.inboxBadge.hasError { background: var(--bad, #ff6b6b); color: #fff; }
+.inboxDialog { width: min(640px, calc(100vw - 24px)); max-height: min(78vh, 720px); padding: 0; border: 1px solid var(--line); border-radius: 14px; background: #101622; color: var(--text); box-shadow: 0 24px 64px #000c; }
+.inboxDialog::backdrop { background: #030915bd; backdrop-filter: blur(3px); }
+.inboxDialogHead { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding: 16px 18px 12px; border-bottom: 1px solid var(--line); }
+.inboxDialogHead h2 { margin: 0; font-size: 16px; }
+.inboxDialogHead p { margin: 4px 0 0; font-size: 12px; }
+.inboxDialogTools { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.inboxDialogBody { padding: 12px 18px 18px; max-height: calc(min(78vh, 720px) - 86px); overflow-y: auto; display: flex; flex-direction: column; gap: 8px; }
+.inboxEmpty { margin: 18px 0; text-align: center; font-size: 13px; }
+.inboxItem { padding: 10px 12px; border: 1px solid var(--line); border-left: 3px solid var(--good, #3fb950); border-radius: 9px; background: #0b1019; }
+.inboxItem.warn { border-left-color: var(--warn, #ff9a2e); }
+.inboxItem.bad { border-left-color: var(--bad, #ff6b6b); background: #1a1014; }
+.inboxItemHead { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 4px; }
+.inboxItemHead time { color: var(--dim); font: 11px Consolas, monospace; }
+.inboxTag { font-size: 11px; font-weight: 700; padding: 1px 6px; border-radius: 999px; background: #3fb95022; color: #7ee787; }
+.inboxTag.warn { background: #ff9a2e22; color: #ffb86c; }
+.inboxTag.bad { background: #ff6b6b26; color: #ff9c96; }
+.inboxItem pre { margin: 0; white-space: pre-wrap; word-break: break-word; font-family: inherit; font-size: 12.5px; line-height: 1.5; }

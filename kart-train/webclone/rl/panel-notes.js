@@ -1,7 +1,122 @@
-// Operation toasts and the persistent note list.
+// Operation toasts (bottom-left) and persistent Inbox log.
+const INBOX_STORAGE_KEY = "panel.inboxNotes";
+const INBOX_MAX = 100;
+
+function loadInboxNotes() {
+  if (Array.isArray(S.inboxNotes)) return S.inboxNotes;
+  try {
+    const raw = JSON.parse(localStorage.getItem(INBOX_STORAGE_KEY) || "[]");
+    S.inboxNotes = Array.isArray(raw) ? raw.slice(0, INBOX_MAX) : [];
+  } catch {
+    S.inboxNotes = [];
+  }
+  if (typeof S.inboxUnread !== "number") S.inboxUnread = 0;
+  if (typeof S.inboxUnreadError !== "boolean") S.inboxUnreadError = false;
+  if (!S.inboxFilter) S.inboxFilter = "all";
+  return S.inboxNotes;
+}
+
+function saveInboxNotes() {
+  try {
+    localStorage.setItem(INBOX_STORAGE_KEY, JSON.stringify((S.inboxNotes || []).slice(0, INBOX_MAX)));
+  } catch {
+    // Ignore storage quota errors.
+  }
+}
+
+function syncInboxBadge() {
+  const badge = $("#inboxBadge");
+  const btn = $("#inboxTool");
+  if (!badge) return;
+  const unread = Number(S.inboxUnread) || 0;
+  badge.hidden = unread <= 0;
+  badge.textContent = unread > 99 ? "99+" : String(unread);
+  badge.classList.toggle("hasError", Boolean(S.inboxUnreadError));
+  if (btn) btn.classList.toggle("hasUnread", unread > 0);
+}
+
+function renderInboxDialog() {
+  const list = $("#inboxList");
+  const meta = $("#inboxDialogMeta");
+  if (!list) return;
+  const all = loadInboxNotes();
+  const filter = S.inboxFilter === "bad" ? "bad" : "all";
+  const items = filter === "bad" ? all.filter(item => !item.ok) : all;
+  const errCount = all.filter(item => !item.ok).length;
+  if (meta) {
+    meta.textContent = all.length
+      ? `총 ${all.length}건${errCount ? ` · 오류 ${errCount}건` : ""}`
+      : "기록된 작업 로그가 없습니다.";
+  }
+  for (const btn of document.querySelectorAll("[data-inbox-filter]")) {
+    const on = btn.dataset.inboxFilter === filter;
+    btn.classList.toggle("on", on);
+    btn.setAttribute("aria-pressed", String(on));
+  }
+  if (!items.length) {
+    list.innerHTML = `<p class="dim inboxEmpty">${filter === "bad" ? "오류 로그가 없습니다." : "클릭한 버튼과 작업 알림(큐 등록, 중지, 연장, 오류 등)이 여기에 기록됩니다."}</p>`;
+    return;
+  }
+  list.innerHTML = items.map(item => {
+    const cls = !item.ok ? "bad" : item.tone === "warn" ? "warn" : "ok";
+    const tag = !item.ok ? "오류" : item.tone === "warn" ? "주의" : "알림";
+    const stamp = item.date ? `${item.date} ${item.at}` : item.at;
+    return `<div class="inboxItem ${cls}"><div class="inboxItemHead"><span class="inboxTag ${cls}">${tag}</span><time>${esc(stamp || "")}</time></div><pre>${esc(item.text || "")}</pre></div>`;
+  }).join("");
+}
+
+function openInboxDialog() {
+  loadInboxNotes();
+  S.inboxUnread = 0;
+  S.inboxUnreadError = false;
+  syncInboxBadge();
+  renderInboxDialog();
+  const dialog = $("#inboxDialog");
+  if (dialog && !dialog.open) dialog.showModal();
+}
+
+function closeInboxDialog() {
+  const dialog = $("#inboxDialog");
+  if (dialog?.open) dialog.close();
+}
+
+function clearInboxNotes() {
+  S.inboxNotes = [];
+  S.inboxUnread = 0;
+  S.inboxUnreadError = false;
+  saveInboxNotes();
+  syncInboxBadge();
+  renderInboxDialog();
+}
+
+function setInboxFilter(filter) {
+  S.inboxFilter = filter === "bad" ? "bad" : "all";
+  renderInboxDialog();
+}
+
 function note(ok, text, tone) {
-  S.notes.unshift({ ok, text, at: new Date().toTimeString().slice(0, 8) });
+  const now = new Date();
+  const at = now.toTimeString().slice(0, 8);
+  const date = `${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+  const entry = { ok: Boolean(ok), text: String(text || ""), tone: tone || "", at, date };
+
+  S.notes.unshift(entry);
   S.notes.length = Math.min(S.notes.length, 12);
+
+  const inbox = loadInboxNotes();
+  inbox.unshift(entry);
+  if (inbox.length > INBOX_MAX) inbox.length = INBOX_MAX;
+  saveInboxNotes();
+
+  const dialog = $("#inboxDialog");
+  if (dialog?.open) {
+    renderInboxDialog();
+  } else {
+    S.inboxUnread = (Number(S.inboxUnread) || 0) + 1;
+    if (!entry.ok) S.inboxUnreadError = true;
+    syncInboxBadge();
+  }
+
   const toast = document.createElement("div");
   toast.className = "toast" + (ok ? "" : " bad") + (tone ? " " + tone : "");
   toast.textContent = text;
