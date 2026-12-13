@@ -432,6 +432,13 @@ class Hub:
         self.packed = (None, "", b"")
         self.stopping = False
 
+    def wake_workers(self):
+        try:
+            STATE.mkdir(parents=True, exist_ok=True)
+            (STATE / "WAKE").write_text(f"{time.time():.6f}\n", encoding="utf-8")
+        except OSError:
+            pass
+
     def save(self):
         # On Windows a reader (the panel, diagnostics, a backup tool) can hold
         # hub.json open for a few milliseconds. MoveFileEx then fails with
@@ -734,6 +741,7 @@ class Hub:
                     args += [flag, str(value)]
             jobs[job] = {"worker": worker, "args": args, "status": "queued", "submitted": now}
             self.save()
+            self.wake_workers()
             return {"lines": [f"queued {job} on {worker}"]}
         if command == "delete-job":
             name = body.get("job")
@@ -765,6 +773,7 @@ class Hub:
                 return {"error": f"{body.get('job')} is not an active job"}
             job["status"] = "stopped" if job["status"] == "queued" else "stopping"
             self.save()
+            self.wake_workers()
             return {"lines": [f"{body['job']}: {job['status']}"]}
         if command == "extend":
             job_name = body.get("job")
@@ -805,6 +814,7 @@ class Hub:
             job["args"] = args
             job["extended_hours"] = new_hours
             self.save()
+            self.wake_workers()
             return {"ok": True, "job": job_name, "hours": new_hours, "added": delta,
                     "lines": [f"{job_name}: +{delta:.2f}시간 연장됨 (총 {new_hours:.2f}시간)"]}
         if command == "status":

@@ -928,6 +928,7 @@ class Worker:
                     approved = hello["approved"]
                     tell("호스트 연결됨, 작업 대기 중." if approved else f"호스트 연결됨, 승인 대기 중 (로컬 이름 {self.headers['X-Worker']})…")
                 if approved:
+                    self._last_wake_stamp = self._wake_stamp()
                     self.step()
                     if self.shutdown_requested:
                         self.shutdown()
@@ -947,17 +948,30 @@ class Worker:
                     say(f"학습 상태 페이지 스냅샷 저장 실패: {error}")
             self._wait_next_poll(5.0)
 
+    def _wake_stamp(self):
+        wake_path = Path(__file__).resolve().parent / "state" / "WAKE"
+        try:
+            st = wake_path.stat()
+            return (st.st_mtime_ns, st.st_size)
+        except OSError:
+            return None
+
     def _wait_next_poll(self, seconds=5.0):
         deadline = time.monotonic() + seconds
+        last_wake = getattr(self, "_last_wake_stamp", None)
         while True:
             if any(t.process is not None and t.process.poll() is not None for t in self.trainings):
                 return
             if any(t.finished is not None for t in self.trainings):
                 return
+            cur_wake = self._wake_stamp()
+            if cur_wake is not None and cur_wake != last_wake:
+                self._last_wake_stamp = cur_wake
+                return
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 return
-            time.sleep(min(0.4, remaining))
+            time.sleep(min(0.3, remaining))
 
     def stop_dashboard(self):
         if not self.dashboard or self.dashboard.poll() is not None:

@@ -126,7 +126,7 @@ async function act(button, body, question) {
   button.disabled = false;
   await refresh();
   if (["stop", "start", "next", "custom", "drill", "extend"].includes(body?.action)) {
-    scheduleFastRefresh(6, 1000);
+    scheduleFastRefresh(12, 800);
   }
 }
 
@@ -434,9 +434,11 @@ function setView(view, focus = false) {
   if (S.view === "history" || S.view === "current") {
     S.jobFilter = S.view === "history" ? "history" : "running";
     localStorage.setItem("panel.jobFilter", S.jobFilter);
+    if (S.view === "current") renderActiveJobs();
     renderGlobalTasks();
     if (S.view === "current" && S.o) scheduleTaskCurves("activeJobs", S.o.activeJobs || []);
     if (S.d) { renderTaskFilters(); renderJobs(); if (S.d.game) drawProgress(); }
+    void refresh();
   }
   if (S.view === "dimensions") renderDimensionsPage();
   if (S.view === "spectate") {
@@ -1515,11 +1517,15 @@ function renderActiveJobs() {
   const running = [...(S.o?.activeJobs || [])].sort((a, b) =>
     (Number.isFinite(a.best) ? a.best : Infinity) - (Number.isFinite(b.best) ? b.best : Infinity)
     || a.name.localeCompare(b.name));
+  const sig = running.map(j => `${j.name}:${j.status}`).join("|");
+  const changed = S._activeJobsSig !== sig;
+  S._activeJobsSig = sig;
+  if (!changed && document.activeElement?.matches?.(".extendHours")) return;
   $("#activeJobs").ariaBusy = "false";
   const cards = running.map(job => jobCardHTML(job, false)
     .replace('<div class="runActions">', `<div class="runActions">${evolutionButton(job)}`)).join("");
   put("activeJobs", `<div class="runningBox"><div class="runningHead"><div class="runningTitle"><h2>현재 작업</h2><span class="runningSub">진행 중 <span class="runningCount"><b>${running.length}</b>개</span></span></div><div class="runningActions">${driverUpdateControls()}</div></div>
-    ${running.length ? `<div class="runCards">${cards}</div>` : '<div class="runningEmpty" role="status"><b>진행 중인 작업이 없습니다</b><span>“새 작업” 탭에서 트랙과 카트를 선택해 훈련을 시작하면 여기에 표시됩니다.</span></div>'}</div>`);
+    ${running.length ? `<div class="runCards">${cards}</div>` : '<div class="runningEmpty" role="status"><b>진행 중인 작업이 없습니다</b><span>“새 작업” 탭에서 트랙과 카트를 선택해 훈련을 시작하면 여기에 표시됩니다.</span></div>'}</div>`, changed);
   scheduleTaskCurves("activeJobs", running);
   tickCountdowns();
 }
