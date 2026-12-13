@@ -3,6 +3,108 @@ const COLORS = ["#4c9aff", "#ff9a2e", "#3fb950", "#d58cff", "#ffd84d", "#ff6f91"
 const KIND = ["가속 없음", "부스터", "순간 부스터", "출발 부스터"];
 const KIND_LINE = ["#e8eef5", "#ff9a2e", "#ffd84d", "#ff6fb1"], KIND_STRIP = ["#27313d", "#ff9a2e", "#ffd84d", "#ff6fb1"];
 
+
+const EXTEND_DEFAULT_HOURS = "1.00";
+function extendHoursStore() {
+  if (!S.extendHours) S.extendHours = {};
+  return S.extendHours;
+}
+function extendHoursValue(jobName) {
+  const saved = extendHoursStore()[jobName];
+  return saved == null || saved === "" ? EXTEND_DEFAULT_HOURS : saved;
+}
+function normalizeExtendHours(raw) {
+  const num = Number.parseFloat(String(raw ?? "").replace(",", "."));
+  if (!Number.isFinite(num) || num <= 0) return null;
+  return Math.min(Math.max(Math.round(num * 100) / 100, 0.01), 1000);
+}
+function formatExtendDateTime(ms) {
+  return new Date(ms).toLocaleString("ko-KR", {
+    year: "numeric", month: "2-digit", day: "2-digit",
+    weekday: "short", hour: "2-digit", minute: "2-digit", hour12: false,
+  });
+}
+function findJobInfo(jobName) {
+  return (S.o?.active || []).find(j => j.name === jobName)
+    || (S.d?.jobs || []).find(j => j.name === jobName)
+    || null;
+}
+function extendControlHtml(job) {
+  if (!job || !job.active || job.status === "stopping") return "";
+  const val = extendHoursValue(job.name);
+  return `<span class="extendBox"><input type="number" class="extendHours" min="0.01" max="1000" step="0.25" value="${esc(val)}" data-extend-job="${esc(job.name)}" aria-label="${esc(job.name)} 연장 시간(시간)" title="연장할 시간 입력 (소수 둘째 자리, 예: 1.00)"><button class="small extendBtn" data-act="extend" data-job="${esc(job.name)}" aria-label="작업 연장 ${esc(job.name)}">연장</button></span>`;
+}
+function ensureExtendDialog() {
+  let dialog = $("#extendDialog");
+  if (dialog) return dialog;
+  dialog = document.createElement("dialog");
+  dialog.id = "extendDialog";
+  dialog.className = "extendDialog";
+  dialog.innerHTML = `<div class="extendDialogBody">
+    <h3 class="extendDialogTitle">학습 시간 연장</h3>
+    <p class="extendDialogJob" id="extendDialogJob"></p>
+    <div class="extendDialogGrid">
+      <div class="extendDialogRow"><span>연장 시간</span><b id="extendDialogDelta"></b></div>
+      <div class="extendDialogRow"><span>총 목표 시간</span><b id="extendDialogTotal"></b></div>
+      <div class="extendDialogRow"><span>기존 종료 예정</span><span id="extendDialogOldEnd"></span></div>
+      <div class="extendDialogRow highlight"><span>연장 후 종료 예정</span><b id="extendDialogNewEnd"></b></div>
+    </div>
+    <p class="dim extendDialogHint" id="extendDialogHint"></p>
+    <div class="extendDialogActions">
+      <button type="button" class="small" id="extendDialogCancel">취소</button>
+      <button type="button" class="small primary" id="extendDialogConfirm">연장</button>
+    </div>
+  </div>`;
+  document.body.appendChild(dialog);
+  dialog.querySelector("#extendDialogCancel").addEventListener("click", () => {
+    S.extendPending = null;
+    dialog.close();
+  });
+  dialog.querySelector("#extendDialogConfirm").addEventListener("click", async () => {
+    const pending = S.extendPending;
+    S.extendPending = null;
+    dialog.close();
+    if (!pending) return;
+    await act(pending.button, { action: "extend", job: pending.job, hours: pending.addHours });
+  });
+  dialog.addEventListener("cancel", () => { S.extendPending = null; });
+  return dialog;
+}
+function openExtendDialog(button, jobName) {
+  const input = button?.closest(".extendBox")?.querySelector("input.extendHours");
+  const raw = input ? input.value : extendHoursValue(jobName);
+  const addHours = normalizeExtendHours(raw);
+  if (addHours == null) {
+    note(false, "연장 시간은 0.01시간 이상의 숫자로 입력해 주세요.");
+    if (input) input.focus();
+    return;
+  }
+  const formatted = addHours.toFixed(2);
+  extendHoursStore()[jobName] = formatted;
+  if (input) input.value = formatted;
+  const job = findJobInfo(jobName);
+  const currentPlanned = Number(job?.planned) || 0;
+  const newPlanned = Math.round((currentPlanned + addHours) * 100) / 100;
+  const startedSec = Number(job?.started) || 0;
+  const isQueued = !startedSec || job?.status === "queued";
+  const baseMs = isQueued ? Date.now() : startedSec * 1000;
+  const oldEndMs = baseMs + currentPlanned * 3600 * 1000;
+  const newEndMs = baseMs + newPlanned * 3600 * 1000;
+  const dialog = ensureExtendDialog();
+  dialog.querySelector("#extendDialogJob").textContent = jobName;
+  dialog.querySelector("#extendDialogDelta").textContent = `+${formatted}시간`;
+  dialog.querySelector("#extendDialogTotal").textContent = `${currentPlanned.toFixed(2)}시간 → ${newPlanned.toFixed(2)}시간`;
+  dialog.querySelector("#extendDialogOldEnd").textContent = isQueued ? `시작 후 ${currentPlanned.toFixed(2)}시간` : formatExtendDateTime(oldEndMs);
+  dialog.querySelector("#extendDialogNewEnd").textContent = isQueued
+    ? `${formatExtendDateTime(newEndMs)} (지금 시작 기준)`
+    : formatExtendDateTime(newEndMs);
+  dialog.querySelector("#extendDialogHint").textContent = isQueued
+    ? "대기 중인 작업의 목표 시간이 늘어나며, 워커가 시작할 때 연장된 시간으로 실행됩니다."
+    : "실행 중인 학습을 중단하거나 Adam을 초기화하지 않고 다음 라운드부터 연장된 종료 시각이 적용됩니다.";
+  S.extendPending = { button, job: jobName, addHours };
+  if (!dialog.open) dialog.showModal();
+}
+
 async function act(button, body, question) {
   if (question && !confirm(question)) return;
   const label = button.textContent;
@@ -1352,7 +1454,7 @@ function jobCardHTML(j, history = false) {
         <div class="runRaceSettings" aria-label="경기 설정"><span class="runSetting mode"><span>모드</span><b>${esc(race.mode)}</b></span><span class="runSetting speed"><span>속도</span><b>${esc(race.speed)}</b></span><span class="runSetting"><span>빈도</span><b>${esc(race.frequency)}</b></span>${petSetting}</div>
         <div class="runCardMeta">${meta}</div>
       </div>
-      <div class="runActions">${loraExportBtns}${j.model ? `<button class="small" data-act="export-model" data-job="${esc(j.name)}" data-which="best" title="${j.trainMode === "lora" ? "자동 병합된 전체 최고 모델(best.pt) 다운로드" : "이 작업의 최고 기록 모델 PT 다운로드"}">${j.trainMode === "lora" ? "병합 PT 내보내기" : "최고 PT 내보내기"}</button>` : ""}${j.last ? `<button class="small" data-act="export-model" data-job="${esc(j.name)}" data-which="last" title="이 작업의 마지막 모델 PT 다운로드">마지막 PT 내보내기</button>` : ""}${j.model ? `<button class="small" data-act="export-keys" data-job="${esc(j.name)}" title="최고 모델로 로컬에서 1회 주행(수 초 소요)해 틱별 키 입력 및 차량 상태 JSON 다운로드">키 입력 내보내기</button>` : ""}<button class="small" data-act="analysis-job" data-job="${esc(j.name)}">기록 분석</button><button class="small" data-act="lineage" data-job="${esc(j.name)}">계보 보기</button>${!history && j.active ? `<button class="small danger" data-act="stop" data-job="${esc(j.name)}" aria-label="작업 중지 ${esc(j.name)}">중지</button>` : ""}</div>
+      <div class="runActions">${loraExportBtns}${j.model ? `<button class="small" data-act="export-model" data-job="${esc(j.name)}" data-which="best" title="${j.trainMode === "lora" ? "자동 병합된 전체 최고 모델(best.pt) 다운로드" : "이 작업의 최고 기록 모델 PT 다운로드"}">${j.trainMode === "lora" ? "병합 PT 내보내기" : "최고 PT 내보내기"}</button>` : ""}${j.last ? `<button class="small" data-act="export-model" data-job="${esc(j.name)}" data-which="last" title="이 작업의 마지막 모델 PT 다운로드">마지막 PT 내보내기</button>` : ""}${j.model ? `<button class="small" data-act="export-keys" data-job="${esc(j.name)}" title="최고 모델로 로컬에서 1회 주행(수 초 소요)해 틱별 키 입력 및 차량 상태 JSON 다운로드">키 입력 내보내기</button>` : ""}<button class="small" data-act="analysis-job" data-job="${esc(j.name)}">기록 분석</button><button class="small" data-act="lineage" data-job="${esc(j.name)}">계보 보기</button>${!history && j.active ? `${extendControlHtml(j)}<button class="small danger" data-act="stop" data-job="${esc(j.name)}" aria-label="작업 중지 ${esc(j.name)}">중지</button>` : ""}</div>
     </div>
     <div class="runMain">
       <section class="runPerformance" aria-label="기록 현황">
@@ -2016,7 +2118,7 @@ function renderJobs() {
       <td class="num jobScore" title="${job.best == null ? "기록 없음" : sec(job.best) + "초"}">${raceTime(job.best)}${job.best == null ? "" : collisionLabel(job.collisions?.best) + resourceSummary(job.resources?.best)}${job.oldRules ? "<small>구 규칙</small>" : ""}</td>
       <td class="num">${raceTime(recent.median)}${recent.finished < recent.races ? `<small>${recent.races}회 중 ${recent.finished}회 완주</small>` : ""}${job.resources?.recent?.recorded ? `<small class="finishInfo" title="최근 ${S.d.recent}회 평가 중 부스터 잔량 기록이 있는 완주만 집계합니다 (미기록은 0으로 계산하지 않음).">잔여 0: ${job.resources.recent.zero} / ${job.resources.recent.recorded}회</small>` : ""}</td>
       <td class="num">${!last ? "—" : (last[1] === "finished" ? raceTime(last[2]) : `<span class="dim">미완주</span>`) + collisionLabel(job.collisions?.last) + resourceSummary(job.resources?.last)}</td>
-      <td><div class="jobActions">${!S.d.outdated && job.model ? `<button class="small" data-act="export-model" data-job="${esc(job.name)}" data-which="best" title="이 작업의 최고 모델 PT 다운로드">최고 PT 내보내기</button>` : ""}${!S.d.outdated && job.last ? `<button class="small" data-act="export-model" data-job="${esc(job.name)}" data-which="last" title="이 작업의 마지막 모델 PT 다운로드">마지막 PT 내보내기</button>` : ""}${!S.d.outdated && job.model ? `<button class="small" data-act="export-keys" data-job="${esc(job.name)}" title="최고 모델로 로컬에서 1회 주행(수 초 소요)해 틱별 키 입력 및 차량 상태 JSON 다운로드">키 입력 내보내기</button>` : ""}${more}${job.active ? `<button class="small danger" data-act="stop" data-job="${esc(job.name)}" data-kart="${job.kart}">중지</button>` : ""}</div></td></tr>${historyCurve}`;
+      <td><div class="jobActions">${!S.d.outdated && job.model ? `<button class="small" data-act="export-model" data-job="${esc(job.name)}" data-which="best" title="이 작업의 최고 모델 PT 다운로드">최고 PT 내보내기</button>` : ""}${!S.d.outdated && job.last ? `<button class="small" data-act="export-model" data-job="${esc(job.name)}" data-which="last" title="이 작업의 마지막 모델 PT 다운로드">마지막 PT 내보내기</button>` : ""}${!S.d.outdated && job.model ? `<button class="small" data-act="export-keys" data-job="${esc(job.name)}" title="최고 모델로 로컬에서 1회 주행(수 초 소요)해 틱별 키 입력 및 차량 상태 JSON 다운로드">키 입력 내보내기</button>` : ""}${more}${job.active ? `${extendControlHtml(job)}<button class="small danger" data-act="stop" data-job="${esc(job.name)}" data-kart="${job.kart}">중지</button>` : ""}</div></td></tr>${historyCurve}`;
   }).join("")}</tbody></table></div>${jobs.some(job => job.oldRules) ? `<p class="dim" style="margin-top:10px;font-size:12px">"구 규칙" 기록은 이전 훈련 규칙의 결과이므로 새 규칙 기록과 구분해 비교하세요.</p>` : ""}`
     : `<div class="jobsEmpty">${allDetailJobs().length ? S.jobFilter === "running" ? "현재 트랙에 진행 중인 작업이 없습니다. '전체' 또는 '기록'으로 전환해 기존 기록을 확인하세요." : "현재 필터에 해당하는 작업이 없습니다." : "이 트랙에는 아직 훈련 작업이 없습니다."}</div>`));
   if (openMenu) for (const menu of document.querySelectorAll("#jobs details")) if (menu.dataset.jobMore === openMenu) { menu.open = true; positionJobMenu(menu); }
@@ -2589,6 +2691,7 @@ document.addEventListener("click", event => {
                S.borrow !== null ? `\n${S.d.borrowable.find(k => k.id === S.borrow)?.name || `카트 ${S.borrow}`}의 주행 라인을 시작점으로 참고합니다 (주행법만 참고하며 기록은 현재 카트 물리로 새로 훈련됩니다).` : ""));
       },
       stop: () => act(target, { action: "stop", job: data.job }, `${data.job} 작업을 중지할까요? 지금까지 훈련된 모델은 보존됩니다.`),
+      extend: () => openExtendDialog(target, data.job),
       replay: () => act(target, { action: "replay", track, kart: S.kart, repeat: taskRepeatNow(), ...taskRaceNow() }),
       probe: () => act(target, { action: "probe", track, kart: S.kart, repeat: taskRepeatNow(), ...taskRaceNow() },
         `${kartName()}(으)로 [${name}]의 최근 1단계 훈련 체크포인트 진단 주행을 실행할까요? 리플레이는 최장 진행 거리 확인용이며 최단 기록에는 반영되지 않습니다.`),
@@ -2739,6 +2842,7 @@ document.addEventListener("input", event => {
   if (event.target.id === "kartPickerSearch") { S.kartPickerPage = 0; renderKartPicker(); }
   else if (event.target.id === "mapPickerSearch") { S.mapPickerPage = 0; renderMapPicker(); }
   else if (event.target.dataset.hours) { S.hours[event.target.dataset.hours] = Math.min(Math.max(parseFloat(event.target.value) || 1, 0.1), 24); syncTaskPrimary(); }
+  else if (event.target.dataset.extendJob) { extendHoursStore()[event.target.dataset.extendJob] = event.target.value; }
   else if (event.target.dataset.knob) { S.custom.values[event.target.dataset.knob] = event.target.value; customNote(); }
   else if (event.target.id === "customHours") { S.custom.hours = parseFloat(event.target.value); syncTaskPrimary(); }
   else if (event.target.id === "customTag") S.custom.tag = event.target.value.trim();
@@ -2771,6 +2875,12 @@ document.addEventListener("change", event => {
   if (["mapPickerItem", "mapPickerSpeed"].includes(event.target.id)) { S.mapPickerPage = 0; renderMapPicker(); }
   else if (event.target.dataset?.build) { const field = event.target.dataset.build, value = event.target.value; event.target.blur(); changeKartBuild(field, value); }
   else if (event.target.id === "bestKsvJob") { S.transferJob = event.target.value; event.target.blur(); renderKsvTools(); }
+  else if (event.target.dataset?.extendJob) {
+    const norm = normalizeExtendHours(event.target.value);
+    const formatted = norm != null ? norm.toFixed(2) : EXTEND_DEFAULT_HOURS;
+    event.target.value = formatted;
+    extendHoursStore()[event.target.dataset.extendJob] = formatted;
+  }
   else if (event.target.id === "taskFreqSelect") { setTaskFrequency(event.target.value); event.target.blur(); refreshTrainingLists(); }
   else if (event.target.id === "taskPetSelect") { setTaskPet(event.target.value); event.target.blur(); refreshTrainingLists(); }
   else if (event.target.id === "taskModeSelect" || event.target.id === "taskSpeedSelect") {

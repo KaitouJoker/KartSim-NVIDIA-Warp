@@ -3393,6 +3393,22 @@ def act(body):
         if result["ok"]:
             autopilot().note_stopped(body["job"])  # its plan must not start the next step by itself
         return result
+    if action == "extend" and body.get("job") in data["jobs"]:
+        try:
+            add_hours = round(float(body.get("hours", 0)), 2)
+        except (TypeError, ValueError):
+            return {"ok": False, "text": "연장 시간은 숫자로 입력해 주세요."}
+        if add_hours < 0.01 or add_hours > 1000:
+            return {"ok": False, "text": "연장 시간은 0.01시간 이상 1000시간 이하로 입력해 주세요."}
+        try:
+            resp = farm.ask({"cmd": "extend", "job": body["job"], "hours": add_hours})
+        except SystemExit as err:
+            return {"ok": False, "text": str(err) or "작업 시간을 연장하지 못했습니다."}
+        if isinstance(resp, dict) and resp.get("error"):
+            return {"ok": False, "text": str(resp["error"])}
+        lines = resp.get("lines", []) if isinstance(resp, dict) else []
+        return {"ok": True, "hours": resp.get("hours") if isinstance(resp, dict) else None,
+                "text": "\n".join(lines) or f"{body['job']}: +{add_hours:.2f}시간 연장됨"}
     if action == "approve" and body.get("machine") in data["workers"]:
         return run("approve", body["machine"], script=farm.HERE / "farm.py")
     if action == "worker-environment":

@@ -1246,3 +1246,22 @@ body[data-train-mode="base"] .taskPrimaryDock, body[data-train-mode="lora"] .tas
 .phaseSummary { margin: 0; font-size: 12px; color: #a7c4e6; font-variant-numeric: tabular-nums; line-height: 1.5; }
 .phaseSummary.dim { color: var(--dim); }
 @media(max-width:720px) { .phaseControls { grid-template-columns: minmax(0, 1fr); } }
+
+/* Active job duration extension controls & confirmation dialog */
+.extendBox { display: inline-flex; align-items: center; gap: 4px; }
+.extendHours { width: 68px; height: 28px; padding: 2px 6px; border: 1px solid var(--line); border-radius: 7px; background: #0d131d; color: var(--text); font-size: 12px; font-variant-numeric: tabular-nums; text-align: right; }
+.extendHours:focus { outline: none; border-color: var(--accent, #4c9aff); }
+.extendBtn { color: #7db1ff; border-color: #4c9aff4d; background: #4c9aff14; }
+.extendBtn:hover { background: #4c9aff26; }
+.extendDialog { width: min(440px, calc(100vw - 24px)); padding: 0; border: 1px solid var(--line); border-radius: 14px; background: #101622; color: var(--text); box-shadow: 0 24px 64px #000c; }
+.extendDialog::backdrop { background: #030915bd; backdrop-filter: blur(3px); }
+.extendDialogBody { padding: 20px 22px 18px; display: flex; flex-direction: column; gap: 12px; }
+.extendDialogTitle { margin: 0; font-size: 16px; }
+.extendDialogJob { margin: -4px 0 0; font-size: 12px; color: var(--muted, #9aa6b8); word-break: break-all; }
+.extendDialogGrid { display: flex; flex-direction: column; gap: 8px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 10px; background: #0b1019; }
+.extendDialogRow { display: flex; justify-content: space-between; align-items: center; gap: 12px; font-size: 13px; }
+.extendDialogRow span:first-child { color: var(--muted, #9aa6b8); }
+.extendDialogRow.highlight { padding-top: 8px; border-top: 1px solid var(--line); font-size: 14px; }
+.extendDialogRow.highlight b { color: #7db1ff; }
+.extendDialogHint { margin: 0; font-size: 12px; line-height: 1.5; }
+.extendDialogActions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }

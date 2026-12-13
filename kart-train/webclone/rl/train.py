@@ -1360,6 +1360,22 @@ def main():
             time.sleep(0.1)
         started = time.time()
     deadline = started + args.hours * 3600
+
+    def _effective_deadline():
+        nonlocal deadline
+        for candidate in (out / "extend-hours.json", weight_dir / "extend-hours.json"):
+            if not candidate.exists():
+                continue
+            try:
+                req = json.loads(candidate.read_text("utf-8"))
+                target_h = float(req.get("hours", 0))
+            except (OSError, ValueError, TypeError):
+                continue
+            if target_h > args.hours + 1e-6:
+                args.hours = target_h
+                deadline = started + args.hours * 3600
+                print(f"EXTEND training duration updated to {args.hours:.2f} h", flush=True)
+        return deadline
     load_generation = 0
     load_failed = False
     load_skip_sample = False
@@ -1375,7 +1391,7 @@ def main():
                 print("WARNING load-status update skipped (file busy); training continues", flush=True)
                 load_publish_warned = True
 
-    while (time.time() < deadline and not (out / "STOP").exists() and not (weight_dir / "STOP").exists()
+    while (time.time() < _effective_deadline() and not (out / "STOP").exists() and not (weight_dir / "STOP").exists()
            and (args.max_rounds <= 0 or state["rounds"] < args.max_rounds)):
         if args.auto_load:
             try:

@@ -799,6 +799,13 @@ class Worker:
                 request = reply["load_profiles"][training.job["name"]]
                 if not target.exists() or target.read_text("utf-8") != json.dumps(request):
                     write_text_best_effort(target, json.dumps(request))
+        for training in self.trainings:
+            if training.process and training.job["name"] in reply.get("extend_hours", {}) and not draining:
+                run = training.pack / "runs" / training.job["name"]
+                target = run / "extend-hours.json"
+                payload = json.dumps({"hours": float(reply["extend_hours"][training.job["name"]])})
+                if not target.exists() or target.read_text("utf-8") != payload:
+                    write_text_best_effort(target, payload)
 
     def start_python_setup(self):
         # Keep heartbeats, the panel and shutdown responsive while large wheels download.

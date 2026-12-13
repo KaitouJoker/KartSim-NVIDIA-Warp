@@ -606,9 +606,13 @@ class Hub:
                 jobs[job_name]["args"] = replace_profile(jobs[job_name]["args"], training_profile(record))
             jobs[job_name].update(status="running", started=time.time(), report=time.time())
             assigned.append({"name": job_name, "args": jobs[job_name]["args"], "reserve_percent": 0})
+        extend_hours = {n: mine[n]["extended_hours"] for n in active
+                        if mine[n]["status"] == "running" and mine[n].get("extended_hours") is not None}
         reply = ({"package": self.package()[0], "jobs": assigned, "stop": stop, "slots": count,
-                  "resource_wait": record.get("resource_wait", ""), "load_profiles": profiles}
-                 if multiple else {"package": self.package()[0], "job": assigned[0] if assigned else None, "stop": bool(stop)})
+                  "resource_wait": record.get("resource_wait", ""), "load_profiles": profiles,
+                  "extend_hours": extend_hours}
+                 if multiple else {"package": self.package()[0], "job": assigned[0] if assigned else None,
+                                   "stop": bool(stop), "extend_hours": extend_hours})
         if self.stopping and name == socket.gethostname():
             reply["shutdown"] = True
         if python_pending and multiple:
@@ -762,6 +766,47 @@ class Hub:
             job["status"] = "stopped" if job["status"] == "queued" else "stopping"
             self.save()
             return {"lines": [f"{body['job']}: {job['status']}"]}
+        if command == "extend":
+            job_name = body.get("job")
+            job = jobs.get(job_name)
+            if not job or job["status"] not in ("queued", "running"):
+                return {"error": f"{job_name} is not an extendable active job"}
+            try:
+                delta = round(float(body.get("hours", 0)), 2)
+            except (TypeError, ValueError):
+                return {"error": "invalid hours value"}
+            if delta <= 0 or delta > 1000:
+                return {"error": "hours must be between 0.01 and 1000"}
+            args = list(job.get("args", []))
+            old_hours = 1.0
+            replaced = False
+            for idx in range(len(args)):
+                if args[idx] == "--hours" and idx + 1 < len(args):
+                    try:
+                        old_hours = float(args[idx + 1])
+                    except ValueError:
+                        old_hours = 1.0
+                    new_hours = round(old_hours + delta, 2)
+                    args[idx + 1] = f"{new_hours:.2f}"
+                    replaced = True
+                    break
+                if args[idx].startswith("--hours="):
+                    try:
+                        old_hours = float(args[idx].split("=", 1)[1])
+                    except ValueError:
+                        old_hours = 1.0
+                    new_hours = round(old_hours + delta, 2)
+                    args[idx] = f"--hours={new_hours:.2f}"
+                    replaced = True
+                    break
+            if not replaced:
+                new_hours = round(old_hours + delta, 2)
+                args += ["--hours", f"{new_hours:.2f}"]
+            job["args"] = args
+            job["extended_hours"] = new_hours
+            self.save()
+            return {"ok": True, "job": job_name, "hours": new_hours, "added": delta,
+                    "lines": [f"{job_name}: +{delta:.2f}시간 연장됨 (총 {new_hours:.2f}시간)"]}
         if command == "status":
             lines = []
             for name, job in jobs.items():

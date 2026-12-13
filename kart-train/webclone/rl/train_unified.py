@@ -1135,6 +1135,22 @@ def main(args=None) -> None:
     started = time.time()
     deadline = started + float(args.hours) * 3600.0 if float(args.hours) > 0 else float("inf")
 
+    def _effective_deadline() -> float:
+        nonlocal deadline
+        for candidate in (out_dir / "extend-hours.json", weight_dir / "extend-hours.json"):
+            if not candidate.exists():
+                continue
+            try:
+                req = json.loads(candidate.read_text("utf-8"))
+                target_h = float(req.get("hours", 0))
+            except (OSError, ValueError, TypeError):
+                continue
+            if target_h > float(args.hours) + 1e-6:
+                args.hours = target_h
+                deadline = started + float(args.hours) * 3600.0
+                print(f"EXTEND training duration updated to {float(args.hours):.2f} h", flush=True)
+        return deadline
+
     obs = pool.reset_all()
     if (
         spec.is_foundation
@@ -1169,7 +1185,7 @@ def main(args=None) -> None:
         return (weight_dir / "STOP").exists() or (out_dir / "STOP").exists()
 
     try:
-        while not _stop_requested() and time.time() < deadline:
+        while not _stop_requested() and time.time() < _effective_deadline():
             if max_rounds > 0 and state["rounds"] >= max_rounds:
                 break
             round_start = time.time()
