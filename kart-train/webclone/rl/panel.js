@@ -25,7 +25,8 @@ function formatExtendDateTime(ms) {
   });
 }
 function findJobInfo(jobName) {
-  return (S.o?.active || []).find(j => j.name === jobName)
+  return (S.o?.activeJobs || []).find(j => j.name === jobName)
+    || (S.o?.jobs || []).find(j => j.name === jobName)
     || (S.d?.jobs || []).find(j => j.name === jobName)
     || null;
 }
@@ -86,8 +87,11 @@ function openExtendDialog(button, jobName) {
   const currentPlanned = Number(job?.planned) || 0;
   const newPlanned = Math.round((currentPlanned + addHours) * 100) / 100;
   const startedSec = Number(job?.started) || 0;
-  const isQueued = !startedSec || job?.status === "queued";
-  const baseMs = isQueued ? Date.now() : startedSec * 1000;
+  const elapsedHours = Number(job?.hours) || 0;
+  const isQueued = job?.status === "queued" || (!startedSec && elapsedHours <= 0);
+  const baseMs = isQueued
+    ? Date.now()
+    : (startedSec > 0 ? startedSec * 1000 : Date.now() - elapsedHours * 3600 * 1000);
   const oldEndMs = baseMs + currentPlanned * 3600 * 1000;
   const newEndMs = baseMs + newPlanned * 3600 * 1000;
   const dialog = ensureExtendDialog();
@@ -1544,6 +1548,7 @@ function historyRowHTML(job) {
 }
 
 function renderGlobalTasks() {
+  if (document.activeElement?.matches?.(".extendHours")) return;
   const rows = [...(S.o?.jobs || [])];
   const filtered = S.jobFilter === "running" ? rows.filter(row => row.active) : S.jobFilter === "history" ? rows.filter(row => !row.active) : rows;
   const history = S.jobFilter === "history";
