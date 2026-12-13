@@ -156,7 +156,14 @@ export function resourceText<T>(entries: readonly T[], attribute: (entry: T, nam
   return undefined;
 }
 
-/** Keep the switch available on the loading and login screens as well as in game. */
+/** Show the language picker only while the home lobby screen is active. */
+export function setLanguagePickerVisible(visible: boolean, doc?: Document | null): void {
+  const target = doc ?? (typeof document !== "undefined" ? document : undefined);
+  const picker = target?.querySelector?.(".ks-language-picker") as HTMLElement | null | undefined;
+  if (picker) picker.hidden = !visible;
+}
+
+/** Install the language picker hidden by default; LobbyHomeView reveals it on the home screen. */
 export function installLanguagePicker(doc: Document = document): void {
   doc.documentElement.lang = gameLocale();
   doc.title = tr("KartSim 开发版");
@@ -164,6 +171,7 @@ export function installLanguagePicker(doc: Document = document): void {
   if (doc.querySelector(".ks-language-picker")) return;
   const picker = doc.createElement("div");
   picker.className = "ks-language-picker";
+  picker.hidden = true;
   const label = doc.createElement("label");
   label.textContent = tr("语言");
   const select = doc.createElement("select");
@@ -182,7 +190,7 @@ export function installLanguagePicker(doc: Document = document): void {
   label.append(select);
   picker.append(label);
   const style = doc.createElement("style");
-  style.textContent = `.ks-language-picker{position:fixed;top:max(52px,calc(env(safe-area-inset-top) + 52px));right:max(12px,env(safe-area-inset-right));z-index:2147483647;color:#fff;background:rgba(8,19,37,.88);border:1px solid rgba(255,255,255,.3);border-radius:8px;padding:5px 8px;font:13px/1.4 Arial,sans-serif;box-shadow:0 2px 8px #0006}.ks-language-picker label{display:flex;align-items:center;gap:7px}.ks-language-picker select{font:inherit;background:#fff;color:#172238;border:0;border-radius:4px;padding:3px 5px;max-width:130px}`;
+  style.textContent = `.ks-language-picker[hidden]{display:none!important}.ks-language-picker{position:fixed;top:max(52px,calc(env(safe-area-inset-top) + 52px));right:max(12px,env(safe-area-inset-right));z-index:2147483647;color:#fff;background:rgba(8,19,37,.88);border:1px solid rgba(255,255,255,.3);border-radius:8px;padding:5px 8px;font:13px/1.4 Arial,sans-serif;box-shadow:0 2px 8px #0006}.ks-language-picker label{display:flex;align-items:center;gap:7px}.ks-language-picker select{font:inherit;background:#fff;color:#172238;border:0;border-radius:4px;padding:3px 5px;max-width:130px}`;
   doc.head.append(style);
   doc.body.append(picker);
 }

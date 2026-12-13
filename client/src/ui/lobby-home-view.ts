@@ -1,4 +1,4 @@
-import { gameLocale, tr } from "../i18n/locale";
+import { setLanguagePickerVisible, gameLocale, tr } from "../i18n/locale";
 import { setLobbyHomeBackdrop, setLobbyShopBackdrop } from "./lobby-home-backdrop";
 import { LobbyTopBar, type LobbyAccountInfo, type LobbyExperience,
   type LobbyWallet } from "./lobby-top-bar";
@@ -381,6 +381,7 @@ export class LobbyHomeView {
     }
     this.restartCarousel();
     this.paint();
+    this.syncLanguagePicker();
   }
 
   get hidden(): boolean { return this.element.hidden === true; }
@@ -389,6 +390,12 @@ export class LobbyHomeView {
     this.element.hidden = value;
     if (value) this.closeSettings(false);
     else this.paint();
+    this.syncLanguagePicker();
+  }
+
+  private syncLanguagePicker(): void {
+    const visible = !this.disposed && !this.element.hidden && this.shopVisits === 0;
+    setLanguagePickerVisible(visible, this.root.ownerDocument ?? null);
   }
 
   /** Show the room scene with the rider and kart; failures keep the still backdrop. */
@@ -438,6 +445,7 @@ export class LobbyHomeView {
     this.element.classList.add("ks-lobby-shop");
     this.closeSettings(false);
     this.setSubjectVisible(false);
+    this.syncLanguagePicker();
     let restored = false;
     return () => {
       if (restored) return;
@@ -446,6 +454,7 @@ export class LobbyHomeView {
       if (this.disposed || this.shopVisits) return;
       this.element.classList.remove("ks-lobby-shop");
       this.setSubjectVisible(true);
+      this.syncLanguagePicker();
     };
   }
 
@@ -523,6 +532,7 @@ export class LobbyHomeView {
     this.scene?.dispose();
     this.scene = undefined;
     this.element.remove();
+    this.syncLanguagePicker();
   }
 
   private waitForScene(scene: MyRoomSceneView): void {
