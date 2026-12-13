@@ -1,3 +1,4 @@
+import { updateSpecInspector } from "./spec-inspector-overlay";
 import { trackDisplayTitle } from "../resources/track-names";
 import { beginRaceLoad } from "../resources/resource-manager";
 import { c5, y9 } from "../generated/formats.js";
@@ -166,11 +167,14 @@ async function buildLoadedSoloRace(
     ? undefined
     : bodyParameter ?? (await ops.loadBodyParameter(library, kart.path,
       kart.systemKey).catch(() => undefined))?.parameter.value;
+  const flyingPetAbility = flyingPetItem
+    ? await ops.loadFlyingPetAbility(library, flyingPetItem.internalId)
+    : undefined;
   const timeAttackSpec = flyingPetItem
     ? ops.applyFlyingPetSpec(spec, kart.engineGrade ?? 0, garageState, speed,
       (await ops.loadBodyParameter(library, kart.path,
         kart.systemKey)).parameter.value,
-      await ops.loadFlyingPetAbility(library, flyingPetItem.internalId),
+      flyingPetAbility,
       (value: any) => ops.finalizeSpec(value, version, speed))
     : ops.finalizeSpec(tunedSpec, version, speed, startFactors);
   // 驾照考试 item steps drive the item race kart (道具赛): its booster item, its
@@ -183,6 +187,23 @@ async function buildLoadedSoloRace(
       host.userProfile.equipment.itemIds[52]),
     itemSlotCapacity: licenseItemStep.setup.slotCount === 1 ? 1 : 2 }
     : timeAttackSpec;
+  updateSpecInspector({
+    trackId: selection.trackId,
+    kartId: kart.itemId,
+    kartName: kart.name,
+    engineGrade: kart.engineGrade,
+    speed,
+    version,
+    isAi: Boolean(ai),
+    aiBuildCode: (ai as any)?.input?.build,
+    aiFlyingPetId: (ai as any)?.input?.flyingPetItemId,
+    garageState,
+    flyingPetItem,
+    flyingPetAbility,
+    baseSpec: spec as Record<string, unknown>,
+    tunedSpec: tunedSpec as Record<string, unknown>,
+    finalSpec: timeAttackSpec as Record<string, unknown>,
+  });
   const particleRequest = ops.particleModification(garageState,
     kart.engineGrade, teamBooster ? "team" : "personal", speed);
   let particleBanner: any;

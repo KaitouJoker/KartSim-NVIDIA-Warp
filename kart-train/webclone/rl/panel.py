@@ -90,6 +90,7 @@ PAGE_NOVICE = HERE / "panel-novice.js"
 PAGE_COACH = HERE / "panel-coach.js"
 PAGE_REPLAYS = HERE / "panel-replays.js"
 PAGE_SPECTATE = HERE / "panel-spectate.js"
+PAGE_SPEC_INSPECTOR = HERE / "panel-spec-inspector.js"
 PAGE_JS = HERE / "panel.js"
 RACE_INDEX = config.RACE_VIEWER / "index.html"
 RACE_STYLE = config.RACE_VIEWER / "style.css"
@@ -3565,6 +3566,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.reply(200, PAGE_REPLAYS.read_bytes(), "text/javascript; charset=utf-8")
             elif url.path == "/panel-spectate.js":
                 self.reply(200, PAGE_SPECTATE.read_bytes(), "text/javascript; charset=utf-8")
+            elif url.path == "/panel-spec-inspector.js":
+                self.reply(200, PAGE_SPEC_INSPECTOR.read_bytes(), "text/javascript; charset=utf-8")
             elif url.path == "/panel.js":
                 self.reply(200, PAGE_JS.read_bytes(), "text/javascript; charset=utf-8")
             elif url.path == "/api/trash":
