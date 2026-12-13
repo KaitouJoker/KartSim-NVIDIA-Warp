@@ -24,7 +24,6 @@ interface SpecFieldDef {
 }
 
 const SPEC_FIELDS: readonly SpecFieldDef[] = [
-  // 출발 · 부스터
   { key: "startBoosterTimeSpeed", label: "출발 부스터 시간 (스피드)", unit: "ms", group: "start" },
   { key: "startBoosterTimeItem", label: "출발 부스터 시간 (아이템)", unit: "ms", group: "start" },
   { key: "startForwardAccelSpeed", label: "출발 부스터 가속력 (스피드)", group: "start" },
@@ -35,7 +34,6 @@ const SPEC_FIELDS: readonly SpecFieldDef[] = [
   { key: "boostAccelFactor", label: "부스터 가속 배율", group: "start" },
   { key: "transAccelFactor", label: "변신 부스터 가속 배율", group: "start" },
   { key: "dualMulAccelFactor", label: "듀얼 부스터 가속 배율", group: "start" },
-  // 가속 · 저항 · 제동
   { key: "forwardAccel", label: "전진 가속력", group: "accel" },
   { key: "backwardAccel", label: "후진 가속력", group: "accel" },
   { key: "dragFactor", label: "공기 저항 (최고속 영향)", group: "accel" },
@@ -43,7 +41,6 @@ const SPEC_FIELDS: readonly SpecFieldDef[] = [
   { key: "mass", label: "차체 질량", group: "accel" },
   { key: "gripBrake", label: "그립 제동력", group: "accel" },
   { key: "slipBrake", label: "슬립 제동력", group: "accel" },
-  // 드리프트 · 조향 · 게이지
   { key: "driftEscapeForce", label: "드리프트 탈출력", group: "drift" },
   { key: "cornerDrawFactor", label: "코너 가속 (인코스 끌림)", group: "drift" },
   { key: "driftMaxGauge", label: "부스터 게이지 최대치", group: "drift" },
@@ -54,7 +51,6 @@ const SPEC_FIELDS: readonly SpecFieldDef[] = [
   { key: "frontGripFactor", label: "전륜 그립", group: "drift" },
   { key: "rearGripFactor", label: "후륜 그립", group: "drift" },
   { key: "driftGaguePreservePercent", label: "충돌 시 게이지 보존률", group: "drift" },
-  // 익시드 · 차지
   { key: "instAccelFactor", label: "익시드 가속 배율", group: "exceed" },
   { key: "instAccelGaugeLength", label: "익시드 지속 길이", unit: "ms", group: "exceed" },
   { key: "instAccelGaugeCooldownTime", label: "익시드 쿨타임", unit: "ms", group: "exceed" },
@@ -75,6 +71,23 @@ const ENGINE_GRADE_LABEL: Record<number, string> = {
   7: "X 엔진", 8: "V1 엔진", 9: "迅(Xun) 엔진",
 };
 
+const SKILL_LABEL: Record<number, string> = {
+  1: "일반 주행 가속",
+  2: "코너 가속",
+  3: "최고 속도",
+  4: "부스터 시간",
+  5: "팀 부스터 시간",
+  6: "스타트 부스터 시간",
+  7: "변신 가속도",
+  8: "드리프트 최적화",
+  9: "게이지 충전",
+};
+
+const UI_HIDDEN_STORAGE_KEY = "kartsim.specInspectorUiHidden";
+const STYLE_ID = "ks-spec-inspector-style";
+const BTN_ID = "ks-spec-inspector-btn";
+const PANEL_ID = "ks-spec-inspector-panel";
+
 const esc = (s: unknown): string =>
   String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c] ?? c));
 
@@ -94,19 +107,96 @@ const calcDelta = (a: unknown, b: unknown): { text: string; changed: boolean; si
   return { text: d > 0 ? `+${s}` : s, changed: true, sign: d > 0 ? 1 : -1 };
 };
 
+/** Safe, bounded sanitizer so huge buffers/DOM/circular objects never freeze the client. */
+function sanitizeForJson(value: unknown, depth = 0, seen = new WeakSet<object>()): unknown {
+  if (value === null || value === undefined) return value;
+  const t = typeof value;
+  if (t === "number" || t === "boolean") return value;
+  if (t === "string") return value.length > 240 ? `${value.slice(0, 240)}…(${value.length} chars)` : value;
+  if (t === "bigint") return String(value);
+  if (t === "function" || t === "symbol") return undefined;
+  if (t !== "object") return String(value);
+
+  const obj = value as object;
+  if (ArrayBuffer.isView(obj)) {
+    const view = obj as ArrayBufferView;
+    return `[${obj.constructor?.name || "TypedArray"}(${view.byteLength}B)]`;
+  }
+  if (obj instanceof ArrayBuffer) return `[ArrayBuffer(${obj.byteLength}B)]`;
+  if (typeof HTMLElement !== "undefined" && obj instanceof HTMLElement) return `[HTMLElement <${obj.tagName.toLowerCase()}>]`;
+  if (seen.has(obj)) return "[Circular]";
+  if (depth >= 4) return Array.isArray(obj) ? `[Array(${obj.length})]` : "[Object]";
+
+  seen.add(obj);
+  if (Array.isArray(obj)) {
+    const slice = obj.slice(0, 24).map(item => sanitizeForJson(item, depth + 1, seen));
+    if (obj.length > 24) slice.push(`…(+${obj.length - 24} more)`);
+    return slice;
+  }
+
+  const out: Record<string, unknown> = {};
+  const entries = Object.entries(obj as Record<string, unknown>);
+  let count = 0;
+  for (const [k, v] of entries) {
+    if (count >= 40) {
+      out._truncated = `+${entries.length - count} more keys`;
+      break;
+    }
+    const clean = sanitizeForJson(v, depth + 1, seen);
+    if (clean !== undefined) {
+      out[k] = clean;
+      count++;
+    }
+  }
+  return out;
+}
+
+function safePrettyJson(value: unknown, maxChars = 12000): string {
+  try {
+    const text = JSON.stringify(sanitizeForJson(value), null, 2) ?? "";
+    return text.length > maxChars ? `${text.slice(0, maxChars)}\n… (truncated, ${text.length} chars total)` : text;
+  } catch (err) {
+    return `[JSON 직렬화 실패: ${err instanceof Error ? err.message : String(err)}]`;
+  }
+}
+
+function cleanPetItem(pet: SpecInspectorPayload["flyingPetItem"]): Record<string, unknown> | null {
+  if (!pet || typeof pet !== "object") return null;
+  return {
+    itemId: pet.itemId ?? null,
+    internalId: pet.internalId ?? null,
+    name: pet.name ?? null,
+  };
+}
+
 let lastPayload: SpecInspectorPayload | null = null;
 let currentFilter: "all" | "changed" | SpecFieldDef["group"] = "all";
 let keyBound = false;
 
-const STYLE_ID = "ks-spec-inspector-style";
-const BTN_ID = "ks-spec-inspector-btn";
-const PANEL_ID = "ks-spec-inspector-panel";
+function readUiHidden(): boolean {
+  try { return localStorage.getItem(UI_HIDDEN_STORAGE_KEY) === "1"; }
+  catch { return false; }
+}
+
+function writeUiHidden(hidden: boolean): void {
+  try { localStorage.setItem(UI_HIDDEN_STORAGE_KEY, hidden ? "1" : "0"); }
+  catch { /* ignore storage errors */ }
+}
+
+export function setSpecInspectorUiVisible(visible: boolean): void {
+  writeUiHidden(!visible);
+  const btn = document.getElementById(BTN_ID);
+  const panel = document.getElementById(PANEL_ID);
+  if (btn) btn.hidden = !visible;
+  if (!visible && panel) panel.classList.remove("open");
+}
 
 function ensureStyles(): void {
   if (document.getElementById(STYLE_ID)) return;
   const style = document.createElement("style");
   style.id = STYLE_ID;
   style.textContent = `
+    #${BTN_ID}[hidden] { display: none !important; }
     #${BTN_ID} {
       position: fixed; top: 12px; right: 12px; z-index: 99998;
       display: inline-flex; align-items: center; gap: 6px;
@@ -132,17 +222,20 @@ function ensureStyles(): void {
     #${PANEL_ID}.open { display: flex; }
     #${PANEL_ID} .ks-head {
       display: flex; align-items: center; justify-content: space-between; gap: 10px;
-      padding: 12px 16px; border-bottom: 1px solid #242b35; background: #101419;
+      padding: 12px 16px; border-bottom: 1px solid #242b35; background: #101419; flex: none;
     }
     #${PANEL_ID} .ks-head h3 { margin: 0; font-size: 14.5px; font-weight: 700; color: #e8ecf2; }
     #${PANEL_ID} .ks-head p { margin: 2px 0 0; font-size: 12px; color: #8b97a8; }
-    #${PANEL_ID} .ks-actions { display: flex; gap: 6px; align-items: center; }
+    #${PANEL_ID} .ks-actions { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
     #${PANEL_ID} .ks-btn {
       padding: 4px 10px; border-radius: 8px; border: 1px solid #242b35;
       background: #171c23; color: #e8ecf2; font: 500 12px/18px inherit; cursor: pointer;
     }
     #${PANEL_ID} .ks-btn:hover { background: #1d232c; border-color: #7db1ff; }
-    #${PANEL_ID} .ks-body { flex: 1 1 auto; min-height: 0; padding: 12px 16px 24px; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; }
+    #${PANEL_ID} .ks-body {
+      flex: 1 1 auto; min-height: 0; padding: 12px 16px 24px;
+      overflow-y: auto; display: flex; flex-direction: column; gap: 12px;
+    }
     #${PANEL_ID} .ks-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
     #${PANEL_ID} .ks-card {
       background: #171c23; border: 1px solid #242b35; border-radius: 8px; padding: 9px 11px;
@@ -182,8 +275,8 @@ function ensureStyles(): void {
     #${PANEL_ID} details { background: #0c1015; border: 1px solid #242b35; border-radius: 8px; padding: 8px 10px; }
     #${PANEL_ID} summary { cursor: pointer; color: #7db1ff; font-weight: 600; font-size: 12px; }
     #${PANEL_ID} pre {
-      margin: 8px 0 0; padding: 8px; background: #0a0c10; border-radius: 6px;
-      font: 11.5px/1.45 Consolas, monospace; color: #cbd5e1; white-space: pre-wrap; word-break: break-all;
+      margin: 8px 0 0; padding: 8px; background: #0a0c10; border-radius: 6px; max-height: 280px; overflow: auto;
+      font: 11.5px/1.45 Consolas, monospace; color: #cbd5e1; white-space: pre-wrap; word-break: break-word;
     }
   `;
   document.head.appendChild(style);
@@ -201,8 +294,10 @@ function summarizeGarage(garageState: unknown): { active: boolean; lines: string
   if (g.progression) {
     const pr = g.progression;
     if (Array.isArray(pr.skills)) {
-      const SKILL_LABEL: Record<number, string> = { 1: "일반 주행 가속", 2: "코너 가속", 3: "최고 속도", 4: "부스터 시간", 5: "팀 부스터 시간", 6: "스타트 부스터 시간", 7: "변신 가속도", 8: "드리프트 최적화", 9: "게이지 충전" };
-      lines.push(`迅 강화 스킬 (Lv.${pr.level ?? "?"}): ` + pr.skills.map((s: any) => `${SKILL_LABEL[s.id] ?? `#${s.id}`} ${s.points}`).join(" · "));
+      lines.push(
+        `迅 강화 스킬 (Lv.${pr.level ?? "?"}): ` +
+        pr.skills.map((s: any) => `${SKILL_LABEL[s.id] ?? `#${s.id}`} ${s.points}`).join(" · ")
+      );
     } else if (Array.isArray(pr.points)) {
       lines.push(`강화 포인트 (Lv.${pr.level ?? "?"}): [${pr.points.join(", ")}]`);
     }
@@ -286,6 +381,7 @@ function renderPanel(): void {
       </div>
       <div class="ks-actions">
         <button type="button" class="ks-btn" id="ks-spec-copy">JSON 복사</button>
+        <button type="button" class="ks-btn" id="ks-spec-hide-ui" title="버튼과 패널을 모두 숨깁니다 (다시 표시: Shift+F8 또는 Alt+F8)">UI 숨김 (Shift+F8)</button>
         <button type="button" class="ks-btn" id="ks-spec-close">×</button>
       </div>
     </div>
@@ -326,9 +422,9 @@ function renderPanel(): void {
         </table>
       </div>
 
-      <details>
+      <details id="ks-spec-raw-details">
         <summary>원본 garageState / flyingPetAbility JSON 보기</summary>
-        <pre>${esc(JSON.stringify({ garageState: p.garageState, flyingPetItem: p.flyingPetItem, flyingPetAbility: p.flyingPetAbility }, null, 2))}</pre>
+        <pre id="ks-spec-raw-pre"></pre>
       </details>
     </div>
   `;
@@ -339,8 +435,27 @@ function renderPanel(): void {
       renderPanel();
     };
   });
+
+  const rawDetails = panel.querySelector<HTMLDetailsElement>("#ks-spec-raw-details");
+  const rawPre = panel.querySelector<HTMLPreElement>("#ks-spec-raw-pre");
+  if (rawDetails && rawPre) {
+    rawDetails.addEventListener("toggle", () => {
+      if (rawDetails.open && !rawPre.textContent) {
+        rawPre.textContent = safePrettyJson({
+          garageState: p.garageState,
+          flyingPetItem: cleanPetItem(p.flyingPetItem),
+          flyingPetAbility: p.flyingPetAbility,
+        });
+      }
+    });
+  }
+
   const closeBtn = panel.querySelector<HTMLButtonElement>("#ks-spec-close");
   if (closeBtn) closeBtn.onclick = () => panel.classList.remove("open");
+
+  const hideUiBtn = panel.querySelector<HTMLButtonElement>("#ks-spec-hide-ui");
+  if (hideUiBtn) hideUiBtn.onclick = () => setSpecInspectorUiVisible(false);
+
   const copyBtn = panel.querySelector<HTMLButtonElement>("#ks-spec-copy");
   if (copyBtn) {
     copyBtn.onclick = () => {
@@ -356,13 +471,13 @@ function renderPanel(): void {
         aiBuildCode: p.aiBuildCode,
         aiFlyingPetId: p.aiFlyingPetId,
         garageState: p.garageState,
-        flyingPetItem: p.flyingPetItem,
+        flyingPetItem: cleanPetItem(p.flyingPetItem),
         flyingPetAbility: p.flyingPetAbility,
         baseSpec: Object.fromEntries(SPEC_FIELDS.map(f => [f.key, p.baseSpec?.[f.key]])),
         tunedSpec: Object.fromEntries(SPEC_FIELDS.map(f => [f.key, p.tunedSpec?.[f.key]])),
         finalSpec: Object.fromEntries(SPEC_FIELDS.map(f => [f.key, p.finalSpec?.[f.key]])),
       };
-      navigator.clipboard?.writeText(JSON.stringify(dump, null, 2));
+      navigator.clipboard?.writeText(safePrettyJson(dump, 30000));
       copyBtn.textContent = "복사됨";
       setTimeout(() => { copyBtn.textContent = "JSON 복사"; }, 1200);
     };
@@ -396,15 +511,22 @@ export function updateSpecInspector(payload: SpecInspectorPayload): void {
 
   const changedCount = SPEC_FIELDS.filter(f => calcDelta(payload.baseSpec?.[f.key], payload.finalSpec?.[f.key]).changed).length;
   btn.innerHTML = `<span class="ks-dot${changedCount === 0 ? " warn" : ""}"></span>차량 스펙 진단 (F8)`;
+  btn.hidden = readUiHidden();
+  if (btn.hidden) panel.classList.remove("open");
 
   if (!keyBound) {
     keyBound = true;
     window.addEventListener("keydown", e => {
-      if (e.key === "F8") {
-        e.preventDefault();
-        const el = document.getElementById(PANEL_ID);
-        if (el) el.classList.toggle("open");
+      if (e.key !== "F8") return;
+      e.preventDefault();
+      if (e.shiftKey || e.altKey) {
+        const currentBtn = document.getElementById(BTN_ID);
+        const nextVisible = currentBtn ? currentBtn.hidden : true;
+        setSpecInspectorUiVisible(nextVisible);
+        return;
       }
+      const el = document.getElementById(PANEL_ID);
+      if (el) el.classList.toggle("open");
     });
   }
 
