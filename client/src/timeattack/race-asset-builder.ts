@@ -215,6 +215,8 @@ async function buildLoadedSoloRace(
     isAi: Boolean(ai),
     aiBuildCode: (ai as any)?.input?.build,
     aiFlyingPetId: (ai as any)?.input?.flyingPetItemId,
+    aiJsonTuning: (ai as any)?.input?.jsonTuning,
+    aiJsonMeta: (ai as any)?.input?.jsonMeta,
     garageState,
     flyingPetItem,
     flyingPetAbility,

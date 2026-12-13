@@ -10,11 +10,26 @@ export const AI_TICK_MS = 16;
 export const AI_TICKS_MS: readonly number[] = [16, 8];
 export const MAX_AI_FILE_BYTES = 8 * 1024 * 1024;
 export const MAX_AI_DURATION_MS = 600_000;
+export interface AIJsonMeta {
+  exportedAt?: string;
+  trainingMap?: string;
+  kartName?: string;
+  mode?: string;
+  speedVersion?: string;
+  speedTier?: string;
+  build?: string;
+  flyingPetItemId?: number;
+}
+
 export interface AIConfig {
   trackId: string; kartId: number; laps: number; speed: number; booster: number;
   startSlot: number; durationMs: number;
   build?: string;
   flyingPetItemId?: number;
+  /** Diagnostic-only copy of environment.tuning from the uploaded JSON (never drives the kart). */
+  jsonTuning?: Record<string, number | boolean | string>;
+  /** Diagnostic-only metadata from the uploaded JSON for spec verification UI. */
+  jsonMeta?: AIJsonMeta;
 }
 export interface AIInputRecording extends AIConfig { tickMs: number; ticks: DrivingInputEvent[][] }
 const actions = new Set([0, 1, 2, 3, 4, 5, 6, 8, 11]);
@@ -68,8 +83,31 @@ export function parseAIInput(bytes: Uint8Array): AIInputRecording {
       return { action: edge.action, down: edge.down };
     });
   });
+  const rawEnv = file.environment && typeof file.environment === "object" && !Array.isArray(file.environment)
+    ? (file.environment as Record<string, unknown>) : undefined;
+  const rawTuning = rawEnv?.tuning && typeof rawEnv.tuning === "object" && !Array.isArray(rawEnv.tuning)
+    ? (rawEnv.tuning as Record<string, unknown>) : undefined;
+  let jsonTuning: Record<string, number | boolean | string> | undefined;
+  if (rawTuning) {
+    const cleaned: Record<string, number | boolean | string> = {};
+    for (const [k, v] of Object.entries(rawTuning)) {
+      if (typeof v === "number" || typeof v === "boolean" || typeof v === "string") cleaned[k] = v;
+    }
+    if (Object.keys(cleaned).length > 0) jsonTuning = cleaned;
+  }
+  const raceKart = object(race.kart);
+  const jsonMeta: AIJsonMeta = {
+    exportedAt: typeof file.exportedAt === "string" ? file.exportedAt : undefined,
+    trainingMap: typeof race.trainingMap === "string" ? race.trainingMap : undefined,
+    kartName: typeof raceKart.name === "string" ? raceKart.name : undefined,
+    mode: typeof race.mode === "string" ? race.mode : undefined,
+    speedVersion: typeof race.speedVersion === "string" ? race.speedVersion : undefined,
+    speedTier: typeof race.speedTier === "string" ? race.speedTier : undefined,
+    build,
+    flyingPetItemId,
+  };
   return { trackId, kartId, laps, speed, booster: source.personalNitro ? 0 : 1, startSlot,
-    durationMs: ticks.length * tickMs, build, flyingPetItemId, tickMs, ticks };
+    durationMs: ticks.length * tickMs, build, flyingPetItemId, jsonTuning, jsonMeta, tickMs, ticks };
 }
 
 /** A wall-clock budget schedules fixed steps of the recording's tick length. Slow rendering never discards inputs. */
