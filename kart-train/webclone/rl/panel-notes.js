@@ -130,7 +130,27 @@ function renderNotes() {
     || `<p class="dim">클릭한 버튼과 실행 결과가 여기에 기록됩니다.</p>`));
 }
 
-// A task the page was watching stopped being active: say 报错 / 终止 in the corner.
+const NOTIFIED_EVENTS_KEY = "panel.notifiedJobEvents";
+function loadNotifiedEvents() {
+  if (Array.isArray(S.notifiedJobEvents)) return S.notifiedJobEvents;
+  try {
+    const raw = JSON.parse(localStorage.getItem(NOTIFIED_EVENTS_KEY) || "[]");
+    S.notifiedJobEvents = Array.isArray(raw) ? raw.slice(-50) : [];
+  } catch {
+    S.notifiedJobEvents = [];
+  }
+  return S.notifiedJobEvents;
+}
+function markEventNotified(eventKey) {
+  const list = loadNotifiedEvents();
+  if (list.includes(eventKey)) return false;
+  list.push(eventKey);
+  if (list.length > 50) list.splice(0, list.length - 50);
+  try { localStorage.setItem(NOTIFIED_EVENTS_KEY, JSON.stringify(list)); } catch {}
+  return true;
+}
+
+// A task the page was watching stopped being active: say 报错 / 终止 in the corner (once per event across reloads).
 function notifyJobChanges(jobs) {
   const first = S.jobStatus === null;
   if (first) S.jobStatus = {};
@@ -142,6 +162,9 @@ function notifyJobChanges(jobs) {
     const changed = before !== undefined && before !== job.status;
     const arrived = first && now - (job.ended || 0) < 60;
     if (!changed && !arrived) continue;
+    if (job.status !== "failed" && job.status !== "stopped") continue;
+    const eventKey = `${job.name}:${job.status}:${Math.round(Number(job.ended) || 0)}`;
+    if (!markEventNotified(eventKey)) continue;
     if (job.status === "failed") {
       note(false, `작업 ${job.name}이(가) 오류로 종료되었습니다. ${job.error ? "원인: " + job.error : "작업 기록의 '...' 메뉴에서 상세 내용을 확인하세요."}`);
     } else if (job.status === "stopped") {

@@ -1553,7 +1553,7 @@ function toggleHistoryJobSelection(jobName, checked, shiftKey = false) {
     else set.delete(jobName);
   }
   S.lastSelectedHistoryJob = jobName;
-  renderGlobalTasks();
+  renderGlobalTasks(true);
 }
 function toggleAllHistorySelection(checked) {
   const set = historySelectionSet();
@@ -1561,12 +1561,12 @@ function toggleAllHistorySelection(checked) {
   if (checked) for (const name of names) set.add(name);
   else set.clear();
   S.lastSelectedHistoryJob = null;
-  renderGlobalTasks();
+  renderGlobalTasks(true);
 }
 function clearHistorySelection() {
   historySelectionSet().clear();
   S.lastSelectedHistoryJob = null;
-  renderGlobalTasks();
+  renderGlobalTasks(true);
 }
 
 function historyRowHTML(job) {
@@ -1606,8 +1606,8 @@ function historyRowHTML(job) {
   </div>`;
 }
 
-function renderGlobalTasks() {
-  if (document.activeElement?.matches?.(".extendHours")) return;
+function renderGlobalTasks(force = false) {
+  if (!force && document.activeElement?.matches?.(".extendHours")) return;
   const rows = [...(S.o?.jobs || [])];
   const filtered = S.jobFilter === "running" ? rows.filter(row => row.active) : S.jobFilter === "history" ? rows.filter(row => !row.active) : rows;
   const history = S.jobFilter === "history";
@@ -1642,7 +1642,7 @@ function renderGlobalTasks() {
       ? `<div class="runCards">${filtered.map(job => jobCardHTML(job, false)
           .replace('<div class="runActions">', `<div class="runActions">${evolutionButton(job)}`)).join("")}</div>`
       : `<div class="jobsEmpty">현재 필터에 해당하는 작업이 없습니다.</div>`;
-  put("globalTasksBody", `${toolbar}${body}`);
+  put("globalTasksBody", `${toolbar}${body}`, force);
   if (openMenu) for (const menu of document.querySelectorAll("#globalTasksBody details.jobMore")) {
     if (menu.dataset.jobMore === openMenu) { menu.open = true; positionJobMenu(menu); }
   }
