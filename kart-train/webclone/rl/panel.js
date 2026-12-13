@@ -525,6 +525,7 @@ const TASK_LEVEL_NOTES = {
 const noviceAvailable = () => typeof renderNovice === "function";  // a panel program older than this page lacks the script
 // `remember` only for a level the user picked: falling back to 简单 on an old panel program must not stick.
 function setTaskLevel(level, remember = false) {
+  const wasNovice = S.taskLevel === "novice";
   S.taskLevel = level === "advanced" ? "advanced" : level === "novice" && noviceAvailable() ? "novice" : "simple";
   if (remember) localStorage.setItem("panel.level", S.taskLevel);
   if (document.body) document.body.dataset.taskLevel = S.taskLevel;
@@ -547,6 +548,11 @@ function setTaskLevel(level, remember = false) {
   if (novice && S.taskDraft && (taskFrequencyNow() !== TASK_DEFAULTS.freq || Number(taskRace.pet || 0) > 0
       || [taskRace.mode, taskRace.speedVersion, taskRace.speedTier].join("|") !== [TASK_DEFAULTS.mode, TASK_DEFAULTS.speedVersion, TASK_DEFAULTS.speedTier].join("|"))) {
     S.taskDraft = defaultTaskDraft(S.track, S.kart);
+    renderTaskPickers();
+    refreshTrainingLists();
+  } else if (wasNovice && !novice && typeof restoredTaskDraft === "function"
+      && (rememberedTaskFrequency() !== TASK_DEFAULTS.freq || rememberedTaskPet() > 0)) {
+    S.taskDraft = restoredTaskDraft(S.track, S.kart);
     renderTaskPickers();
     refreshTrainingLists();
   }
@@ -2792,7 +2798,7 @@ document.addEventListener("click", event => {
       "task-custom": () => customSubmit(target, track, name),
       "custom-refresh": () => refreshTrainingLists(),
       "borrow-refresh": () => refreshTrainingLists(),
-      "custom-reset": () => { S.custom = { ...freshCustom(), machine: S.custom.machine, phase: "stage1", ratioDivisor: null, phaseInitialized: false }; renderCustom(); },
+      "custom-reset": () => { localStorage.removeItem("panel.fastLidar"); S.custom = { ...freshCustom(), machine: S.custom.machine, phase: "stage1", ratioDivisor: null, phaseInitialized: false }; renderCustom(); },
       "custom-ksv-pick": () => $("#customKsvFile")?.click(),
       "custom-ksv-clear": () => {
         S.custom.ksvRef = null;
@@ -3052,6 +3058,9 @@ document.addEventListener("change", event => {
     customNote();
   } else if (event.target.dataset.switch) {
     S.custom.switches[event.target.dataset.switch] = event.target.checked;
+    if (event.target.dataset.switch === "--fast-lidar") {
+      localStorage.setItem("panel.fastLidar", event.target.checked ? "1" : "0");
+    }
     if (event.target.dataset.switch === "--bf16" && S.custom.phase && S.custom.phase !== "manual") {
       applyCustomPhase(S.custom.phase, event.target.checked);
       renderCustom();

@@ -1,5 +1,20 @@
 // Task selection: picker paging, map/kart dialogs and the new-task dialog.
 const flyingPetsCatalog = () => S.staticCatalog?.flyingPets || [];
+const rememberedTaskFrequency = () => {
+  const saved = localStorage.getItem("panel.taskFreq");
+  return saved ? taskFrequency(saved).value : TASK_DEFAULTS.freq;
+};
+const rememberedTaskPet = () => {
+  const parsed = Number.parseInt(String(localStorage.getItem("panel.taskPet") || "0"), 10);
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : 0;
+};
+function restoredTaskDraft(track = S.track, kart = S.kart) {
+  const draft = { ...defaultTaskDraft(track, kart), freq: rememberedTaskFrequency() };
+  const pet = rememberedTaskPet();
+  if (pet > 0) draft.pet = pet;
+  return draft;
+}
+if (!S.taskDraft) S.taskDraft = restoredTaskDraft(S.track, S.kart);
 const taskPetNow = () => {
   const value = Number((S.taskDraft || {}).pet || 0);
   return Number.isInteger(value) && value > 0 ? value : 0;
@@ -34,6 +49,7 @@ const taskRaceNow = () => {
 function setTaskPet(value) {
   const parsed = Number.parseInt(String(value || "0"), 10);
   const pet = Number.isInteger(parsed) && parsed > 0 ? parsed : 0;
+  localStorage.setItem("panel.taskPet", String(pet));
   S.taskDraft = { ...defaultTaskDraft(S.track, S.kart), ...(S.taskDraft || {}), track: S.track, kart: S.kart, pet };
   if (!pet) delete S.taskDraft.pet;
   renderTaskPickers();
@@ -41,8 +57,9 @@ function setTaskPet(value) {
   if (typeof renderStorageHint === "function") renderStorageHint();
 }
 function setTaskFrequency(value) {
-  S.taskDraft = { ...defaultTaskDraft(S.track, S.kart), ...(S.taskDraft || {}), track: S.track, kart: S.kart,
-    freq: taskFrequency(value).value };
+  const freq = taskFrequency(value).value;
+  localStorage.setItem("panel.taskFreq", freq);
+  S.taskDraft = { ...defaultTaskDraft(S.track, S.kart), ...(S.taskDraft || {}), track: S.track, kart: S.kart, freq };
   renderTaskPickers();
   syncTaskPrimary();
 }
@@ -104,7 +121,10 @@ function renderTaskPickers() {
   if (petSelect) {
     const pet = taskPetNow();
     const pets = flyingPetsCatalog();
-    const rows = pets.length ? pets : [{ id: 0, name: "플라잉 펫 없음 (기본)", summary: "" }];
+    const rows = pets.length ? pets : [
+      { id: 0, name: "플라잉 펫 없음 (기본)", summary: "" },
+      ...(pet > 0 ? [{ id: pet, name: petShortName(pet), summary: "" }] : []),
+    ];
     petSelect.title = pet > 0 ? `현재 플라잉 펫: ${petSummaryText(pet)}` : "플라잉 펫 물리 보너스 선택 (없음 선택 시 기본 카트/튜닝 물리 유지)";
     petSelect.innerHTML = rows.map(row => {
       const label = row.id === 0 ? "플라잉 펫 없음 (기본)" : `#${row.id} ${row.name}${row.summary ? ` · ${row.summary}` : ""}`;
