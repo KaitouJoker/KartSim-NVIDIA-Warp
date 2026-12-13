@@ -176,6 +176,13 @@ function buildAiComparison(p: SpecInspectorPayload): {
       status = "match";
       deltaText = "일치";
       matchCount++;
+    } else if (
+      (typeof jsonVal === "boolean" && (actualVal === 0 || actualVal === 1) && Number(jsonVal) === actualVal) ||
+      (typeof actualVal === "boolean" && (jsonVal === 0 || jsonVal === 1) && Number(actualVal) === jsonVal)
+    ) {
+      status = "match";
+      deltaText = "동등 (0/1)";
+      matchCount++;
     } else {
       status = "mismatch";
       deltaText = `${String(jsonVal)} → ${String(actualVal)}`;
@@ -270,7 +277,7 @@ function cleanPetItem(pet: SpecInspectorPayload["flyingPetItem"]): Record<string
 let lastPayload: SpecInspectorPayload | null = null;
 let currentView: "spec" | "ai-verify" = "spec";
 let currentFilter: "all" | "changed" | SpecFieldDef["group"] = "all";
-let aiVerifyFilter: "mismatch" | "all" | "primary" = "all";
+let aiVerifyFilter: "mismatch" | "unused" | "all" | "primary" = "all";
 let keyBound = false;
 
 function readUiHidden(): boolean {
@@ -461,15 +468,16 @@ function renderAiVerifyBody(p: SpecInspectorPayload, garage: { active: boolean; 
   }
 
   const filtered = cmp.rows.filter(r => {
-    if (aiVerifyFilter === "mismatch") return r.status !== "match";
+    if (aiVerifyFilter === "mismatch") return r.status === "mismatch";
+    if (aiVerifyFilter === "unused") return r.status === "missing";
     if (aiVerifyFilter === "primary") return r.isPrimary;
     return true;
   });
 
   const compareRowsHtml = filtered.length
     ? filtered.map(r => {
-        const badgeCls = r.status === "match" ? "good" : r.status === "mismatch" ? "bad" : "warn";
-        const badgeText = r.status === "match" ? "일치" : r.status === "mismatch" ? "불일치" : "누락";
+        const badgeCls = r.status === "match" ? "good" : r.status === "mismatch" ? "bad" : "";
+        const badgeText = r.status === "match" ? "일치" : r.status === "mismatch" ? "불일치" : "미사용";
         const deltaCls = r.status === "mismatch" ? "ks-bad" : "ks-zero";
         return `<tr class="${r.status === "mismatch" ? "ks-row-mismatch" : ""}">
           <td><div class="ks-k">${esc(r.label)}${r.unit ? ` (${r.unit})` : ""}<small>${esc(r.key)}</small></div></td>
@@ -483,7 +491,8 @@ function renderAiVerifyBody(p: SpecInspectorPayload, garage: { active: boolean; 
 
   const verifyTabs: Array<{ id: typeof aiVerifyFilter; label: string }> = [
     { id: "all", label: `전체 비교 (${cmp.rows.length})` },
-    { id: "mismatch", label: `불일치·누락 (${cmp.mismatchCount + cmp.missingCount})` },
+    { id: "mismatch", label: `불일치 (${cmp.mismatchCount})` },
+    { id: "unused", label: `미사용 키 (${cmp.missingCount})` },
     { id: "primary", label: `주요 항목 (${cmp.rows.filter(r => r.isPrimary).length})` },
   ];
 
