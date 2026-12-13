@@ -1529,6 +1529,46 @@ const historyHours = value => {
   return `${Number.isInteger(hours) ? hours : hours.toFixed(2)} h`;
 };
 
+function historySelectionSet() {
+  if (!(S.selectedHistoryJobs instanceof Set)) S.selectedHistoryJobs = new Set();
+  return S.selectedHistoryJobs;
+}
+function visibleHistoryJobNames() {
+  return (S.o?.jobs || []).filter(row => !row.active)
+    .sort((a, b) => jobStart(b) - jobStart(a) || String(a.name).localeCompare(String(b.name)))
+    .map(row => row.name);
+}
+function toggleHistoryJobSelection(jobName, checked, shiftKey = false) {
+  const set = historySelectionSet();
+  const names = visibleHistoryJobNames();
+  if (shiftKey && S.lastSelectedHistoryJob && names.includes(S.lastSelectedHistoryJob) && names.includes(jobName)) {
+    const a = names.indexOf(S.lastSelectedHistoryJob), b = names.indexOf(jobName);
+    const [from, to] = a <= b ? [a, b] : [b, a];
+    for (let idx = from; idx <= to; idx++) {
+      if (checked) set.add(names[idx]);
+      else set.delete(names[idx]);
+    }
+  } else {
+    if (checked) set.add(jobName);
+    else set.delete(jobName);
+  }
+  S.lastSelectedHistoryJob = jobName;
+  renderGlobalTasks();
+}
+function toggleAllHistorySelection(checked) {
+  const set = historySelectionSet();
+  const names = visibleHistoryJobNames();
+  if (checked) for (const name of names) set.add(name);
+  else set.clear();
+  S.lastSelectedHistoryJob = null;
+  renderGlobalTasks();
+}
+function clearHistorySelection() {
+  historySelectionSet().clear();
+  S.lastSelectedHistoryJob = null;
+  renderGlobalTasks();
+}
+
 function historyRowHTML(job) {
   const mapName = job.mapName || job.map;
   const kart = job.kartName || jobKartName(job);
@@ -1549,7 +1589,9 @@ function historyRowHTML(job) {
     ${job.evolution ? `<button class="small" data-act="evolution-merge" data-job="${esc(job.name)}">진화전 관전 ${Number(job.evolution)}</button>` : ""}
     ${!job.active ? `<button class="small danger" data-act="job-trash-open" data-job="${esc(job.name)}" title="이 모델과 작업 기록을 별도 휴지통 폴더(webclone/farm/trash)로 이동합니다">휴지통으로 이동…</button>` : ""}
   </div></details>`;
-  return `<div class="historyRow" role="row" data-created="${jobStart(job)}" title="${esc(job.name)}">
+  const checked = historySelectionSet().has(job.name);
+  return `<div class="historyRow${checked ? " selected" : ""}" role="row" data-created="${jobStart(job)}" title="${esc(job.name)}">
+    <div class="historyCheckCell" role="cell"><input type="checkbox" class="historySelect" data-history-select="${esc(job.name)}" ${checked ? "checked" : ""} aria-label="${esc(job.name)} 선택"></div>
     <div class="historyThumbCell" role="cell"><span class="historyThumb"><b aria-hidden="true">맵</b><img src="/img/${encodeURIComponent(job.map)}" alt="" loading="lazy" draggable="false" onerror="this.style.display='none'"></span></div>
     <div class="historyNameCell" role="cell"><span class="historyName" title="${esc(mapName)}">${esc(mapName)}</span><span class="historySub" title="작업명: ${esc(job.name)}">${esc(job.name)}</span></div>
     <div class="historyThumbCell" role="cell"><span class="historyThumb kart"><b aria-hidden="true">차</b><img src="/kart-img/${encodeURIComponent(job.kart)}.webp" alt="" loading="lazy" draggable="false" onerror="this.style.display='none'"></span></div>
@@ -1578,13 +1620,23 @@ function renderGlobalTasks() {
   const trashEmptyLabel = trash.count
     ? `휴지통 비우기 (${trash.count}개)`
     : "휴지통 비우기";
-  const trashActions = `<div class="jobsToolbarActions"><button type="button" class="small" data-act="trash-manager-open" title="휴지통(${esc(trash.path || "webclone/farm/trash")})에 보관된 모델을 확인하고 복구하거나 개별 삭제합니다">${esc(trashManageLabel)}</button><button type="button" class="small danger" data-act="trash-empty-open" ${trash.count ? "" : "disabled"} title="휴지통 폴더(${esc(trash.path || "webclone/farm/trash")}) 안의 삭제된 모델을 영구 삭제합니다">${esc(trashEmptyLabel)}</button></div>`;
+  const selectedSet = historySelectionSet();
+  if (history) {
+    const validNames = new Set(filtered.map(row => row.name));
+    for (const name of [...selectedSet]) if (!validNames.has(name)) selectedSet.delete(name);
+  }
+  const selectedCount = history ? selectedSet.size : 0;
+  const allSelected = history && filtered.length > 0 && selectedCount === filtered.length;
+  const batchTrashControls = history
+    ? `${selectedCount ? `<button type="button" class="small" data-act="history-clear-selection">선택 해제</button>` : ""}<button type="button" class="small danger" data-act="job-trash-batch-open" ${selectedCount ? "" : "disabled"} title="선택한 모델들을 한 번에 휴지통으로 이동합니다">${selectedCount ? `선택 ${selectedCount}개 휴지통으로 이동…` : "선택 휴지통으로 이동"}</button>`
+    : "";
+  const trashActions = `<div class="jobsToolbarActions">${batchTrashControls}<button type="button" class="small" data-act="trash-manager-open" title="휴지통(${esc(trash.path || "webclone/farm/trash")})에 보관된 모델을 확인하고 복구하거나 개별 삭제합니다">${esc(trashManageLabel)}</button><button type="button" class="small danger" data-act="trash-empty-open" ${trash.count ? "" : "disabled"} title="휴지통 폴더(${esc(trash.path || "webclone/farm/trash")}) 안의 삭제된 모델을 영구 삭제합니다">${esc(trashEmptyLabel)}</button></div>`;
   const toolbar = history
-    ? `<div class="jobsToolbar"><div class="viewFilters"><b>작업 기록</b><span>작업 ${filtered.length}건 · 생성 시각 최신순</span></div>${trashActions}</div>`
+    ? `<div class="jobsToolbar"><div class="viewFilters"><b>작업 기록</b><span>작업 ${filtered.length}건${selectedCount ? ` · <b>${selectedCount}건 선택됨</b>` : ""} · 생성 시각 최신순 (Shift+클릭 범위 선택)</span></div>${trashActions}</div>`
     : `<div class="jobsToolbar"><div class="viewFilters">${filterButtons()}<span>작업 ${filtered.length}건</span></div>${trashActions}</div>`;
   const body = history
     ? filtered.length
-      ? `<div class="historyTableWrap"><div class="historyTable" role="table" aria-label="작업 기록"><div class="historyHeader" role="row"><div role="columnheader"></div><div role="columnheader">트랙</div><div role="columnheader"></div><div role="columnheader">카트</div><div role="columnheader">상태</div><div class="num" role="columnheader">최고 완주</div><div class="num" role="columnheader">최근 완주</div><div class="num" role="columnheader">실행</div><div class="num" role="columnheader">시드</div><div class="num" role="columnheader">생성 시각</div><div role="columnheader" aria-label="작업"></div></div>${filtered.map(historyRowHTML).join("")}</div></div>`
+      ? `<div class="historyTableWrap"><div class="historyTable" role="table" aria-label="작업 기록"><div class="historyHeader" role="row"><div class="historyCheckCell" role="columnheader"><input type="checkbox" class="historySelectAll" data-history-select-all ${allSelected ? "checked" : ""} aria-label="모든 작업 기록 선택" title="전체 선택 / 해제"></div><div role="columnheader"></div><div role="columnheader">트랙</div><div role="columnheader"></div><div role="columnheader">카트</div><div role="columnheader">상태</div><div class="num" role="columnheader">최고 완주</div><div class="num" role="columnheader">최근 완주</div><div class="num" role="columnheader">실행</div><div class="num" role="columnheader">시드</div><div class="num" role="columnheader">생성 시각</div><div role="columnheader" aria-label="작업"></div></div>${filtered.map(historyRowHTML).join("")}</div></div>`
       : `<div class="jobsEmpty">아직 작업 기록이 없습니다.</div>`
     : filtered.length
       ? `<div class="runCards">${filtered.map(job => jobCardHTML(job, false)
@@ -2644,6 +2696,11 @@ async function refresh() {
 }
 
 document.addEventListener("click", event => {
+  const histBox = event.target?.closest?.("input[data-history-select]");
+  if (histBox) {
+    toggleHistoryJobSelection(histBox.dataset.historySelect, Boolean(histBox.checked), Boolean(event.shiftKey));
+    return;
+  }
   if (typeof handleModeClick === "function" && handleModeClick(event)) return;
   const viewTab = event.target.closest("[data-view][role=tab]");
   if (viewTab) { setView(viewTab.dataset.view); return; }
@@ -2790,6 +2847,8 @@ document.addEventListener("click", event => {
       "build-parts-best": () => bestKartBuildParts(),
       "analysis-job": () => openAnalysis(data.job),
       "job-trash-open": () => openTrashJobDialog(data.job),
+      "job-trash-batch-open": () => openBatchTrashDialog(),
+      "history-clear-selection": () => clearHistorySelection(),
       "trash-manager-open": () => openTrashManager(),
       "trash-manager-close": () => closeTrashManager(),
       "trash-manager-refresh": () => loadTrashItems(),
@@ -2900,6 +2959,9 @@ document.addEventListener("change", event => {
   if (["mapPickerItem", "mapPickerSpeed"].includes(event.target.id)) { S.mapPickerPage = 0; renderMapPicker(); }
   else if (event.target.dataset?.build) { const field = event.target.dataset.build, value = event.target.value; event.target.blur(); changeKartBuild(field, value); }
   else if (event.target.id === "bestKsvJob") { S.transferJob = event.target.value; event.target.blur(); renderKsvTools(); }
+  else if (event.target.matches?.("[data-history-select-all]")) {
+    toggleAllHistorySelection(Boolean(event.target.checked));
+  }
   else if (event.target.dataset?.extendJob) {
     const norm = normalizeExtendHours(event.target.value);
     const formatted = norm != null ? norm.toFixed(2) : EXTEND_DEFAULT_HOURS;
@@ -3091,6 +3153,29 @@ function openTrashJobDialog(jobName) {
   if (!dialog.open) dialog.showModal();
 }
 
+function openBatchTrashDialog() {
+  const dialog = $("#trashConfirmDialog");
+  if (!dialog) return;
+  const names = visibleHistoryJobNames().filter(name => historySelectionSet().has(name));
+  if (!names.length) {
+    note(false, "휴지통으로 이동할 작업을 먼저 선택해 주세요.");
+    return;
+  }
+  const trashPath = S.o?.trash?.path || "webclone/farm/trash";
+  pendingTrashAction = { kind: "jobs-batch", jobs: names };
+  $("#trashConfirmTitle").textContent = `선택한 모델 ${names.length}개를 휴지통으로 이동할까요?`;
+  $("#trashConfirmMeta").textContent = `총 ${names.length}개 작업`;
+  const preview = names.slice(0, 8).map(n => `<li><code>${esc(n)}</code></li>`).join("");
+  const extra = names.length > 8 ? `<li class="dim">… 외 ${names.length - 8}개</li>` : "";
+  $("#trashConfirmBody").innerHTML = `
+    <ul class="trashBatchList">${preview}${extra}</ul>
+    <p class="trashConfirmNote">선택한 ${names.length}개 작업의 모델 파일과 기록이 <code>${esc(trashPath)}</code> 폴더로 이동되고 목록에서 제거됩니다. 휴지통에서 복구하거나 영구 삭제할 수 있습니다.</p>`;
+  const okBtn = $("#trashConfirmOk");
+  okBtn.disabled = false;
+  okBtn.textContent = `${names.length}개 휴지통으로 이동`;
+  if (!dialog.open) dialog.showModal();
+}
+
 function openEmptyTrashDialog() {
   const dialog = $("#trashConfirmDialog");
   if (!dialog) return;
@@ -3219,12 +3304,16 @@ async function confirmTrashAction() {
       ? "/api/trash-empty"
       : action.kind === "delete-item"
         ? "/api/trash-delete"
-        : "/api/job-trash";
+        : action.kind === "jobs-batch"
+          ? "/api/job-trash-batch"
+          : "/api/job-trash";
     const payload = action.kind === "empty"
       ? {}
       : action.kind === "delete-item"
         ? { id: action.id }
-        : { job: action.job };
+        : action.kind === "jobs-batch"
+          ? { jobs: action.jobs }
+          : { job: action.job };
     const response = await fetch(endpoint, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -3237,7 +3326,13 @@ async function confirmTrashAction() {
       note(true, `휴지통을 비웠습니다: ${result.count}개 삭제 (${formatTrashBytes(result.freedBytes)} 확보)`);
     } else if (action.kind === "delete-item") {
       note(true, `${result.name} 항목을 영구 삭제했습니다 (${formatTrashBytes(result.freedBytes)} 확보).`);
+    } else if (action.kind === "jobs-batch") {
+      const set = historySelectionSet();
+      for (const item of (result.moved || [])) set.delete(item.name);
+      const failNote = result.failed?.length ? ` (${result.failed.length}개 실패)` : "";
+      note(true, `${result.count}개 모델을 휴지통으로 이동했습니다 (${formatTrashBytes(result.bytes)})${failNote}.`);
     } else {
+      historySelectionSet().delete(action.job);
       note(true, `${result.name} 모델을 휴지통으로 이동했습니다 (${formatTrashBytes(result.bytes)}).`);
     }
     const mgr = $("#trashManagerDialog");
@@ -3246,7 +3341,11 @@ async function confirmTrashAction() {
   } catch (error) {
     if (okBtn) {
       okBtn.disabled = false;
-      okBtn.textContent = action.kind === "job" ? "휴지통으로 이동" : "영구 삭제";
+      okBtn.textContent = action.kind === "job"
+        ? "휴지통으로 이동"
+        : action.kind === "jobs-batch"
+          ? `${action.jobs.length}개 휴지통으로 이동`
+          : "영구 삭제";
     }
     note(false, `작업 실패: ${error.message}`);
   }

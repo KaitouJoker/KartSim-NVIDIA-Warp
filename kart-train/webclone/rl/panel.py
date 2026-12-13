@@ -3906,6 +3906,44 @@ class Handler(BaseHTTPRequestHandler):
                 except OSError as error:
                     return self.reply(500, {"error": f"휴지통 이동 실패: {error}"})
                 return self.reply(200, result)
+            if self.path == "/api/job-trash-batch":
+                if origin and origin not in OWN_ORIGINS:
+                    return self.reply(403, {"error": "요청 출처가 올바르지 않습니다. 로컬 패널에서 다시 시도해 주세요."})
+                if self.headers.get("Content-Type", "").split(";")[0] != "application/json":
+                    return self.reply(400, {"error": "일괄 삭제 요청 형식이 올바르지 않습니다."})
+                try:
+                    size = int(self.headers.get("Content-Length", 0))
+                    if not 0 < size <= 65536:
+                        raise ValueError("일괄 삭제 요청 크기가 올바르지 않습니다.")
+                    body = json.loads(self.rfile.read(size))
+                    raw_jobs = body.get("jobs") if isinstance(body, dict) else None
+                    if not isinstance(raw_jobs, list) or not raw_jobs:
+                        raise ValueError("휴지통으로 이동할 작업을 1개 이상 선택해 주세요.")
+                    unique_jobs = []
+                    seen = set()
+                    for item in raw_jobs:
+                        if isinstance(item, str) and item and item not in seen:
+                            seen.add(item)
+                            unique_jobs.append(item)
+                    if not unique_jobs:
+                        raise ValueError("유효한 작업명이 없습니다.")
+                    if len(unique_jobs) > 200:
+                        raise ValueError("한 번에 최대 200개까지 이동할 수 있습니다.")
+                except (ValueError, json.JSONDecodeError) as error:
+                    return self.reply(400, {"error": str(error)})
+                moved, failed, total_bytes = [], [], 0
+                for job_name in unique_jobs:
+                    try:
+                        res = trash_job(job_name)
+                        moved.append({"name": res.get("name", job_name), "bytes": int(res.get("bytes", 0))})
+                        total_bytes += int(res.get("bytes", 0))
+                    except (KeyError, ValueError, OSError) as error:
+                        msg = str(error.args[0] if isinstance(error, KeyError) and error.args else error)
+                        failed.append({"name": job_name, "error": msg})
+                if not moved and failed:
+                    return self.reply(400, {"ok": False, "error": failed[0]["error"], "failed": failed})
+                return self.reply(200, {"ok": True, "moved": moved, "failed": failed,
+                                        "count": len(moved), "bytes": total_bytes, "trash": trash_summary()})
             if self.path == "/api/trash-empty":
                 if origin and origin not in OWN_ORIGINS:
                     return self.reply(403, {"error": "요청 출처가 올바르지 않습니다. 로컬 패널에서 다시 시도해 주세요."})
