@@ -1084,6 +1084,8 @@ section { scroll-margin-top: calc(var(--top-height) + 16px); }
 .coachExpect { color: #c3cfde; }
 .coachStop { color: var(--warn); }
 .coachMeta { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; color: var(--dim); font-size: 11.5px; }
+.coachExternal { display: grid; gap: 6px; margin-top: 2px; padding-top: 9px; border-top: 1px solid #223852; font-size: 12px; }
+.coachExternalActions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .coachThinking { display: flex; align-items: center; gap: 9px; color: #c3cfde; }
 .coachThinking > i { flex: none; width: 14px; height: 14px; border: 2px solid #35557c; border-top-color: var(--accent); border-radius: 50%; animation: coachSpin 0.9s linear infinite; }
 @keyframes coachSpin { to { transform: rotate(360deg); } }

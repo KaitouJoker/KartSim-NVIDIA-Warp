@@ -2701,6 +2701,21 @@ def coach_gather(name):
     return facts, coach_ai.basis(log_lines, row["status"]), settings, switches
 
 
+def coach_prompt(name):
+    """External-LLM-ready prompt and sanitized training record for one job (works without an API key)."""
+    facts, based_on, _, _ = coach_gather(name)
+    prompt = coach().export_prompt(facts)
+    safe = re.sub(r"[^\w.-]+", "_", name).strip("._") or "training"
+    return {
+        "ok": True,
+        "job": name,
+        "filename": f"{safe}-coach-prompt.md",
+        "prompt": prompt,
+        "races": based_on["races"],
+        "charCount": len(prompt),
+    }
+
+
 def coach_status(name):
     """The coach's word on one training, for the page and for 教练带练: its state and the advice itself."""
     try:
@@ -3713,6 +3728,14 @@ class Handler(BaseHTTPRequestHandler):
                 if name not in hub_data()["jobs"]:
                     return self.reply(404, {"error": "해당 작업이 없습니다."})
                 self.reply(200, coach_status(name))
+            elif url.path == "/api/coach-prompt":
+                name = query.get("job", "")
+                if name not in hub_data()["jobs"]:
+                    return self.reply(404, {"error": "해당 작업이 없습니다."})
+                try:
+                    self.reply(200, coach_prompt(name))
+                except coach_ai.CoachError as error:
+                    self.reply(400, {"error": str(error)})
             elif url.path == "/api/lineage":
                 found = lineage(query.get("job", ""))
                 self.reply(200 if found else 404, found or {"error": "해당 작업의 계보 기록이 없습니다."})

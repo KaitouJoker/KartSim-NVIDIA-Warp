@@ -2821,6 +2821,8 @@ document.addEventListener("click", event => {
       "coach-test": () => saveCoachSettings(target, { test: true }),
       "coach-clear": () => confirm("이 컴퓨터에서 API Key를 삭제할까요?") && saveCoachSettings(target, { clearKey: true }),
       "coach-ask": () => nextAskCoach(data.force === "1"),
+      "coach-copy-prompt": () => nextExportCoachPrompt("copy"),
+      "coach-export-prompt": () => nextExportCoachPrompt("export"),
       "novice-coach-toggle": () => toggleNoviceCoach(),
       "custom-like": () => customCopy(data.job, true),
       lineage: () => openLineage(data.job),

@@ -155,19 +155,35 @@ function coachAdviceHTML(found) {
   </div>`;
 }
 
+function coachExternalBarHTML() {
+  const busy = S.next?.exporting || "";
+  const status = S.next?.exportStatus
+    ? `<p class="coachStatus ${S.next.exportStatus.ok ? "ok" : "bad"}" role="status">${esc(S.next.exportStatus.text)}</p>`
+    : "";
+  return `<div class="coachExternal">
+    <span class="dim">외부 LLM(ChatGPT, Claude, Gemini 등)에 직접 전달:</span>
+    <div class="coachExternalActions">
+      <button type="button" class="small" data-act="coach-copy-prompt" ${busy ? "disabled" : ""} title="분석 지시문과 훈련 기록(JSON)을 클립보드에 복사합니다">${busy === "copy" ? "복사 중…" : "프롬프트 복사"}</button>
+      <button type="button" class="small" data-act="coach-export-prompt" ${busy ? "disabled" : ""} title="분석 지시문과 훈련 기록(JSON)을 Markdown 파일로 저장합니다">${busy === "export" ? "내보내는 중…" : "훈련 기록 내보내기 (.md)"}</button>
+    </div>
+    ${status}
+  </div>`;
+}
+
 function coachPanelHTML() {
   const next = S.next, info = coachInfo();
   if (!info) return `<p class="coachStatus bad">패널 프로그램이 구버전이라 AI 코치를 지원하지 않습니다. start를 다시 실행하세요.</p>`;
-  if (!info.configured) return `<p class="dim">아직 AI 코치가 연동되지 않았습니다. DeepSeek 또는 OpenAI API Key를 입력하면 기록을 분석해 다음 라운드 설정을 제안합니다.</p><p><button type="button" class="primary" data-act="coach-open">AI 코치 설정</button></p>`;
+  const ext = coachExternalBarHTML();
+  if (!info.configured) return `<p class="dim">아직 AI 코치가 연동되지 않았습니다. DeepSeek 또는 OpenAI API Key를 입력하면 패널에서 바로 분석할 수 있으며, API Key 없이도 아래 버튼으로 외부 LLM용 프롬프트를 복사·내보낼 수 있습니다.</p><p><button type="button" class="primary" data-act="coach-open">AI 코치 설정</button></p>${ext}`;
   const found = next.advice;
   if (next.asking || found?.state === "running") {
     const waited = Math.max(0, Math.round((Date.now() - (next.askedAt || Date.now())) / 1000));
-    return `<p class="coachThinking" role="status"><i></i>코치가 훈련 기록을 분석하는 중…${waited >= 5 ? ` (${waited}초 경과, 보통 1분 이내)` : ""}</p>`;
+    return `<p class="coachThinking" role="status"><i></i>코치가 훈련 기록을 분석하는 중…${waited >= 5 ? ` (${waited}초 경과, 보통 1분 이내)` : ""}</p>${ext}`;
   }
-  if (found?.state === "failed") return `<p class="coachStatus bad" role="status">${esc(found.error || "코치 응답이 없습니다.")}</p><p><button type="button" data-act="coach-ask">다시 시도</button> <button type="button" class="small" data-act="coach-open">설정 확인</button></p>`;
-  if (found?.state === "done" && found.advice) return coachAdviceHTML(found);
+  if (found?.state === "failed") return `<p class="coachStatus bad" role="status">${esc(found.error || "코치 응답이 없습니다.")}</p><p><button type="button" data-act="coach-ask">다시 시도</button> <button type="button" class="small" data-act="coach-open">설정 확인</button></p>${ext}`;
+  if (found?.state === "done" && found.advice) return coachAdviceHTML(found) + ext;
   return `<p class="dim">${esc(info.label)} (${esc(info.model)})가 이번 훈련 설정, 타임어택 기록, 학습 곡선을 분석해 다음 라운드 시작점·시간·파라미터를 제안합니다.</p>
-    <p><button type="button" class="primary" data-act="coach-ask">코치에게 이번 훈련 분석 요청</button> <span class="dim">보통 1분 이내 소요</span></p>`;
+    <p><button type="button" class="primary" data-act="coach-ask">코치에게 이번 훈련 분석 요청</button> <span class="dim">보통 1분 이내 소요</span></p>${ext}`;
 }
 
 function renderNext() {
@@ -182,7 +198,7 @@ function renderNext() {
   const info = coachInfo();
   const modes = [
     { id: "same", title: "기존 설정 유지", text: "이전과 동일한 훈련 파라미터 사용" },
-    { id: "coach", title: "AI 코치 제안 적용", text: info?.configured ? `${info.label}가 기록을 분석해 다음 라운드 설정 조정` : "AI 분석 후 설정 조정 (API Key 필요)" },
+    { id: "coach", title: "AI 코치 제안 적용", text: info?.configured ? `${info.label}가 기록을 분석해 다음 라운드 설정 조정` : "AI 분석 또는 외부 LLM용 프롬프트 복사·내보내기" },
   ];
   put("continueMode", modes.map(row => `<button type="button" class="nextChoice${next.mode === row.id ? " on" : ""}" role="radio" aria-checked="${next.mode === row.id}" data-next-mode="${row.id}"><b>${esc(row.title)}</b><small>${esc(row.text)}</small></button>`).join(""));
   const panel = $("#continueCoach");
@@ -240,6 +256,81 @@ async function nextAskCoach(force = false) {
   if (S.next !== next) return;
   if (!result.ok) { next.asking = false; return nextTakeAdvice({ state: "failed", error: result.text || result.error || "응답이 없습니다" }); }
   next.timer = setTimeout(() => nextLoadAdvice(true), 1500);
+}
+
+async function copyPlainText(text) {
+  if (navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      // Fallback for non-HTTPS origins or restricted clipboard permissions.
+    }
+  }
+  const area = document.createElement("textarea");
+  area.value = text;
+  area.setAttribute("readonly", "");
+  area.style.position = "fixed";
+  area.style.opacity = "0";
+  area.style.pointerEvents = "none";
+  document.body.appendChild(area);
+  area.focus();
+  area.select();
+  let ok = false;
+  try {
+    ok = document.execCommand("copy");
+  } finally {
+    area.remove();
+  }
+  return ok;
+}
+
+async function nextExportCoachPrompt(mode) {
+  const next = S.next;
+  if (!next || next.exporting) return;
+  next.exporting = mode;
+  next.exportStatus = null;
+  renderNext();
+  try {
+    const data = await get(`/api/coach-prompt?job=${encodeURIComponent(next.job)}`);
+    if (S.next !== next) return;
+    const text = String(data.prompt || "");
+    if (!text) throw new Error("생성된 프롬프트가 비어 있습니다.");
+    const raceNote = data.races === 0 ? " (아직 타임어택 기록은 없으며 설정·학습 곡선이 포함됨)" : "";
+    if (mode === "copy") {
+      const copied = await copyPlainText(text);
+      if (!copied) throw new Error("브라우저에서 클립보드 복사가 차단되었습니다. '훈련 기록 내보내기 (.md)'를 이용해 주세요.");
+      const msg = `외부 LLM용 프롬프트를 복사했습니다 (${text.length.toLocaleString("ko-KR")}자).${raceNote}`;
+      next.exportStatus = { ok: true, text: msg };
+      if (typeof note === "function") note(true, msg);
+    } else {
+      const filename = data.filename || `${next.job}-coach-prompt.md`;
+      const blob = new Blob([text], { type: "text/markdown;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = filename;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      const msg = `훈련 분석 프롬프트를 내보냈습니다: ${filename}${raceNote}`;
+      next.exportStatus = { ok: true, text: msg };
+      if (typeof note === "function") note(true, msg);
+    }
+  } catch (error) {
+    if (S.next !== next) return;
+    const msg = /404/.test(String(error.message || ""))
+      ? "패널 프로그램이 구버전입니다. 실행 창을 닫고 start를 다시 실행하세요."
+      : `프롬프트 ${mode === "copy" ? "복사" : "내보내기"} 실패: ${error.message || error}`;
+    next.exportStatus = { ok: false, text: msg };
+    if (typeof note === "function") note(false, msg);
+  } finally {
+    if (S.next === next) {
+      next.exporting = "";
+      renderNext();
+    }
+  }
 }
 
 function nextChoose(kind, value) {

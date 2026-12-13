@@ -180,7 +180,7 @@ def basis(log_lines, status):
     return {"races": len(races), "status": status, "hours": races[-1]["h"] if races else 0.0}
 
 
-def system_prompt(knobs, switches):
+def _prompt_context(knobs, switches):
     def number(value):
         return f"{value:g}"
     knob_lines = "\n".join(f"- {flag}({label}): 범위 {number(low)}–{number(high)}, 기본값 {number(default)}"
@@ -218,21 +218,46 @@ def system_prompt(knobs, switches):
 - 성장이 멈췄다면 솔직하게 말하고 가장 시도해 볼 만한 방향 한 가지를 고르세요. 바꿀 수 있는 항목을 한꺼번에 다 바꾸지 마세요.
 - previousAdvice에서 이전 변경으로 기록이 나빠졌다면 같은 방향을 더 밀어붙이지 말고 다른 접근을 시도하세요.
 - 학습 시간은 기대 효과에 맞게 정하세요. 빠르게 향상 중이면 길게 잡고, 한계에 가까워졌으면 짧은 시간으로 변경 효과를 먼저 검증하세요.
-- 누구나 이해하기 쉬운 자연스러운 한국어로 작성하고 불필요한 영문 약어는 피하세요. 전문 용어가 나오면 무슨 뜻인지 간단히 덧붙여 설명하세요.
+- 누구나 이해하기 쉬운 자연스러운 한국어로 작성하고 불필요한 영문 약어는 피하세요. 전문 용어가 나오면 무슨 뜻인지 간단히 덧붙여 설명하세요."""
+
+
+def system_prompt(knobs, switches):
+    return _prompt_context(knobs, switches) + """
 
 JSON 객체 하나만 출력하고 다른 텍스트는 일절 출력하지 마세요. 형식은 다음과 같습니다:
-{{
+{
   "headline": "한 줄 총평 (30자 이내)",
   "trend": "improving, plateau, unstable, not_finishing 중 하나",
   "findings": ["관찰한 현상과 근거 2~4개, 각 한 문장, 구체적 수치 포함"],
   "start": "best 또는 last",
   "hours": 2,
-  "settings": [{{"flag": "--entropy", "value": 0.005, "reason": "변경 이유"}}],
-  "switches": [{{"flag": "--explore", "on": true, "reason": "변경 이유"}}],
+  "settings": [{"flag": "--entropy", "value": 0.005, "reason": "변경 이유"}],
+  "switches": [{"flag": "--explore", "on": true, "reason": "변경 이유"}],
   "expect": "이 계획대로 학습했을 때 예상되는 결과 한 문장",
   "stop": false
-}}
+}
 변경할 항목이 없으면 settings와 switches는 빈 배열로 두세요. stop이 true이면 현재 학습 방식으로는 한계에 도달해 추가 학습의 실익이 크지 않다고 판단한 것입니다."""
+
+
+def external_prompt(facts, knobs, switches):
+    """Self-contained analysis prompt + training record JSON for pasting into an external LLM or agent."""
+    payload = json.dumps(facts, ensure_ascii=False, indent=2)
+    return _prompt_context(knobs, switches) + f"""
+
+아래 형식으로 이해하기 쉽게 답변해 주세요:
+1. 한 줄 총평과 현재 추세 (개선 중 / 정체 / 기복 심함 / 미완주)
+2. 핵심 관찰 및 근거 (구체적 수치 포함 2~4개)
+3. 다음 라운드 추천 계획
+   - 시작 모델: `best` 또는 `last`
+   - 권장 학습 시간: 0.05~24시간
+   - 변경할 설정(`--flag`와 목표 값) 및 스위치 켜기/끄기와 각 변경 이유 (변경이 불필요하면 '설정 유지' 명시)
+4. 예상 효과 및 현재 방식의 한계 도달 여부
+
+## 훈련 기록 (JSON)
+```json
+{payload}
+```
+"""
 
 
 def _text(value, limit):
@@ -515,6 +540,10 @@ class Coach:
                     "text": f"API 키는 정상이나 계정에 '{settings['model']}' 모델이 없습니다. 목록에서 모델을 선택한 뒤 저장해 주세요."}
         self.chat("JSON으로만 응답하세요.", '{"ok": true} JSON으로 응답하세요.', timeout=60)
         return {"ok": True, "models": [], "text": f"연결 정상 — 모델 {settings['model']}에서 응답을 확인했습니다."}
+
+    def export_prompt(self, facts):
+        """Build a ready-to-paste external LLM prompt with the sanitized training record (no API key required)."""
+        return external_prompt(facts, self.knobs, self.switches)
 
     def advise(self, facts, current_settings, current_switches):
         """Ask the model about one training: `facts` is digest()'s result."""
