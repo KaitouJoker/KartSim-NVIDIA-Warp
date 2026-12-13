@@ -19,7 +19,7 @@
     <button type="button" role="tab" data-view="spectate" aria-selected="false">경기 관전</button>
     <button type="button" role="tab" data-view="dimensions" aria-selected="false">관측 차원</button>
   </nav>
-  <div class="pageTools"><div class="liveTop" id="liveTop" aria-label="게임 본체 및 AI 드라이버"><div class="liveTopControls off"><span class="liveTopState"><i></i><b>게임 본체 / AI 드라이버</b><span>불러오는 중…</span></span></div></div><button type="button" class="pageTool coachTool" id="coachTool" data-act="coach-open" title="DeepSeek / OpenAI를 연동해 AI가 기록을 분석하고 다음 라운드를 제안합니다">AI 코치</button><button type="button" class="pageTool" data-act="maps-open">맵 구간 / 가상 벽</button><button type="button" class="pageTool" data-act="diagnostics-open">서비스 진단</button><button type="button" class="pageTool" data-act="appearance-open">외형 설정</button><button type="button" class="pageTool inboxTool" id="inboxTool" data-act="inbox-open" title="작업 알림 및 실행 로그를 확인합니다">Inbox<span class="inboxBadge" id="inboxBadge" hidden>0</span></button></div>
+  <div class="pageTools"><div class="liveTop" id="liveTop" aria-label="게임 본체 및 AI 드라이버"><div class="liveTopControls off"><span class="liveTopState"><i></i><b>게임 본체 / AI 드라이버</b><span>불러오는 중…</span></span></div></div><button type="button" class="pageTool coachTool" id="coachTool" data-act="coach-open" title="DeepSeek / OpenAI를 연동해 AI가 기록을 분석하고 다음 라운드를 제안합니다">AI 코치</button><button type="button" class="pageTool" data-act="maps-open">맵 구간 / 가상 벽</button><button type="button" class="pageTool" id="specInspectorTool" title="현재 선택된 카트의 파츠·강화·플라잉펫 및 실제 전송 파라미터를 확인합니다 (F8)">차량 스펙 진단</button><button type="button" class="pageTool" data-act="diagnostics-open">서비스 진단</button><button type="button" class="pageTool" data-act="appearance-open">외형 설정</button><button type="button" class="pageTool inboxTool" id="inboxTool" data-act="inbox-open" title="작업 알림 및 실행 로그를 확인합니다">Inbox<span class="inboxBadge" id="inboxBadge" hidden>0</span></button></div>
 </div>
 <div class="layout">
   <main id="main">
@@ -204,6 +204,13 @@
 <dialog id="updateGuideDialog" class="updateGuideDialog" aria-labelledby="updateGuideTitle">
   <div class="updateGuideHeader"><h2 id="updateGuideTitle">프로젝트 업데이트</h2><button class="small" data-act="update-guide-close" aria-label="업데이트 안내 닫기">닫기</button></div>
   <pre id="updateGuideBody" class="updateGuideBody">업데이트 안내를 불러오는 중…</pre>
+</dialog>
+<dialog id="specInspectorDialog" class="panelDrawer diagnosticsDrawer" aria-labelledby="specInspectorTitle">
+  <div class="drawerHeader">
+    <div><h2 id="specInspectorTitle">차량 스펙 · 파츠 · 플라잉펫 진단</h2><p>현재 훈련 패널의 저장 상태와 실제 백엔드 전송 파라미터를 대조합니다. (단축키 F8)</p></div>
+    <button type="button" class="small taskDialogClose" data-act="spec-inspector-close" aria-label="차량 스펙 진단 닫기">×</button>
+  </div>
+  <div class="drawerBody" id="specInspectorBody"></div>
 </dialog>
 <dialog id="diagnosticsDialog" class="panelDrawer diagnosticsDrawer" aria-labelledby="diagnosticsTitle">
   <div class="drawerHeader">
