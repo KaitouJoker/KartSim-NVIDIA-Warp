@@ -381,7 +381,7 @@ function renderPanel(): void {
       </div>
       <div class="ks-actions">
         <button type="button" class="ks-btn" id="ks-spec-copy">JSON 복사</button>
-        <button type="button" class="ks-btn" id="ks-spec-hide-ui" title="버튼과 패널을 모두 숨깁니다 (다시 표시: Shift+F8 또는 Alt+F8)">UI 숨김 (Shift+F8)</button>
+        <button type="button" class="ks-btn" id="ks-spec-hide-ui" title="버튼과 패널을 모두 숨깁니다 (다시 표시: Shift+F10 또는 Alt+F10)">UI 숨김 (Shift+F10)</button>
         <button type="button" class="ks-btn" id="ks-spec-close">×</button>
       </div>
     </div>
@@ -389,7 +389,7 @@ function renderPanel(): void {
       <div class="ks-grid">
         <div class="ks-card">
           <div class="ks-card-title"><span>적용 출처 · 모드</span><span class="ks-badge">${p.isAi ? "AI 리플레이" : "유저 주행"}</span></div>
-          <div class="ks-card-main">${p.isAi ? (p.aiBuildCode ? `AI 빌드: ${esc(p.aiBuildCode)}` : "AI 기본(순정)") : "프로필 차고 데이터"}</div>
+          <div class="ks-card-main">${p.isAi ? (p.aiBuildCode ? `AI JSON 빌드: ${esc(p.aiBuildCode)}` : (garage.active ? "타임어택 차고 데이터 상속" : "AI 기본(순정)")) : "프로필 차고 데이터"}</div>
           <div class="ks-card-sub">AI 입력 pet: ${p.aiFlyingPetId ?? "없음"} · 변경 파라미터: ${changedCount}개</div>
         </div>
         <div class="ks-card">
@@ -510,14 +510,14 @@ export function updateSpecInspector(payload: SpecInspectorPayload): void {
   }
 
   const changedCount = SPEC_FIELDS.filter(f => calcDelta(payload.baseSpec?.[f.key], payload.finalSpec?.[f.key]).changed).length;
-  btn.innerHTML = `<span class="ks-dot${changedCount === 0 ? " warn" : ""}"></span>차량 스펙 진단 (F8)`;
+  btn.innerHTML = `<span class="ks-dot${changedCount === 0 ? " warn" : ""}"></span>차량 스펙 진단 (F10)`;
   btn.hidden = readUiHidden();
   if (btn.hidden) panel.classList.remove("open");
 
   if (!keyBound) {
     keyBound = true;
     window.addEventListener("keydown", e => {
-      if (e.key !== "F8") return;
+      if (e.key !== "F10") return;
       e.preventDefault();
       if (e.shiftKey || e.altKey) {
         const currentBtn = document.getElementById(BTN_ID);

@@ -147,19 +147,40 @@ async function buildLoadedSoloRace(
   const activeSerial = selection.vehicleItemId ===
     host.userProfile.equipment.itemIds[3]
     ? host.userProfile.equipment.kartSerial : 0;
+  const resolvePlayerGarageState = () => {
+    const primary = ops.garageState(host.userProfile.garage, selection.vehicleItemId, activeSerial);
+    if (primary && Object.keys(primary).length > 0) return primary;
+    if (activeSerial !== 0) {
+      const zero = ops.garageState(host.userProfile.garage, selection.vehicleItemId, 0);
+      if (zero && Object.keys(zero).length > 0) return zero;
+    }
+    const builds = host.userProfile.garage?.builds as Record<string, Record<string, unknown>> | undefined;
+    if (builds) {
+      const prefix = `${selection.vehicleItemId}:`;
+      for (const [key, value] of Object.entries(builds)) {
+        if (key.startsWith(prefix) && value && Object.keys(value).length > 0) return value;
+      }
+    }
+    return primary;
+  };
+  const playerGarageState = resolvePlayerGarageState();
   const garageState = ai
     ? (ai.input.build
       ? garageRecord(decodeKartBuild(ai.input.build), spec, kart.engineGrade)
-      : ops.garageState({ builds: {} }, selection.vehicleItemId, 0))
-    : ops.garageState(host.userProfile.garage, selection.vehicleItemId, activeSerial);
+      : playerGarageState)
+    : playerGarageState;
   const tunedSpec = ops.tuneSpec(spec, kart.engineGrade ?? 0,
     garageState, speed);
   const library = host.getLibrary();
+  const playerFlyingPetId = host.userProfile.equipment.itemIds[52];
   const flyingPetItem = ai
     ? (ai.input.flyingPetItemId
       ? await ops.flyingPetItem(library, ai.input.flyingPetItemId)
-      : undefined)
-    : await ops.flyingPetItem(library, host.userProfile.equipment.itemIds[52]);
+      : await ops.flyingPetItem(library, playerFlyingPetId))
+    : await ops.flyingPetItem(library, playerFlyingPetId);
+  const flyingPetAbility = flyingPetItem
+    ? await ops.loadFlyingPetAbility(library, flyingPetItem.internalId)
+    : undefined;
   // The start boost follows the speed level (physics/body-param.ts). Only a
   // level with its own forward force needs the kart's start factors; a kart
   // without a parameter file keeps its standard-speed start force.
@@ -167,9 +188,6 @@ async function buildLoadedSoloRace(
     ? undefined
     : bodyParameter ?? (await ops.loadBodyParameter(library, kart.path,
       kart.systemKey).catch(() => undefined))?.parameter.value;
-  const flyingPetAbility = flyingPetItem
-    ? await ops.loadFlyingPetAbility(library, flyingPetItem.internalId)
-    : undefined;
   const timeAttackSpec = flyingPetItem
     ? ops.applyFlyingPetSpec(spec, kart.engineGrade ?? 0, garageState, speed,
       (await ops.loadBodyParameter(library, kart.path,
