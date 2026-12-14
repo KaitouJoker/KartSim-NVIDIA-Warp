@@ -33,6 +33,7 @@ import flying_pet
 import frequency
 import kart_build
 import model_store
+import process_lifetime
 import race_options
 from action_space import encode_actions  # noqa: E402
 
@@ -413,7 +414,7 @@ def cmd_page(port, open_browser, refresh=True):
         # the running server reads the page files on every request, so a fresh bundle only needs a reload
         print(f"AI 페이지가 이미 실행 중입니다: {url}" + (" (방금 다시 번들링했으니 브라우저를 새로고침하세요)" if built else ""))
         if open_browser:
-            webbrowser.open(url)
+            process_lifetime.open_url(url)
         return
     with socket.socket() as probe:
         if probe.connect_ex(("127.0.0.1", port)) == 0:
@@ -425,7 +426,7 @@ def cmd_page(port, open_browser, refresh=True):
         print("아직 생성된 AI 드라이버가 없습니다. 직접 주행하거나 키 입력 리플레이를 불러올 수 있으며, 학습 패널에서 기록을 만든 뒤 다시 여세요.")
     print("이 창을 닫으면 서버가 종료됩니다.", flush=True)
     if open_browser:
-        threading.Timer(1.5, webbrowser.open, [url]).start()
+        threading.Timer(1.5, process_lifetime.open_url, [url]).start()
     raise SystemExit(subprocess.run([sys.executable, str(HERE / "serve-live.py"), "--port", str(port)]).returncode)
 
 

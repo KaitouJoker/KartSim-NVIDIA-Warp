@@ -416,11 +416,7 @@ def merge(paths=None, track=None) -> dict:
 
 
 def open_folder() -> str:
+    import process_lifetime
     FOLDER.mkdir(parents=True, exist_ok=True)
-    if os.name == "nt":
-        os.startfile(FOLDER)  # type: ignore[attr-defined]
-    elif sys.platform == "darwin":
-        subprocess.Popen(["open", str(FOLDER)])
-    else:
-        subprocess.Popen(["xdg-open", str(FOLDER)])
+    process_lifetime.open_path(FOLDER)
     return str(FOLDER)

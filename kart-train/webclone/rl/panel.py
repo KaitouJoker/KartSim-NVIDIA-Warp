@@ -4299,7 +4299,7 @@ def main():
         if state == "ready":
             print("학습 패널이 이미 실행 중이어서 브라우저 페이지를 다시 열었습니다.")
             if "--no-browser" not in sys.argv:
-                webbrowser.open(address)
+                process_lifetime.open_url(address)
             return
         if state in ("legacy", "stale") and stop_stale_panel(PORT):
             print("구버전 패널이 감지되어 기존 프로세스를 종료하고 새 버전을 시작합니다…", flush=True)
@@ -4319,7 +4319,7 @@ def main():
         print(f"학습 패널 시작 실패: {error}", flush=True)
         return
     if "--no-browser" not in sys.argv:
-        webbrowser.open(address)
+        process_lifetime.open_url(address)
     if (PORT == DEFAULT_PORT or "--start-services" in sys.argv) and "--no-services" not in sys.argv:
         # Local enrolment is now the normal panel workflow. Also allow existing loopback workers in this process.
         os.environ["KART_TRAIN_HERE"] = "1"

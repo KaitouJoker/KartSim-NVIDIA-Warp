@@ -54,6 +54,18 @@ time.sleep(30)
             owner.stdout.close()
             owner.stderr.close()
 
+    def test_breakaway_child_is_excluded_from_job(self):
+        self.assertTrue(process_lifetime.install())
+        child = subprocess.Popen(
+            [sys.executable, "-c", "import time; time.sleep(30)"],
+            creationflags=process_lifetime.CREATE_BREAKAWAY_FROM_JOB,
+        )
+        try:
+            self.assertFalse(process_lifetime.contains(child))
+        finally:
+            child.terminate()
+            child.wait(timeout=5)
+
     @staticmethod
     def _alive(pid):
         kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
