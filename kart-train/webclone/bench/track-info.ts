@@ -14,7 +14,7 @@ import { RhoReader } from "./src/codecs/rho";
 import { Rho5Reader } from "./src/codecs/rho5";
 import * as formats from "./src/generated/formats.js";
 import { extractTrackRoute } from "./src/resources/track-model-admission.ts";
-import { taiwanTrack, taiwanTrackMetadata } from "./src/resources/taiwan-tracks.ts";
+import { isTaiwanTrackFolder, taiwanTrack, taiwanTrackMetadata } from "./src/resources/taiwan-tracks.ts";
 import { blockingRuntimeIssues, hasUnsupportedRouteSurface } from "./kartenv";
 import { admitStationaryRoads } from "./stationary-roads";
 import { routeSurfaceKind } from "./src/world/route-tag.ts";
@@ -152,7 +152,9 @@ async function describe(entry: any) {
       ? `${entry.folder}/${reverse ? "track_rvs.1s" : "track.1s"}`
       : reverse ? "track_rvs.1s" : "track.1s";
     const parsed: any = (formats as any).y9(await read(entry, sourcePath));
-    const admission = admitStationaryRoads(extractTrackRoute(parsed, "time-attack", { forceReverse: reverse }));
+    const consistentUvTangents = exactTw !== undefined || baseTw !== undefined
+      || isTaiwanTrackFolder(track) || isTaiwanTrackFolder(sourceTrack);
+    const admission = admitStationaryRoads(extractTrackRoute(parsed, "time-attack", { forceReverse: reverse, consistentUvTangents }));
     const road: any = admission.road;
     info.roadAdmission = { version: "stationary-v1", admitted: admission.admitted, rejected: admission.rejected,
       deferredTriangles: road.deferredRoadTriangles.length, descriptorIssues: road.roadIssues.length };

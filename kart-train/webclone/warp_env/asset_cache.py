@@ -27,7 +27,7 @@ PACKED = (WEBCLONE / "env-server.mjs").is_file() and not (WEBCLONE / "KartSim-sr
 CLIENT = WEBCLONE if PACKED else WEBCLONE / "KartSim-src" / "client"
 CACHE_DIR = (WEBCLONE / ".cache" / "warp-assets") if PACKED else (WEBCLONE.parent / ".cache" / "warp-assets")
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 DTYPE_MAP = {
     "float32": np.float32,
@@ -147,9 +147,10 @@ def compute_cache_key(
     h = hashlib.sha256()
     h.update(f"schema:{SCHEMA_VERSION}\0".encode())
     h.update(track_path.read_bytes())
-    exporter_src = BENCH / "export-warp-assets.ts"
-    if exporter_src.is_file():
-        h.update(exporter_src.read_bytes())
+    for dep_name in ("export-warp-assets.ts", "kartenv.ts"):
+        dep_src = BENCH / dep_name
+        if dep_src.is_file():
+            h.update(dep_src.read_bytes())
     mark = client_dir.parent / ".kartshare-upstream"
     if mark.is_file():
         h.update(mark.read_bytes())

@@ -6,6 +6,7 @@ import { readFileSync } from "node:fs";
 import * as formats from "./src/generated/formats.js";
 import * as driving from "./src/generated/driving.js";
 import { extractTrackRoute, itemGameOnly } from "./src/resources/track-model-admission.ts";
+import { isTaiwanTrackFolder, taiwanTrack } from "./src/resources/taiwan-tracks.ts";
 import { admitMovingObstacle } from "./src/resources/moving-obstacle.ts";
 import { buildObstacleManager, type ObstacleManager } from "./obstacle-scene";
 import { START_OBSTACLE_PHASE_MS } from "./src/timeattack/lifecycle.ts";
@@ -343,7 +344,14 @@ export class KartEnv {
       return;
     }
     const parsed: any = F.y9(new Uint8Array(readFileSync(options.track)));
-    const rawRoad: any = extractTrackRoute(parsed, "time-attack", {});
+    const rawTrackId = (this.trackId || options.track.replace(/^.*[\\/]/, "").replace(/-track\.1s$/i, "")).split("-vw-", 1)[0]!;
+    const forceReverse = /_rvs$/i.test(rawTrackId);
+    const sourceTrackId = forceReverse ? rawTrackId.replace(/_rvs$/i, "") : rawTrackId;
+    const consistentUvTangents = taiwanTrack(rawTrackId) !== undefined
+      || taiwanTrack(sourceTrackId) !== undefined
+      || isTaiwanTrackFolder(rawTrackId)
+      || isTaiwanTrackFolder(sourceTrackId);
+    const rawRoad: any = extractTrackRoute(parsed, "time-attack", { forceReverse, consistentUvTangents });
     const admission = this.stationaryRoads ? admitStationaryRoads(rawRoad)
       : { road: rawRoad, admitted: [], rejected: [] };
     const road: any = admission.road;
