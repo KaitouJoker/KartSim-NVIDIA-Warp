@@ -323,7 +323,7 @@ const HUD_CSS = `
 .ai-mechanic-angle-track i { position: absolute; top: 0; bottom: 0; background: #7fc8ff; border-radius: 2px; }
 
 .ai-mechanic-line {
-  display: grid; grid-template-columns: 64px minmax(0, 1fr) 62px;
+  display: grid; grid-template-columns: 98px minmax(0, 1fr) 56px;
   gap: 6px; align-items: center; margin-top: 5px;
 }
 .ai-mechanic-line > span { font-size: 9px; color: #8fa6ab; white-space: nowrap; }
@@ -592,8 +592,14 @@ class AITelemetryHud {
   private readonly prefs: HudPrefs;
   private prevDrift = false;
   private driftStartSec = -1;
+  private lastDriftDuration = 0;
+  private miniWindowStartSec = -1;
   private miniWindowUntilSec = 0;
-  private miniHitUntilSec = 0;
+  private lastMiniWindowEndSec = -1;
+  private lastMiniWindowTriggered = false;
+  private prevMini = false;
+  private miniStartSec = -1;
+  private lastMiniEndSec = -1;
   private lastRaceSec = -1;
   private lastKmh = 0;
   private smoothedAccel = 0;
@@ -762,15 +768,15 @@ class AITelemetryHud {
 
     mainRow.append(speedBox, angleBox);
 
-    const driftLine = this.createMetricLine("드리프트", "실", true);
+    const driftLine = this.createMetricLine("드리프트 게이지", "추", true);
     this.mechDriftFillEl = driftLine.fill;
     this.mechDriftValEl = driftLine.value;
 
-    const miniOpenLine = this.createMetricLine("순부 창", "추", false, "ai-mech-mini-open-fill");
+    const miniOpenLine = this.createMetricLine("순간 부스터 기회", "추", false, "ai-mech-mini-open-fill");
     this.mechMiniOpenFillEl = miniOpenLine.fill;
     this.mechMiniOpenValEl = miniOpenLine.value;
 
-    const boostLine = this.createMetricLine("부스터", "실", false, "ai-mech-mini-fill");
+    const boostLine = this.createMetricLine("순간 부스터", "실", false, "ai-mech-mini-fill");
     this.mechBoostFillEl = boostLine.fill;
     this.mechBoostValEl = boostLine.value;
 
@@ -1023,7 +1029,7 @@ class AITelemetryHud {
       bar.appendChild(document.createElement("u"));
     }
     const value = document.createElement("b");
-    value.textContent = "대기";
+    value.textContent = "—";
     row.append(label, bar, value);
     return { row, fill, value };
   }
@@ -1031,8 +1037,14 @@ class AITelemetryHud {
   reset(): void {
     this.prevDrift = false;
     this.driftStartSec = -1;
+    this.lastDriftDuration = 0;
+    this.miniWindowStartSec = -1;
     this.miniWindowUntilSec = 0;
-    this.miniHitUntilSec = 0;
+    this.lastMiniWindowEndSec = -1;
+    this.lastMiniWindowTriggered = false;
+    this.prevMini = false;
+    this.miniStartSec = -1;
+    this.lastMiniEndSec = -1;
     this.lastRaceSec = -1;
     this.lastKmh = 0;
     this.smoothedAccel = 0;
@@ -1181,23 +1193,56 @@ class AITelemetryHud {
     const catchup = Boolean(state.catchupActive);
 
     if (sec >= 0) {
+      if (this.miniWindowStartSec >= 0 && sec >= this.miniWindowUntilSec) {
+        this.lastMiniWindowEndSec = this.miniWindowUntilSec;
+        this.lastMiniWindowTriggered = false;
+        this.miniWindowStartSec = -1;
+        this.miniWindowUntilSec = 0;
+      }
       if (drift) {
         if (!this.prevDrift || this.driftStartSec < 0) this.driftStartSec = sec;
-        this.miniWindowUntilSec = 0;
+        if (this.miniWindowStartSec >= 0) {
+          this.lastMiniWindowEndSec = sec;
+          this.lastMiniWindowTriggered = false;
+          this.miniWindowStartSec = -1;
+          this.miniWindowUntilSec = 0;
+        }
       } else {
-        if (this.prevDrift && !mini && !dual) {
-          this.miniWindowUntilSec = sec + MINI_WINDOW_SECONDS;
+        if (this.prevDrift) {
+          if (this.driftStartSec >= 0) {
+            this.lastDriftDuration = Math.max(0, sec - this.driftStartSec);
+          }
+          if (!mini && !dual) {
+            this.miniWindowStartSec = sec;
+            this.miniWindowUntilSec = sec + MINI_WINDOW_SECONDS;
+          }
         }
         this.driftStartSec = -1;
       }
       if (mini) {
-        this.miniWindowUntilSec = 0;
-        this.miniHitUntilSec = sec + 0.35;
-      } else if (dual) {
-        this.miniWindowUntilSec = 0;
+        if (!this.prevMini || this.miniStartSec < 0) this.miniStartSec = sec;
+        if (this.miniWindowStartSec >= 0) {
+          this.lastMiniWindowEndSec = sec;
+          this.lastMiniWindowTriggered = true;
+          this.miniWindowStartSec = -1;
+          this.miniWindowUntilSec = 0;
+        } else if (this.lastMiniWindowEndSec >= 0 && sec - this.lastMiniWindowEndSec <= 0.1) {
+          this.lastMiniWindowEndSec = sec;
+          this.lastMiniWindowTriggered = true;
+        }
+      } else {
+        if (this.prevMini) {
+          this.lastMiniEndSec = sec;
+        }
+        this.miniStartSec = -1;
+        if (dual && this.miniWindowStartSec >= 0) {
+          this.miniWindowStartSec = -1;
+          this.miniWindowUntilSec = 0;
+        }
       }
     }
     this.prevDrift = drift;
+    this.prevMini = mini;
     const miniOpportunity = sec >= 0 && sec < this.miniWindowUntilSec;
 
     return {
@@ -1308,36 +1353,51 @@ class AITelemetryHud {
       this.mechAngleBarEl.style.width = `${w.toFixed(1)}%`;
     }
 
-    const driftDur = flags.drift && this.driftStartSec >= 0 && sec >= 0 ? Math.max(0, sec - this.driftStartSec) : 0;
-    this.mechDriftFillEl.style.width = `${Math.min(100, (driftDur / 1.5) * 100).toFixed(1)}%`;
-    this.mechDriftValEl.textContent = flags.drift ? `${driftDur.toFixed(2)}초` : "대기";
-
-    const miniHit = sec >= 0 && sec < this.miniHitUntilSec;
-    if (flags.miniOpportunity) {
-      const rem = Math.max(0, this.miniWindowUntilSec - sec);
-      this.mechMiniOpenFillEl.classList.remove("is-hit");
-      this.mechMiniOpenFillEl.style.width = `${Math.min(100, (rem / MINI_WINDOW_SECONDS) * 100).toFixed(1)}%`;
-      this.mechMiniOpenValEl.textContent = `${rem.toFixed(2)}초`;
-    } else if (miniHit || flags.mini) {
-      this.mechMiniOpenFillEl.classList.add("is-hit");
-      this.mechMiniOpenFillEl.style.width = "100%";
-      this.mechMiniOpenValEl.textContent = "발동";
+    if (flags.drift && this.driftStartSec >= 0 && sec >= 0) {
+      const driftDur = Math.max(0, sec - this.driftStartSec);
+      this.mechDriftFillEl.style.width = `${Math.min(100, (driftDur / 3) * 100).toFixed(1)}%`;
+      this.mechDriftValEl.textContent = `${driftDur.toFixed(1)}초`;
     } else {
-      this.mechMiniOpenFillEl.classList.remove("is-hit");
-      this.mechMiniOpenFillEl.style.width = "0%";
-      this.mechMiniOpenValEl.textContent = "대기";
+      this.mechDriftFillEl.style.width = "0%";
+      this.mechDriftValEl.textContent = this.lastDriftDuration > 0
+        ? `직전 ${this.lastDriftDuration.toFixed(1)}s`
+        : "—";
     }
 
-    const boostActive = flags.dual || flags.exceed || flags.boost || flags.mini || flags.start;
-    this.mechBoostFillEl.classList.toggle("is-hit", boostActive);
-    this.mechBoostFillEl.style.width = boostActive ? "100%" : flags.dualReady ? "50%" : "0%";
-    this.mechBoostValEl.textContent = flags.dual ? "더블부스트"
-      : flags.exceed ? "초월"
-      : flags.start ? "스타트"
-      : flags.mini ? "순간부스트"
-      : flags.boost ? "부스터"
-      : flags.dualReady ? "더블 가능"
-      : "대기";
+    const recentOpen = this.lastMiniWindowEndSec >= 0 && sec >= this.lastMiniWindowEndSec
+      && sec - this.lastMiniWindowEndSec <= 0.35;
+    const miniOpportunityTriggered = recentOpen && this.lastMiniWindowTriggered;
+    this.mechMiniOpenFillEl.classList.toggle("is-hit", miniOpportunityTriggered);
+    if (flags.miniOpportunity && this.miniWindowStartSec >= 0) {
+      const rem = Math.max(0, this.miniWindowUntilSec - sec);
+      const progress = Math.max(0, Math.min(1, (sec - this.miniWindowStartSec) / MINI_WINDOW_SECONDS));
+      this.mechMiniOpenFillEl.style.width = `${(progress * 100).toFixed(1)}%`;
+      this.mechMiniOpenValEl.textContent = `남음 ${rem.toFixed(2)}s`;
+    } else if (recentOpen) {
+      this.mechMiniOpenFillEl.style.width = "100%";
+      this.mechMiniOpenValEl.textContent = this.lastMiniWindowTriggered ? "발동됨" : "미사용";
+    } else {
+      this.mechMiniOpenFillEl.style.width = "0%";
+      this.mechMiniOpenValEl.textContent = "—";
+    }
+
+    const recentMini = this.lastMiniEndSec >= 0 && sec >= this.lastMiniEndSec
+      && sec - this.lastMiniEndSec <= 0.35;
+    this.mechBoostFillEl.classList.toggle("is-hit", flags.mini);
+    if (flags.mini && this.miniStartSec >= 0 && sec >= 0) {
+      const miniDur = Math.max(0, sec - this.miniStartSec);
+      const driftBoostTick = Number(physics?.tuning?.driftBoostTick ?? 0);
+      const miniDurationSec = driftBoostTick > 0 ? driftBoostTick / 1000 : 0.5;
+      const progress = Math.max(0, Math.min(1, miniDur / miniDurationSec));
+      this.mechBoostFillEl.style.width = `${(progress * 100).toFixed(1)}%`;
+      this.mechBoostValEl.textContent = `${miniDur.toFixed(2)}s`;
+    } else if (recentMini) {
+      this.mechBoostFillEl.style.width = "100%";
+      this.mechBoostValEl.textContent = "방금 발동";
+    } else {
+      this.mechBoostFillEl.style.width = "0%";
+      this.mechBoostValEl.textContent = "—";
+    }
 
     const activeLabels: string[] = [];
     if (flags.drift) activeLabels.push("드리프트 중");
