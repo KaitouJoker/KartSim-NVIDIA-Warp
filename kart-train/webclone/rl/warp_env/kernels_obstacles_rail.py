@@ -2237,8 +2237,8 @@ def _prep_obs_template_kernel(
         )
         return
 
-    # Official start: obstacles.reset(startAt + tickMs - 448), then pre_start_ticks coordinator steps
-    t_init = start_at_ms + tick_ms - 448
+    # Official start: obstacles.reset(first countdown tick), then pre_start_ticks coordinator steps
+    t_init = start_at_ms - (pre_start_ticks - 1) * tick_ms
     render_obstacles_for_env(
         e, t_init, num_nodes,
         node_parent, node_base_pos, node_base_scale, node_base_basis,

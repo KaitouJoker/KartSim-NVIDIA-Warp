@@ -9,7 +9,6 @@ import { extractTrackRoute, itemGameOnly } from "./src/resources/track-model-adm
 import { isTaiwanTrackFolder, taiwanTrack } from "./src/resources/taiwan-tracks.ts";
 import { admitMovingObstacle } from "./src/resources/moving-obstacle.ts";
 import { buildObstacleManager, type ObstacleManager } from "./obstacle-scene";
-import { START_OBSTACLE_PHASE_MS } from "./src/timeattack/lifecycle.ts";
 import { createTrackWorld } from "./src/world/create-track-world.ts";
 import { installWorldOverrides } from "./src/world/install.ts";
 import { StaticTrackSurface } from "./src/world/static-track-surface.ts";
@@ -454,12 +453,13 @@ export class KartEnv {
     this.lowSpeedResetStartedAt = 0;
     this.animation = new KartAnimation(this.profile.clipMs); this.lastPhysicsState = 0;
     this.now = 10_000;
-    // The page re-anchors its track scene at START - START_OBSTACLE_PHASE_MS, matching the
-    // 464 ms obstacle phase produced by the trainer's established 30-tick warm-up. The kart is
-    // locked either way; this only puts moving obstacles in the same pose at GO.
-    this.preStartTicks = Math.round(START_OBSTACLE_PHASE_MS / this.tickMs) + 1;
+    // Match the web client's 7000 ms countdown (1 clock-anchor tick + floor(7000 / tickMs)
+    // fixed physics ticks: 438 calls = 1 + 437*16 ms = 6992 ms for 16 ms), then synchronizeClock
+    // at GO without an extra coordinator step. This keeps sloped start grids settled identically.
+    const COUNTDOWN_MS = 7000;
+    this.preStartTicks = Math.floor(COUNTDOWN_MS / this.tickMs) + 1;
     this.startAt = this.now + this.preStartTicks * this.tickMs;
-    this.obstacles?.reset(this.startAt + this.tickMs - START_OBSTACLE_PHASE_MS);
+    this.obstacles?.reset(this.now + this.tickMs);
     // Countdown: motion is locked but keys are already live. preStart gets the ms left until START
     // (0 on the START tick itself), so a driver can press forward exactly on START.
     for (let i = 0; i < this.preStartTicks; i++) {
