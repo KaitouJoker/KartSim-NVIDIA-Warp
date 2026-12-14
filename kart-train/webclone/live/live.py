@@ -509,6 +509,7 @@ def main():
         parser.add_argument("--speed-version", choices=tuple(race_options.SPEEDS), default=race_options.DEFAULT_VERSION)
         parser.add_argument("--speed-tier", default=race_options.DEFAULT_TIER)
         parser.add_argument("--kart-build", default="", help="카트 파츠/개조 코드 (기본값: 순정 카트)")
+        parser.add_argument("--flying-pet", type=int, default=0, help="플라잉 펫 번호 (0 = 미장착)")
         if command == "selftest":
             display = parser.add_mutually_exclusive_group()
             display.add_argument("--uncapped", action="store_true")
@@ -519,7 +520,7 @@ def main():
         if not frequency.valid(args.repeat):
             parser.error(f"--repeat 값은 {frequency.MIN_REPEAT}~{frequency.MAX_REPEAT} 사이여야 합니다")
         try:
-            race = race_options.normalize(args.mode, args.speed_version, args.speed_tier, args.kart_build)
+            race = race_options.normalize(args.mode, args.speed_version, args.speed_tier, args.kart_build, args.flying_pet)
         except ValueError as error:
             parser.error(str(error))
         if command == "driver":

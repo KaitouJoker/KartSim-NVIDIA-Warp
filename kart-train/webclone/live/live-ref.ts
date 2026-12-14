@@ -24,7 +24,7 @@ if (OBS_DIM !== 82) throw new Error(`Driver observation size ${OBS_DIM} is obsol
 const kart = file.kart ?? 0;
 const railConfig = await loadRailRegistry(track!);
 const shared = new KartEnv({ track: track!, trackId: track!.replace(/^.*[\\/]/, "").replace(/-track\.1s$/i, ""),
-  param: param!, laps, kartItemId: kart, kartBuild: file.build || undefined, speedGrade: Number(file.speed ?? 7),
+  param: param!, laps, kartItemId: kart, kartBuild: file.build || undefined, flyingPet: Number(file.pet ?? 0), speedGrade: Number(file.speed ?? 7),
   version: String(file.speedVersion ?? "国服"), booster: Number(file.booster ?? (file.mode === "组队" ? 1 : 0)) === 1,
   railConfig });
 const info = buildTrackInfo(shared);
