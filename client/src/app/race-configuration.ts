@@ -52,7 +52,8 @@ export function applyRaceOptions<TrackType extends Track, Scene>(
 ): void {
   const { host } = presenter;
   dependencies.setToonLinesEnabled(host.gameOptions.toonLine);
-  const dualBoostAuto = !aiRaceOf(host.session.selection) && host.gameOptions.dualBoostAuto;
+  const aiRace = aiRaceOf(host.session.selection);
+  const dualBoostAuto = aiRace ? aiRace.input?.dualBoostAuto === true : host.gameOptions.dualBoostAuto;
   host.getPhysics().setDualBoostAuto(dualBoostAuto, kartItemId);
   const tachometer = host.session.tachometer;
   if (dependencies.isManualBoostTachometer(tachometer)) {

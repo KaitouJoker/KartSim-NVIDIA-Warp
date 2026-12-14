@@ -185,12 +185,25 @@ test("AI recorder retains ten minutes of input plus the complete countdown", () 
   assert.equal(ordinary.stopped,true);
 });
 
-test("AI factory rules disable automatic dual boost without modifying user settings", () => {
+test("AI dual boost follows race.dualBoostAuto when true and stays off otherwise without modifying user settings", () => {
   const configured:boolean[]=[];
   const host:any={session:{selection:{aiRace:{}}},gameOptions:{toonLine:false,dualBoostAuto:true},getPhysics:()=>({setDualBoostAuto:(value:boolean)=>configured.push(value)})};
   const deps:any={setToonLinesEnabled(){},isManualBoostTachometer:()=>false};
-  applyRaceOptions({host},1587,deps); host.session.selection={}; applyRaceOptions({host},1587,deps);
-  assert.deepEqual(configured,[false,true]); assert.equal(host.gameOptions.dualBoostAuto,true);
+  applyRaceOptions({host},1587,deps);
+  host.session.selection={aiRace:{input:{dualBoostAuto:false}}};
+  applyRaceOptions({host},1587,deps);
+  host.gameOptions.dualBoostAuto=false;
+  host.session.selection={aiRace:{input:{dualBoostAuto:true}}};
+  applyRaceOptions({host},1587,deps);
+  host.gameOptions.dualBoostAuto=true;
+  host.session.selection={};
+  applyRaceOptions({host},1587,deps);
+  assert.deepEqual(configured,[false,false,true,true]); assert.equal(host.gameOptions.dualBoostAuto,true);
+  const autoFile = parsedFixture(); autoFile.race.dualBoostAuto = true;
+  assert.equal(parseAIInput(bytes(autoFile)).dualBoostAuto, true);
+  const manualFile = parsedFixture(); manualFile.race.dualBoostAuto = false;
+  assert.equal(parseAIInput(bytes(manualFile)).dualBoostAuto, false);
+  assert.equal(parseAIInput(fixture()).dualBoostAuto, undefined);
 });
 
 test("AI countdown can pause and resume without changing its simulation clock", () => {

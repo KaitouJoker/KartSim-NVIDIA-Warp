@@ -48,11 +48,11 @@ for (const entry of lineup) {
 }
 
 // A virtual map reuses its base track; wall documents are keyed by the base id.
-// The race that is written out as a 指法 file is driven under the rule of the game's AI 榜: the automatic dual
-// booster is off and the environment taps the booster key for it, so the taps are in the file (KartEnv "assist").
+// Local fidelity branch: keep automatic dual booster on ("auto") so exported key trajectories match the
+// training run tick-for-tick without assist-tap boundary drift; the local web client reads race.dualBoostAuto.
 const shared = new KartEnv({ track, trackId: baseTrackId, param: "", laps: file.laps, kartItemId: file.kart ?? 0,
   kartBuild: file.build || undefined, flyingPet: Number(file.pet ?? 0), speedGrade: raceSettings.speed, version: raceSettings.version, booster: raceSettings.booster,
-  railConfig, virtualWalls: virtualWallsArg || undefined, dualBoost: trajectoryArg ? "assist" : "auto" });
+  railConfig, virtualWalls: virtualWallsArg || undefined, dualBoost: "auto" });
 
 type DraftView = { presentationVisible: boolean; windowActive: boolean; chargeStart?: number;
   cooldownStart?: number; multiplier: number; count: number };
@@ -130,8 +130,11 @@ function recordTrajectory(solo: FaithfulSolo) {
     // The garage build (改装) the model was trained with travels as race.build. The game's AI 榜 drives stock karts only.
     if (file.build) notes.push(`用改装后的车辆跑出（改装码 ${file.build}）：游戏的 AI 榜只用原厂车，上榜后走线和成绩会不同`);
     if (Number(file.pet ?? 0) > 0) notes.push(`佩戴飞宠 #${Number(file.pet)} 跑出：游戏的 AI 榜未佩戴飞宠时走线和成绩会不同`);
-    // Trained with the automatic dual booster, exported under the AI 榜's rule: the taps that arm it are key events.
-    notes.push(`按游戏 AI 榜的规则（关闭自动双喷）跑出：双喷由指法里的氮气键点按触发，其中 ${env.taps} 次是导出时替模型补上的`);
+    if (shared.dualBoost === "auto") {
+      notes.push("按训练环境规则（开启自动双喷）跑出：未补插双喷按键，需在支持 race.dualBoostAuto 的本地客户端中重放");
+    } else {
+      notes.push(`按游戏 AI 榜的规则（关闭自动双喷）跑出：双喷由指法里的氮气键点按触发，其中 ${env.taps} 次是导出时替模型补上的`);
+    }
     const tuning = Object.fromEntries(Object.entries(env.v.tuning)
       .filter(([, value]) => typeof value === "boolean" || typeof value === "number" && Number.isFinite(value)));
     const profile = shared.profile;
@@ -148,7 +151,7 @@ function recordTrajectory(solo: FaithfulSolo) {
         flyingPet: Number(file.pet ?? 0) > 0 ? { equipped: true, itemId: Number(file.pet) } : { equipped: false, itemId: null }, laps: file.laps, tickMs, repeat,
         mode: file.mode ?? "个人", speedVersion: file.speedVersion ?? "国服", speedTier: file.speedTier ?? "标准",
         ...(file.build ? { build: file.build } : {}),
-        speed: raceSettings.speed, booster: raceSettings.booster ? 1 : 0, dualBoostAuto: false, dualBoostTaps: env.taps,
+        speed: raceSettings.speed, booster: raceSettings.booster ? 1 : 0, dualBoostAuto: shared.dualBoost === "auto", dualBoostTaps: env.taps,
         raceMs, ticks: ticks.length, state: outcome, notes },
       timing: { tickMs, tickHz: 1000 / tickMs, repeat, decisionMs: tickMs * repeat, decisionHz: 1000 / (tickMs * repeat),
         actionGranularity: "per-physics-tick" },

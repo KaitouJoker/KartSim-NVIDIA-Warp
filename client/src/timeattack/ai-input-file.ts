@@ -19,6 +19,7 @@ export interface AIJsonMeta {
   speedTier?: string;
   build?: string;
   flyingPetItemId?: number;
+  dualBoostAuto?: boolean;
 }
 
 export interface AIConfig {
@@ -26,6 +27,7 @@ export interface AIConfig {
   startSlot: number; durationMs: number;
   build?: string;
   flyingPetItemId?: number;
+  dualBoostAuto?: boolean;
   /** Diagnostic-only copy of environment.tuning from the uploaded JSON (never drives the kart). */
   jsonTuning?: Record<string, number | boolean | string>;
   /** Diagnostic-only metadata from the uploaded JSON for spec verification UI. */
@@ -70,6 +72,7 @@ export function parseAIInput(bytes: Uint8Array): AIInputRecording {
   const flyingPetItemId = rawPet?.equipped === true &&
     typeof rawPet.itemId === "number" && Number.isInteger(rawPet.itemId) && rawPet.itemId > 0
     ? rawPet.itemId : undefined;
+  const dualBoostAuto = typeof race.dualBoostAuto === "boolean" ? race.dualBoostAuto : undefined;
   if (!Array.isArray(file.ticks) || file.ticks.length < 1 || file.ticks.length * tickMs > MAX_AI_DURATION_MS)
     throw new Error("指法需要包含按键帧，时长最多 10 分钟。");
   const ticks = file.ticks.map((value, index) => {
@@ -105,9 +108,10 @@ export function parseAIInput(bytes: Uint8Array): AIInputRecording {
     speedTier: typeof race.speedTier === "string" ? race.speedTier : undefined,
     build,
     flyingPetItemId,
+    dualBoostAuto,
   };
   return { trackId, kartId, laps, speed, booster: source.personalNitro ? 0 : 1, startSlot,
-    durationMs: ticks.length * tickMs, build, flyingPetItemId, jsonTuning, jsonMeta, tickMs, ticks };
+    durationMs: ticks.length * tickMs, build, flyingPetItemId, dualBoostAuto, jsonTuning, jsonMeta, tickMs, ticks };
 }
 
 /** A wall-clock budget schedules fixed steps of the recording's tick length. Slow rendering never discards inputs. */
