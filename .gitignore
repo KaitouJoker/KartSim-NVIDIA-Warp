@@ -44,3 +44,6 @@ client/build/
 
 # docker-start 生成的证书（客户端镜像的 HTTPS）
 /docker-data/
+
+# AI Agent Task Instructions
+Instructions for Task Execution Procedures.txt
