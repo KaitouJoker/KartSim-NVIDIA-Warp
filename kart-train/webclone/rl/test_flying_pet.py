@@ -97,6 +97,49 @@ class FlyingPetTests(unittest.TestCase):
         }
         self.assertTrue(diffs, f"flying pet #{pet_id} ({pet_entry['name']}) should modify exported Warp kart physics tuning")
 
+    def test_korean_translation_follows_web_client_catalog_and_overrides_legacy_summary(self):
+        import re
+        import tempfile
+
+        # All 126 entries from fallback or catalog must translate names using client/src/i18n/catalogs/item-names.ts
+        self.assertEqual(flying_pet.translate_name("卡啾"), "클릭")
+        self.assertEqual(flying_pet.translate_name("特隆飞空轮"), "트론 비행 바퀴")
+
+        # Even if a cached flying-pets.json has legacy Chinese name & summary, entries()/pet_row() return Korean
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_client = Path(tmp)
+            legacy_payload = {
+                "version": 1,
+                "pets": {
+                    "32": {
+                        "itemId": 32,
+                        "internalId": "tronFlyingWheel",
+                        "name": "特隆飞空轮",
+                        "stats": {"forwardAccel": 5.0, "startForwardAccelSpeed": 20.0},
+                        "summary": "前进加速 +5 · 竞速起步加速 +20",
+                    },
+                    "1": {
+                        "itemId": 1,
+                        "internalId": "raccoonDog",
+                        "name": "卡啾",
+                        "stats": {"forwardAccel": 0.0},
+                        "summary": "无额外竞速属性加成",
+                    },
+                },
+                "errors": {},
+            }
+            (fake_client / "flying-pets.json").write_text(json.dumps(legacy_payload, ensure_ascii=False), encoding="utf-8")
+            rows = {r["id"]: r for r in flying_pet.entries(fake_client)}
+            self.assertEqual(rows[32]["name"], "트론 비행 바퀴")
+            self.assertEqual(rows[32]["summary"], "전진 가속 +5 · 스피드전 스타트 부스터 +20")
+            self.assertEqual(rows[1]["name"], "클릭")
+            self.assertEqual(rows[1]["summary"], "추가 스피드전 능력치 없음")
+            self.assertEqual(flying_pet.short(32, fake_client), "트론 비행 바퀴")
+            self.assertEqual(flying_pet.label(32, fake_client), "트론 비행 바퀴 (#32)")
+            for r in rows.values():
+                self.assertIsNone(re.search(r"[\u4e00-\u9fff]", r["name"]))
+                self.assertIsNone(re.search(r"[\u4e00-\u9fff]", r["summary"]))
+
 
 if __name__ == "__main__":
     unittest.main()

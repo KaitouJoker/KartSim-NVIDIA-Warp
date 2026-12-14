@@ -1103,7 +1103,7 @@ def flying_pets():
         rows = [{"id": 0, "name": "플라잉 펫 없음(기본)", "summary": "플라잉 펫 미착용, 카트 및 튜닝 기본 물리 유지", "stats": {}}]
         rows.extend(flying_pet.entries(newmap.CLIENT))
         return rows
-    return cached("flying-pets", (stamp(fp_file) if fp_file else None, stamp(catalog_path)), read)
+    return cached("flying-pets", (stamp(fp_file) if fp_file else None, stamp(catalog_path), flying_pet.translation_stamp(newmap.CLIENT)), read)
 
 
 def kart_builds_file():
@@ -1183,6 +1183,7 @@ def static_version():
     return hashlib.sha256(repr((stamp(newmap.MAPS), newmap.virtual_walls.stamp(), stamp(catalog), stamp(profiles),
                                 stamp(builds) if builds else None,
                                 stamp(pets_file) if pets_file else None,
+                                flying_pet.translation_stamp(newmap.CLIENT),
                                 stamp(KART_RARITY) if KART_RARITY.is_file() else None,
                                 tuple((path.name, stamp(path)) for path in physics.glob("vehicle-physics-*.csv")))).encode()).hexdigest()[:16]
 

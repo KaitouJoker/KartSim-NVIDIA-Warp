@@ -1,4 +1,4 @@
-"""Flying-pet (飞宠, category 52) identity, catalog, and CLI/filename marker helpers.
+"""Flying-pet (category 52) identity, catalog, and CLI/filename marker helpers.
 
 Only category-52 flying pets affect racing physics in KartSim (applied via library `LI` /
 `applyFlyingPetSpec` in bench/flying-pet.ts). ItemId 0 / absent means no flying pet and
@@ -16,6 +16,7 @@ from pathlib import Path
 MARKER = "fp"
 MARKER_PATTERN = MARKER + r"[1-9]\d{0,5}"
 _MARKER_RE = re.compile(rf"^{MARKER}(?P<id>[1-9]\d{{0,5}})$")
+_ITEM_NAMES_EXPORT_RE = re.compile(r"export\s+const\s+itemNameTranslations\b[^=]*=\s*")
 
 STAT_LABELS = (
     ("forwardAccel", "전진 가속"),
@@ -28,6 +29,8 @@ STAT_LABELS = (
     ("startForwardAccelSpeed", "스피드전 스타트 부스터"),
     ("startForwardAccelItem", "아이템전 스타트 부스터"),
 )
+
+_LOADING_SUMMARY = "플라잉 펫 능력치 불러오는 중"
 
 
 def normalize(pet) -> int:
@@ -54,7 +57,7 @@ def from_marker(text: str) -> int:
 
 
 def stats_summary(stats: dict | None) -> str:
-    """Human-readable summary of non-zero flying-pet physics stats."""
+    """Human-readable Korean summary of non-zero flying-pet physics stats."""
     if not isinstance(stats, dict):
         return "추가 스피드전 능력치 없음"
     parts = []
@@ -110,9 +113,82 @@ def ensure_catalog(client, bench) -> Path | None:
 
 _CATALOG: dict = {}
 _SHOP_CACHE: dict = {}
+_ITEM_NAMES_CACHE: dict = {}
 
 
-def _shop_fallback() -> dict:
+def _item_names_catalog_path(client=None) -> Path | None:
+    """Locate web client's item-names.ts translation catalog."""
+    candidates: list[Path] = []
+    if client is not None:
+        candidates.append(Path(client) / "src" / "i18n" / "catalogs" / "item-names.ts")
+    here = Path(__file__).resolve()
+    if len(here.parents) > 3:
+        candidates.append(here.parents[3] / "client" / "src" / "i18n" / "catalogs" / "item-names.ts")
+    candidates.append(here.parent.parent / "KartSim-src" / "client" / "src" / "i18n" / "catalogs" / "item-names.ts")
+    for path in candidates:
+        if path.is_file():
+            return path
+    return None
+
+
+def translation_stamp(client=None) -> tuple[str, int] | None:
+    """Cache key for the web client's item-names.ts translation catalog."""
+    path = _item_names_catalog_path(client)
+    if path is None:
+        return None
+    try:
+        return (str(path), path.stat().st_mtime_ns)
+    except OSError:
+        return None
+
+
+def _ko_item_names(client=None) -> dict[str, str]:
+    """Load CN -> KO display-name map from web client's item-names.ts; cached by mtime."""
+    path = _item_names_catalog_path(client)
+    if path is None:
+        return {}
+    try:
+        stamp = (str(path), path.stat().st_mtime_ns)
+    except OSError:
+        return {}
+    if _ITEM_NAMES_CACHE.get("stamp") != stamp:
+        mapping: dict[str, str] = {}
+        try:
+            text = path.read_text("utf-8")
+            match = _ITEM_NAMES_EXPORT_RE.search(text)
+            if match:
+                raw, _ = json.JSONDecoder().raw_decode(text, match.end())
+                if isinstance(raw, dict):
+                    for source, labels in raw.items():
+                        if isinstance(source, str) and isinstance(labels, list) and len(labels) >= 2 and isinstance(labels[1], str):
+                            ko = labels[1].strip()
+                            if ko:
+                                mapping[source.strip()] = ko
+        except (OSError, ValueError):
+            mapping = {}
+        _ITEM_NAMES_CACHE.update(stamp=stamp, data=mapping)
+    return _ITEM_NAMES_CACHE.get("data", {})
+
+
+def translate_name(name, client=None) -> str:
+    """Translate a flying-pet display name into Korean using web client's item-names.ts."""
+    raw = str(name or "").strip()
+    if not raw:
+        return ""
+    return _ko_item_names(client).get(raw, raw)
+
+
+def _row_summary(row: dict) -> str:
+    """Always build Korean stat summary from stats (ignoring legacy Chinese cached summary)."""
+    stats = row.get("stats")
+    if isinstance(stats, dict) and stats:
+        return stats_summary(stats)
+    if row.get("summary") == _LOADING_SUMMARY:
+        return _LOADING_SUMMARY
+    return stats_summary(stats)
+
+
+def _shop_fallback(client=None) -> dict:
     """Read category-52 flying pets from api_shop_catalog.json if flying-pets.json is unavailable."""
     shop_path = Path(__file__).resolve().parent.parent / "api" / "api_shop_catalog.json"
     try:
@@ -131,7 +207,7 @@ def _shop_fallback() -> dict:
                         "internalId": str(item.get("internalId") or ""),
                         "name": str(item.get("name") or f"플라잉 펫 #{pid}"),
                         "stats": {},
-                        "summary": "플라잉 펫 능력치 불러오는 중",
+                        "summary": _LOADING_SUMMARY,
                     }
         except (OSError, ValueError):
             pets = {}
@@ -147,16 +223,16 @@ def catalog(client=None) -> dict:
     try:
         stamp = path.stat().st_mtime_ns
     except OSError:
-        return _shop_fallback()
+        return _shop_fallback(client)
     if _CATALOG.get("stamp") != (str(path), stamp):
         try:
             data = json.loads(path.read_text("utf-8"))
         except (OSError, ValueError):
-            return _shop_fallback()
+            return _shop_fallback(client)
         if isinstance(data, dict) and data.get("version") == 1 and isinstance(data.get("pets"), dict):
             _CATALOG.update(stamp=(str(path), stamp), data=data)
         else:
-            return _shop_fallback()
+            return _shop_fallback(client)
     return _CATALOG["data"]
 
 
@@ -168,9 +244,9 @@ def entries(client=None) -> list[dict]:
             {
                 "id": int(row["itemId"]),
                 "internalId": str(row.get("internalId") or ""),
-                "name": str(row.get("name") or f"플라잉 펫 #{row['itemId']}"),
+                "name": translate_name(row.get("name"), client) or f"플라잉 펫 #{row['itemId']}",
                 "stats": dict(row.get("stats") or {}),
-                "summary": str(row.get("summary") or stats_summary(row.get("stats"))),
+                "summary": _row_summary(row),
             }
             for row in pets
             if isinstance(row, dict) and isinstance(row.get("itemId"), int) and row["itemId"] > 0
@@ -190,9 +266,9 @@ def pet_row(pet, client=None) -> dict | None:
     return {
         "id": pid,
         "internalId": str(row.get("internalId") or ""),
-        "name": str(row.get("name") or f"플라잉 펫 #{pid}"),
+        "name": translate_name(row.get("name"), client) or f"플라잉 펫 #{pid}",
         "stats": dict(row.get("stats") or {}),
-        "summary": str(row.get("summary") or stats_summary(row.get("stats"))),
+        "summary": _row_summary(row),
     }
 
 
@@ -217,7 +293,7 @@ def short(pet, client=None) -> str:
 
 
 def label(pet, client=None) -> str:
-    """Full display name with itemId; '无飞宠' for 0."""
+    """Full display name with itemId; '플라잉 펫 없음' for 0."""
     pid = normalize(pet)
     if pid == 0:
         return "플라잉 펫 없음"

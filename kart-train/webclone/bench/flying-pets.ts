@@ -22,6 +22,32 @@ if (existsSync(apiCatalogPath)) {
   } catch { /* ignore fallback catalog read errors */ }
 }
 
+const koItemNames = new Map<string, string>();
+for (const rel of ["./src/i18n/catalogs/item-names.ts", "../../../../client/src/i18n/catalogs/item-names.ts"]) {
+  const catalogPath = fileURLToPath(new URL(rel, import.meta.url));
+  if (!existsSync(catalogPath)) continue;
+  try {
+    const text = readFileSync(catalogPath, "utf8");
+    const marker = text.match(/export\s+const\s+itemNameTranslations\b[^=]*=\s*/);
+    if (!marker || marker.index === undefined) continue;
+    const start = marker.index + marker[0].length;
+    const end = text.indexOf("\n};", start);
+    if (end === -1) continue;
+    const parsed = JSON.parse(text.slice(start, end + 2));
+    for (const [source, labels] of Object.entries(parsed)) {
+      if (Array.isArray(labels) && typeof labels[1] === "string" && labels[1].trim()) {
+        koItemNames.set(source.trim(), labels[1].trim());
+      }
+    }
+    if (koItemNames.size) break;
+  } catch { /* ignore translation catalog read errors */ }
+}
+
+function translateName(raw: string): string {
+  const key = raw.trim();
+  return koItemNames.get(key) ?? raw;
+}
+
 const index = JSON.parse(inflateSync(readFileSync(path.join(mirror, "__p3553/archive-index"))).toString("utf8"),
   (_key, value) => value?.$u8 ? Uint8Array.from(Buffer.from(value.$u8, "base64")) : value);
 const manifest = JSON.parse(readFileSync(path.join(mirror, "__p3553/resources"), "utf8"));
@@ -42,15 +68,15 @@ function source(name: string, size: number) {
 }
 
 const STAT_LABELS: [string, string][] = [
-  ["forwardAccel", "前进加速"],
-  ["dragFactor", "风阻系数"],
-  ["driftEscapeForce", "漂移脱离力"],
-  ["cornerDrawFactor", "弯道加速"],
-  ["normalBoosterTime", "个人加速时长"],
-  ["teamBoosterTime", "组队加速时长"],
-  ["itemBoosterTime", "道具加速时长"],
-  ["startForwardAccelSpeed", "竞速起步加速"],
-  ["startForwardAccelItem", "道具起步加速"],
+  ["forwardAccel", "전진 가속"],
+  ["dragFactor", "공기 저항 계수"],
+  ["driftEscapeForce", "드리프트 탈출력"],
+  ["cornerDrawFactor", "코너 가속"],
+  ["normalBoosterTime", "개인 부스터 시간"],
+  ["teamBoosterTime", "팀 부스터 시간"],
+  ["itemBoosterTime", "아이템 부스터 시간"],
+  ["startForwardAccelSpeed", "스피드전 스타트 부스터"],
+  ["startForwardAccelItem", "아이템전 스타트 부스터"],
 ];
 
 function formatNum(value: number): string {
@@ -66,7 +92,7 @@ function summarizeStats(stats: Record<string, number>): string {
       parts.push(`${label} ${formatNum(value)}`);
     }
   }
-  return parts.length ? parts.join(" · ") : "无额外竞速属性加成";
+  return parts.length ? parts.join(" · ") : "추가 스피드전 능력치 없음";
 }
 
 const library = await Sw.load(manifest.files.map((file: any) => source(file.name, file.size)), undefined, index);
@@ -83,7 +109,8 @@ for (const item of definitions) {
   try {
     const ability = await x4.load(library, item.internalId);
     const stats = ability?.stats ?? {};
-    const name = String(shopNames.get(item.itemId) || item.name || item.title || `飞宠 #${item.itemId}`);
+    const rawName = String(shopNames.get(item.itemId) || item.name || item.title || `플라잉 펫 #${item.itemId}`);
+    const name = translateName(rawName);
     pets[id] = {
       itemId: item.itemId,
       internalId: String(item.internalId),
