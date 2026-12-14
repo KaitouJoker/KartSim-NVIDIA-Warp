@@ -70,7 +70,7 @@ class KeysExportTest(unittest.TestCase):
     def test_best_model_is_driven_once_and_returned_in_the_live_format(self):
         data, filename = panel.keys_export(self.job)
         exported = json.loads(data)
-        self.assertEqual(filename, "village_R01_k1587_NoFly_95.616.json")
+        self.assertEqual(filename, "village_R01_k1587_NoFly_95.632.json")
         self.assertEqual(exported["format"], "kart-ai-live-trajectory-v1")
         self.assertEqual(exported["ticks"], self.result["ticks"])
         self.assertEqual(exported["start"], self.result["start"])
@@ -91,7 +91,7 @@ class KeysExportTest(unittest.TestCase):
 
     def test_nondefault_frequency_is_marked_in_the_filename(self):
         self.result = trajectory(repeat=4)
-        self.assertEqual(panel.keys_export(self.job)[1], "village_R01_k1587_NoFly_95.616_rpt4.json")
+        self.assertEqual(panel.keys_export(self.job)[1], "village_R01_k1587_NoFly_95.632_rpt4.json")
 
     def test_unfinished_or_foreign_races_are_not_handed_out(self):
         self.result = trajectory(state="stuck")
@@ -161,7 +161,7 @@ class KeysExportTest(unittest.TestCase):
             self.assertEqual(response.status, 200)
             self.assertEqual(response.headers["Content-Type"], "application/json; charset=utf-8")
             self.assertEqual(response.headers["Content-Disposition"],
-                             'attachment; filename="village_R01_k1587_NoFly_95.616.json"')
+                             'attachment; filename="village_R01_k1587_NoFly_95.632.json"')
             self.assertEqual(response.headers["Cache-Control"], "no-store")
             body = response.read()
             self.assertEqual(response.headers["Content-Length"], str(len(body)))
@@ -214,18 +214,18 @@ class FingeringFileTest(unittest.TestCase):
         with patch.object(panel.fingering_sim, "dual_boost_taps", side_effect=self.taps):
             data, filename, note = panel.fingering_file(payload, "standard")
             core, core_name, _ = panel.fingering_file(payload, "core")
-        self.assertEqual(filename, "village_R01_k1587_NoFly_95.616-标准.json")
+        self.assertEqual(filename, "village_R01_k1587_NoFly_95.632-标准.json")
         upgraded = json.loads(data)
         # Recorded with the automatic dual booster: the download has the booster-key taps, and the panel says so.
         self.assertEqual(len(self.tapped), 2)
         self.assertEqual(panel.fingering.standard_problems(self.tapped[0]), [], "the converter is handed the upgraded file")
-        self.assertRegex(note, "补了 1 次氮气键点按.*95.616 秒")
+        self.assertRegex(note, "补了 1 次氮气键点按.*95.632 秒")
         self.assertIs(upgraded["race"]["dualBoostAuto"], False)
         self.assertEqual(upgraded["ticks"][1]["edges"], [{"action": 5, "down": True}, {"action": 5, "down": False}])
         self.assertEqual(panel.fingering.ranking_problems(upgraded, len(data)), [])
         self.assertEqual(upgraded["ticks"][0]["edges"], [{"action": 2, "down": True}])
         self.assertEqual(upgraded["start"], trajectory()["start"], "the diagnostic extensions stay")
-        self.assertEqual(core_name, "village_R01_k1587_NoFly_95.616-精简.json")
+        self.assertEqual(core_name, "village_R01_k1587_NoFly_95.632-精简.json")
         self.assertEqual(list(json.loads(core)), ["format", "timing", "conversion", "race", "ticks"])
         self.assertEqual(json.loads(core)["ticks"][1]["edges"], upgraded["ticks"][1]["edges"], "the slimmed file has the taps too")
 

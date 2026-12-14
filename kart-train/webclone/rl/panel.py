@@ -243,16 +243,21 @@ def live_export_filename(data):
     except ValueError:
         race_tag = ""
     kart_id = safe_part(kart.get("itemId", 0), "0")
+    timing = data.get("timing") if isinstance(data, dict) else None
+    timing = timing if isinstance(timing, dict) else {}
     try:
-        seconds = float(race.get("raceMs")) / 1000
+        race_ms = float(race.get("raceMs"))
+        if isinstance(data, dict) and data.get("source") == "training-model":
+            tick_ms = float(timing.get("tickMs", race.get("tickMs", 0)) or 0)
+            if math.isfinite(tick_ms) and tick_ms > 0:
+                race_ms += tick_ms
+        seconds = race_ms / 1000
     except (TypeError, ValueError):
         seconds = 0
     time_part = f"{seconds:.3f}" if math.isfinite(seconds) and seconds >= 0 else "unknown-time"
     pet_id = pet.get("itemId")
     pet_part = f"Pet{safe_part(pet_id, 'unknown')}" if pet.get("equipped") and pet_id is not None else \
         "Fly" if pet.get("equipped") else "NoFly"
-    timing = data.get("timing") if isinstance(data, dict) else None
-    timing = timing if isinstance(timing, dict) else {}
     try:
         repeat = int(timing.get("repeat", race.get("repeat", frequency.DEFAULT_REPEAT)))
     except (TypeError, ValueError):
