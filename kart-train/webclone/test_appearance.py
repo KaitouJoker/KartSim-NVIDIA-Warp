@@ -106,5 +106,15 @@ class AppearanceTest(unittest.TestCase):
                     server.server_close()
 
 
+    def test_catalog_uses_web_client_korean_translations(self):
+        choices = appearance.catalog()
+        by_id = {key: {row["id"]: row["name"] for row in rows} for key, rows in choices.items()}
+        self.assertEqual(by_id["character"][1], "배찌")
+        self.assertEqual(by_id["character"][2], "다오")
+        self.assertEqual(by_id["character"][3], "디지니")
+        self.assertEqual(by_id["paint"][1], "레드 페인트")
+        self.assertEqual(by_id["dye"][1], "레드 염색약")
+
+
 if __name__ == "__main__":
     unittest.main()
