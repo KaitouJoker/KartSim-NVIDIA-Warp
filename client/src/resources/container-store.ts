@@ -167,12 +167,90 @@ function deferred<T>(): Deferred<T> {
   return { promise, resolve, reject };
 }
 
+class MemoryDirectoryHandle implements DirectoryHandle {
+  private readonly dirs = new Map<string, MemoryDirectoryHandle>();
+  private readonly files = new Map<string, { data: Uint8Array }>();
+
+  async getDirectoryHandle(name: string, options?: { create?: boolean }): Promise<DirectoryHandle> {
+    let dir = this.dirs.get(name);
+    if (!dir) {
+      if (!options?.create) throw new DOMException(`Directory not found: ${name}`, "NotFoundError");
+      dir = new MemoryDirectoryHandle();
+      this.dirs.set(name, dir);
+    }
+    return dir;
+  }
+
+  async getFileHandle(name: string, options?: { create?: boolean }): Promise<FileHandle> {
+    let entry = this.files.get(name);
+    if (!entry) {
+      if (!options?.create) throw new DOMException(`File not found: ${name}`, "NotFoundError");
+      entry = { data: new Uint8Array(0) };
+      this.files.set(name, entry);
+    }
+    return {
+      async getFile(): Promise<Blob> {
+        return new Blob([entry.data]);
+      },
+      async createWritable(writeOptions?: { keepExistingData?: boolean }): Promise<WritableHandle> {
+        let buffer = writeOptions?.keepExistingData ? new Uint8Array(entry.data) : new Uint8Array(0);
+        let position = 0;
+        let closed = false;
+        return {
+          async seek(nextPosition: number): Promise<void> {
+            if (closed) throw new Error("Writable stream is closed");
+            position = Math.max(0, nextPosition);
+          },
+          async write(chunk: Uint8Array): Promise<void> {
+            if (closed) throw new Error("Writable stream is closed");
+            const required = position + chunk.byteLength;
+            if (required > buffer.byteLength) {
+              const grown = new Uint8Array(required);
+              grown.set(buffer, 0);
+              buffer = grown;
+            }
+            buffer.set(chunk, position);
+            position += chunk.byteLength;
+          },
+          async close(): Promise<void> {
+            if (closed) return;
+            closed = true;
+            entry.data = buffer;
+          },
+          async abort(): Promise<void> {
+            closed = true;
+          },
+        };
+      },
+    };
+  }
+
+  async removeEntry(name: string): Promise<void> {
+    if (this.files.delete(name) || this.dirs.delete(name)) return;
+    throw new DOMException(`Entry not found: ${name}`, "NotFoundError");
+  }
+
+  async *keys(): AsyncIterable<string> {
+    for (const key of this.files.keys()) yield key;
+    for (const key of this.dirs.keys()) yield key;
+  }
+}
+
+let memoryFallbackStorage: OpfsStorage | undefined;
+
 function defaultStorage(): OpfsStorage {
   const storage = globalThis.navigator?.storage;
-  if (!storage || typeof storage.getDirectory !== "function") {
-    throw new Error("当前浏览器不支持 OPFS，无法保存游戏资源容器。");
+  if (storage && typeof storage.getDirectory === "function") {
+    return storage as OpfsStorage;
   }
-  return storage as OpfsStorage;
+  if (!memoryFallbackStorage) {
+    const root = new MemoryDirectoryHandle();
+    memoryFallbackStorage = {
+      async getDirectory() { return root; },
+      async persist() { return false; },
+    };
+  }
+  return memoryFallbackStorage;
 }
 
 function safeRange(start: number, end: number, size: number): void {

@@ -8,6 +8,7 @@ import { ul } from '@game/generated/vehicle.js';
 import { _L } from '@game/generated/world.js';
 import { installWorldOverrides } from '@game/world/install.ts';
 import { loadLegacyResourceBundle } from '@game/resources/legacy-adapter.ts';
+import { resolveOpfsStorage } from './memory-opfs.mjs';
 import { START_OBSTACLE_PHASE_MS } from '@game/timeattack/lifecycle.ts';
 import { loadRaceKarts, updateNativeKart, renderNativeKart } from './native-kart.js';
 import { FULL_DETAIL_KARTS, kartDetail, renderPixelRatio } from './detail-policy.mjs';
@@ -824,7 +825,7 @@ async function boot() {
   installWorldOverrides(_L);
   const bundle = await loadLegacyResourceBundle('p3553', event => {
     if (!event.background) progress('원작 게임 맵 씬 불러오는 중', `${event.file} · ${(event.loadedBytes / 1048576).toFixed(1)} MB`);
-  });
+  }, undefined, { storage: resolveOpfsStorage() });
   const library = await Sw.load(bundle.sources, undefined, bundle.archiveIndexes);
   // Same bold font resource as the native multiplayer name/rank display.
   await f5('KartSim Spectator Names', await U1(library, ['gui_/font'], 'SourceHanSansCN-Bold', '.otf').bytes());
