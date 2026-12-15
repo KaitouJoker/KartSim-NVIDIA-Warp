@@ -330,7 +330,7 @@ function openPicker(id) {
   $(id).showModal();
   renderTaskPickers();
   if (id === "#mapPickerDialog") renderMapPicker(true);
-  if (id === "#kartPickerDialog") renderKartPicker(true);
+  if (id === "#kartPickerDialog") { setKartMobileTab("list"); renderKartPicker(true); }
 }
 function confirmMapPicker() {
   const draft = S.o?.maps.find(row => row.track === S.mapPickerDraft);
@@ -591,4 +591,15 @@ function bestKartBuildParts() {
     if (!able.locks?.[index] && values.length) state.parts[slot] = Math.max(...values);
   });
   renderKartBuild();
+}
+
+function setKartMobileTab(tab) {
+  const next = tab === "build" ? "build" : "list";
+  const layout = $("#kartPickerLayout");
+  if (layout) layout.dataset.mobileTab = next;
+  for (const btn of document.querySelectorAll("[data-act='kart-mobile-tab']")) {
+    const active = btn.dataset.tab === next;
+    btn.classList.toggle("on", active);
+    btn.setAttribute("aria-selected", String(active));
+  }
 }

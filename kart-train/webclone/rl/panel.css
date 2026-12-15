@@ -1602,3 +1602,62 @@ button, select, input, a { touch-action: manipulation; -webkit-tap-highlight-col
     padding: 7px 10px;
   }
 }
+
+
+/* Mobile-only tab switcher for kart list vs kart tuning panel */
+.kartMobileTabs {
+  display: none;
+}
+
+@media (max-width: 768px) {
+  .kartMobileTabs {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 6px;
+    padding: 6px 8px;
+    border-bottom: 1px solid var(--line);
+    background: var(--card);
+  }
+  .kartMobileTabs button {
+    min-height: 36px;
+    padding: 6px 10px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--inset);
+    color: var(--dim);
+    font-size: 13px;
+    font-weight: 600;
+  }
+  .kartMobileTabs button.on {
+    background: #0877d9;
+    border-color: #339cff;
+    color: #fff;
+  }
+  .kartPickerLayout {
+    height: calc(100% - 103px);
+  }
+  .kartPickerLayout[data-mobile-tab="list"] .kartBuildPanel {
+    display: none;
+  }
+  .kartPickerLayout[data-mobile-tab="build"] .kartPickerCategories,
+  .kartPickerLayout[data-mobile-tab="build"] .kartPickerTools,
+  .kartPickerLayout[data-mobile-tab="build"] #kartPickerList {
+    display: none;
+  }
+  .kartPickerLayout[data-mobile-tab="build"] .kartBuildPanel {
+    display: grid;
+    order: 1;
+    flex: 1 1 auto;
+    min-height: 0;
+    max-height: none;
+    border-top: 0;
+    padding: 12px;
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+  .kartPickerLayout[data-mobile-tab="build"] .mapPickerMain {
+    order: 2;
+    flex: 0 0 auto;
+    display: block;
+  }
+}

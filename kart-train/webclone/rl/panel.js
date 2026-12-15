@@ -2879,6 +2879,7 @@ document.addEventListener("click", event => {
       "picker-close": () => closePicker(),
       "map-picker-confirm": () => confirmMapPicker(),
       "kart-picker-confirm": () => confirmKartPicker(),
+      "kart-mobile-tab": () => setKartMobileTab(data.tab),
       "build-reset": () => resetKartBuild(),
       "build-parts-best": () => bestKartBuildParts(),
       "analysis-job": () => openAnalysis(data.job),
