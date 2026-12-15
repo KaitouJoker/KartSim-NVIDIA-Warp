@@ -9,6 +9,7 @@ line cannot show: the progress curves, and a replay drawn over the player's own 
 import hashlib
 import gzip
 import importlib.util
+import ipaddress
 import json
 import math
 import os
@@ -97,6 +98,46 @@ RACE_STYLE = config.RACE_VIEWER / "style.css"
 RACE_BUNDLE = config.CACHE / "workspace" / "race" / "viewer.js"
 MAP_BUNDLE = config.CACHE / "workspace" / "maps" / "viewer.js"
 OWN_ORIGINS = {f"http://127.0.0.1:{PORT}", f"http://localhost:{PORT}"}
+
+
+def is_lan_or_local_host(hostname):
+    if not hostname:
+        return False
+    host = hostname.strip().lower().strip("[]")
+    if host in ("localhost", "127.0.0.1", "::1"):
+        return True
+    try:
+        ip = ipaddress.ip_address(host)
+        return ip.is_loopback or ip.is_private or ip.is_link_local
+    except ValueError:
+        return False
+
+
+def is_allowed_host(host_header, port=None):
+    if not host_header:
+        return False
+    target = host_header.strip().lower()
+    if target in {origin.split("//", 1)[1].lower() for origin in OWN_ORIGINS}:
+        return True
+    parsed = urlparse(f"http://{target}")
+    expected_port = PORT if port is None else port
+    return parsed.port == expected_port and is_lan_or_local_host(parsed.hostname)
+
+
+def is_allowed_origin(origin, host_header, port=None):
+    if not origin:
+        return True
+    if origin in OWN_ORIGINS:
+        return True
+    parsed = urlparse(origin)
+    if parsed.scheme != "http" or not is_lan_or_local_host(parsed.hostname):
+        return False
+    expected_port = PORT if port is None else port
+    if parsed.port != expected_port:
+        return False
+    if host_header:
+        return parsed.netloc.lower() == host_header.strip().lower()
+    return True
 KNOB_NAMES = {flag: label for flag, label, *_ in newmap.KNOBS}
 HIDDEN_SETTINGS = {"--shortcut-reward", "--shortcut-penalty", "--shortcut-practice", "--shortcut-walls",
                    "--equal-branch-progress"}
@@ -3526,8 +3567,9 @@ class Handler(BaseHTTPRequestHandler):
         return viewer
 
     def guarded(self, answer):
-        # Only this computer's own page may talk to the panel: it can start training and write into the game's folder.
-        if self.headers.get("Host") not in {origin.split("//")[1] for origin in OWN_ORIGINS}:
+        # Allow localhost and same-LAN private IPv4/IPv6 clients on the panel port while blocking external hosts.
+        server_port = getattr(self.server, "server_port", PORT)
+        if not is_allowed_host(self.headers.get("Host"), server_port):
             return self.reply(403, {"error": "forbidden"})
         try:
             answer()
@@ -3805,6 +3847,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         def answer():
             origin = self.headers.get("Origin")
+            host_header = self.headers.get("Host")
+            server_port = getattr(self.server, "server_port", PORT)
             # The wall editor is served under /maps/ but its store belongs to
             # the map-viewer handler.  Forward the write instead of duplicating
             # the validation and JSON layout here.
@@ -3813,9 +3857,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.map_viewer().do_POST()
                 return
             if self.path == "/api/updates":
-                allowed_origins = {f"http://127.0.0.1:{self.server.server_port}",
-                                   f"http://localhost:{self.server.server_port}"}
-                if (origin and origin not in allowed_origins) or self.headers.get_content_type() != "application/json":
+                if not is_allowed_origin(origin, host_header, server_port) or self.headers.get_content_type() != "application/json":
                     return self.reply(403, {"error": "요청 출처가 올바르지 않습니다."})
                 try:
                     size = int(self.headers.get("Content-Length", 0))
@@ -3827,7 +3869,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, {"settings": settings})
             if self.path == "/api/coach":
                 # The key is written to this computer only; the answer carries its last four characters at most.
-                if (origin and origin not in OWN_ORIGINS) or self.headers.get_content_type() != "application/json":
+                if not is_allowed_origin(origin, host_header, server_port) or self.headers.get_content_type() != "application/json":
                     return self.reply(403, {"error": "forbidden"})
                 try:
                     size = int(self.headers.get("Content-Length", 0))
@@ -3838,7 +3880,7 @@ class Handler(BaseHTTPRequestHandler):
                     return self.reply(400, {"error": str(error)})
                 return self.reply(200, {"settings": settings})
             if self.path == "/api/appearance":
-                if (origin and origin not in OWN_ORIGINS) or self.headers.get_content_type() != "application/json":
+                if not is_allowed_origin(origin, host_header, server_port) or self.headers.get_content_type() != "application/json":
                     return self.reply(403, {"error": "forbidden"})
                 try:
                     size = int(self.headers.get("Content-Length", 0))
@@ -3849,10 +3891,7 @@ class Handler(BaseHTTPRequestHandler):
                     return self.reply(400, {"error": str(error)})
                 return self.reply(200, {"settings": settings})
             if self.path == "/api/environment-repair":
-                origin = self.headers.get("Origin")
-                allowed_origins = {f"http://127.0.0.1:{self.server.server_port}",
-                                   f"http://localhost:{self.server.server_port}"}
-                if origin and origin not in allowed_origins:
+                if not is_allowed_origin(origin, host_header, server_port):
                     return self.reply(403, {"error": "요청 출처가 올바르지 않습니다. 로컬 패널에서 다시 시도해 주세요."})
                 if os.name != "nt":
                     return self.reply(400, {"error": "자동 복구는 Windows에서만 지원됩니다. 프로젝트 폴더에서 setup.command를 실행해 주세요."})
@@ -3865,7 +3904,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.reply(200, {"ok": True, "text": "복구 창을 열었습니다. 완료된 후 패널로 돌아와 새로고침해 확인해 주세요."})
                 return
             if self.path == "/api/cohort-preview":
-                if origin and origin not in OWN_ORIGINS:
+                if not is_allowed_origin(origin, host_header, server_port):
                     return self.reply(403, {"error": "forbidden"})
                 try:
                     size = int(self.headers.get("Content-Length", 0))
@@ -3876,7 +3915,7 @@ class Handler(BaseHTTPRequestHandler):
                 except (ValueError, UnicodeError) as error:
                     return self.reply(400, {"error": str(error)})
             if self.path == "/api/model-import":
-                if origin and origin not in OWN_ORIGINS:
+                if not is_allowed_origin(origin, host_header, server_port):
                     return self.reply(403, {"error": "forbidden"})
                 try:
                     kind = (self.headers.get("X-Model-Kind") or "").strip().lower()
@@ -3902,7 +3941,7 @@ class Handler(BaseHTTPRequestHandler):
                     return self.reply(400, {"error": str(error)})
                 return self.reply(200, result)
             if self.path == "/api/ksv-reference":
-                if origin and origin not in OWN_ORIGINS:
+                if not is_allowed_origin(origin, host_header, server_port):
                     return self.reply(403, {"error": "요청 출처가 올바르지 않습니다. 로컬 패널에서 다시 시도해 주세요."})
                 try:
                     size = int(self.headers.get("Content-Length", 0))
@@ -3920,7 +3959,7 @@ class Handler(BaseHTTPRequestHandler):
                     return self.reply(500, {"error": str(error)})
                 return self.reply(200, result)
             if self.path == "/api/job-trash":
-                if origin and origin not in OWN_ORIGINS:
+                if not is_allowed_origin(origin, host_header, server_port):
                     return self.reply(403, {"error": "요청 출처가 올바르지 않습니다. 로컬 패널에서 다시 시도해 주세요."})
                 if self.headers.get("Content-Type", "").split(";")[0] != "application/json":
                     return self.reply(400, {"error": "삭제 요청 형식이 올바르지 않습니다."})
@@ -3939,7 +3978,7 @@ class Handler(BaseHTTPRequestHandler):
                     return self.reply(500, {"error": f"휴지통 이동 실패: {error}"})
                 return self.reply(200, result)
             if self.path == "/api/job-trash-batch":
-                if origin and origin not in OWN_ORIGINS:
+                if not is_allowed_origin(origin, host_header, server_port):
                     return self.reply(403, {"error": "요청 출처가 올바르지 않습니다. 로컬 패널에서 다시 시도해 주세요."})
                 if self.headers.get("Content-Type", "").split(";")[0] != "application/json":
                     return self.reply(400, {"error": "일괄 삭제 요청 형식이 올바르지 않습니다."})
@@ -3977,7 +4016,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, {"ok": True, "moved": moved, "failed": failed,
                                         "count": len(moved), "bytes": total_bytes, "trash": trash_summary()})
             if self.path == "/api/trash-empty":
-                if origin and origin not in OWN_ORIGINS:
+                if not is_allowed_origin(origin, host_header, server_port):
                     return self.reply(403, {"error": "요청 출처가 올바르지 않습니다. 로컬 패널에서 다시 시도해 주세요."})
                 if self.headers.get("Content-Type", "").split(";")[0] != "application/json":
                     return self.reply(400, {"error": "휴지통 비우기 요청 형식이 올바르지 않습니다."})
@@ -3987,7 +4026,7 @@ class Handler(BaseHTTPRequestHandler):
                     return self.reply(500, {"error": f"휴지통 비우기 실패: {error}"})
                 return self.reply(200, result)
             if self.path == "/api/trash-restore":
-                if origin and origin not in OWN_ORIGINS:
+                if not is_allowed_origin(origin, host_header, server_port):
                     return self.reply(403, {"error": "요청 출처가 올바르지 않습니다. 로컬 패널에서 다시 시도해 주세요."})
                 if self.headers.get("Content-Type", "").split(";")[0] != "application/json":
                     return self.reply(400, {"error": "복구 요청 형식이 올바르지 않습니다."})
@@ -4006,7 +4045,7 @@ class Handler(BaseHTTPRequestHandler):
                     return self.reply(500, {"error": f"휴지통 복구 실패: {error}"})
                 return self.reply(200, result)
             if self.path == "/api/trash-delete":
-                if origin and origin not in OWN_ORIGINS:
+                if not is_allowed_origin(origin, host_header, server_port):
                     return self.reply(403, {"error": "요청 출처가 올바르지 않습니다. 로컬 패널에서 다시 시도해 주세요."})
                 if self.headers.get("Content-Type", "").split(";")[0] != "application/json":
                     return self.reply(400, {"error": "영구 삭제 요청 형식이 올바르지 않습니다."})
@@ -4025,7 +4064,7 @@ class Handler(BaseHTTPRequestHandler):
                     return self.reply(500, {"error": f"영구 삭제 실패: {error}"})
                 return self.reply(200, result)
             if self.path == "/api/replay-delete":
-                if origin and origin not in OWN_ORIGINS:
+                if not is_allowed_origin(origin, host_header, server_port):
                     return self.reply(403, {"error": "요청 출처가 올바르지 않습니다. 로컬 패널에서 다시 시도해 주세요."})
                 if self.headers.get("Content-Type", "").split(";")[0] != "application/json":
                     return self.reply(400, {"error": "리플레이 삭제 요청 형식이 올바르지 않습니다."})
@@ -4061,7 +4100,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, {"ok": True, "name": path.stem,
                                         "mergedKsvDeleted": merged_deleted})
             if self.path == "/api/evolution-merge":
-                if origin and origin not in OWN_ORIGINS:
+                if not is_allowed_origin(origin, host_header, server_port):
                     return self.reply(403, {"error": "요청 출처가 올바르지 않습니다. 로컬 패널에서 다시 시도해 주세요."})
                 try:
                     size = int(self.headers.get("Content-Length", 0))
@@ -4090,7 +4129,7 @@ class Handler(BaseHTTPRequestHandler):
                     return self.reply(500, {"error": str(error)})
                 return self.reply(200, result)
             if self.path == "/api/ksv-library-upload":
-                if origin and origin not in OWN_ORIGINS:
+                if not is_allowed_origin(origin, host_header, server_port):
                     return self.reply(403, {"error": "요청 출처가 올바르지 않습니다. 로컬 패널에서 다시 시도해 주세요."})
                 try:
                     size = int(self.headers.get("Content-Length", 0))
@@ -4110,7 +4149,7 @@ class Handler(BaseHTTPRequestHandler):
                     return self.reply(500, {"error": str(error)})
                 return self.reply(200, result)
             if self.path == "/api/ksv-library-delete":
-                if origin and origin not in OWN_ORIGINS:
+                if not is_allowed_origin(origin, host_header, server_port):
                     return self.reply(403, {"error": "요청 출처가 올바르지 않습니다. 로컬 패널에서 다시 시도해 주세요."})
                 if self.headers.get("Content-Type", "").split(";")[0] != "application/json":
                     return self.reply(400, {"error": "삭제 요청 형식이 올바르지 않습니다."})
@@ -4133,7 +4172,7 @@ class Handler(BaseHTTPRequestHandler):
                     return self.reply(500, {"error": str(error)})
                 return self.reply(200, result)
             if self.path == "/api/ksv-library-dedupe":
-                if origin and origin not in OWN_ORIGINS:
+                if not is_allowed_origin(origin, host_header, server_port):
                     return self.reply(403, {"error": "요청 출처가 올바르지 않습니다. 로컬 패널에서 다시 시도해 주세요."})
                 if not SPECTATE_LOCK.acquire(blocking=False):
                     return self.reply(409, {"error": "다른 KSV 작업이 처리 중입니다. 잠시 후 다시 시도해 주세요."})
@@ -4145,14 +4184,14 @@ class Handler(BaseHTTPRequestHandler):
                     SPECTATE_LOCK.release()
                 return self.reply(200, result)
             if self.path == "/api/ksv-library-open":
-                if origin and origin not in OWN_ORIGINS:
+                if not is_allowed_origin(origin, host_header, server_port):
                     return self.reply(403, {"error": "요청 출처가 올바르지 않습니다. 로컬 패널에서 다시 시도해 주세요."})
                 try:
                     return self.reply(200, {"ok": True, "folder": ksv_library.open_folder()})
                 except OSError as error:
                     return self.reply(500, {"error": str(error)})
             if self.path == "/api/ksv-library-merge":
-                if origin and origin not in OWN_ORIGINS:
+                if not is_allowed_origin(origin, host_header, server_port):
                     return self.reply(403, {"error": "요청 출처가 올바르지 않습니다. 로컬 패널에서 다시 시도해 주세요."})
                 try:
                     size = int(self.headers.get("Content-Length", 0))
@@ -4177,7 +4216,7 @@ class Handler(BaseHTTPRequestHandler):
                     return self.reply(500, {"error": str(error)})
                 return self.reply(200, result)
             if self.path == "/api/ksv-merge":
-                if origin and origin not in OWN_ORIGINS:
+                if not is_allowed_origin(origin, host_header, server_port):
                     return self.reply(403, {"error": "요청 출처가 올바르지 않습니다. 로컬 패널에서 다시 시도해 주세요."})
                 try:
                     size = int(self.headers.get("Content-Length", 0))
@@ -4204,7 +4243,7 @@ class Handler(BaseHTTPRequestHandler):
                     return self.reply(500, {"error": str(error)})
                 return self.reply(200, result)
             if self.path == "/api/fingering":
-                if origin and origin not in OWN_ORIGINS:
+                if not is_allowed_origin(origin, host_header, server_port):
                     return self.reply(403, {"error": "요청 출처가 올바르지 않습니다. 로컬 패널에서 다시 시도해 주세요."})
                 try:
                     size = int(self.headers.get("Content-Length", 0))
@@ -4232,7 +4271,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.wfile.write(result)
                 return
             if self.path == "/api/ksv-convert":
-                if origin and origin not in OWN_ORIGINS:
+                if not is_allowed_origin(origin, host_header, server_port):
                     return self.reply(403, {"error": "요청 출처가 올바르지 않습니다. 로컬 패널에서 다시 시도해 주세요."})
                 try:
                     size = int(self.headers.get("Content-Length", 0))
@@ -4268,7 +4307,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.end_headers()
                 self.wfile.write(data)
                 return
-            if self.path != "/api/do" or (origin and origin not in OWN_ORIGINS) or "application/json" not in self.headers.get("Content-Type", ""):
+            if self.path != "/api/do" or not is_allowed_origin(origin, host_header, server_port) or "application/json" not in self.headers.get("Content-Type", ""):
                 return self.reply(403, {"error": "forbidden"})
             self.reply(200, act(json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")))
         self.guarded(answer)
@@ -4315,7 +4354,7 @@ def main():
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         print(f"리플레이·맵 리소스 준비 실패 ({error}). 학습 패널은 계속 시작합니다.", flush=True)
     try:
-        server = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
+        server = ThreadingHTTPServer(("0.0.0.0", PORT), Handler)
     except OSError as error:
         print(f"학습 패널 시작 실패: {error}", flush=True)
         return
@@ -4334,7 +4373,9 @@ def main():
             finally:
                 SERVICE_LOCK.release()
         threading.Thread(target=startup, daemon=True).start()
-    print(f"학습 패널이 열렸습니다: {address}\n" + (
+    lan_ip = lan_address()
+    lan_line = f"\nLAN 원격 접속 (모바일/태블릿): http://{lan_ip}:{PORT}/" if lan_ip and lan_ip != "127.0.0.1" else ""
+    print(f"학습 패널이 열렸습니다: {address}{lan_line}\n" + (
         "이 창을 닫으면 백그라운드 서비스, 학습 프로세스 및 관련 Node.js / Python 프로세스도 함께 종료됩니다." if os.name == "nt" else
         # macOS / Linux: the hub and worker run in their own sessions and outlive this window.
         "이 창을 닫아도 패널 웹만 닫히며 진행 중인 학습은 백그라운드에서 계속됩니다. start를 다시 실행하면 패널로 돌아올 수 있습니다.\n"
