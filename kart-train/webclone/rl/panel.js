@@ -2743,15 +2743,13 @@ document.addEventListener("click", event => {
   const mapCategory = event.target.closest("[data-map-category]");
   if (mapCategory) {
     S.mapPickerCategory = mapCategory.dataset.mapCategory;
-    S.mapPickerPage = 0;
-    renderMapPicker();
+    renderMapPicker(true);
     return;
   }
   const kartCategory = event.target.closest("[data-kart-category]");
   if (kartCategory) {
     S.kartPickerCategory = kartCategory.dataset.kartCategory;
-    S.kartPickerPage = 0;
-    renderKartPicker();
+    renderKartPicker(true);
     return;
   }
   const pickerTrack = event.target.closest("[data-picker-track]");
@@ -2967,8 +2965,8 @@ document.addEventListener("click", event => {
 });
 document.addEventListener("input", event => {
   if (typeof handleModeInput === "function" && handleModeInput(event)) return;
-  if (event.target.id === "kartPickerSearch") { S.kartPickerPage = 0; renderKartPicker(); }
-  else if (event.target.id === "mapPickerSearch") { S.mapPickerPage = 0; renderMapPicker(); }
+  if (event.target.id === "kartPickerSearch") { renderKartPicker(true); }
+  else if (event.target.id === "mapPickerSearch") { renderMapPicker(true); }
   else if (event.target.dataset.hours) { S.hours[event.target.dataset.hours] = Math.min(Math.max(parseFloat(event.target.value) || 1, 0.1), 24); syncTaskPrimary(); }
   else if (event.target.dataset.extendJob) { extendHoursStore()[event.target.dataset.extendJob] = event.target.value; }
   else if (event.target.dataset.knob) { S.custom.values[event.target.dataset.knob] = event.target.value; customNote(); }
@@ -3000,7 +2998,7 @@ document.addEventListener("keydown", event => {
 });
 document.addEventListener("change", event => {
   if (typeof handleModeChange === "function" && handleModeChange(event)) return;
-  if (["mapPickerItem", "mapPickerSpeed"].includes(event.target.id)) { S.mapPickerPage = 0; renderMapPicker(); }
+  if (["mapPickerItem", "mapPickerSpeed"].includes(event.target.id)) { renderMapPicker(true); }
   else if (event.target.dataset?.build) { const field = event.target.dataset.build, value = event.target.value; event.target.blur(); changeKartBuild(field, value); }
   else if (event.target.id === "bestKsvJob") { S.transferJob = event.target.value; event.target.blur(); renderKsvTools(); }
   else if (event.target.matches?.("[data-history-select-all]")) {

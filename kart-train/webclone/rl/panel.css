@@ -1486,3 +1486,119 @@ button, select, input, a { touch-action: manipulation; -webkit-tap-highlight-col
 @media (max-width: 600px) {
   .runLiveBar { grid-template-columns: 1fr; gap: 7px; padding: 8px 10px; }
 }
+
+
+/* Continuous scroll grids for map & kart pickers + mobile-friendly layout */
+#mapPickerList, #kartPickerList {
+  scroll-behavior: auto;
+  scroll-snap-type: none;
+  overflow-y: auto;
+  overflow-x: hidden;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+}
+.pickerScrollGrid {
+  display: grid;
+  align-content: start;
+  width: 100%;
+}
+.pickerScrollGrid .pickerEmpty {
+  grid-column: 1 / -1;
+  margin: 12px;
+}
+#mapPickerList .pickerScrollGrid {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 9px;
+  padding: 12px;
+}
+#kartPickerList .pickerScrollGrid {
+  grid-template-columns: repeat(auto-fill, minmax(156px, 1fr));
+  gap: 8px;
+  padding: 12px;
+}
+
+@media (max-width: 1024px) {
+  #mapPickerList .pickerScrollGrid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 768px) {
+  .mapPickerDialog, .kartPickerDialog {
+    width: calc(100vw - 8px);
+    height: calc(100dvh - 8px);
+    max-height: calc(100dvh - 8px);
+  }
+  .mapPickerLayout, .kartPickerLayout {
+    display: flex;
+    flex-direction: column;
+    height: calc(100% - 54px);
+    min-height: 0;
+  }
+  .mapPickerCategories, .kartPickerCategories {
+    flex: 0 0 auto;
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 6px;
+    overflow-x: auto;
+    overflow-y: hidden;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+    border-right: 0;
+    border-bottom: 1px solid var(--line);
+    padding: 6px 8px;
+  }
+  .mapPickerCategories::-webkit-scrollbar, .kartPickerCategories::-webkit-scrollbar {
+    display: none;
+  }
+  .mapPickerCategories button, .kartPickerCategories button {
+    flex: 0 0 auto;
+    width: auto;
+    white-space: nowrap;
+    padding: 6px 10px;
+    gap: 6px;
+    font-size: 12px;
+    border-radius: 999px;
+    border: 1px solid var(--line);
+  }
+  .mapPickerCategories i, .kartPickerCategories i {
+    width: 18px;
+    height: 18px;
+    font-size: 10px;
+  }
+  .mapPickerMain {
+    flex: 1 1 auto;
+    min-height: 0;
+  }
+  .mapPickerTools, .kartPickerTools {
+    flex-wrap: wrap;
+    gap: 6px 10px;
+    padding: 7px 8px;
+  }
+  .mapPickerTools input[type=search], .kartPickerTools input[type=search] {
+    order: 2;
+    width: 100%;
+    margin-left: 0;
+  }
+  #mapPickerList .pickerScrollGrid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 7px;
+    padding: 8px;
+  }
+  #kartPickerList .pickerScrollGrid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 7px;
+    padding: 8px;
+  }
+  .kartBuildPanel {
+    flex: 0 1 auto;
+    max-height: 28dvh;
+    border-left: 0;
+    border-top: 1px solid var(--line);
+    padding: 8px 10px;
+  }
+  .mapPickerFooter {
+    padding: 7px 10px;
+  }
+}

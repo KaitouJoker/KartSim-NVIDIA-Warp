@@ -95,27 +95,46 @@ function renderTaskPickers() {
   const tiers = speedTierValues(version);
   const tier = speedTierEntry(version, tiers.includes(draft.speedTier) ? draft.speedTier : tiers[0]);
   const freq = taskFrequency(draft.freq || TASK_DEFAULTS.freq).value;
-  const modeSelect = $("#taskModeSelect");
-  if (modeSelect) {
-    modeSelect.innerHTML = ["个人", "组队"].map(value =>
-      `<option value="${value}"${value === (draft.mode || TASK_DEFAULTS.mode) ? " selected" : ""}>${value === "组队" ? "팀전 (팀 부스터)" : "개인전"}</option>`).join("");
-    modeSelect.value = draft.mode || TASK_DEFAULTS.mode;
+  function syncSelectOptions(select, optionsKey, buildHtml, value) {
+    if (!select) return;
+    // Never rebuild <option> DOM while the user is actively scrolling/selecting inside the dropdown.
+    if (document.activeElement === select && select.dataset.optionsKey) return;
+    if (select.dataset.optionsKey !== optionsKey) {
+      select.innerHTML = buildHtml();
+      select.dataset.optionsKey = optionsKey;
+    }
+    const targetValue = String(value);
+    if (select.value !== targetValue) select.value = targetValue;
   }
-  const speedSelect = $("#taskSpeedSelect");
-  if (speedSelect) {
-    speedSelect.innerHTML = Object.entries(SPEED_TIERS).map(([name, groups]) =>
+  const modeValue = draft.mode || TASK_DEFAULTS.mode;
+  syncSelectOptions(
+    $("#taskModeSelect"),
+    "mode:v1",
+    () => ["个人", "组队"].map(value =>
+      `<option value="${value}">${value === "组队" ? "팀전 (팀 부스터)" : "개인전"}</option>`).join(""),
+    modeValue,
+  );
+  const speedValue = `${version}:${tier?.value || draft.speedTier}`;
+  syncSelectOptions(
+    $("#taskSpeedSelect"),
+    `speed:${Object.keys(SPEED_TIERS).join(",")}`,
+    () => Object.entries(SPEED_TIERS).map(([name, groups]) =>
       `<optgroup label="${esc(name)}">${groups.flatMap(group => group.tiers.map(([value, label]) =>
-        `<option value="${esc(`${name}:${value}`)}"${name === version && value === (tier?.value || draft.speedTier) ? " selected" : ""}>${esc(group.label)} · ${esc(label)}</option>`)).join("")}</optgroup>`).join("");
-    speedSelect.value = `${version}:${tier?.value || draft.speedTier}`;
-  }
+        `<option value="${esc(`${name}:${value}`)}">${esc(group.label)} · ${esc(label)}</option>`)).join("")}</optgroup>`).join(""),
+    speedValue,
+  );
   const freqSelect = $("#taskFreqSelect");
   if (freqSelect) {
     const entry = taskFrequency(freq);
     const period = 16 * taskRepeat(freq);
     freqSelect.title = `결정 1회당 물리 시간. 낮을수록 연산이 줄지만 정밀 주행이 어려워집니다 (${freq === TASK_DEFAULTS.freq ? "기본" : "사용자 지정"} · ${period}ms · repeat=${taskRepeat(freq)})`;
-    freqSelect.innerHTML = TASK_FREQUENCIES.map(row =>
-      `<option value="${row.value}"${row.value === entry.value ? ' id="taskFreqValue" selected' : ''}>${esc(taskFrequencyLabel(row))}</option>`).join("");
-    freqSelect.value = entry.value;
+    syncSelectOptions(
+      freqSelect,
+      `freq:${TASK_FREQUENCIES.map(row => row.value).join(",")}`,
+      () => TASK_FREQUENCIES.map(row =>
+        `<option value="${row.value}">${esc(taskFrequencyLabel(row))}</option>`).join(""),
+      entry.value,
+    );
   }
   const petSelect = $("#taskPetSelect");
   if (petSelect) {
@@ -126,11 +145,16 @@ function renderTaskPickers() {
       ...(pet > 0 ? [{ id: pet, name: petShortName(pet), summary: "" }] : []),
     ];
     petSelect.title = pet > 0 ? `현재 플라잉 펫: ${petSummaryText(pet)}` : "플라잉 펫 물리 보너스 선택 (없음 선택 시 기본 카트/튜닝 물리 유지)";
-    petSelect.innerHTML = rows.map(row => {
-      const label = row.id === 0 ? "플라잉 펫 없음 (기본)" : `#${row.id} ${row.name}${row.summary ? ` · ${row.summary}` : ""}`;
-      return `<option value="${row.id}"${row.id === pet ? ' id="taskPetValue" selected' : ""}>${esc(label)}</option>`;
-    }).join("");
-    petSelect.value = String(pet);
+    const petOptionsKey = pets.length ? `pets:${pets.length}:${pets[pets.length - 1]?.id ?? 0}` : `pets:fallback:${pet}`;
+    syncSelectOptions(
+      petSelect,
+      petOptionsKey,
+      () => rows.map(row => {
+        const label = row.id === 0 ? "플라잉 펫 없음 (기본)" : `#${row.id} ${row.name}${row.summary ? ` · ${row.summary}` : ""}`;
+        return `<option value="${row.id}">${esc(label)}</option>`;
+      }).join(""),
+      pet,
+    );
   }
   const mapPreview = $("#taskMapPreview"), kartPreview = $("#taskKartPreview");
   mapPreview.className = `taskSelectionPreview${track ? "" : " empty"}`;
@@ -144,102 +168,46 @@ function renderTaskPickers() {
   renderMapPicker();
   renderKartPicker();
 }
-const PICKER_METRICS = { map: null, kart: null };
-function pickerPageMetrics(kind, list, count) {
-  const mobile = typeof window !== "undefined" && window.innerWidth <= 700;
-  const mapImageHeight = Math.min(168, Math.max(112, (Number(window?.innerWidth) || 1200) * .12));
-  const width = Math.max(0, Number(list?.clientWidth) || 0);
-  const height = Math.max(0, Number(list?.clientHeight) || 0);
-  const mapPad = mobile ? 8 : 12, mapGap = mobile ? 6 : 9, mapChrome = 43, mapMinImage = 112;
-  const kartPad = mobile ? 8 : 12, kartGap = mobile ? 6 : 8, kartChrome = 54, kartMinArt = 74;
-  const mapRows = height > 0 ? Math.max(1, Math.floor((height - mapPad * 2 + mapGap) / (mapMinImage + mapChrome + mapGap))) : 6;
-  const fittedImage = height > 0
-    ? Math.floor((height - mapPad * 2 - (mapRows - 1) * mapGap) / mapRows) - mapChrome
-    : mapImageHeight;
-  const kartRows = height > 0 ? Math.max(1, Math.floor((height - kartPad * 2 + kartGap) / (kartMinArt + kartChrome + kartGap))) : 5;
-  const fittedArt = height > 0
-    ? Math.floor((height - kartPad * 2 - (kartRows - 1) * kartGap) / kartRows) - kartChrome
-    : kartMinArt;
-  const layout = kind === "map"
-    ? { gap: mapGap, pad: mapPad, rows: mapRows, imageHeight: Math.max(mapMinImage, Math.min(168, fittedImage)), cardHeight: 0 }
-    : { gap: kartGap, pad: kartPad, rows: kartRows, imageHeight: Math.max(kartMinArt, Math.min(140, fittedArt)), cardHeight: 0 };
-  layout.cardHeight = layout.imageHeight + (kind === "map" ? mapChrome : kartChrome);
-  const columns = kind === "map"
-    ? (mobile ? 2 : 4)
-    : width > 0 ? Math.max(1, Math.floor((width - layout.pad * 2 + layout.gap) / (168 + layout.gap))) : 5;
-  const rows = layout.rows || (height > 0 ? Math.max(1, Math.floor((height - layout.pad * 2 + layout.gap) / (layout.cardHeight + layout.gap))) : 6);
-  const perPage = Math.max(1, columns * rows);
-  const pages = Math.max(1, Math.ceil(count / perPage));
-  const stateKey = `${kind}PickerPage`;
-  S[stateKey] = Math.max(0, Math.min(pages - 1, Number(S[stateKey]) || 0));
-  const metrics = { page: S[stateKey], pages, perPage, count, pageHeight: height || 1200, imageHeight: layout.imageHeight };
-  PICKER_METRICS[kind] = metrics;
-  return metrics;
+const PICKER_RENDER_KEYS = { map: "", kart: "" };
+function bindPickerPageNavigation() {
+  // Map and kart pickers now use native vertical scrolling instead of page jumping.
 }
-function pickerPageLabel(metrics, unit) {
-  return `${metrics.page + 1} / ${metrics.pages} 페이지${unit ? ` · ${metrics.count}${unit}` : ""}`;
+function pickerScrollMarkup(rows, card, empty) {
+  const cards = rows.map(card).join("") || `<p class="dim pickerEmpty">${empty}</p>`;
+  return `<div class="pickerScrollGrid">${cards}</div>`;
 }
-function pickerPageMarkup(rows, metrics, card, empty) {
-  const start = metrics.page * metrics.perPage;
-  const cards = rows.slice(start, start + metrics.perPage).map(card).join("") || `<p class="dim pickerEmpty">${empty}</p>`;
-  return `<div class="pickerPages" style="height:${metrics.pages * metrics.pageHeight}px"><div class="pickerPageGrid" style="top:${metrics.page * metrics.pageHeight}px">${cards}</div></div>`;
-}
-function syncPickerScroll(kind, list, metrics) {
-  if (!list) return;
-  const top = metrics.page * metrics.pageHeight;
-  if (Math.abs((Number(list.scrollTop) || 0) - top) > .5) list.scrollTop = top;
-}
-function setPickerPage(kind, page) {
-  const metrics = PICKER_METRICS[kind];
-  if (!metrics) return;
-  S[`${kind}PickerPage`] = Math.max(0, Math.min(metrics.pages - 1, page));
-  if (kind === "map") renderMapPicker();
-  else renderKartPicker();
-}
-function bindPickerPageNavigation(kind, selector) {
-  const list = $(selector);
-  if (!list?.addEventListener) return;
-  list.addEventListener("wheel", event => {
-    if (event.ctrlKey || !event.deltaY) return;
-    event.preventDefault?.();
-    setPickerPage(kind, (PICKER_METRICS[kind]?.page || 0) + (event.deltaY > 0 ? 1 : -1));
-  }, { passive: false });
-  list.addEventListener("keydown", event => {
-    if (!["PageDown", "PageUp", "Home", "End"].includes(event.key)) return;
-    const metrics = PICKER_METRICS[kind];
-    if (!metrics) return;
-    event.preventDefault?.();
-    setPickerPage(kind, event.key === "Home" ? 0 : event.key === "End" ? metrics.pages - 1
-      : metrics.page + (event.key === "PageDown" ? 1 : -1));
-  });
-  list.addEventListener("scroll", () => {
-    const metrics = PICKER_METRICS[kind];
-    if (!metrics) return;
-    const page = Math.max(0, Math.min(metrics.pages - 1, Math.round((Number(list.scrollTop) || 0) / metrics.pageHeight)));
-    if (page !== metrics.page) setPickerPage(kind, page);
-  });
-}
-function renderKartPicker() {
+function renderKartPicker(resetScroll = false) {
   if (!S.o) return;
   const selected = S.kartPickerDraft ?? S.kart;
   const categories = ["全部车型", ...KART_GENERATION_ORDER, "기타"];
   if (!categories.includes(S.kartPickerCategory)) S.kartPickerCategory = "全部车型";
-  put("kartPickerCategories", categories.map(category => {
+  const catHtml = categories.map(category => {
     const badge = KART_CATEGORY_BADGES[category] || category.split(" ")[0].replace(".5세대", "+").replace("세대", "");
     return `<button type="button" data-kart-category="${esc(category)}" aria-pressed="${category === S.kartPickerCategory}"><i>${esc(badge)}</i>${esc(category === "全部车型" ? "전체 카트" : category)}</button>`;
-  }).join(""));
+  }).join("");
+  const catEl = $("#kartPickerCategories");
+  if (catEl && catEl.dataset.catKey !== S.kartPickerCategory) {
+    put("kartPickerCategories", catHtml);
+    catEl.dataset.catKey = S.kartPickerCategory;
+  }
   const query = ($("#kartPickerSearch")?.value || "").trim().toLowerCase();
   const rows = S.o.karts.filter(row => (S.kartPickerCategory === "全部车型" || kartGeneration(row) === S.kartPickerCategory)
     && (!query || `${row.name || ""} ${row.id}`.toLowerCase().includes(query)));
   if ($("#kartPickerCount")) $("#kartPickerCount").textContent = `${rows.length}대`;
-  const list = $("#kartPickerList"), metrics = pickerPageMetrics("kart", list, rows.length);
-  list?.style?.setProperty?.("--kart-art-height", `${metrics.imageHeight}px`);
-  put("kartPickerPage", pickerPageLabel(metrics));
-  put("kartPickerList", pickerPageMarkup(rows, metrics, row => {
-    const [bar, ink] = kartRarityStyle(row.rarity);
-    return `<button type="button" class="kartPickButton${row.id === selected ? " on" : ""}" data-picker-kart="${row.id}" aria-pressed="${row.id === selected}" style="--kart-bar:${bar};--kart-ink:${ink}"><span class="kartPickName">${esc(row.name || `카트 ${row.id}`)}</span><span class="kartPickArt"><img src="/kart-img/${row.id}.webp" alt="" loading="lazy" draggable="false" onload="this.parentElement.classList.add('loaded')" onerror="this.style.visibility='hidden';this.parentElement.classList.add('loaded')">${row.id === selected ? '<span class="kartPickCheck" aria-hidden="true">✓</span>' : ""}</span><span class="kartPickMeta"><span class="kartPickIdentity"><span class="kartPickId">#${row.id}</span>${kartGenerationBadge(row)}</span><span class="kartPickType">${esc(kartTypeLabel(row.type))}</span></span></button>`;
-  }, "조건에 맞는 카트가 없습니다."));
-  syncPickerScroll("kart", list, metrics);
+  put("kartPickerPage", "");
+  const list = $("#kartPickerList");
+  const mobile = typeof window !== "undefined" && window.innerWidth <= 768;
+  list?.style?.setProperty?.("--kart-art-height", mobile ? "72px" : "86px");
+  const renderKey = `${S.kartPickerCategory}|${query}|${rows.length}|${rows[0]?.id ?? ""}|${rows[rows.length - 1]?.id ?? ""}|${selected}`;
+  if (PICKER_RENDER_KEYS.kart !== renderKey || resetScroll) {
+    const prevScroll = resetScroll ? 0 : (Number(list?.scrollTop) || 0);
+    put("kartPickerList", pickerScrollMarkup(rows, row => {
+      const [bar, ink] = kartRarityStyle(row.rarity);
+      return `<button type="button" class="kartPickButton${row.id === selected ? " on" : ""}" data-picker-kart="${row.id}" aria-pressed="${row.id === selected}" style="--kart-bar:${bar};--kart-ink:${ink}"><span class="kartPickName">${esc(row.name || `카트 ${row.id}`)}</span><span class="kartPickArt"><img src="/kart-img/${row.id}.webp" alt="" loading="lazy" draggable="false" onload="this.parentElement.classList.add('loaded')" onerror="this.style.visibility='hidden';this.parentElement.classList.add('loaded')">${row.id === selected ? '<span class="kartPickCheck" aria-hidden="true">✓</span>' : ""}</span><span class="kartPickMeta"><span class="kartPickIdentity"><span class="kartPickId">#${row.id}</span>${kartGenerationBadge(row)}</span><span class="kartPickType">${esc(kartTypeLabel(row.type))}</span></span></button>`;
+    }, "조건에 맞는 카트가 없습니다."));
+    if (list) list.scrollTop = prevScroll;
+    PICKER_RENDER_KEYS.kart = renderKey;
+  }
   renderKartBuild();
 }
 const TRACK_NAME_ALIASES = {
@@ -276,27 +244,40 @@ function mapSortRank(row) {
 function mapReasons(row) {
   return [...new Set((row.why || "현재 훈련 환경에서 지원하지 않음").split("、").map(reason => reason.trim()).filter(Boolean))];
 }
-function renderMapPicker() {
+function renderMapPicker(resetScroll = false) {
   if (!S.o) return;
   S.mapPickerDraft ??= S.track;
   const all = [...S.o.maps].sort((a, b) => mapSortRank(a) - mapSortRank(b));
   const categories = ["全部赛道", ...new Set(all.map(mapCategory))];
   if (!categories.includes(S.mapPickerCategory)) S.mapPickerCategory = "全部赛道";
-  put("mapPickerCategories", categories.map(category => `<button type="button" data-map-category="${esc(category)}" aria-pressed="${category === S.mapPickerCategory}"><i>${category === "全部赛道" ? "전" : esc(category.slice(0, 1))}</i>${esc(category === "全部赛道" ? "전체 트랙" : category)}</button>`).join(""));
-  const query = $("#mapPickerSearch").value.trim().toLowerCase(), item = $("#mapPickerItem").checked !== false, speed = $("#mapPickerSpeed").checked !== false;
+  const catEl = $("#mapPickerCategories");
+  const catKey = `${S.mapPickerCategory}:${categories.length}`;
+  if (catEl && catEl.dataset.catKey !== catKey) {
+    put("mapPickerCategories", categories.map(category => `<button type="button" data-map-category="${esc(category)}" aria-pressed="${category === S.mapPickerCategory}"><i>${category === "全部赛道" ? "전" : esc(category.slice(0, 1))}</i>${esc(category === "全部赛道" ? "전체 트랙" : category)}</button>`).join(""));
+    catEl.dataset.catKey = catKey;
+  }
+  const query = ($("#mapPickerSearch")?.value || "").trim().toLowerCase();
+  const item = $("#mapPickerItem")?.checked !== false;
+  const speed = $("#mapPickerSpeed")?.checked !== false;
   const rows = all.filter(row => (S.mapPickerCategory === "全部赛道" || mapCategory(row) === S.mapPickerCategory)
     && (row.kind !== "道具" || item) && (row.kind !== "竞速" || speed)
     && (!query || `${trackName(row)} ${row.track}`.toLowerCase().includes(query)));
-  const list = $("#mapPickerList"), metrics = pickerPageMetrics("map", list, rows.length);
-  list?.style?.setProperty?.("--map-image-height", `${metrics.imageHeight}px`);
-  put("mapPickerPage", pickerPageLabel(metrics, "개"));
-  put("mapPickerList", pickerPageMarkup(rows, metrics, row => {
-    const reasons = row.trainable ? [] : mapReasons(row);
-    const notes = row.trainable ? [...new Set(row.notes || [])].filter(Boolean) : [];
-    const title = reasons.length ? `훈련 불가: ${reasons.join(", ")}` : notes.length ? `실험 지원: ${notes.join(", ")}` : "";
-    return `<button type="button" class="mapTile${row.trainable ? "" : " unavailable"}" data-picker-track="${esc(row.track)}" aria-pressed="${row.track === S.mapPickerDraft}"${row.trainable ? "" : ' aria-disabled="true" tabindex="-1"'}${title ? ` title="${esc(title)}"` : ""}><span class="mapTileImage"><img src="/img/${encodeURIComponent(row.track)}" alt="" loading="lazy" draggable="false" onload="this.parentElement.classList.add('loaded')" onerror="this.style.display='none';this.parentElement.classList.add('loaded')"><span class="mapTileKind">${esc(row.kind === "道具" ? "아이템" : row.kind === "竞速" ? "스피드" : (row.kind || "트랙"))}${row.laps ? ` · ${row.laps}랩` : ""}</span>${/_rvs$/i.test(row.track) ? '<i class="reverseMark" aria-label="리버스 트랙"></i>' : ""}${row.track === S.mapPickerDraft ? `<span class="mapTileSelected" aria-hidden="true">✓</span>` : ""}${reasons.length ? `<span class="mapTileReasons${/_rvs$/i.test(row.track) ? " hasReverse" : ""}" aria-label="훈련 불가 사유">${reasons.map(reason => `<span class="mapTileReason">${esc(reason)}</span>`).join("")}</span>` : ""}${notes.length ? `<span class="mapTileReasons${/_rvs$/i.test(row.track) ? " hasReverse" : ""}" aria-label="신규 지원 안내">${notes.map(note => `<span class="mapTileReason admitted">${esc(note)}</span>`).join("")}</span>` : ""}</span><span class="mapTileCaption"><span class="mapTileCode">${esc(row.track)}</span><span class="mapTileName">${esc(trackDisplayName(row))}</span></span></button>`;
-  }, "조건에 맞는 트랙이 없습니다."));
-  syncPickerScroll("map", list, metrics);
+  const list = $("#mapPickerList");
+  const mobile = typeof window !== "undefined" && window.innerWidth <= 768;
+  list?.style?.setProperty?.("--map-image-height", mobile ? "96px" : "126px");
+  put("mapPickerPage", `총 ${rows.length}개`);
+  const renderKey = `${S.mapPickerCategory}|${query}|${item ? 1 : 0}|${speed ? 1 : 0}|${rows.length}|${S.mapPickerDraft}`;
+  if (PICKER_RENDER_KEYS.map !== renderKey || resetScroll) {
+    const prevScroll = resetScroll ? 0 : (Number(list?.scrollTop) || 0);
+    put("mapPickerList", pickerScrollMarkup(rows, row => {
+      const reasons = row.trainable ? [] : mapReasons(row);
+      const notes = row.trainable ? [...new Set(row.notes || [])].filter(Boolean) : [];
+      const title = reasons.length ? `훈련 불가: ${reasons.join(", ")}` : notes.length ? `실험 지원: ${notes.join(", ")}` : "";
+      return `<button type="button" class="mapTile${row.trainable ? "" : " unavailable"}" data-picker-track="${esc(row.track)}" aria-pressed="${row.track === S.mapPickerDraft}"${row.trainable ? "" : ' aria-disabled="true" tabindex="-1"'}${title ? ` title="${esc(title)}"` : ""}><span class="mapTileImage"><img src="/img/${encodeURIComponent(row.track)}" alt="" loading="lazy" draggable="false" onload="this.parentElement.classList.add('loaded')" onerror="this.style.display='none';this.parentElement.classList.add('loaded')"><span class="mapTileKind">${esc(row.kind === "道具" ? "아이템" : row.kind === "竞速" ? "스피드" : (row.kind || "트랙"))}${row.laps ? ` · ${row.laps}랩` : ""}</span>${/_rvs$/i.test(row.track) ? '<i class="reverseMark" aria-label="리버스 트랙"></i>' : ""}${row.track === S.mapPickerDraft ? `<span class="mapTileSelected" aria-hidden="true">✓</span>` : ""}${reasons.length ? `<span class="mapTileReasons${/_rvs$/i.test(row.track) ? " hasReverse" : ""}" aria-label="훈련 불가 사유">${reasons.map(reason => `<span class="mapTileReason">${esc(reason)}</span>`).join("")}</span>` : ""}${notes.length ? `<span class="mapTileReasons${/_rvs$/i.test(row.track) ? " hasReverse" : ""}" aria-label="신규 지원 안내">${notes.map(note => `<span class="mapTileReason admitted">${esc(note)}</span>`).join("")}</span>` : ""}</span><span class="mapTileCaption"><span class="mapTileCode">${esc(row.track)}</span><span class="mapTileName">${esc(trackDisplayName(row))}</span></span></button>`;
+    }, "조건에 맞는 트랙이 없습니다."));
+    if (list) list.scrollTop = prevScroll;
+    PICKER_RENDER_KEYS.map = renderKey;
+  }
 }
 function focusWithoutScroll(target) {
   if (!target?.focus) return;
@@ -348,6 +329,8 @@ function openPicker(id) {
   if (id === "#kartPickerDialog") { S.kartPickerDraft = S.kart; S.kartPickerCategory = "全部车型"; S.kartPickerPage = 0; $("#kartPickerSearch").value = ""; S.kartBuildDrafts = null; S.kartBuildNote = ""; }
   $(id).showModal();
   renderTaskPickers();
+  if (id === "#mapPickerDialog") renderMapPicker(true);
+  if (id === "#kartPickerDialog") renderKartPicker(true);
 }
 function confirmMapPicker() {
   const draft = S.o?.maps.find(row => row.track === S.mapPickerDraft);
