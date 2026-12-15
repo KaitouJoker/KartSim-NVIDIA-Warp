@@ -108,10 +108,12 @@ export async function loadRaceKarts(builder, library, map, scene, entries, repor
     }
     const linkMode = linked ? identity.alwaysLinkCharacter ? 'always' : 'conditional' : undefined;
     report(`원작 카트와 라이더 장착 중 ${slot + 1} / ${count}`, '카트 텍스처, 스켈레톤 모션, 바퀴 및 부스터 이펙트 불러오는 중…');
-    const dye = spectatorRiderDyes[slot % spectatorRiderDyes.length];
+    const paint = Number.isInteger(spec.paintId) && spec.paintId > 0 ? spec.paintId : 0;
+    const dye = Number.isInteger(spec.dyeId) && spec.dyeId > 0
+      ? spec.dyeId : spectatorRiderDyes[slot % spectatorRiderDyes.length];
     const profile = { initial: '', equipment: { kartSerial: 0,
       itemIds: { ...Object.fromEntries(Array.from({ length: 80 }, (_, index) => [index, 0])),
-        1: character?.itemId ?? 0, 3: kartId, 70: dye } } };
+        1: character?.itemId ?? 0, 2: paint, 3: kartId, 70: dye } } };
     const asset = await builder.loadVehicleRuntime(identity.path, identity.textureKey,
       identity.fixedPlateId, library, map.environment, map.stageBinding, profile,
       undefined, undefined, undefined, identity.systemKey, false, true);

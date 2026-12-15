@@ -845,8 +845,20 @@ async function boot() {
   // Without this, presses and other PRS obstacles show about 464 ms late in the viewer.
   world.resetSceneClock?.(meta.presentationOffsetMs - START_OBSTACLE_PHASE_MS);
   scenery = new Scene(); scenery.matrixWorldAutoUpdate = false; scenery.add(world.group);
+  let appearance;
+  if (location.pathname.startsWith('/race/')) {
+    try {
+      const response = await fetch('/api/appearance', { cache: 'no-store' });
+      if (response.ok) appearance = (await response.json())?.settings;
+    } catch { /* Standalone viewer or unavailable settings: fall back to defaults. */ }
+  }
   nativeCars = await loadRaceKarts(builder, library, map, scenery,
-    participants.map(row => ({ kartId: row.kart?.id ?? meta.kart.id, characterId: row.character?.id })),
+    participants.map(row => ({
+      kartId: row.kart?.id ?? meta.kart.id,
+      characterId: appearance?.character ?? row.character?.id,
+      paintId: appearance?.paint ?? undefined,
+      dyeId: appearance?.dye ?? undefined,
+    })),
     progress, participants.length);
   // The effects of a driven kart, for a race of up to eight (a larger merged field is thinned out instead, see
   // detail-policy.mjs). A replay still plays when they cannot be loaded.
