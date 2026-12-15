@@ -198,7 +198,7 @@ def write_json_best_effort(path: Path, payload: dict, attempts: int = 8) -> bool
 DEFAULT_PROGRESS_INTERVAL_MS = 1000
 MIN_PROGRESS_INTERVAL_MS = 100
 MAX_PROGRESS_INTERVAL_MS = 60000
-PANEL_SETTINGS_FILE = HERE.parent / "local" / "panel-settings.json"
+PANEL_SETTINGS_FILE = Path(os.environ["KART_PANEL_SETTINGS"]) if os.environ.get("KART_PANEL_SETTINGS") else (HERE.parent / "local" / "panel-settings.json")
 
 
 def _clamp_progress_interval_ms(value, default: int = DEFAULT_PROGRESS_INTERVAL_MS) -> int:

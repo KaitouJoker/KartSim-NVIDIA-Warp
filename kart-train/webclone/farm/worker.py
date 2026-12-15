@@ -29,7 +29,7 @@ from html.parser import HTMLParser
 from urllib.parse import unquote, urljoin, urlsplit, parse_qs
 
 UPLOADS = (
-    "log.txt", "progress.csv", "config.json", "cohort_spec.json", "metrics.jsonl", "manifest.json",
+    "log.txt", "progress.csv", "live-progress.json", "config.json", "cohort_spec.json", "metrics.jsonl", "manifest.json",
     "best.pt", "last.pt", "eval.pt", "farthest.pt", "best_lora.pt", "last_lora.pt",
     "best.ksv", "best_fingering.json",
 )
@@ -658,9 +658,12 @@ class Training:
             # Apply affinity before train.py imports Torch or launches any children.
             args = [str(self.python), "-u", str(Path(__file__).resolve()), "--train-reserved",
                     str(job["reserve_percent"]), *args[3:]]
+        train_env = os.environ.copy()
+        if "KART_PANEL_SETTINGS" not in train_env:
+            train_env["KART_PANEL_SETTINGS"] = str(Path(__file__).resolve().parent.parent / "local" / "panel-settings.json")
         try:
             self.process = subprocess.Popen(args,
-                                            cwd=self.pack, stdin=subprocess.DEVNULL,
+                                            cwd=self.pack, env=train_env, stdin=subprocess.DEVNULL,
                                             stdout=self.log, stderr=subprocess.STDOUT, creationflags=flags)
         except OSError:
             self.log.close()
@@ -692,6 +695,28 @@ class Training:
                     if self.sent.get(name) != stamp:
                         self.call(f"/upload?job={self.job['name']}&file={name}", raw=path.read_bytes())
                         self.sent[name] = stamp
+
+    def upload_live_progress(self):
+        if not self.job or not self.process:
+            return
+        run = self.pack / "runs" / self.job["name"]
+        path = run / "live-progress.json"
+        if not path.exists():
+            alt = run / "output" / "live-progress.json"
+            if alt.exists():
+                path = alt
+            else:
+                return
+        try:
+            st = path.stat()
+            stamp = (st.st_mtime_ns, st.st_size)
+            if self.sent.get("live-progress.json") == stamp:
+                return
+            raw = path.read_bytes()
+            self.call(f"/upload?job={self.job['name']}&file=live-progress.json", raw=raw)
+            self.sent["live-progress.json"] = stamp
+        except (OSError, urllib.error.URLError):
+            pass
 
     def collect(self):
         if self.process and self.process.poll() is not None:
@@ -968,10 +993,15 @@ class Worker:
             if cur_wake is not None and cur_wake != last_wake:
                 self._last_wake_stamp = cur_wake
                 return
+            has_running = False
+            for t in self.trainings:
+                if t.process is not None:
+                    has_running = True
+                    t.upload_live_progress()
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 return
-            time.sleep(min(0.3, remaining))
+            time.sleep(min(0.1 if has_running else 0.3, remaining))
 
     def stop_dashboard(self):
         if not self.dashboard or self.dashboard.poll() is not None:
