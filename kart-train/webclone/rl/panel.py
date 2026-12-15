@@ -1269,6 +1269,96 @@ def static_catalog():
             "modelsRoot": "models"}
 
 
+
+PANEL_SETTINGS_PATH = config.LOCAL / "panel-settings.json"
+DEFAULT_PROGRESS_INTERVAL_MS = 1000
+MIN_PROGRESS_INTERVAL_MS = 100
+MAX_PROGRESS_INTERVAL_MS = 60000
+
+
+def _validate_progress_interval_ms(raw, *, strict: bool = False) -> int:
+    try:
+        if isinstance(raw, bool):
+            raise ValueError("bool")
+        value = int(round(float(raw)))
+    except (TypeError, ValueError):
+        if strict:
+            raise ValueError(f"갱신 간격은 {MIN_PROGRESS_INTERVAL_MS}~{MAX_PROGRESS_INTERVAL_MS}ms 사이의 숫자여야 합니다.")
+        return DEFAULT_PROGRESS_INTERVAL_MS
+    if strict and not (MIN_PROGRESS_INTERVAL_MS <= value <= MAX_PROGRESS_INTERVAL_MS):
+        raise ValueError(f"갱신 간격은 {MIN_PROGRESS_INTERVAL_MS}~{MAX_PROGRESS_INTERVAL_MS}ms 범위여야 합니다.")
+    return max(MIN_PROGRESS_INTERVAL_MS, min(MAX_PROGRESS_INTERVAL_MS, value))
+
+
+def load_panel_settings() -> dict:
+    try:
+        data = json.loads(PANEL_SETTINGS_PATH.read_text("utf-8"))
+        if isinstance(data, dict):
+            return {"progressIntervalMs": _validate_progress_interval_ms(data.get("progressIntervalMs"))}
+    except (OSError, ValueError, TypeError):
+        pass
+    return {"progressIntervalMs": DEFAULT_PROGRESS_INTERVAL_MS}
+
+
+def save_panel_settings(payload: dict) -> dict:
+    if not isinstance(payload, dict):
+        raise ValueError("설정 형식이 올바르지 않습니다.")
+    current = load_panel_settings()
+    if "progressIntervalMs" in payload:
+        current["progressIntervalMs"] = _validate_progress_interval_ms(payload["progressIntervalMs"], strict=True)
+    config.LOCAL.mkdir(parents=True, exist_ok=True)
+    tmp = PANEL_SETTINGS_PATH.with_name(f"{PANEL_SETTINGS_PATH.name}.{os.getpid()}.{time.time_ns()}.tmp")
+    tmp.write_text(json.dumps(current, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp.replace(PANEL_SETTINGS_PATH)
+    return current
+
+
+def live_progress(name, job):
+    """Read lightweight live computation telemetry published by active trainers."""
+    path = model_store.output_path(name, "live-progress.json", job=job, runs_dir=farm.RUNS)
+
+    def read():
+        try:
+            data = json.loads(path.read_text("utf-8"))
+            if not isinstance(data, dict):
+                return None
+            return {
+                "phase": str(data.get("phase") or ""),
+                "phaseLabel": str(data.get("phaseLabel") or ""),
+                "batchSize": int(data["batchSize"]) if data.get("batchSize") is not None else None,
+                "minibatch": int(data["minibatch"]) if data.get("minibatch") is not None else None,
+                "envs": int(data["envs"]) if data.get("envs") is not None else None,
+                "rolloutSteps": int(data["rolloutSteps"]) if data.get("rolloutSteps") is not None else None,
+                "epochs": int(data["epochs"]) if data.get("epochs") is not None else None,
+                "round": int(data["round"]) if data.get("round") is not None else None,
+                "progressPct": float(data["progressPct"]) if data.get("progressPct") is not None else None,
+                "doneOps": int(data["doneOps"]) if data.get("doneOps") is not None else None,
+                "totalOps": int(data["totalOps"]) if data.get("totalOps") is not None else None,
+                "unit": str(data.get("unit") or ""),
+                "updatedAt": float(data["updatedAt"]) if data.get("updatedAt") is not None else None,
+            }
+        except (OSError, ValueError, TypeError, KeyError):
+            return None
+
+    return cached(("live_progress", name), stamp(path), read)
+
+
+def live_progress_snapshot() -> dict:
+    """Fast polling payload for active jobs' live computation telemetry."""
+    data = hub_data()
+    out = {}
+    for name, job in data.get("jobs", {}).items():
+        if newmap.status_of(job) not in farm.ACTIVE:
+            continue
+        out[name] = live_progress(name, job)
+    settings = load_panel_settings()
+    return {
+        "jobs": out,
+        "progressIntervalMs": settings["progressIntervalMs"],
+        "now": round(time.time(), 3),
+    }
+
+
 def pace(name, job):
     """How fast a run simulates, from the last line of its progress.csv; None before its first round.
 
@@ -1343,6 +1433,7 @@ def jobs(data):
         recent = [seconds for _, outcome, seconds in races[-RECENT:] if outcome == "finished"]
         status = newmap.status_of(job)
         live_pace = pace(name, job) if status in farm.ACTIVE else None
+        live_state = live_progress(name, job) if status in farm.ACTIVE else None
         resources = cached(("finish_resources", name), stamp(run_log),
                            lambda: finish_stats.resource_stats(run_log, RECENT))
         finish_mode = cached(("finish_mode", name),
@@ -1383,7 +1474,7 @@ def jobs(data):
                      "recent": {"median": round(statistics.median(recent), 3) if recent else None, "finished": len(recent),
                                 "races": len(races[-RECENT:])},
                       "oldRules": newmap.old_rules(job),
-                      "pace": live_pace, "lastUpdate": stamp(run_log)[0] / 1e9 if stamp(run_log) else None})
+                      "pace": live_pace, "live": live_state, "lastUpdate": stamp(run_log)[0] / 1e9 if stamp(run_log) else None})
     return rows
 
 
@@ -2245,7 +2336,7 @@ def overview(kart=0, global_only=False, race=race_options.DEFAULT):
     # detail table uses, plus a compact view of the parent task they started from.
     active_jobs = [{key: row.get(key) for key in (
                         "name", "map", "kart", "machine", "best", "hours", "planned", "seed", "started",
-                        "stage", "status", "statusText", "extras", "finishMode", "pace", "recent",
+                        "stage", "status", "statusText", "extras", "finishMode", "pace", "live", "recent",
                         "collisions", "resources", "oldRules", "init", "start", "imported", "last",
                         "model", "lastUpdate", "repeat", "frequency", "mode", "speedVersion", "speedTier",
                         "build", "buildLabel", "pet", "petLabel", "speed", "evolution",
@@ -2297,6 +2388,7 @@ def overview(kart=0, global_only=False, race=race_options.DEFAULT):
                 "panelPort": PORT, "workerPort": WORKER_DASHBOARD_PORT,
                 "aiExport": cached_live_status(live), "join": "" if farm.LOCAL_ONLY else f"irm http://{lan_address()}:{farm.PORT}/join | iex",
                 "localOnly": farm.LOCAL_ONLY,
+                "panelSettings": load_panel_settings(),
                 "machines": machines, "maps": [], "staticVersion": static_version(), "activeJobs": active_jobs,
                 "baseModels": base_models, "gpuProfiles": gpu_profiles,
                 "recentWindow": RECENT, "autopilot": autopilot_view(all_rows), "coach": coach_summary(),
@@ -3637,6 +3729,10 @@ class Handler(BaseHTTPRequestHandler):
                 self.reply(200, environment_status())
             elif url.path == "/api/appearance":
                 self.reply(200, {"settings": appearance.load(), "catalog": appearance.catalog()})
+            elif url.path == "/api/panel-settings":
+                self.reply(200, {"settings": load_panel_settings()})
+            elif url.path == "/api/live-progress":
+                self.reply(200, live_progress_snapshot())
             elif url.path == "/api/updates":
                 self.reply(200, panel_updates.status())
             elif url.path == "/api/update-guide":
@@ -3887,6 +3983,17 @@ class Handler(BaseHTTPRequestHandler):
                     if not 0 < size <= 2048:
                         raise ValueError("외관 설정 요청 크기가 올바르지 않습니다.")
                     settings = appearance.save(json.loads(self.rfile.read(size)))
+                except (ValueError, UnicodeError) as error:
+                    return self.reply(400, {"error": str(error)})
+                return self.reply(200, {"settings": settings})
+            if self.path == "/api/panel-settings":
+                if not is_allowed_origin(origin, host_header, server_port) or self.headers.get_content_type() != "application/json":
+                    return self.reply(403, {"error": "forbidden"})
+                try:
+                    size = int(self.headers.get("Content-Length", 0))
+                    if not 0 < size <= 2048:
+                        raise ValueError("패널 설정 요청 크기가 올바르지 않습니다.")
+                    settings = save_panel_settings(json.loads(self.rfile.read(size)))
                 except (ValueError, UnicodeError) as error:
                     return self.reply(400, {"error": str(error)})
                 return self.reply(200, {"settings": settings})

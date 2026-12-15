@@ -195,6 +195,101 @@ def write_json_best_effort(path: Path, payload: dict, attempts: int = 8) -> bool
     return False
 
 
+DEFAULT_PROGRESS_INTERVAL_MS = 1000
+MIN_PROGRESS_INTERVAL_MS = 100
+MAX_PROGRESS_INTERVAL_MS = 60000
+PANEL_SETTINGS_FILE = HERE.parent / "local" / "panel-settings.json"
+
+
+def _clamp_progress_interval_ms(value, default: int = DEFAULT_PROGRESS_INTERVAL_MS) -> int:
+    try:
+        ms = int(round(float(value)))
+    except (TypeError, ValueError):
+        return default
+    return max(MIN_PROGRESS_INTERVAL_MS, min(MAX_PROGRESS_INTERVAL_MS, ms))
+
+
+def read_progress_interval_ms(settings_path: Path = PANEL_SETTINGS_FILE) -> int:
+    try:
+        data = json.loads(settings_path.read_text("utf-8"))
+        if isinstance(data, dict) and "progressIntervalMs" in data:
+            return _clamp_progress_interval_ms(data["progressIntervalMs"])
+    except (OSError, ValueError, TypeError):
+        pass
+    return DEFAULT_PROGRESS_INTERVAL_MS
+
+
+class LiveProgressReporter:
+    """Throttled atomic publisher for live-progress.json consumed by the training panel."""
+
+    def __init__(self, out_dir: Path, settings_path: Path = PANEL_SETTINGS_FILE):
+        self.path = out_dir / "live-progress.json"
+        self.settings_path = settings_path
+        self._last_write = 0.0
+        self._last_phase = None
+        self._last_settings_check = 0.0
+        self._settings_mtime = None
+        self._interval_ms = read_progress_interval_ms(settings_path)
+
+    def interval_ms(self, now: float | None = None) -> int:
+        now = time.monotonic() if now is None else now
+        if now - self._last_settings_check >= 1.0:
+            self._last_settings_check = now
+            try:
+                mtime = self.settings_path.stat().st_mtime_ns
+            except OSError:
+                mtime = None
+            if mtime != self._settings_mtime:
+                self._settings_mtime = mtime
+                self._interval_ms = read_progress_interval_ms(self.settings_path)
+        return self._interval_ms
+
+    def update(
+        self,
+        *,
+        phase: str,
+        phase_label: str,
+        batch_size: int,
+        minibatch: int,
+        envs: int,
+        rollout_steps: int,
+        epochs: int,
+        round_num: int,
+        done_ops: int,
+        total_ops: int,
+        unit: str = "step",
+        force: bool = False,
+    ) -> bool:
+        now = time.monotonic()
+        interval_s = self.interval_ms(now) / 1000.0
+        phase_changed = phase != self._last_phase
+        if not force and not phase_changed and (now - self._last_write) < interval_s:
+            return False
+        total = max(0, int(total_ops))
+        done = max(0, min(total, int(done_ops))) if total > 0 else max(0, int(done_ops))
+        pct = round((done / total) * 100.0, 1) if total > 0 else 0.0
+        payload = {
+            "phase": phase,
+            "phaseLabel": phase_label,
+            "batchSize": int(batch_size),
+            "minibatch": int(minibatch),
+            "envs": int(envs),
+            "rolloutSteps": int(rollout_steps),
+            "epochs": int(epochs),
+            "round": int(round_num),
+            "progressPct": pct,
+            "doneOps": done,
+            "totalOps": total,
+            "unit": unit,
+            "updatedAt": round(time.time(), 3),
+        }
+        wrote = write_json_best_effort(self.path, payload)
+        if wrote or force or phase_changed:
+            self._last_write = now
+            self._last_phase = phase
+        return wrote
+
+
 def prepare(map_id):
     """Copy the env sources next to the game client, bundle them, and unpack the track if needed.
 
@@ -1248,6 +1343,12 @@ def main():
                       "entropy", "kl", "value_loss", "race_outcome", "race_s", "race_m", "best_s"])
 
     returns_acc = np.zeros(B, dtype=np.float64)
+    live_progress = LiveProgressReporter(out)
+    live_progress.update(
+        phase="init", phase_label="환경 초기화", batch_size=T * B, minibatch=args.minibatch,
+        envs=B, rollout_steps=T, epochs=args.epochs, round_num=state["rounds"],
+        done_ops=0, total_ops=1, unit="step", force=True,
+    )
     # The random warm-up drive is acting too: with a split device it stays on the CPU.
     warm_device = torch.device("cpu") if split else device
     runner = ppo_learner = ev_upd_start = ev_upd_end = None
@@ -1256,7 +1357,8 @@ def main():
         if state["steps"] == 0:
             warm = [obs_gpu.clone()]
             warm_accel = 2 if args.reverse_start else 1
-            for _ in range(150):
+            for _w in range(150):
+                live_progress.update(phase="warmup", phase_label="초기 워밍업", batch_size=T * B, minibatch=args.minibatch, envs=B, rollout_steps=T, epochs=args.epochs, round_num=state["rounds"], done_ops=_w + 1, total_ops=150, unit="step", force=(_w == 0 or _w == 149))
                 action = torch.stack([torch.randint(0, h, (B,), device=device) for h in heads], -1)
                 action[:, 1] = torch.where(torch.rand(B, device=device) < 0.8, warm_accel, action[:, 1])
                 obs_gpu = env.step_gpu(action)[0]
@@ -1280,7 +1382,8 @@ def main():
         if state["steps"] == 0:
             # Standing starts alone make a useless normaliser (every speed is zero): drive a little first.
             warm = [obs]
-            for _ in range(150):
+            for _w in range(150):
+                live_progress.update(phase="warmup", phase_label="초기 워밍업", batch_size=T * B, minibatch=args.minibatch, envs=B, rollout_steps=T, epochs=args.epochs, round_num=state["rounds"], done_ops=_w + 1, total_ops=150, unit="step", force=(_w == 0 or _w == 149))
                 action = torch.stack([torch.randint(0, h, (B,), device=warm_device) for h in heads], -1)
                 warm_accel = 2 if args.reverse_start else 1
                 action[:, 1] = torch.where(torch.rand(B, device=warm_device) < 0.8, warm_accel, action[:, 1])
@@ -1321,6 +1424,15 @@ def main():
         kl_stopped = False
         # With a split device the minibatch order comes from the CPU generator, as in a CPU run with this seed.
         perm_device = torch.device("cpu") if split else device
+        mb_per_epoch = max(1, (T * B + args.minibatch - 1) // args.minibatch)
+        mb_total = max(1, args.epochs * mb_per_epoch)
+        mb_done = 0
+        if not args.async_update:
+            live_progress.update(
+                phase="update", phase_label="가중치 갱신 (PPO)", batch_size=T * B, minibatch=args.minibatch,
+                envs=B, rollout_steps=T, epochs=args.epochs, round_num=state["rounds"] + 1,
+                done_ops=0, total_ops=mb_total, unit="minibatch", force=True,
+            )
         for _ in range(args.epochs):
             for idx in torch.randperm(T * B, device=perm_device).to(device).split(args.minibatch):
                 logp, entropy, value = policy.evaluate(flat_obs[idx], flat_act[idx])
@@ -1340,6 +1452,13 @@ def main():
                     log_ratio = updated_logp - flat_logp[idx]
                     approx_kl = (log_ratio.exp() - 1 - log_ratio).mean().item()
                 kls.append(approx_kl); v_losses.append(v_loss.item()); entropies.append(entropy.mean().item())
+                mb_done += 1
+                if not args.async_update:
+                    live_progress.update(
+                        phase="update", phase_label="가중치 갱신 (PPO)", batch_size=T * B, minibatch=args.minibatch,
+                        envs=B, rollout_steps=T, epochs=args.epochs, round_num=state["rounds"] + 1,
+                        done_ops=mb_done, total_ops=mb_total, unit="minibatch", force=(mb_done >= mb_total),
+                    )
                 if args.max_kl and approx_kl > args.max_kl:
                     kl_stopped = True
                     break
@@ -1446,7 +1565,17 @@ def main():
         round_start, sim_s = time.time(), 0.0
         cpu_start = system_cpu_times()
         if use_warp:
+            live_progress.update(
+                phase="rollout", phase_label="모델 훈련 (롤아웃 수집)", batch_size=T * B, minibatch=args.minibatch,
+                envs=B, rollout_steps=T, epochs=args.epochs, round_num=state["rounds"] + 1,
+                done_ops=(state["rounds"] % args.eval_every), total_ops=args.eval_every, unit="round",
+            )
             samples = runner.run_round_async()
+            live_progress.update(
+                phase="update", phase_label="가중치 갱신 (PPO)", batch_size=T * B, minibatch=args.minibatch,
+                envs=B, rollout_steps=T, epochs=args.epochs, round_num=state["rounds"] + 1,
+                done_ops=(state["rounds"] % args.eval_every), total_ops=args.eval_every, unit="round",
+            )
             ev_upd_start.record()
             ppo_learner.learn_async(
                 *samples,
@@ -1455,6 +1584,11 @@ def main():
             )
             ev_upd_end.record()
             torch.cuda.synchronize(device)
+            live_progress.update(
+                phase="rollout", phase_label="모델 훈련 (롤아웃 수집)", batch_size=T * B, minibatch=args.minibatch,
+                envs=B, rollout_steps=T, epochs=args.epochs, round_num=state["rounds"] + 1,
+                done_ops=((state["rounds"] % args.eval_every) + 1), total_ops=args.eval_every, unit="round",
+            )
             rstats = runner.read_round_stats_after_sync()
             kl_m, vl_m, ent_m, mb_cnt = ppo_learner.read_metrics_after_sync()
             state["ret_var"] = rstats["ret_var"]
@@ -1484,6 +1618,11 @@ def main():
                 obs_buf[t, lo:hi], act_buf[t, lo:hi], logp_buf[t, lo:hi], val_buf[t, lo:hi] = current, action, logp, value
                 env.send_actions(encode(action), *groups[group])
 
+            live_progress.update(
+                phase="rollout", phase_label="모델 훈련 (롤아웃 수집)", batch_size=T * B, minibatch=args.minibatch,
+                envs=B, rollout_steps=T, epochs=args.epochs, round_num=state["rounds"] + 1,
+                done_ops=0, total_ops=T, unit="step", force=True,
+            )
             for group, (lo, hi) in enumerate(spans):
                 launch(group, 0, obs[lo:hi])
             for t in range(T):
@@ -1520,6 +1659,11 @@ def main():
                 rew_buf[t] = scaled
                 done_buf[t] = torch.from_numpy((done != 0).astype(np.float32)).to(act_device)
                 obs = next_obs
+                live_progress.update(
+                    phase="rollout", phase_label="모델 훈련 (롤아웃 수집)", batch_size=T * B, minibatch=args.minibatch,
+                    envs=B, rollout_steps=T, epochs=args.epochs, round_num=state["rounds"] + 1,
+                    done_ops=t + 1, total_ops=T, unit="step", force=(t + 1 == T),
+                )
 
             last_value = actor.value(obs)
             samples = (obs_buf, act_buf, logp_buf, rew_buf, done_buf, val_buf, last_value)
@@ -1569,6 +1713,11 @@ def main():
             shutil.copyfile(weight_dir / "last.pt", snapshot)
             snapshot.replace(weight_dir / "eval.pt")
             publish_load(evaluating=True)
+            live_progress.update(
+                phase="eval", phase_label="모델 평가", batch_size=T * B, minibatch=args.minibatch,
+                envs=B, rollout_steps=T, epochs=args.epochs, round_num=state["rounds"],
+                done_ops=0, total_ops=1, unit="eval", force=True,
+            )
             print(f"EVAL round={state['rounds']} starting", flush=True)
             record = None
             if args.evolution:
@@ -1630,6 +1779,11 @@ def main():
                     line += (f"\nROLLBACK restored best.pt after {args.rollback_patience} regressed evaluations; "
                              f"next learning rate={reduced_lr:g}")
             save(weight_dir / "last.pt")
+            live_progress.update(
+                phase="eval", phase_label="모델 평가 완료", batch_size=T * B, minibatch=args.minibatch,
+                envs=B, rollout_steps=T, epochs=args.epochs, round_num=state["rounds"],
+                done_ops=1, total_ops=1, unit="eval", force=True,
+            )
             row += [det[0], f"{det[1]:.2f}", f"{det[2]:.0f}", state["best"] or ""]
             line += (f"\nRACE round={state['rounds']} hours={hours:.2f} {det[0]} {det[1]:.2f} s ({det[2]:.0f} m) {det[3]} | best={state['best']}")
         else:

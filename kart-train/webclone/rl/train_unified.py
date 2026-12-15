@@ -1180,6 +1180,12 @@ def main(args=None) -> None:
     returns_acc = torch.zeros(B, dtype=torch.float64, device=device)
     update_norm = (not spec.is_foundation) and ((train_mode != "lora") or bool(getattr(args, "lora_update_norm", False)))
     eval_cursor = 0
+    live_progress = base.LiveProgressReporter(out_dir)
+    live_progress.update(
+        phase="init", phase_label="환경 초기화", batch_size=T * B, minibatch=minibatch,
+        envs=B, rollout_steps=T, epochs=epochs, round_num=state["rounds"],
+        done_ops=0, total_ops=1, unit="step", force=True,
+    )
 
     def _stop_requested() -> bool:
         return (weight_dir / "STOP").exists() or (out_dir / "STOP").exists()
@@ -1232,6 +1238,11 @@ def main(args=None) -> None:
 
             ep_m, ep_s, outcomes = [], [], [0] * 6
             policy.eval()
+            live_progress.update(
+                phase="rollout", phase_label="모델 훈련 (롤아웃 수집)", batch_size=T * B, minibatch=minibatch,
+                envs=B, rollout_steps=T, epochs=epochs, round_num=state["rounds"] + 1,
+                done_ops=0, total_ops=T, unit="step", force=True,
+            )
             for t in range(T):
                 obs_buf[t] = obs
                 if f_hist is not None:
@@ -1303,6 +1314,11 @@ def main(args=None) -> None:
                     win, hvalid = f_hist.step(obs, done)
                 elif hist is not None:
                     win = hist.step(obs, done)
+                live_progress.update(
+                    phase="rollout", phase_label="모델 훈련 (롤아웃 수집)", batch_size=T * B, minibatch=minibatch,
+                    envs=B, rollout_steps=T, epochs=epochs, round_num=state["rounds"] + 1,
+                    done_ops=t + 1, total_ops=T, unit="step", force=(t + 1 == T),
+                )
 
             with torch.no_grad():
                 if spec.is_foundation:
@@ -1350,6 +1366,15 @@ def main(args=None) -> None:
             kls, v_losses, entropies = [], [], []
             stop_early = False
             is_foundation_warmup = spec.is_foundation and getattr(policy, "_lora_phase", "") == "warmup"
+            update_label = "가중치 갱신 (워밍업)" if is_foundation_warmup else "가중치 갱신 (PPO)"
+            mb_per_epoch = max(1, (N + minibatch - 1) // minibatch)
+            mb_total = max(1, epochs * mb_per_epoch)
+            mb_done = 0
+            live_progress.update(
+                phase="update", phase_label=update_label, batch_size=N, minibatch=minibatch,
+                envs=B, rollout_steps=T, epochs=epochs, round_num=state["rounds"] + 1,
+                done_ops=0, total_ops=mb_total, unit="minibatch", force=True,
+            )
             for _ in range(epochs):
                 perm = torch.randperm(N, device=device)
                 for start in range(0, N, minibatch):
@@ -1377,6 +1402,12 @@ def main(args=None) -> None:
                             kls.append(0.0)
                             v_losses.append(float(v_loss.item()))
                             entropies.append(0.0)
+                            mb_done += 1
+                            live_progress.update(
+                                phase="update", phase_label=update_label, batch_size=N, minibatch=minibatch,
+                                envs=B, rollout_steps=T, epochs=epochs, round_num=state["rounds"] + 1,
+                                done_ops=mb_done, total_ops=mb_total, unit="minibatch", force=(mb_done >= mb_total),
+                            )
                             continue
                         new_logp, ent, val = policy.evaluate(
                             flat_obs[idx],
@@ -1413,6 +1444,12 @@ def main(args=None) -> None:
                     kls.append(float(kl.item()))
                     v_losses.append(float(v_loss.item()))
                     entropies.append(float(ent.mean().item()))
+                    mb_done += 1
+                    live_progress.update(
+                        phase="update", phase_label=update_label, batch_size=N, minibatch=minibatch,
+                        envs=B, rollout_steps=T, epochs=epochs, round_num=state["rounds"] + 1,
+                        done_ops=mb_done, total_ops=mb_total, unit="minibatch", force=(mb_done >= mb_total),
+                    )
                 if stop_early:
                     break
 
@@ -1447,6 +1484,11 @@ def main(args=None) -> None:
                 shutil.copyfile(weight_dir / "last.pt", weight_dir / "eval.pt")
                 policy.eval()
                 if len(entries) == 1:
+                    live_progress.update(
+                        phase="eval", phase_label="모델 평가", batch_size=T * B, minibatch=minibatch,
+                        envs=B, rollout_steps=T, epochs=epochs, round_num=state["rounds"],
+                        done_ops=0, total_ops=1, unit="eval", force=True,
+                    )
                     pending_ksv = records_path / f".pending-{state['rounds']}.ksv"
                     pending_traj = records_path / f".pending-{state['rounds']}-fingering.json"
                     outcome, sec, prog, did = _eval_one_target(
@@ -1471,6 +1513,11 @@ def main(args=None) -> None:
                     if prog > state.get("farthest_m", 0.0):
                         state["farthest_m"] = prog
                         _save_checkpoints(policy, optim, state, args, heads, arch, train_mode, base_name, lora_cfg, weight_dir, "farthest")
+                    live_progress.update(
+                        phase="eval", phase_label="모델 평가 완료", batch_size=T * B, minibatch=minibatch,
+                        envs=B, rollout_steps=T, epochs=epochs, round_num=state["rounds"],
+                        done_ops=1, total_ops=1, unit="eval", force=True,
+                    )
                     row += [outcome, f"{sec:.2f}", f"{prog:.0f}", state["best"] or ""]
                     line += f"\nRACE round={state['rounds']} hours={hours:.2f} {outcome} {sec:.2f} s ({prog:.0f} m) {did} | best={state['best']}"
                     with metrics_path.open("a", encoding="utf-8") as mf:
@@ -1483,8 +1530,18 @@ def main(args=None) -> None:
                     eval_batch = [entries[(eval_cursor + i) % len(entries)] for i in range(eval_targets_n)]
                     eval_cursor += eval_targets_n
                     per_target = []
-                    for tgt in eval_batch:
+                    live_progress.update(
+                        phase="eval", phase_label="모델 평가", batch_size=T * B, minibatch=minibatch,
+                        envs=B, rollout_steps=T, epochs=epochs, round_num=state["rounds"],
+                        done_ops=0, total_ops=len(eval_batch), unit="target", force=True,
+                    )
+                    for eval_idx, tgt in enumerate(eval_batch, start=1):
                         out_t, sec_t, prog_t, did_t = _eval_one_target(policy, spec, tgt, device, args)
+                        live_progress.update(
+                            phase="eval", phase_label="모델 평가", batch_size=T * B, minibatch=minibatch,
+                            envs=B, rollout_steps=T, epochs=epochs, round_num=state["rounds"],
+                            done_ops=eval_idx, total_ops=len(eval_batch), unit="target", force=(eval_idx == len(eval_batch)),
+                        )
                         per_target.append({"key": tgt["key"], "track": tgt["track"], "kart": tgt["kart"], "pet": tgt.get("pet", 0),
                                            "outcome": out_t, "seconds": round(sec_t, 3), "progress": round(prog_t, 1)})
                         line += f"\nEVAL_TARGET {tgt['track']} k{tgt['kart']} pet={tgt.get('pet', 0)} {out_t} {sec_t:.2f} s ({prog_t:.0f} m)"

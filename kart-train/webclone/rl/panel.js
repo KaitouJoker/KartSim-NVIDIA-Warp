@@ -1449,6 +1449,8 @@ function jobCardHTML(j, history = false) {
   const meta = history
     ? `<span>시작 <b>${startedLabel(j)}</b></span><span>훈련 <b>${trainingHours}</b></span>`
     : `<span><b>${esc(j.machine || "로컬")}</b></span><span>${Number.isFinite(j.stage) ? j.stage : "?"}단계</span><span>훈련 ${trainingHours}</span><span class="runPlanProgress" role="progressbar" aria-label="계획 진행률" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(percent)}" title="계획 진행률 ${Math.round(percent)}% · ${hours.toFixed(2)} / ${planned ? planned.toFixed(2) : "?"}시간${planned ? ` · 남음 ${Math.max(0, planned - hours).toFixed(2)}시간` : ""}"><span>진행률</span><i aria-hidden="true"><em style="width:${percent}%"></em></i><b>${Math.round(percent)}%</b></span>`;
+  const liveInfo = history ? null : (S.liveProgress?.[j.name] || j.live || null);
+  const liveBar = history ? "" : renderRunLiveBar(j.name, liveInfo);
   const metrics = history
     ? `<div class="runMetrics historyMetrics">
         <div class="runMetric"><span>시작</span><b>${startedLabel(j)}</b></div>
@@ -1503,6 +1505,7 @@ function jobCardHTML(j, history = false) {
       </section>
     </div>
     ${metrics}
+    ${liveBar}
     <details class="runDetails" data-job-details="${esc(j.name)}" ${S.taskDetails.has(j.name) ? "open" : ""}>
       <summary>작업 상세</summary>
       <div class="runDetailsBody">
@@ -2649,6 +2652,21 @@ async function refresh() {
     if (stale() || request < appliedOverview) return;
     appliedOverview = request;
     S.o = o; S.overviewKart = kart;
+    if (o.panelSettings && Number.isFinite(Number(o.panelSettings.progressIntervalMs))) {
+      applyPanelSettings(o.panelSettings);
+    }
+    if (Array.isArray(o.activeJobs)) {
+      if (!S.liveProgress) S.liveProgress = {};
+      const activeNames = new Set();
+      for (const job of o.activeJobs) {
+        activeNames.add(job.name);
+        if (job.live) S.liveProgress[job.name] = job.live;
+      }
+      for (const key of Object.keys(S.liveProgress)) {
+        if (!activeNames.has(key)) delete S.liveProgress[key];
+      }
+      scheduleLiveProgressPoll();
+    }
     notifyJobChanges(o.jobs || []);
     if (!fastRefreshTimer && (o.activeJobs || []).some(j => j.status === "stopping" || j.status === "queued")) {
       scheduleFastRefresh(4, 1000);
@@ -2838,6 +2856,10 @@ document.addEventListener("click", event => {
       "maps-open": () => openMaps(),
       "appearance-open": () => openAppearance(),
       "appearance-close": () => closeAppearance(),
+      "panel-settings-open": () => openPanelSettings(),
+      "panel-settings-close": () => closePanelSettings(),
+      "panel-settings-save": () => savePanelSettings(),
+      "panel-settings-preset": () => selectProgressIntervalPreset(Number(data.ms)),
       "replay-job": () => act(target, { action: "replay", track, kart: Number(data.kart), job: data.which === "last" ? data.job + ":last" : data.job }),
       "transfer-open": () => openTransfer(data.job || null),
       "transfer-close": () => $("#transferDialog").close(),
@@ -2926,13 +2948,16 @@ document.addEventListener("click", event => {
   } else if (data.toggle === "flip") {
     S.flip = !S.flip; localStorage.setItem("panel.flip", S.flip ? "1" : "0"); renderPositions(); drawCompare();
   } else if (data.open === "web") {
-    window.open(`http://127.0.0.1:${S.o.webPort}/`, "_blank");
+    const host = location.hostname || "127.0.0.1";
+    window.open(`http://${host}:${S.o.webPort}/`, "_blank");
   } else if (data.open === "live") {
     // The game as it is. "live-ai" is the same page opened for AI driving (live-hook.ts AI_PAGE): the 驾驶모드
     // panel and the AI driver list are on it, and a driver or a recording may take the wheel.
-    window.open(`http://127.0.0.1:${S.o.livePort}/`, "_blank");
+    const host = location.hostname || "127.0.0.1";
+    window.open(`http://${host}:${S.o.livePort}/`, "_blank");
   } else if (data.open === "live-ai") {
-    window.open(`http://127.0.0.1:${S.o.livePort}/?ai`, "_blank");
+    const host = location.hostname || "127.0.0.1";
+    window.open(`http://${host}:${S.o.livePort}/?ai`, "_blank");
   } else if (data.open === "worker-monitor") {
     const machine = panelMachines(S.o).find(machine => machine.name === data.name);
     if (target.disabled || !machine?.online) return;
@@ -3372,3 +3397,271 @@ async function confirmTrashAction() {
     note(false, `작업 실패: ${error.message}`);
   }
 }
+
+
+// ---- Live computation telemetry & persistent panel display settings ----
+S.panelSettings = S.panelSettings || { progressIntervalMs: 1000 };
+S.liveProgress = S.liveProgress || {};
+let liveProgressTimer = null;
+let liveProgressInFlight = false;
+
+function clampProgressIntervalMs(raw) {
+  const n = Math.round(Number(raw));
+  if (!Number.isFinite(n)) return 1000;
+  return Math.max(100, Math.min(60000, n));
+}
+
+function livePhaseClass(phase) {
+  if (phase === "rollout") return "phase-rollout";
+  if (phase === "update") return "phase-update";
+  if (phase === "eval") return "phase-eval";
+  if (phase === "warmup") return "phase-warmup";
+  return "phase-idle";
+}
+
+function livePhaseText(live) {
+  if (!live) return "대기 중";
+  if (live.phaseLabel) return live.phaseLabel;
+  const map = {
+    rollout: "모델 훈련 (롤아웃 수집)",
+    update: "가중치 갱신 (PPO)",
+    eval: "모델 평가",
+    warmup: "초기 워밍업",
+    init: "환경 초기화",
+  };
+  return map[live.phase] || "훈련 진행 중";
+}
+
+function liveBatchDisplay(live) {
+  if (!live || !Number.isFinite(Number(live.batchSize)) || Number(live.batchSize) <= 0) {
+    return { main: "—", sub: "", title: "현재 배치사이즈 대기 중" };
+  }
+  const batch = Number(live.batchSize);
+  const mb = Number(live.minibatch);
+  const envs = Number(live.envs);
+  const steps = Number(live.rolloutSteps);
+  const subParts = [];
+  if (Number.isFinite(mb) && mb > 0) subParts.push(`MB ${mb.toLocaleString()}`);
+  const titleParts = [`배치사이즈 ${batch.toLocaleString()}`];
+  if (Number.isFinite(envs) && envs > 0 && Number.isFinite(steps) && steps > 0) {
+    titleParts.push(`환경 ${envs} × 스텝 ${steps}`);
+  }
+  if (Number.isFinite(mb) && mb > 0) titleParts.push(`미니배치 ${mb.toLocaleString()}`);
+  return {
+    main: batch.toLocaleString(),
+    sub: subParts.join(" · "),
+    title: titleParts.join(" · "),
+  };
+}
+
+function liveOpsText(live) {
+  if (!live || !Number.isFinite(Number(live.totalOps)) || Number(live.totalOps) <= 0) return "";
+  const done = Number(live.doneOps) || 0;
+  const total = Number(live.totalOps);
+  const unitMap = { step: "스텝", minibatch: "MB", target: "타겟", eval: "평가", round: "라운드" };
+  const unit = unitMap[live.unit] || "";
+  return `${done}/${total}${unit ? ` ${unit}` : ""}`;
+}
+
+function renderRunLiveBar(jobName, live) {
+  const phaseCls = livePhaseClass(live?.phase);
+  const phaseTxt = livePhaseText(live);
+  const batch = liveBatchDisplay(live);
+  const hasPct = live && Number.isFinite(Number(live.progressPct));
+  const pct = hasPct ? Math.max(0, Math.min(100, Number(live.progressPct))) : 0;
+  const pctText = hasPct ? `${pct.toFixed(1)}%` : "—";
+  const opsText = liveOpsText(live);
+  const intervalMs = clampProgressIntervalMs(S.panelSettings?.progressIntervalMs);
+  return `<div class="runLiveBar" data-live-job="${esc(jobName)}">
+    <div class="runLivePhase" title="현재 진행 중인 훈련 과정"><span>훈련 과정</span><span class="runPhaseBadge ${phaseCls}" data-live-phase>${esc(phaseTxt)}</span></div>
+    <div class="runLiveBatch" title="${esc(batch.title)}"><span>배치사이즈</span><b data-live-batch>${esc(batch.main)}</b><span class="runLiveBatchSub" data-live-batch-sub>${esc(batch.sub)}</span></div>
+    <div class="runLiveProgress" title="현재 단계 연산 진행률 (갱신 주기 ${intervalMs}ms)">
+      <span>연산 진행</span>
+      <span class="runLiveTrack ${phaseCls}" data-live-track role="progressbar" aria-label="연산 진행률" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(pct)}"><em data-live-fill style="width:${pct}%"></em></span>
+      <span class="runLivePct"><b data-live-pct>${pctText}</b><span class="runLiveOps" data-live-ops>${esc(opsText)}</span></span>
+    </div>
+  </div>`;
+}
+
+function updateLiveBarElement(el, live) {
+  const phaseCls = livePhaseClass(live?.phase);
+  const phaseTxt = livePhaseText(live);
+  const batch = liveBatchDisplay(live);
+  const hasPct = live && Number.isFinite(Number(live.progressPct));
+  const pct = hasPct ? Math.max(0, Math.min(100, Number(live.progressPct))) : 0;
+  const pctText = hasPct ? `${pct.toFixed(1)}%` : "—";
+  const opsText = liveOpsText(live);
+
+  const badge = el.querySelector("[data-live-phase]");
+  if (badge) {
+    badge.className = `runPhaseBadge ${phaseCls}`;
+    badge.textContent = phaseTxt;
+  }
+  const batchWrap = el.querySelector(".runLiveBatch");
+  if (batchWrap) batchWrap.title = batch.title;
+  const batchEl = el.querySelector("[data-live-batch]");
+  if (batchEl) batchEl.textContent = batch.main;
+  const batchSubEl = el.querySelector("[data-live-batch-sub]");
+  if (batchSubEl) batchSubEl.textContent = batch.sub;
+
+  const track = el.querySelector("[data-live-track]");
+  if (track) {
+    track.className = `runLiveTrack ${phaseCls}`;
+    track.setAttribute("aria-valuenow", String(Math.round(pct)));
+  }
+  const fill = el.querySelector("[data-live-fill]");
+  if (fill) fill.style.width = `${pct}%`;
+  const pctEl = el.querySelector("[data-live-pct]");
+  if (pctEl) pctEl.textContent = pctText;
+  const opsEl = el.querySelector("[data-live-ops]");
+  if (opsEl) opsEl.textContent = opsText;
+  const progWrap = el.querySelector(".runLiveProgress");
+  if (progWrap) {
+    const intervalMs = clampProgressIntervalMs(S.panelSettings?.progressIntervalMs);
+    progWrap.title = `현재 단계 연산 진행률 (갱신 주기 ${intervalMs}ms)`;
+  }
+}
+
+function applyLiveProgressMap(jobsMap) {
+  if (!jobsMap || typeof jobsMap !== "object") return;
+  for (const [name, live] of Object.entries(jobsMap)) {
+    if (live) S.liveProgress[name] = live;
+  }
+  for (const el of document.querySelectorAll("[data-live-job]")) {
+    const name = el.dataset.liveJob;
+    if (Object.prototype.hasOwnProperty.call(jobsMap, name)) {
+      updateLiveBarElement(el, jobsMap[name]);
+    }
+  }
+}
+
+function applyPanelSettings(settings) {
+  const prev = S.panelSettings?.progressIntervalMs;
+  const next = clampProgressIntervalMs(settings?.progressIntervalMs);
+  S.panelSettings = { progressIntervalMs: next };
+  if (prev !== next) {
+    scheduleLiveProgressPoll(true);
+  }
+}
+
+function scheduleLiveProgressPoll(reset = false) {
+  if (reset && liveProgressTimer) {
+    clearTimeout(liveProgressTimer);
+    liveProgressTimer = null;
+  }
+  const hasActive = Boolean(S.o?.activeJobs?.length);
+  if (!hasActive || document.hidden) {
+    if (liveProgressTimer) {
+      clearTimeout(liveProgressTimer);
+      liveProgressTimer = null;
+    }
+    return;
+  }
+  if (liveProgressTimer) return;
+  const intervalMs = clampProgressIntervalMs(S.panelSettings?.progressIntervalMs);
+  liveProgressTimer = setTimeout(async () => {
+    liveProgressTimer = null;
+    if (document.hidden || !S.o?.activeJobs?.length) return;
+    if (!liveProgressInFlight) {
+      liveProgressInFlight = true;
+      try {
+        const data = await get("/api/live-progress");
+        if (Number.isFinite(Number(data?.progressIntervalMs))) {
+          S.panelSettings.progressIntervalMs = clampProgressIntervalMs(data.progressIntervalMs);
+        }
+        applyLiveProgressMap(data?.jobs || {});
+      } catch {
+        // Ignore transient network hiccups; next tick or overview refresh will recover.
+      } finally {
+        liveProgressInFlight = false;
+      }
+    }
+    scheduleLiveProgressPoll();
+  }, intervalMs);
+}
+
+function syncPresetHighlight(ms) {
+  for (const btn of document.querySelectorAll("[data-act='panel-settings-preset']")) {
+    btn.classList.toggle("on", Number(btn.dataset.ms) === ms);
+  }
+}
+
+function selectProgressIntervalPreset(ms) {
+  const clamped = clampProgressIntervalMs(ms);
+  const input = $("#progressIntervalInput");
+  if (input) input.value = String(clamped);
+  syncPresetHighlight(clamped);
+}
+
+async function openPanelSettings() {
+  const dialog = $("#panelSettingsDialog");
+  const status = $("#panelSettingsStatus");
+  const input = $("#progressIntervalInput");
+  if (!dialog) return;
+  if (status) {
+    status.classList.remove("bad");
+    status.textContent = "설정 불러오는 중…";
+  }
+  if (!dialog.open) dialog.showModal();
+  try {
+    const data = await get("/api/panel-settings");
+    applyPanelSettings(data?.settings);
+    const ms = S.panelSettings.progressIntervalMs;
+    if (input) input.value = String(ms);
+    syncPresetHighlight(ms);
+    if (status) status.textContent = `현재 저장된 갱신 간격: ${ms}ms`;
+  } catch (error) {
+    const ms = clampProgressIntervalMs(S.panelSettings?.progressIntervalMs);
+    if (input) input.value = String(ms);
+    syncPresetHighlight(ms);
+    if (status) {
+      status.classList.add("bad");
+      status.textContent = `설정 불러오기 실패: ${error.message}`;
+    }
+  }
+}
+
+function closePanelSettings() {
+  const dialog = $("#panelSettingsDialog");
+  if (dialog?.open) dialog.close();
+}
+
+async function savePanelSettings() {
+  const input = $("#progressIntervalInput");
+  const status = $("#panelSettingsStatus");
+  const btn = $("#panelSettingsSaveBtn");
+  const raw = Number(input?.value);
+  if (!Number.isFinite(raw) || raw < 100 || raw > 60000) {
+    if (status) {
+      status.classList.add("bad");
+      status.textContent = "갱신 간격은 100~60000ms 범위의 숫자로 입력해 주세요.";
+    }
+    input?.focus();
+    return;
+  }
+  const ms = Math.round(raw);
+  if (btn) btn.disabled = true;
+  if (status) {
+    status.classList.remove("bad");
+    status.textContent = "저장 중…";
+  }
+  try {
+    const saved = await postJson("/api/panel-settings", { progressIntervalMs: ms });
+    applyPanelSettings(saved?.settings || { progressIntervalMs: ms });
+    if (input) input.value = String(S.panelSettings.progressIntervalMs);
+    syncPresetHighlight(S.panelSettings.progressIntervalMs);
+    if (status) status.textContent = `저장 완료 (${S.panelSettings.progressIntervalMs}ms) · 터미널 재시작 후에도 유지됩니다.`;
+    note(true, `연산 진행률 갱신 간격을 ${S.panelSettings.progressIntervalMs}ms로 저장했습니다.`);
+  } catch (error) {
+    if (status) {
+      status.classList.add("bad");
+      status.textContent = `저장 실패: ${error.message}`;
+    }
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) scheduleLiveProgressPoll();
+});
