@@ -635,17 +635,24 @@ def infer_checkpoint_critic_config(checkpoint, weights):
 
 
 def load_policy_weights(policy, weights, allow_critic_mismatch=False):
-    """Load policy weights; when allow_critic_mismatch=True, re-init critic head if critic_loss changed."""
+    """Load policy weights; when allow_critic_mismatch=True, re-init critic head if critic_loss or HL-Gauss support changed."""
     if not allow_critic_mismatch:
         policy.load_state_dict(weights)
         return False
     target = policy.state_dict()
+    support_changed = (
+        getattr(policy, "critic_loss", "mse") == "hl_gauss"
+        and "critic_edges" in weights
+        and "critic_edges" in target
+        and tuple(weights["critic_edges"].shape) == tuple(target["critic_edges"].shape)
+        and not torch.allclose(weights["critic_edges"].float().cpu(), target["critic_edges"].float().cpu(), atol=1e-4)
+    )
     mismatched = [
         k for k, v in weights.items()
         if k not in target or tuple(v.shape) != tuple(target[k].shape)
     ]
     missing = [k for k in target if k not in weights]
-    if not mismatched and not missing:
+    if not mismatched and not missing and not support_changed:
         policy.load_state_dict(weights)
         return False
     non_critic_bad = [
@@ -655,7 +662,16 @@ def load_policy_weights(policy, weights, allow_critic_mismatch=False):
     if non_critic_bad:
         policy.load_state_dict(weights)
         return False
-    filtered = {k: v for k, v in weights.items() if k in target and tuple(v.shape) == tuple(target[k].shape)}
+    drop_keys = set()
+    if support_changed:
+        drop_keys.update({"critic_edges", "critic_centers"})
+        # Drop the final linear head of self.critic so it re-initializes cleanly for the new vmin/vmax bins.
+        critic_head_idx = len(policy.critic) - 1
+        drop_keys.update({f"critic.{critic_head_idx}.weight", f"critic.{critic_head_idx}.bias"})
+    filtered = {
+        k: v for k, v in weights.items()
+        if k not in drop_keys and k in target and tuple(v.shape) == tuple(target[k].shape)
+    }
     policy.load_state_dict(filtered, strict=False)
     return True
 
@@ -961,6 +977,10 @@ def main():
                     help="maximum normalized return support for --critic-loss hl_gauss (default: 10.0)")
     ap.add_argument("--critic-sigma-ratio", type=float, default=0.75,
                     help="Gaussian smoothing ratio (sigma / bin_width) for --critic-loss hl_gauss (default: 0.75)")
+    ap.add_argument("--vf-coef", type=float, default=0.5,
+                    help="value loss weight in PPO total loss (default: 0.5)")
+    ap.add_argument("--split-grad-clip", action="store_true",
+                    help="clip actor and critic gradient norms separately at 0.5 instead of combined norm")
     ap.add_argument("--reverse-start", action="store_true",
                     help="new run: practice starts face backward, with reverse-biased initialization and warmup")
     ap.add_argument("--epochs", type=int, default=4)
@@ -1428,7 +1448,7 @@ def main():
               f"backend=warp graphSteps={effective_graph_steps} parity={args.warp_parity} bf16={int(bool(args.bf16 and device.type == 'cuda'))} fastLidar={int(bool(args.fast_lidar))} evalBackend={args.eval_backend} "
               f"decision={args.repeat * TICK_S * 1000:.0f} ms "
               f"race={race_options.label(*race_setting)} "
-              f"actions={args.steer_choices * 24} heads={heads} criticLoss={args.critic_loss} "
+              f"actions={args.steer_choices * 24} heads={heads} criticLoss={args.critic_loss} vfCoef={args.vf_coef:g} splitClip={int(bool(args.split_grad_clip))} "
               f"threads={torch_threads} inferenceThreads={inference_threads}", flush=True)
     else:
         remote = accept_remote(args.remote_port, args.remote_workers, args.remote_wait, out / "STOP") if args.remote_workers else []
@@ -1441,7 +1461,7 @@ def main():
               f"backend=node evalBackend={args.eval_backend} "
               f"decision={args.repeat * TICK_S * 1000:.0f} ms "
               f"race={race_options.label(*race_setting)} "
-              f"actions={args.steer_choices * 24} heads={heads} criticLoss={args.critic_loss} "
+              f"actions={args.steer_choices * 24} heads={heads} criticLoss={args.critic_loss} vfCoef={args.vf_coef:g} splitClip={int(bool(args.split_grad_clip))} "
               f"threads={torch_threads} inferenceThreads={inference_threads} pipeline={len(groups)} "
               f"remoteWorkers={len(remote)}", flush=True)
 
@@ -1567,10 +1587,14 @@ def main():
                 ratio = (logp - flat_logp[idx]).exp()
                 pi_loss = -torch.min(ratio * a, ratio.clamp(1 - args.clip, 1 + args.clip) * a).mean()
                 v_loss = policy.critic_loss_from_logits(critic_out, flat_ret[idx])
-                loss = pi_loss + 0.5 * v_loss - args.entropy * entropy.mean()
+                loss = pi_loss + args.vf_coef * v_loss - args.entropy * entropy.mean()
                 optim.zero_grad()
                 loss.backward()
-                nn.utils.clip_grad_norm_(policy.parameters(), 0.5)
+                if args.split_grad_clip:
+                    nn.utils.clip_grad_norm_(policy.actor.parameters(), 0.5)
+                    nn.utils.clip_grad_norm_(policy.critic.parameters(), 0.5)
+                else:
+                    nn.utils.clip_grad_norm_(policy.parameters(), 0.5)
                 optim.step()
                 # Non-negative approximate KL catches policy drift in the direction PPO actually took.
                 with torch.no_grad():
@@ -1707,6 +1731,7 @@ def main():
                 *samples,
                 gamma=args.gamma, lam=args.lam, epochs=args.epochs, minibatch=args.minibatch,
                 clip=args.clip, entropy_coef=args.entropy, max_kl=args.max_kl,
+                vf_coef=args.vf_coef, split_grad_clip=args.split_grad_clip,
             )
             ev_upd_end.record()
             torch.cuda.synchronize(device)

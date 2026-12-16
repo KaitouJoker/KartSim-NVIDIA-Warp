@@ -277,6 +277,8 @@ class ZeroSyncPpoLearner:
         entropy_coef: float,
         max_kl: float,
         max_grad_norm: float = 0.5,
+        vf_coef: float = 0.5,
+        split_grad_clip: bool = False,
     ) -> None:
         """Queue GAE + all PPO epochs + obs_norm update on current CUDA stream with ZERO host syncs.
 
@@ -345,11 +347,16 @@ class ZeroSyncPpoLearner:
                 else:
                     v_loss = 0.5 * (critic_out - mb_ret).pow(2).mean()
                 ent_mean = entropy.mean()
-                loss = pi_loss + 0.5 * v_loss - entropy_coef * ent_mean
+                loss = pi_loss + float(vf_coef) * v_loss - entropy_coef * ent_mean
 
                 self.optim.zero_grad(set_to_none=False)
                 loss.backward()
-                total_norm = nn.utils.clip_grad_norm_(self.policy.parameters(), max_grad_norm)
+                if split_grad_clip and hasattr(self.policy, "actor") and hasattr(self.policy, "critic"):
+                    actor_norm = nn.utils.clip_grad_norm_(self.policy.actor.parameters(), max_grad_norm)
+                    critic_norm = nn.utils.clip_grad_norm_(self.policy.critic.parameters(), max_grad_norm)
+                    total_norm = actor_norm + critic_norm
+                else:
+                    total_norm = nn.utils.clip_grad_norm_(self.policy.parameters(), max_grad_norm)
 
                 # Masked Warp Adam step (runs ONLY if active_latch == 1 and total_norm is finite)
                 total_norm_1d = total_norm.detach().reshape(1)

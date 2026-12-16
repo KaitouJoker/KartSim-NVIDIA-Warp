@@ -76,6 +76,9 @@ KNOBS = [
     ("--entropy", "탐색 강도 (Entropy)", float, 0.01, 0, 0.2, "클수록 새로운 조작을 더 자주 시도하지만 기록 변동이 커집니다"),
     ("--seed", "랜덤 시드", int, 1, 0, 999999, "다른 설정은 유지하고 시드만 바꿔 재현성을 확인할 때 사용합니다"),
     ("--lr", "학습률 (LR)", float, 3e-4, 1e-6, 0.01, "매 업데이트의 가중치 변화 폭. 작으면 안정적이지만 느리고, 크면 빠르지만 불안정해질 수 있습니다"),
+    ("--vf-coef", "크리틱 손실 가중치 (vf_coef)", float, 0.5, 0.05, 2.0, "PPO 총 손실에서 크리틱 손실(v_loss)의 비중. 기본 0.5, HL-Gauss에서 크리틱 영향이 과도하면 0.1~0.3으로 낮춰 조절"),
+    ("--critic-vmin", "HL-Gauss 가치 하한 (vmin)", float, -10.0, -50.0, 0.0, "HL-Gauss 분포형 크리틱의 정규화 리턴 하한값(기본 -10.0, vmax보다 작아야 함)"),
+    ("--critic-vmax", "HL-Gauss 가치 상한 (vmax)", float, 10.0, 0.0, 50.0, "HL-Gauss 분포형 크리틱의 정규화 리턴 상한값(기본 10.0, vmin보다 커야 함)"),
     ("--minibatch", "미니배치 크기", int, 0, 4096, 16777216, "비워두면 GPU 프로파일/단계 비율(1/8·1/16·1/32)로 자동 계산됩니다"),
     ("--official", "정식 출발선 시작 비율", float, 0.25, 0, 1, "연습 주행 중 정식 출발선에서 시작하는 비율(나머지는 트랙 중간 구간에서 시작)"),
     ("--start-section", "중간 연습 시작점", int, -1, -1, 9999, "트랙 맵에서 시작 구간 선택(미지정 시 랜덤). 연습 주행에만 적용되며 타임어택은 항상 정식 출발선에서 시작"),
@@ -92,6 +95,7 @@ SWITCHES = [
     ("--equal-branch-progress", "분기 경로 동일 진행도 (실험)", "병렬 분기 경로가 합류 지점에서 동일한 진행도를 갖도록 계산합니다.", "village_I02"),
     ("--bf16", "BF16 혼합정밀도 가속", "기본 꺼짐(FP32/TF32). 켜면 Policy MLP 연산만 BF16 Autocast로 가속하고 손실·KL·Adam은 FP32를 유지합니다.", None),
     ("--fast-lidar", "LiDAR 고속 스캔 (단일 BVH)", "기본 꺼짐(이중 스캔). 켜면 fast 모드에서 도로 밖 레이 미스 시 strict 폴백 스캔을 생략해 속도를 높입니다.", None),
+    ("--split-grad-clip", "액터/크리틱 기울기 클리핑 분리", "기본 꺼짐(전체 합산 0.5 클리핑). 켜면 액터와 크리틱을 각각 0.5로 독립 클리핑해 HL-Gauss 등 큰 크리틱 기울기가 액터 보폭을 누르는 현상을 방지합니다.", None),
 ]
 TAG = re.compile(r"[A-Za-z][A-Za-z0-9]{0,15}")
 BLOCKERS = {"moving-road": "움직이는 노면이 있음", "road-descriptor": "훈련 환경이 해석하지 못하는 노면 데이터가 포함됨", "runtime-object": "동적 기믹이 있음",
@@ -590,6 +594,8 @@ def cmd_custom(key, machine, hours, local, kart=0, start=None, settings=None, sw
     for name, label, _, _, low, high, _ in KNOBS:
         if name in settings and not low <= settings[name] <= high:
             raise SystemExit(f"{label}({name}) 값은 {low:g}~{high:g} 범위여야 합니다(현재 값: {settings[name]:g}).")
+    if float(settings.get("--critic-vmin", -10.0)) >= float(settings.get("--critic-vmax", 10.0)):
+        raise SystemExit("HL-Gauss 가치 하한(--critic-vmin)은 상한(--critic-vmax)보다 작아야 합니다.")
     base_track = virtual_walls.base_track(row["track"])
     for name, label, _, only in SWITCHES:
         if name in switches and only and only.lower() != base_track.lower():

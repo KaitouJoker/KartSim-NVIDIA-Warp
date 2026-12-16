@@ -212,8 +212,8 @@ COACH_LOCK = threading.Lock()
 # What the AI coach may change between two trainings. Everything that needs a place on the track picked by hand
 # (start section, local wall penalty), a reference file (KSV rewards) or is hidden from the page stays out.
 COACH_KNOBS = ("--gauge-reward", "--mini-boost-reward", "--low-speed-exceed-reward", "--wall-penalty",
-               "--wall-speed-penalty", "--entropy", "--lr", "--official")
-COACH_SWITCHES = ("--explore", "--finish-drift-guard", "--flying-start")
+               "--wall-speed-penalty", "--entropy", "--lr", "--vf-coef", "--critic-vmin", "--critic-vmax", "--official")
+COACH_SWITCHES = ("--explore", "--finish-drift-guard", "--flying-start", "--split-grad-clip")
 COACH_HISTORY = 10  # earlier trainings of the same map and kart the coach is told about
 
 
@@ -2805,6 +2805,7 @@ def coach_gather(name):
             "lapLengthM": int(lap[1]) if lap else None,
             "kart": kart_names.get(row["kart"], f"카트 {row['kart']}"), "race": row["speed"],
             "decisionsPerSecond": row["frequency"],
+            "criticLoss": newmap.option(job, "--critic-loss", "mse"),
             "stage": "처음부터 시작(1단계)" if row["stage"] == 1 else "기존 모델에서 이어서 학습",
             "startedFrom": origin, "status": row["statusText"],
             "trainedHours": row["hours"], "plannedHours": row["planned"]}
@@ -2821,6 +2822,7 @@ def coach_gather(name):
     for other in earlier:
         own_settings, own_switches = coach_job_settings(data["jobs"][other["name"]])
         history.append({"job": other["name"], "stage": "1단계" if other["stage"] == 1 else "이어서 학습",
+                        "criticLoss": newmap.option(data["jobs"][other["name"]], "--critic-loss", "mse"),
                         "startedFrom": other["start"][0] if other.get("start") else None,
                         "hours": other["hours"], "bestS": other["best"],
                         "recentMedianS": (other.get("recent") or {}).get("median"),
@@ -3361,8 +3363,10 @@ def act(body):
             if not advised:
                 return {"ok": False, "text": "이 학습에 대한 AI 코치의 조언을 찾을 수 없습니다. 먼저 '코치 분석 요청'을 눌러 주세요."}
             settings, switches = coach_ai.apply(advised["advice"], settings, switches)
+        job_critic_loss = newmap.option(job, "--critic-loss", "mse")
         result = act({"action": "custom", "track": job_track, "machine": machine, "hours": hours, "kart": kart,
                       "start": start, "settings": settings, "switches": switches, "repeat": repeat,
+                      **({"criticLoss": job_critic_loss} if job_critic_loss == "hl_gauss" else {}),
                       **race_options.fields(race),
                       **({"tag": "coach"} if advised else {})})
         if advised and result.get("ok"):
@@ -3558,6 +3562,8 @@ def act(body):
             if flag not in {name for name, *_ in newmap.SWITCHES} or not visible_setting(flag):
                 return {"ok": False, "text": "패널에서 인식할 수 없는 옵션 스위치가 있습니다. 페이지를 새로고침한 뒤 다시 선택해 주세요."}
             args.append(flag)
+        if float(settings.get("--critic-vmin", -10.0)) >= float(settings.get("--critic-vmax", 10.0)):
+            return {"ok": False, "text": "HL-Gauss 가치 하한(vmin)은 상한(vmax)보다 작아야 합니다."}
         problem = section_problem(track, body.get("settings") or {})
         if problem:
             return {"ok": False, "text": problem}

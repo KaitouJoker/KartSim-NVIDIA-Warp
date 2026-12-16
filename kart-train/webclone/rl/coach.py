@@ -287,6 +287,13 @@ def clean(raw, knobs, switches, current_settings, current_switches):
         seen.add(flag)
         settings.append({"flag": flag, "label": label, "value": value, "before": before,
                          "reason": _text(entry.get("reason"), 300)})
+    # Ensure HL-Gauss support bounds remain valid (vmin < vmax) after merging coach suggestions.
+    if "--critic-vmin" in kinds and "--critic-vmax" in kinds:
+        proposed = {item["flag"]: item["value"] for item in settings}
+        eff_vmin = proposed.get("--critic-vmin", current_settings.get("--critic-vmin", defaults["--critic-vmin"]))
+        eff_vmax = proposed.get("--critic-vmax", current_settings.get("--critic-vmax", defaults["--critic-vmax"]))
+        if eff_vmin >= eff_vmax:
+            settings = [item for item in settings if item["flag"] not in ("--critic-vmin", "--critic-vmax")]
     toggles, seen = [], set()
     for entry in raw.get("switches") if isinstance(raw.get("switches"), list) else []:
         if not isinstance(entry, dict) or entry.get("flag") not in switch_names or entry["flag"] in seen:

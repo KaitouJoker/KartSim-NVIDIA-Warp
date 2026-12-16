@@ -1207,6 +1207,9 @@ function customSubmit(button, track, name) {
   if (!(c.hours >= 0.05 && c.hours <= 24)) problems.push("훈련 시간은 0.05~24 사이의 시간을 입력하세요");
   if (c.tag && !/^[A-Za-z][A-Za-z0-9]{0,15}$/.test(c.tag)) problems.push("태그는 영문으로 시작하는 영문/숫자만 가능하며 최대 16자입니다");
   if (positionProblem()) problems.push(positionProblem());
+  const effVmin = settings["--critic-vmin"] ?? -10;
+  const effVmax = settings["--critic-vmax"] ?? 10;
+  if (Number(effVmin) >= Number(effVmax)) problems.push("HL-Gauss 가치 하한(vmin)은 상한(vmax)보다 작아야 합니다");
   const ksvWeights = (Number(settings["--ksv-time-reward"]) || 0) + (Number(settings["--ksv-route-reward"]) || 0);
   if (ksvWeights > 0 && !c.ksvRef?.id) problems.push("KSV 속도/경로 보상이 입력되었습니다. 먼저 참고 KSV를 업로드하세요");
   if (c.ksvRef?.id && ksvWeights <= 0) problems.push("참고 KSV가 업로드되었습니다. KSV 속도 보상 또는 경로 보상 중 하나 이상을 0보다 크게 설정하세요");
