@@ -197,7 +197,7 @@ export function updateNativeKart(car, row, time, ended, options = {}) {
   car.draftBurst = !!row[S.draftBurst] && !ended;
 }
 
-export function renderNativeKart(car, time, camera, width, height, world, metrics, detail) {
+export function renderNativeKart(car, time, camera, width, height, world, metrics, detail, options = {}) {
   if (detail && !detail.visible && !detail.watched) {
     car.view.root.visible = false;
     car.trails.object.visible = false;
@@ -226,7 +226,8 @@ export function renderNativeKart(car, time, camera, width, height, world, metric
   car.pendingFinishMotion = undefined;
   if (!lod || lod.animate) measure('effects', () => car.effects.update(time, camera, width, height));
   measure('trails', () => car.trails.update(time, camera, true));
-  measure('shadow', () => car.shadow.update(world, true));
+  if (options.shadow === false) car.shadow.hide();
+  else measure('shadow', () => car.shadow.update(world, true));
   measure('draft', () => car.slipstream.update(time, car.draftCharging, car.draftBurst, camera, width, height));
   measure('matrices', updateMatrices);
 }

@@ -38,6 +38,17 @@ let redraw = true, viewportSize = { width: 1, height: 1 };
 let nativeCars, raceAudio, extras;
 let raceSource, meta, participants;
 let soundWanted = embedded;
+const readBoolPref = (key, fallback) => {
+  try {
+    const saved = localStorage.getItem(key);
+    return saved === null ? fallback : saved === '1';
+  } catch { return fallback; }
+};
+const writeBoolPref = (key, enabled) => {
+  try { localStorage.setItem(key, enabled ? '1' : '0'); } catch {}
+};
+let shadowEnabled = readBoolPref('raceViewer.shadow', false);
+let boostBlurEnabled = readBoolPref('raceViewer.boostBlur', false);
 let mechanicVisible = true, mechanicTrack, mechanicSlot = -1;
 let mechanicPreviousRow, mechanicPreviousTime;
 let mechanicClock = -1, mechanicWatched = 0, mechanicCatchup;
@@ -143,6 +154,30 @@ function resetMechanicMotion() {
   mechanicPreviousTime = undefined;
   mechanicPulse = '';
   mechanicPulseUntil = 0;
+}
+
+function setShadowEnabled(enabled) {
+  shadowEnabled = Boolean(enabled);
+  writeBoolPref('raceViewer.shadow', shadowEnabled);
+  const btn = $('shadow-toggle');
+  if (btn) {
+    btn.setAttribute('aria-pressed', String(shadowEnabled));
+    btn.textContent = shadowEnabled ? '그림자: 켜짐' : '그림자: 꺼짐';
+  }
+  if (!shadowEnabled) nativeCars?.forEach(car => car.shadow?.hide?.());
+  redraw = true;
+}
+
+function setBoostBlurEnabled(enabled) {
+  boostBlurEnabled = Boolean(enabled);
+  writeBoolPref('raceViewer.boostBlur', boostBlurEnabled);
+  const btn = $('blur-toggle');
+  if (btn) {
+    btn.setAttribute('aria-pressed', String(boostBlurEnabled));
+    btn.textContent = boostBlurEnabled ? '부스터 번짐: 켜짐' : '부스터 번짐: 꺼짐';
+  }
+  if (!boostBlurEnabled) extras?.cars?.forEach(own => own.blur?.reset?.());
+  redraw = true;
 }
 
 function setMechanicVisible(enabled) {
@@ -587,12 +622,13 @@ function draw(now) {
       // Up to eight karts (the game's grid) every one is drawn in full; only a larger merged field is thinned out.
       renderNativeKart(car, tick, camera, width, height, world, frameMetrics,
         kartDetail(nativeCars.length, { watched: slot === watched, visible: carFrustum.intersectsSphere(carSphere),
-          distance: camera.position.distanceTo(carPosition), frame: rendered, slot }));
+          distance: camera.position.distanceTo(carPosition), frame: rendered, slot }),
+        { shadow: shadowEnabled });
       // Drift marks and smoke, road dust, exhaust, crash sparks, shock wave. They age by drawn frames like in the
       // game, so a paused replay leaves them as they are.
       if (playing) extras?.updateKart(slot, current[slot], tick, camera, width, height, car.view.root, car.view.root.visible);
     });
-    if (playing) extras?.updateWatched(watched, current[watched], tick, camera, mode === 'play');
+    if (playing) extras?.updateWatched(watched, current[watched], tick, camera, mode === 'play' && boostBlurEnabled);
     nativeCars.outlineBatch.flush();
     frameMetrics?.mark('native');
     renderer.autoClear = false; renderer.clear(true, true, true); renderer.setTransparentSort(jm);
@@ -600,7 +636,7 @@ function draw(now) {
     e4(scenery, camera, false); frameMetrics?.mark('sort');
     yo(renderer, () => renderer.render(scenery, camera));
     // The boost blur goes over the finished picture of the driving camera, where the game draws it.
-    if (playing && mode === 'play') extras?.renderPost(renderer, tick);
+    if (playing && mode === 'play' && boostBlurEnabled) extras?.renderPost(renderer, tick);
     renderer.setTransparentSort(null); overlay.updateMatrixWorld(); renderer.render(overlay, camera); renderer.autoClear = true; rendered++;
     frameMetrics?.mark('render');
     frameMetrics?.end({ elapsed, playing, rendered, width, height, far: camera.far, pixelRatio: renderer.getPixelRatio(),
@@ -688,6 +724,16 @@ function wire() {
   $('sound').disabled = false;
   $('fullscreen').disabled = false;
   $('camera-play').disabled = false;
+  if ($('shadow-toggle')) {
+    $('shadow-toggle').disabled = false;
+    setShadowEnabled(shadowEnabled);
+    $('shadow-toggle').addEventListener('click', () => setShadowEnabled(!shadowEnabled));
+  }
+  if ($('blur-toggle')) {
+    $('blur-toggle').disabled = false;
+    setBoostBlurEnabled(boostBlurEnabled);
+    $('blur-toggle').addEventListener('click', () => setBoostBlurEnabled(!boostBlurEnabled));
+  }
   $('camera').value = mode;
   wireMechanics();
   keyHud = new KeyHud({ race: replay, embedded, racerName, seek: seekTo, onChange: () => { redraw = true; } });
@@ -896,7 +942,7 @@ async function boot() {
   window.__raceViewer = {
     snapshot: () => ({ ready: true, elapsed, playing, selected, mode, rendered, error: renderError,
       vehicleCount: vehicles.length, track: meta.track.id, loadedModel: map.path,
-      fullDetail: kartDetail(nativeCars.length, {}) === undefined, pixelRatio: renderer.getPixelRatio(),
+      fullDetail: kartDetail(nativeCars.length, {}) === undefined, shadowEnabled, boostBlurEnabled, pixelRatio: renderer.getPixelRatio(),
       kartsDrawn: nativeCars.filter(car => car.view.root.visible).length,
       extras: extras?.snapshot() ?? null,
       nativeModels: nativeCars.map(car => ({ kart: car.modelPath, character: car.characterPath,
