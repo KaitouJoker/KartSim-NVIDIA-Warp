@@ -727,7 +727,10 @@ function renderFrame(now) {
   sliceUniforms.viewerSliceEnabled.value = isSliceActive();
   sliceUniforms.viewerSliceCeiling.value = sliceCeiling;
   map.stageBinding?.beginFrame?.(TICK);
-  world.updateRender(TICK, camera, width, height);
+  // Bypass driving-level ToBlackPlane occlusion culling during free-orbit/overhead inspection,
+  // while keeping skydome centered on the active camera.
+  world.renderScene?.update(TICK, null, width, height);
+  world.skydomeScene?.update(TICK, camera, width, height);
   renderer.info.reset();
   renderer.autoClear = false;
   renderer.clear(true, true, true);
@@ -965,7 +968,8 @@ async function boot(library) {
   overview(false);
   loadingStage = 'ready';
   renderDiagnostics();
-  world.resetRender(TICK, camera, viewport.clientWidth, viewport.clientHeight);
+  world.resetRender(TICK, null, viewport.clientWidth, viewport.clientHeight);
+  world.skydomeScene?.update(TICK, camera, viewport.clientWidth, viewport.clientHeight);
   $('loading').hidden = true;
   // Compact diagnostics for the smoke test; no control over the game/vehicle state.
   debug = {
