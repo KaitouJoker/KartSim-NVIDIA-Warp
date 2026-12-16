@@ -328,15 +328,22 @@ class ZeroSyncPpoLearner:
                 mb_adv = flat_adv[idx]
                 mb_ret = flat_ret[idx]
 
+                use_critic_logits = hasattr(self.policy, "evaluate_with_critic_logits") and hasattr(self.policy, "critic_loss_from_logits")
                 with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=self.use_bf16):
-                    logp, entropy, value = self.policy.evaluate(mb_obs, mb_act)
+                    if use_critic_logits:
+                        logp, entropy, critic_out = self.policy.evaluate_with_critic_logits(mb_obs, mb_act)
+                    else:
+                        logp, entropy, critic_out = self.policy.evaluate(mb_obs, mb_act)
                 logp = logp.float()
                 entropy = entropy.float()
-                value = value.float()
+                critic_out = critic_out.float()
                 a = (mb_adv - mb_adv.mean()) / (mb_adv.std() + 1e-8)
                 ratio = (logp - mb_old_logp).exp()
                 pi_loss = -torch.min(ratio * a, ratio.clamp(1.0 - clip, 1.0 + clip) * a).mean()
-                v_loss = 0.5 * (value - mb_ret).pow(2).mean()
+                if use_critic_logits:
+                    v_loss = self.policy.critic_loss_from_logits(critic_out, mb_ret)
+                else:
+                    v_loss = 0.5 * (critic_out - mb_ret).pow(2).mean()
                 ent_mean = entropy.mean()
                 loss = pi_loss + 0.5 * v_loss - entropy_coef * ent_mean
 

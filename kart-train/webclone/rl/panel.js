@@ -1213,12 +1213,14 @@ function customSubmit(button, track, name) {
   if (problems.length) return note(false, problems.join("; ") + ".");
   const machine = panelMachines(S.o).find(m => m.name === c.machine), rows = customChanges();
   const start = c.start ? (customStarts().find(([value]) => value === c.start) || [c.start, c.start])[1] : "처음부터 시작";
+  const criticLoss = taskCriticLossNow();
   act(button, { action: "custom", track, machine: c.machine, hours: c.hours, kart: S.kart, start: c.start || null, settings,
                 ...(c.ksvRef?.id ? { ksvReference: c.ksvRef.id } : {}),
                 repeat: taskRepeatNow(), ...taskRaceNow(),
+                ...(criticLoss !== "mse" ? { criticLoss } : {}),
                 ...(S.singleArch && S.singleArch !== "mlp_82" ? { arch: S.singleArch } : {}),
                 switches: d.switches.filter(item => c.switches[item.name]).map(item => item.name), tag: c.tag, queue: Boolean(machine && freeSlots(machine) === 0) },
-    `로컬에서 고급 훈련을 시작할까요?\n[${name}] · ${kartName()} · ${taskRaceLabel()} · ${c.hours}시간 · ${taskFrequencyNow()} Hz\n시작점: ${start}\n`
+    `로컬에서 고급 훈련을 시작할까요?\n[${name}] · ${kartName()} · ${taskRaceLabel()} · ${c.hours}시간 · ${taskFrequencyNow()} Hz · 크리틱: ${taskCriticLossLabel()}\n시작점: ${start}\n`
       + (rows.length ? `기본 설정과 다른 항목: ${rows.join("; ")}` : "기본 설정과 동일")
       + (machine && freeSlots(machine) === 0 ? "\n로컬 슬롯이 모두 사용 중이므로 대기열 등록 후 자동 시작됩니다." : ""));
 }
@@ -2786,19 +2788,23 @@ document.addEventListener("click", event => {
       "worker-environment": () => act(target, { action: "worker-environment", machine: data.name }),
       start: () => {
         const ph = resolveTrainPhase(getTrainPhaseId(), getTrainPrecisionPref(), getTrainRatioOverride());
+        const criticLoss = taskCriticLossNow();
         return act(target, { action: "start", track, machine: S.machine, hours: S.hours.start, kart: S.kart,
                              repeat: taskRepeatNow(), ...taskRaceNow(),
+                             ...(criticLoss !== "mse" ? { criticLoss } : {}),
                              bf16: ph.bf16, ...(ph.minibatch ? { minibatch: ph.minibatch } : {}), ...(ph.lr != null ? { lr: ph.lr } : {}),
                              ...(S.singleArch && S.singleArch !== "mlp_82" ? { arch: S.singleArch } : {}) },
           (S.d && S.d.jobs.some(job => jobAtSelection(job) && job.model && job.best != null) ? `${name} (이 카트)는 이미 기록이 있습니다. 1단계를 다시 실행하면 처음부터 새로 훈련하므로 보통 2단계를 바로 실행하면 됩니다.\n그래도 ` : "")
-          + `로컬에서 [${name}] · ${kartName()} 1단계 훈련을 시작할까요? (${S.hours.start}시간, ${taskRaceLabel()}, ${taskFrequencyNow()} Hz)\n프리셋: ${ph.phase.label}\n${phaseSummaryText(ph)}`);
+          + `로컬에서 [${name}] · ${kartName()} 1단계 훈련을 시작할까요? (${S.hours.start}시간, ${taskRaceLabel()}, ${taskFrequencyNow()} Hz, 크리틱: ${taskCriticLossLabel()})\n프리셋: ${ph.phase.label}\n${phaseSummaryText(ph)}`);
       },
        next: () => {
         const ph = resolveTrainPhase(getTrainPhaseId(), getTrainPrecisionPref(), getTrainRatioOverride());
+        const criticLoss = taskCriticLossNow();
         return act(target, { action: "next", track, machine: S.machine, hours: S.hours.next, kart: S.kart,
                              borrow: S.borrow, fromFirst: S.fromFirst ? S.d.latestFirst.name : null, repeat: taskRepeatNow(), ...taskRaceNow(),
+                             ...(criticLoss !== "mse" ? { criticLoss } : {}),
                              bf16: ph.bf16, ...(ph.minibatch ? { minibatch: ph.minibatch } : {}), ...(ph.lr != null ? { lr: ph.lr } : {}) },
-          `로컬에서 [${name}] · ${kartName()} 2단계 이어서 훈련을 시작할까요? (${S.hours.next}시간, ${taskRaceLabel()}, ${taskFrequencyNow()} Hz)\n프리셋: ${ph.phase.label}\n${phaseSummaryText(ph)}`
+          `로컬에서 [${name}] · ${kartName()} 2단계 이어서 훈련을 시작할까요? (${S.hours.next}시간, ${taskRaceLabel()}, ${taskFrequencyNow()} Hz, 크리틱: ${taskCriticLossLabel()})\n프리셋: ${ph.phase.label}\n${phaseSummaryText(ph)}`
             + (S.fromFirst ? `\n이 카트의 가장 최근 1단계 결과(${S.d.latestFirst.name})에서 이어갑니다.` :
                S.borrow !== null ? `\n${S.d.borrowable.find(k => k.id === S.borrow)?.name || `카트 ${S.borrow}`}의 주행 라인을 시작점으로 참고합니다 (주행법만 참고하며 기록은 현재 카트 물리로 새로 훈련됩니다).` : ""));
       },
@@ -3013,6 +3019,7 @@ document.addEventListener("change", event => {
   }
   else if (event.target.id === "taskFreqSelect") { setTaskFrequency(event.target.value); event.target.blur(); refreshTrainingLists(); }
   else if (event.target.id === "taskPetSelect") { setTaskPet(event.target.value); event.target.blur(); refreshTrainingLists(); }
+  else if (event.target.id === "taskCriticLossSelect") { setTaskCriticLoss(event.target.value); event.target.blur(); }
   else if (event.target.id === "taskModeSelect" || event.target.id === "taskSpeedSelect") {
     const race = taskRaceNow();
     const mode = event.target.id === "taskModeSelect" ? event.target.value : race.mode;

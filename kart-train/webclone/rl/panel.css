@@ -141,6 +141,7 @@ select option { background: var(--card); color: var(--text); }
 .taskContextText #taskKartId { display: flex; align-items: center; gap: 5px; min-width: 0; }
 .taskConfigGrid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; min-width: 0; }
 .taskConfigItem { display: grid; align-content: center; gap: 3px; min-width: 0; padding: 6px 10px; border: 1px solid var(--line-soft, #263241); border-radius: 9px; background: var(--inset); }
+.taskConfigItemFull { grid-column: 1 / -1; }
 .taskConfigItem > span { color: var(--dim); font-size: 11px; letter-spacing: .04em; }
 .taskConfigLabel { display: inline-flex; align-items: center; gap: 5px; min-width: 0; }
 .taskHelp { width: 16px; height: 16px; padding: 0; border: 1px solid #3b5f86; border-radius: 50%; color: #a9cdf4; background: #0d141c; font: 700 11px/14px system-ui, sans-serif; cursor: pointer; }

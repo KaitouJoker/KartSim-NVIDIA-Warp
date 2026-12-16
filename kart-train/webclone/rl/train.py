@@ -125,7 +125,7 @@ def kart_profile_digest(kart):
 def resume_configuration_error(previous, current):
     """Never carry a best time/optimizer state into a different kart, kart build or resource configuration."""
     # A checkpoint from before a field existed was made with that field's default.
-    fields = {"map": None, "kart": 0, "kart_build": "", "flying_pet": 0, "rules": None, "profile_digest": None}
+    fields = {"map": None, "kart": 0, "kart_build": "", "flying_pet": 0, "rules": None, "profile_digest": None, "critic_loss": "mse"}
     if any(previous.get(key, default) != current.get(key, default) for key, default in fields.items()):
         return "카트, 튜닝, 플라잉 펫, 트랙 또는 차량 리소스 설정이 변경되어 기존 기록으로 이어서 학습할 수 없습니다. --init과 새 작업 이름으로 계속 학습해 주세요."
     return None
@@ -595,12 +595,94 @@ def mlp(inp, hidden, out, out_gain):
     return nn.Sequential(*layers, head)
 
 
+CRITIC_LOSS_MODES = ("mse", "hl_gauss")
+
+
+def hl_gauss_probs(targets, edges, sigma):
+    """Project scalar targets onto categorical bin probabilities via Gaussian CDF (HL-Gauss)."""
+    y = targets.float().clamp(edges[0], edges[-1]).unsqueeze(-1)
+    denom = math.sqrt(2.0) * float(sigma)
+    cdf = 0.5 * (1.0 + torch.special.erf((edges - y) / denom))
+    probs = (cdf[..., 1:] - cdf[..., :-1]).clamp_min(0.0)
+    return probs / probs.sum(dim=-1, keepdim=True).clamp_min(1e-8)
+
+
+def infer_checkpoint_critic_config(checkpoint, weights):
+    """Read critic_loss and HL-Gauss support parameters from a saved checkpoint or its weight shapes."""
+    saved_args = checkpoint.get("args", {}) if isinstance(checkpoint, dict) else {}
+    critic_loss = str(saved_args.get("critic_loss") or "mse")
+    critic_bins = int(saved_args.get("critic_bins") or 51)
+    critic_vmin = float(saved_args.get("critic_vmin", -10.0))
+    critic_vmax = float(saved_args.get("critic_vmax", 10.0))
+    critic_sigma_ratio = float(saved_args.get("critic_sigma_ratio", 0.75))
+    if isinstance(weights, dict):
+        if "critic_edges" in weights and weights["critic_edges"].ndim == 1 and weights["critic_edges"].numel() >= 3:
+            edges = weights["critic_edges"]
+            critic_loss = "hl_gauss"
+            critic_bins = int(edges.numel() - 1)
+            critic_vmin = float(edges[0].item())
+            critic_vmax = float(edges[-1].item())
+        elif "critic_centers" in weights and weights["critic_centers"].ndim == 1 and weights["critic_centers"].numel() >= 2:
+            critic_loss = "hl_gauss"
+            critic_bins = int(weights["critic_centers"].numel())
+    return {
+        "critic_loss": critic_loss if critic_loss in CRITIC_LOSS_MODES else "mse",
+        "critic_bins": critic_bins,
+        "critic_vmin": critic_vmin,
+        "critic_vmax": critic_vmax,
+        "critic_sigma_ratio": critic_sigma_ratio,
+    }
+
+
+def load_policy_weights(policy, weights, allow_critic_mismatch=False):
+    """Load policy weights; when allow_critic_mismatch=True, re-init critic head if critic_loss changed."""
+    if not allow_critic_mismatch:
+        policy.load_state_dict(weights)
+        return False
+    target = policy.state_dict()
+    mismatched = [
+        k for k, v in weights.items()
+        if k not in target or tuple(v.shape) != tuple(target[k].shape)
+    ]
+    missing = [k for k in target if k not in weights]
+    if not mismatched and not missing:
+        policy.load_state_dict(weights)
+        return False
+    non_critic_bad = [
+        k for k in (mismatched + missing)
+        if not (k.startswith("critic.") or k in ("critic_edges", "critic_centers"))
+    ]
+    if non_critic_bad:
+        policy.load_state_dict(weights)
+        return False
+    filtered = {k: v for k, v in weights.items() if k in target and tuple(v.shape) == tuple(target[k].shape)}
+    policy.load_state_dict(filtered, strict=False)
+    return True
+
+
 class Policy(nn.Module):
-    def __init__(self, obs_dim, hidden=256, heads=None, reverse_start=False):
+    def __init__(self, obs_dim, hidden=256, heads=None, reverse_start=False,
+                 critic_loss="mse", critic_bins=51, critic_vmin=-10.0, critic_vmax=10.0, critic_sigma_ratio=0.75):
         super().__init__()
+        if critic_loss not in CRITIC_LOSS_MODES:
+            raise ValueError(f"unsupported critic_loss: {critic_loss}")
         self.heads = list(HEADS if heads is None else heads)
+        self.critic_loss = critic_loss
         self.actor = mlp(obs_dim, hidden, sum(self.heads), 0.01)
-        self.critic = mlp(obs_dim, hidden, 1, 1.0)
+        if self.critic_loss == "hl_gauss":
+            bins = max(2, int(critic_bins))
+            vmin, vmax = float(critic_vmin), float(critic_vmax)
+            if vmax <= vmin:
+                raise ValueError(f"critic_vmax ({vmax}) must exceed critic_vmin ({vmin})")
+            self.critic = mlp(obs_dim, hidden, bins, 0.01)
+            edges = torch.linspace(vmin, vmax, bins + 1)
+            centers = 0.5 * (edges[:-1] + edges[1:])
+            self.register_buffer("critic_edges", edges)
+            self.register_buffer("critic_centers", centers)
+            self.critic_sigma = max(1e-6, float(critic_sigma_ratio) * (vmax - vmin) / bins)
+        else:
+            self.critic = mlp(obs_dim, hidden, 1, 1.0)
+            self.critic_sigma = 0.0
         # Start out mostly holding forward, rarely drifting or boosting: a kart that never moves learns nothing.
         with torch.no_grad():
             steer_bias = [0, 0, 0] + ([-4.6] if self.heads[0] == 4 else [])
@@ -622,6 +704,18 @@ class Policy(nn.Module):
     def norm(self, obs):
         return ((obs - self.obs_mean) / (self.obs_var.sqrt() + 1e-6)).clamp(-8, 8)
 
+    def critic_value_from_logits(self, logits):
+        if self.critic_loss == "hl_gauss":
+            return (logits.float().softmax(-1) * self.critic_centers).sum(-1)
+        return logits.squeeze(-1).float()
+
+    def critic_loss_from_logits(self, logits, targets):
+        if self.critic_loss == "hl_gauss":
+            target_probs = hl_gauss_probs(targets, self.critic_edges, self.critic_sigma)
+            log_probs = logits.float().log_softmax(-1)
+            return -(target_probs * log_probs).sum(-1).mean()
+        return 0.5 * (logits.squeeze(-1).float() - targets.float()).pow(2).mean()
+
     def dists(self, x):
         # Argument validation forces a GPU sync per head on every call; the logits come straight from the network.
         return [torch.distributions.Categorical(logits=part, validate_args=False)
@@ -641,11 +735,11 @@ class Policy(nn.Module):
                 choice = (log_probs - torch.empty_like(log_probs).exponential_().log()).argmax(-1)
             actions.append(choice)
             logp = logp + log_probs.gather(-1, choice.unsqueeze(-1)).squeeze(-1)
-        return torch.stack(actions, -1), logp, self.critic(x).squeeze(-1).float()
+        return torch.stack(actions, -1), logp, self.critic_value_from_logits(self.critic(x))
 
     @torch.no_grad()
     def value(self, obs):
-        return self.critic(self.norm(obs)).squeeze(-1).float()
+        return self.critic_value_from_logits(self.critic(self.norm(obs)))
 
     def log_prob(self, obs, action):
         """Actor-only log-prob (skips critic & entropy; used by ZeroSyncPpoLearner post-step KL)."""
@@ -656,7 +750,7 @@ class Policy(nn.Module):
             logp = logp + lp.gather(-1, action[:, i].unsqueeze(-1)).squeeze(-1)
         return logp
 
-    def evaluate(self, obs, action):
+    def evaluate_with_critic_logits(self, obs, action):
         x = self.norm(obs)
         logp = 0
         entropy = 0
@@ -664,7 +758,11 @@ class Policy(nn.Module):
             lp = part.float().log_softmax(-1)
             logp = logp + lp.gather(-1, action[:, i].unsqueeze(-1)).squeeze(-1)
             entropy = entropy - (lp.exp() * lp).sum(-1)
-        return logp, entropy, self.critic(x).squeeze(-1).float()
+        return logp, entropy, self.critic(x)
+
+    def evaluate(self, obs, action):
+        logp, entropy, critic_out = self.evaluate_with_critic_logits(obs, action)
+        return logp, entropy, self.critic_value_from_logits(critic_out)
 
 
 def encode(action):
@@ -853,6 +951,16 @@ def main():
                     help="GAE lambda per decision (default 0.95 at --repeat 2, scaled to the same horizon in seconds)")
     ap.add_argument("--clip", type=float, default=0.2)
     ap.add_argument("--entropy", type=float, default=0.01)
+    ap.add_argument("--critic-loss", choices=CRITIC_LOSS_MODES, default="mse",
+                    help="critic value loss: mse (default scalar regression) or hl_gauss (distributional HL-Gauss)")
+    ap.add_argument("--critic-bins", type=int, default=51,
+                    help="number of categorical bins for --critic-loss hl_gauss (default: 51)")
+    ap.add_argument("--critic-vmin", type=float, default=-10.0,
+                    help="minimum normalized return support for --critic-loss hl_gauss (default: -10.0)")
+    ap.add_argument("--critic-vmax", type=float, default=10.0,
+                    help="maximum normalized return support for --critic-loss hl_gauss (default: 10.0)")
+    ap.add_argument("--critic-sigma-ratio", type=float, default=0.75,
+                    help="Gaussian smoothing ratio (sigma / bin_width) for --critic-loss hl_gauss (default: 0.75)")
     ap.add_argument("--reverse-start", action="store_true",
                     help="new run: practice starts face backward, with reverse-biased initialization and warmup")
     ap.add_argument("--epochs", type=int, default=4)
@@ -1192,7 +1300,23 @@ def main():
                               virtual_wall_file=str(virtual_wall_file) if virtual_wall_file else "")])
 
     eval_env = make_eval_env()
-    policy = Policy(eval_env.obs_dim, heads=heads, reverse_start=args.reverse_start and checkpoint is None).to(device)
+    if args.race and weights is not None:
+        ckpt_critic = infer_checkpoint_critic_config(checkpoint, weights)
+        args.critic_loss = ckpt_critic["critic_loss"]
+        args.critic_bins = ckpt_critic["critic_bins"]
+        args.critic_vmin = ckpt_critic["critic_vmin"]
+        args.critic_vmax = ckpt_critic["critic_vmax"]
+        args.critic_sigma_ratio = ckpt_critic["critic_sigma_ratio"]
+    policy = Policy(
+        eval_env.obs_dim,
+        heads=heads,
+        reverse_start=args.reverse_start and checkpoint is None,
+        critic_loss=args.critic_loss,
+        critic_bins=args.critic_bins,
+        critic_vmin=args.critic_vmin,
+        critic_vmax=args.critic_vmax,
+        critic_sigma_ratio=args.critic_sigma_ratio,
+    ).to(device)
     if weights is not None:
         weights = observation_weights(weights, eval_env.obs_dim, expand=not args.resume)
     optim = torch.optim.Adam(policy.parameters(), lr=args.lr, eps=1e-5)
@@ -1215,10 +1339,12 @@ def main():
 
     if args.init:
         ckpt = checkpoint
-        policy.load_state_dict(weights)
+        critic_reinit = load_policy_weights(policy, weights, allow_critic_mismatch=True)
         # Keep the reward scale the network's value estimates were learned with.
         state.update({key: ckpt["state"][key] for key in ("ret_var", "ret_count")})
         print(f"started from {args.init}: {ckpt['state']['steps']} decisions, best race {ckpt['state']['best']} s", flush=True)
+        if critic_reinit:
+            print(f"critic head re-initialized for --critic-loss {args.critic_loss} (actor weights and obs norm preserved)", flush=True)
         if saved_heads != heads:
             print("expanded steering from 3 to 4 choices: original action IDs and deterministic choices preserved; left+right starts with low probability", flush=True)
     if args.resume and checkpoint is not None:
@@ -1302,7 +1428,7 @@ def main():
               f"backend=warp graphSteps={effective_graph_steps} parity={args.warp_parity} bf16={int(bool(args.bf16 and device.type == 'cuda'))} fastLidar={int(bool(args.fast_lidar))} evalBackend={args.eval_backend} "
               f"decision={args.repeat * TICK_S * 1000:.0f} ms "
               f"race={race_options.label(*race_setting)} "
-              f"actions={args.steer_choices * 24} heads={heads} "
+              f"actions={args.steer_choices * 24} heads={heads} criticLoss={args.critic_loss} "
               f"threads={torch_threads} inferenceThreads={inference_threads}", flush=True)
     else:
         remote = accept_remote(args.remote_port, args.remote_workers, args.remote_wait, out / "STOP") if args.remote_workers else []
@@ -1315,7 +1441,7 @@ def main():
               f"backend=node evalBackend={args.eval_backend} "
               f"decision={args.repeat * TICK_S * 1000:.0f} ms "
               f"race={race_options.label(*race_setting)} "
-              f"actions={args.steer_choices * 24} heads={heads} "
+              f"actions={args.steer_choices * 24} heads={heads} criticLoss={args.critic_loss} "
               f"threads={torch_threads} inferenceThreads={inference_threads} pipeline={len(groups)} "
               f"remoteWorkers={len(remote)}", flush=True)
 
@@ -1435,12 +1561,12 @@ def main():
             )
         for _ in range(args.epochs):
             for idx in torch.randperm(T * B, device=perm_device).to(device).split(args.minibatch):
-                logp, entropy, value = policy.evaluate(flat_obs[idx], flat_act[idx])
+                logp, entropy, critic_out = policy.evaluate_with_critic_logits(flat_obs[idx], flat_act[idx])
                 a = flat_adv[idx]
                 a = (a - a.mean()) / (a.std() + 1e-8)
                 ratio = (logp - flat_logp[idx]).exp()
                 pi_loss = -torch.min(ratio * a, ratio.clamp(1 - args.clip, 1 + args.clip) * a).mean()
-                v_loss = 0.5 * (value - flat_ret[idx]).pow(2).mean()
+                v_loss = policy.critic_loss_from_logits(critic_out, flat_ret[idx])
                 loss = pi_loss + 0.5 * v_loss - args.entropy * entropy.mean()
                 optim.zero_grad()
                 loss.backward()

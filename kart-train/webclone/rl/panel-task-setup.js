@@ -4,12 +4,22 @@ const rememberedTaskFrequency = () => {
   const saved = localStorage.getItem("panel.taskFreq");
   return saved ? taskFrequency(saved).value : TASK_DEFAULTS.freq;
 };
+const TASK_CRITIC_LOSSES = [
+  { value: "mse", label: "MSE (기본 · 스칼라 회귀)", shortLabel: "MSE (기본)" },
+  { value: "hl_gauss", label: "HL-Gauss (분포형 · 51구간)", shortLabel: "HL-Gauss (분포형)" },
+];
+const normalizeTaskCriticLoss = value => (String(value || "").trim() === "hl_gauss" ? "hl_gauss" : "mse");
+const rememberedTaskCriticLoss = () => normalizeTaskCriticLoss(localStorage.getItem("panel.taskCriticLoss"));
 const rememberedTaskPet = () => {
   const parsed = Number.parseInt(String(localStorage.getItem("panel.taskPet") || "0"), 10);
   return Number.isInteger(parsed) && parsed > 0 ? parsed : 0;
 };
 function restoredTaskDraft(track = S.track, kart = S.kart) {
-  const draft = { ...defaultTaskDraft(track, kart), freq: rememberedTaskFrequency() };
+  const draft = {
+    ...defaultTaskDraft(track, kart),
+    freq: rememberedTaskFrequency(),
+    criticLoss: rememberedTaskCriticLoss(),
+  };
   const pet = rememberedTaskPet();
   if (pet > 0) draft.pet = pet;
   return draft;
@@ -32,6 +42,8 @@ const petSummaryText = id => {
   if (!row) return `플라잉 펫 #${n}`;
   return row.summary ? `${row.name} (${row.summary})` : row.name;
 };
+const taskCriticLossNow = () => normalizeTaskCriticLoss((S.taskDraft || {}).criticLoss || rememberedTaskCriticLoss());
+const taskCriticLossLabel = () => (TASK_CRITIC_LOSSES.find(item => item.value === taskCriticLossNow()) || TASK_CRITIC_LOSSES[0]).shortLabel;
 const taskFrequencyNow = () => taskFrequency((S.taskDraft || TASK_DEFAULTS).freq).value;
 const taskRepeatNow = () => taskRepeat(taskFrequencyNow());
 const taskRaceNow = () => {
@@ -55,6 +67,13 @@ function setTaskPet(value) {
   renderTaskPickers();
   syncTaskPrimary();
   if (typeof renderStorageHint === "function") renderStorageHint();
+}
+function setTaskCriticLoss(value) {
+  const criticLoss = normalizeTaskCriticLoss(value);
+  localStorage.setItem("panel.taskCriticLoss", criticLoss);
+  S.taskDraft = { ...defaultTaskDraft(S.track, S.kart), ...(S.taskDraft || {}), track: S.track, kart: S.kart, criticLoss };
+  renderTaskPickers();
+  syncTaskPrimary();
 }
 function setTaskFrequency(value) {
   const freq = taskFrequency(value).value;
@@ -154,6 +173,19 @@ function renderTaskPickers() {
         return `<option value="${row.id}">${esc(label)}</option>`;
       }).join(""),
       pet,
+    );
+  }
+  const criticLossSelect = $("#taskCriticLossSelect");
+  if (criticLossSelect) {
+    const criticLoss = taskCriticLossNow();
+    criticLossSelect.title = criticLoss === "hl_gauss"
+      ? "HL-Gauss 분포형 크리틱 (51구간, [-10, 10], σ=0.75·Δz): 이상치에 강건하고 다봉 가치 분포 표현 가능"
+      : "MSE 스칼라 회귀 크리틱 (기본): 기존 PPO 가치 함수 손실";
+    syncSelectOptions(
+      criticLossSelect,
+      "criticLoss:v1",
+      () => TASK_CRITIC_LOSSES.map(row => `<option value="${row.value}">${esc(row.label)}</option>`).join(""),
+      criticLoss,
     );
   }
   const mapPreview = $("#taskMapPreview"), kartPreview = $("#taskKartPreview");

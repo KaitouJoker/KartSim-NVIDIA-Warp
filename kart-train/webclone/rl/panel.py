@@ -1425,6 +1425,8 @@ def jobs(data):
             extras.append(f"튜닝 {kart_build.label(race_options.build_of(race))}")
         if pet_id:
             extras.append(f"플라잉 펫 {pet_label}")
+        if newmap.option(job, "--critic-loss", "mse") == "hl_gauss":
+            extras.append("크리틱 HL-Gauss")
         if meta["arch"] and meta["arch"] != "mlp_82":
             extras.append(f"아키텍처 {meta['arch']}")
         if meta["train_mode"] == "lora" and meta["base_model"]:
@@ -3423,6 +3425,9 @@ def act(body):
         kart = int(body.get("kart") or 0)
         if kart not in {entry["id"] for entry in karts()}:
             return {"ok": False, "text": "알 수 없는 카트입니다. 페이지를 새로고침한 뒤 다시 선택해 주세요."}
+        critic_loss = str(body.get("criticLoss") or "mse").strip()
+        if critic_loss not in ("mse", "hl_gauss"):
+            return {"ok": False, "text": "알 수 없는 크리틱 손실 방식입니다. 페이지를 새로고침한 뒤 다시 선택해 주세요."}
         args = [action, track, body["machine"], f"{hours:g}"]
         args += race_options.cli_args(*race)
         if repeat != frequency.DEFAULT_REPEAT:
@@ -3454,6 +3459,8 @@ def act(body):
                 direct_args += ["--minibatch", str(int(body["minibatch"]))]
             if body.get("lr") is not None and not isinstance(body.get("lr"), bool):
                 direct_args += ["--lr", f"{float(body['lr']):g}"]
+            if critic_loss == "hl_gauss":
+                direct_args += ["--critic-loss", "hl_gauss"]
             farm.pack([track])
             farm.ask({"cmd": "submit", "worker": body["machine"], "job": job_slug, "args": direct_args})
             mdir = model_store.resolve_model_dir(job_slug, {"train_mode": "single", "arch": arch}, runs_dir=farm.RUNS, create=True)
@@ -3483,6 +3490,8 @@ def act(body):
             if isinstance(lr_val, bool) or not isinstance(lr_val, (int, float)) or not math.isfinite(lr_val) or not 1e-6 <= float(lr_val) <= 0.01:
                 return {"ok": False, "text": "학습률(LR)은 1e-6~0.01 사이의 숫자여야 합니다."}
             args += ["--lr", f"{float(lr_val):g}"]
+        if critic_loss == "hl_gauss":
+            args += ["--critic-loss", "hl_gauss"]
         seed = body.get("seed")
         if seed is None:
             seed = secrets.randbelow(1_000_000)
@@ -3508,6 +3517,9 @@ def act(body):
         hours = float(body.get("hours") or 1)
         if not 0.05 <= hours <= 24:
             return {"ok": False, "text": "학습 시간은 0.05~24시간 사이여야 합니다."}
+        critic_loss = str(body.get("criticLoss") or "mse").strip()
+        if critic_loss not in ("mse", "hl_gauss"):
+            return {"ok": False, "text": "알 수 없는 크리틱 손실 방식입니다. 페이지를 새로고침한 뒤 다시 선택해 주세요."}
         args = ["custom", track, body["machine"], f"{hours:g}"]
         args += race_options.cli_args(*race)
         if repeat != frequency.DEFAULT_REPEAT:
@@ -3554,6 +3566,8 @@ def act(body):
             return {"ok": False, "text": "메모는 영문자로 시작하는 영문·숫자만 사용할 수 있으며 최대 16자입니다."}
         if tag:
             args += ["--tag", tag]
+        if critic_loss == "hl_gauss":
+            args += ["--critic-loss", "hl_gauss"]
         if body.get("queue"):
             args.append("--queue")
         return run(*args)
