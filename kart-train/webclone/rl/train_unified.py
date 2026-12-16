@@ -398,7 +398,8 @@ def _make_node_env(
         env_vars.pop("KART_FOUNDATION_OBS", None)
     if spec.pro_obs:
         env_vars["KART_PRO_OBS"] = "1"
-        env_vars["KART_MIN_REPRESS_TICKS"] = str(getattr(args, "min_repress_ticks", spec.min_repress_ticks))
+        _mrt = getattr(args, "min_repress_ticks", None)
+        env_vars["KART_MIN_REPRESS_TICKS"] = str(spec.min_repress_ticks if _mrt is None else max(0, int(_mrt)))
         env_vars["KART_DUAL_BOOST"] = "keys"
         if mode == "train":
             env_vars["KART_TIME_PENALTY"] = str(getattr(args, "time_penalty", 6.0))
@@ -513,7 +514,7 @@ class CohortEnvPool:
                 race_version=str(race_setting[1]),
                 virtual_wall_file=str(vwall) if vwall else "",
                 dual_boost="keys" if self.spec.pro_obs else "auto",
-                min_repress_ticks=int(getattr(self.args, "min_repress_ticks", self.spec.min_repress_ticks)),
+                min_repress_ticks=int(self.spec.min_repress_ticks if getattr(self.args, "min_repress_ticks", None) is None else max(0, int(getattr(self.args, "min_repress_ticks")))),
                 pro_obs=self.spec.pro_obs,
                 foundation_obs=self.use_native_obs,
                 time_penalty=float(getattr(self.args, "time_penalty", 6.0 if self.spec.pro_obs else 0.0)),
@@ -881,6 +882,7 @@ def main(args=None) -> None:
         ap.add_argument("--critic-sigma-ratio", type=float, default=0.75)
         ap.add_argument("--vf-coef", type=float, default=0.5)
         ap.add_argument("--split-grad-clip", action="store_true")
+        ap.add_argument("--min-repress-ticks", type=int, default=None)
         ap.add_argument("--epochs", type=int, default=4)
         ap.add_argument("--minibatch", type=int, default=4096)
         ap.add_argument("--eval-every", type=int, default=10)
@@ -1101,6 +1103,15 @@ def main(args=None) -> None:
             )
             optim = torch.optim.AdamW(param_groups, lr=base_lr, eps=1e-5, weight_decay=1e-4)
 
+    # Resolve key repress cooldown ticks (None -> inherit checkpoint or backbone default; 0 -> unlimited like mlp_82)
+    raw_mrt = getattr(args, "min_repress_ticks", None)
+    if raw_mrt is not None:
+        args.min_repress_ticks = max(0, int(raw_mrt))
+    else:
+        _mrt_hint = base_ckpt or (r_ckpt if "r_ckpt" in locals() else None)
+        _mrt_hint_args = _mrt_hint.get("args") if isinstance(_mrt_hint, dict) and isinstance(_mrt_hint.get("args"), dict) else {}
+        args.min_repress_ticks = max(0, int(_mrt_hint_args.get("min_repress_ticks", spec.min_repress_ticks)))
+
     # Resolve backend (Warp GPU or Node CPU) and Foundation sensor mode
     schema_hint_ckpt = base_ckpt
     if schema_hint_ckpt is None and resume_path is not None:
@@ -1192,7 +1203,7 @@ def main(args=None) -> None:
     print(
         f"UNIFIED_TRAIN mode={train_mode} arch={arch} backend={resolved_backend} "
         f"targets={len(entries)} activeSlots={len(pool.slots)} envs={B} rollout={T} obsDim={D} "
-        f"criticLoss={critic_cfg['critic_loss']} vfCoef={vf_coef:g} splitClip={int(split_grad_clip)} "
+        f"criticLoss={critic_cfg['critic_loss']} vfCoef={vf_coef:g} splitClip={int(split_grad_clip)} minRepressTicks={int(args.min_repress_ticks)} "
         f"modelDir={model_store.rel_display(weight_dir)} outputDir={model_store.rel_display(out_dir)}"
         + (f" base={base_name} loraRank={lora_cfg.rank} trainable={lora_info['trainable_params']}/{lora_info['total_params']}" if lora_cfg and lora_info else ""),
         flush=True,

@@ -10,6 +10,17 @@ const TASK_CRITIC_LOSSES = [
 ];
 const normalizeTaskCriticLoss = value => (String(value || "").trim() === "hl_gauss" ? "hl_gauss" : "mse");
 const rememberedTaskCriticLoss = () => normalizeTaskCriticLoss(localStorage.getItem("panel.taskCriticLoss"));
+const TASK_MIN_REPRESS_OPTIONS = [
+  { value: "auto", label: "백본 기본값 (Pro 160ms)", shortLabel: "백본 기본값" },
+  { value: "0", label: "제한 없음 (0ms · MLP 동일)", shortLabel: "제한 없음 (0ms)" },
+  { value: "5", label: "80ms (5틱)", shortLabel: "80ms (5틱)" },
+  { value: "10", label: "160ms (10틱 · 인간 지법)", shortLabel: "160ms (10틱)" },
+];
+const normalizeTaskMinRepress = value => {
+  const s = String(value ?? "").trim();
+  return TASK_MIN_REPRESS_OPTIONS.some(row => row.value === s) ? s : "auto";
+};
+const rememberedTaskMinRepress = () => normalizeTaskMinRepress(localStorage.getItem("panel.taskMinRepress"));
 const rememberedTaskPet = () => {
   const parsed = Number.parseInt(String(localStorage.getItem("panel.taskPet") || "0"), 10);
   return Number.isInteger(parsed) && parsed > 0 ? parsed : 0;
@@ -19,6 +30,7 @@ function restoredTaskDraft(track = S.track, kart = S.kart) {
     ...defaultTaskDraft(track, kart),
     freq: rememberedTaskFrequency(),
     criticLoss: rememberedTaskCriticLoss(),
+    minRepress: rememberedTaskMinRepress(),
   };
   const pet = rememberedTaskPet();
   if (pet > 0) draft.pet = pet;
@@ -44,6 +56,12 @@ const petSummaryText = id => {
 };
 const taskCriticLossNow = () => normalizeTaskCriticLoss((S.taskDraft || {}).criticLoss || rememberedTaskCriticLoss());
 const taskCriticLossLabel = () => (TASK_CRITIC_LOSSES.find(item => item.value === taskCriticLossNow()) || TASK_CRITIC_LOSSES[0]).shortLabel;
+const taskMinRepressNow = () => normalizeTaskMinRepress((S.taskDraft || {}).minRepress ?? rememberedTaskMinRepress());
+const taskMinRepressTicks = () => {
+  const v = taskMinRepressNow();
+  return v === "auto" ? null : Number.parseInt(v, 10);
+};
+const taskMinRepressLabel = () => (TASK_MIN_REPRESS_OPTIONS.find(item => item.value === taskMinRepressNow()) || TASK_MIN_REPRESS_OPTIONS[0]).shortLabel;
 const taskFrequencyNow = () => taskFrequency((S.taskDraft || TASK_DEFAULTS).freq).value;
 const taskRepeatNow = () => taskRepeat(taskFrequencyNow());
 const taskRaceNow = () => {
@@ -72,6 +90,13 @@ function setTaskCriticLoss(value) {
   const criticLoss = normalizeTaskCriticLoss(value);
   localStorage.setItem("panel.taskCriticLoss", criticLoss);
   S.taskDraft = { ...defaultTaskDraft(S.track, S.kart), ...(S.taskDraft || {}), track: S.track, kart: S.kart, criticLoss };
+  renderTaskPickers();
+  syncTaskPrimary();
+}
+function setTaskMinRepress(value) {
+  const minRepress = normalizeTaskMinRepress(value);
+  localStorage.setItem("panel.taskMinRepress", minRepress);
+  S.taskDraft = { ...defaultTaskDraft(S.track, S.kart), ...(S.taskDraft || {}), track: S.track, kart: S.kart, minRepress };
   renderTaskPickers();
   syncTaskPrimary();
 }
@@ -186,6 +211,19 @@ function renderTaskPickers() {
       "criticLoss:v1",
       () => TASK_CRITIC_LOSSES.map(row => `<option value="${row.value}">${esc(row.label)}</option>`).join(""),
       criticLoss,
+    );
+  }
+  const minRepressSelect = $("#taskMinRepressSelect");
+  if (minRepressSelect) {
+    const minRepress = taskMinRepressNow();
+    minRepressSelect.title = minRepress === "0"
+      ? "키 재입력 쿨다운 해제(0ms): pro_137에서도 MLP와 동일하게 초당 입력수 제한 없이 학습"
+      : "pro_137 등 백본의 키 재입력 제한(1틱=16ms). 0 선택 시 MLP와 동일하게 입력 제한 해제";
+    syncSelectOptions(
+      minRepressSelect,
+      "minRepress:v1",
+      () => TASK_MIN_REPRESS_OPTIONS.map(row => `<option value="${row.value}">${esc(row.label)}</option>`).join(""),
+      minRepress,
     );
   }
   const mapPreview = $("#taskMapPreview"), kartPreview = $("#taskKartPreview");

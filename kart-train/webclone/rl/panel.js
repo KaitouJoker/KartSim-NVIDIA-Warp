@@ -1217,10 +1217,12 @@ function customSubmit(button, track, name) {
   const machine = panelMachines(S.o).find(m => m.name === c.machine), rows = customChanges();
   const start = c.start ? (customStarts().find(([value]) => value === c.start) || [c.start, c.start])[1] : "처음부터 시작";
   const criticLoss = taskCriticLossNow();
+  const minRepressTicks = taskMinRepressTicks();
   act(button, { action: "custom", track, machine: c.machine, hours: c.hours, kart: S.kart, start: c.start || null, settings,
                 ...(c.ksvRef?.id ? { ksvReference: c.ksvRef.id } : {}),
                 repeat: taskRepeatNow(), ...taskRaceNow(),
                 ...(criticLoss !== "mse" ? { criticLoss } : {}),
+                ...(minRepressTicks !== null ? { minRepressTicks } : {}),
                 ...(S.singleArch && S.singleArch !== "mlp_82" ? { arch: S.singleArch } : {}),
                 switches: d.switches.filter(item => c.switches[item.name]).map(item => item.name), tag: c.tag, queue: Boolean(machine && freeSlots(machine) === 0) },
     `로컬에서 고급 훈련을 시작할까요?\n[${name}] · ${kartName()} · ${taskRaceLabel()} · ${c.hours}시간 · ${taskFrequencyNow()} Hz · 크리틱: ${taskCriticLossLabel()}\n시작점: ${start}\n`
@@ -2792,9 +2794,11 @@ document.addEventListener("click", event => {
       start: () => {
         const ph = resolveTrainPhase(getTrainPhaseId(), getTrainPrecisionPref(), getTrainRatioOverride());
         const criticLoss = taskCriticLossNow();
+        const minRepressTicks = taskMinRepressTicks();
         return act(target, { action: "start", track, machine: S.machine, hours: S.hours.start, kart: S.kart,
                              repeat: taskRepeatNow(), ...taskRaceNow(),
                              ...(criticLoss !== "mse" ? { criticLoss } : {}),
+                             ...(minRepressTicks !== null ? { minRepressTicks } : {}),
                              bf16: ph.bf16, ...(ph.minibatch ? { minibatch: ph.minibatch } : {}), ...(ph.lr != null ? { lr: ph.lr } : {}),
                              ...(S.singleArch && S.singleArch !== "mlp_82" ? { arch: S.singleArch } : {}) },
           (S.d && S.d.jobs.some(job => jobAtSelection(job) && job.model && job.best != null) ? `${name} (이 카트)는 이미 기록이 있습니다. 1단계를 다시 실행하면 처음부터 새로 훈련하므로 보통 2단계를 바로 실행하면 됩니다.\n그래도 ` : "")
@@ -3023,6 +3027,7 @@ document.addEventListener("change", event => {
   else if (event.target.id === "taskFreqSelect") { setTaskFrequency(event.target.value); event.target.blur(); refreshTrainingLists(); }
   else if (event.target.id === "taskPetSelect") { setTaskPet(event.target.value); event.target.blur(); refreshTrainingLists(); }
   else if (event.target.id === "taskCriticLossSelect") { setTaskCriticLoss(event.target.value); event.target.blur(); }
+  else if (event.target.id === "taskMinRepressSelect") { setTaskMinRepress(event.target.value); event.target.blur(); }
   else if (event.target.id === "taskModeSelect" || event.target.id === "taskSpeedSelect") {
     const race = taskRaceNow();
     const mode = event.target.id === "taskModeSelect" ? event.target.value : race.mode;

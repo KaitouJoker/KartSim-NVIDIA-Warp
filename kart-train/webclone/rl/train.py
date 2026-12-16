@@ -982,6 +982,8 @@ def main():
                     help="value loss weight in PPO total loss (default: 0.5)")
     ap.add_argument("--split-grad-clip", action="store_true",
                     help="clip actor and critic gradient norms separately at 0.5 instead of combined norm")
+    ap.add_argument("--min-repress-ticks", type=int, default=None,
+                    help="minimum ticks between releasing and re-pressing a key on pro_137/foundation backbones (0 = unlimited like mlp_82)")
     ap.add_argument("--reverse-start", action="store_true",
                     help="new run: practice starts face backward, with reverse-biased initialization and warmup")
     ap.add_argument("--epochs", type=int, default=4)

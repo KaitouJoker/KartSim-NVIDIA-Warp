@@ -3099,6 +3099,15 @@ def submit_base_job(body, data):
     ]
     if repeat != frequency.DEFAULT_REPEAT:
         train_args += ["--repeat", str(repeat)]
+    raw_mrt = body.get("minRepressTicks")
+    if raw_mrt is not None and raw_mrt != "" and raw_mrt != "auto":
+        try:
+            mrt_val = int(raw_mrt)
+        except (TypeError, ValueError):
+            return {"ok": False, "text": "키 입력 쿨다운(틱)은 0~60 사이의 정수여야 합니다."}
+        if isinstance(raw_mrt, bool) or not 0 <= mrt_val <= 60:
+            return {"ok": False, "text": "키 입력 쿨다운(틱)은 0~60 사이의 정수여야 합니다."}
+        train_args += ["--min-repress-ticks", str(mrt_val)]
 
     mdir = model_store.resolve_model_dir(job_name, {"train_mode": "base", "arch": arch}, runs_dir=farm.RUNS, create=True)
     out_dir = model_store.output_dir(job_name, {"train_mode": "base", "arch": arch}, runs_dir=farm.RUNS, create=True)
@@ -3465,6 +3474,15 @@ def act(body):
                 direct_args += ["--lr", f"{float(body['lr']):g}"]
             if critic_loss == "hl_gauss":
                 direct_args += ["--critic-loss", "hl_gauss"]
+            raw_mrt = body.get("minRepressTicks")
+            if raw_mrt is not None and raw_mrt != "" and raw_mrt != "auto":
+                try:
+                    mrt_val = int(raw_mrt)
+                except (TypeError, ValueError):
+                    return {"ok": False, "text": "키 입력 쿨다운(틱)은 0~60 사이의 정수여야 합니다."}
+                if isinstance(raw_mrt, bool) or not 0 <= mrt_val <= 60:
+                    return {"ok": False, "text": "키 입력 쿨다운(틱)은 0~60 사이의 정수여야 합니다."}
+                direct_args += ["--min-repress-ticks", str(mrt_val)]
             farm.pack([track])
             farm.ask({"cmd": "submit", "worker": body["machine"], "job": job_slug, "args": direct_args})
             mdir = model_store.resolve_model_dir(job_slug, {"train_mode": "single", "arch": arch}, runs_dir=farm.RUNS, create=True)
