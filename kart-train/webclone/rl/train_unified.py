@@ -752,6 +752,61 @@ def _save_checkpoints(
         tmp_l.replace(lora_path)
 
 
+def _load_unified_weights(policy: nn.Module, weights: dict, allow_critic_mismatch: bool = False) -> bool:
+    """Load policy weights; when allow_critic_mismatch=True, re-init critic head if critic_loss or support changed."""
+    if not allow_critic_mismatch:
+        policy.load_state_dict(weights, strict=True)
+        return False
+    target = policy.state_dict()
+    support_changed = (
+        getattr(policy, "critic_loss", "mse") == "hl_gauss"
+        and "critic_edges" in weights
+        and "critic_edges" in target
+        and tuple(weights["critic_edges"].shape) == tuple(target["critic_edges"].shape)
+        and not torch.allclose(weights["critic_edges"].float().cpu(), target["critic_edges"].float().cpu(), atol=1e-4)
+    )
+    mismatched = [
+        k for k, v in weights.items()
+        if k not in target or tuple(v.shape) != tuple(target[k].shape)
+    ]
+    missing = [k for k in target if k not in weights]
+    if not mismatched and not missing and not support_changed:
+        policy.load_state_dict(weights, strict=True)
+        return False
+    def _is_critic_head_key(k: str) -> bool:
+        return k.startswith(("critic_head.", "critic.")) or k in ("critic_edges", "critic_centers")
+    non_critic_bad = [k for k in (mismatched + missing) if not _is_critic_head_key(k)]
+    if non_critic_bad:
+        policy.load_state_dict(weights, strict=True)
+        return False
+    drop_keys = set()
+    if support_changed:
+        drop_keys.update({"critic_edges", "critic_centers", "critic_head.weight", "critic_head.bias"})
+        if hasattr(policy, "critic") and isinstance(policy.critic, nn.Sequential) and len(policy.critic) > 0:
+            head_idx = len(policy.critic) - 1
+            drop_keys.update({f"critic.{head_idx}.weight", f"critic.{head_idx}.bias"})
+    filtered = {
+        k: v for k, v in weights.items()
+        if k not in drop_keys and k in target and tuple(v.shape) == tuple(target[k].shape)
+    }
+    policy.load_state_dict(filtered, strict=False)
+    return True
+
+
+def _split_actor_critic_params(policy: nn.Module) -> tuple[list[nn.Parameter], list[nn.Parameter]]:
+    """Return (actor_params, critic_params) for separate gradient norm clipping."""
+    actor_params: list[nn.Parameter] = []
+    critic_params: list[nn.Parameter] = []
+    for name, p in policy.named_parameters():
+        if not p.requires_grad:
+            continue
+        if name.startswith(("critic_body.", "critic_head.", "critic.")):
+            critic_params.append(p)
+        else:
+            actor_params.append(p)
+    return actor_params, critic_params
+
+
 def main(args=None) -> None:
     import train as base
 
@@ -819,6 +874,13 @@ def main(args=None) -> None:
         ap.add_argument("--lam", type=float, default=0.95)
         ap.add_argument("--clip", type=float, default=0.2)
         ap.add_argument("--entropy", type=float, default=0.01)
+        ap.add_argument("--critic-loss", choices=("mse", "hl_gauss"), default="mse")
+        ap.add_argument("--critic-bins", type=int, default=51)
+        ap.add_argument("--critic-vmin", type=float, default=-10.0)
+        ap.add_argument("--critic-vmax", type=float, default=10.0)
+        ap.add_argument("--critic-sigma-ratio", type=float, default=0.75)
+        ap.add_argument("--vf-coef", type=float, default=0.5)
+        ap.add_argument("--split-grad-clip", action="store_true")
         ap.add_argument("--epochs", type=int, default=4)
         ap.add_argument("--minibatch", type=int, default=4096)
         ap.add_argument("--eval-every", type=int, default=10)
@@ -903,7 +965,8 @@ def main(args=None) -> None:
         arch = model_registry.infer_arch(ckpt)
         spec = model_registry.get_backbone(arch)
         heads = list(checkpoint_heads(ckpt))
-        policy = model_registry.build_policy(arch, heads=heads).to(device)
+        race_critic_cfg = model_registry.infer_critic_config(ckpt)
+        policy = model_registry.build_policy(arch, heads=heads, **race_critic_cfg).to(device)
         policy.load_state_dict(ckpt["policy"], strict=True)
         if spec.is_foundation:
             policy.obs_schema = OBS_SCHEMA_NATIVE if _resolve_use_native_obs(spec, args, ckpt) else OBS_SCHEMA_BRIDGE
@@ -921,8 +984,17 @@ def main(args=None) -> None:
         print(f"RESULT map={entries[0]['track']} laps={entries[0]['laps']} deterministic: outcome={outcome} time={sec:.2f} s progress={prog:.0f} m {did}", flush=True)
         return
 
-    # Build policy and optionally load base weights + inject LoRA
-    policy = model_registry.build_policy(arch, heads=heads).to(device)
+    # Resolve critic loss config (HL-Gauss supported on mlp_82, mlp_82_wide, pro_137, pro_137_xl)
+    critic_cfg = {
+        "critic_loss": str(getattr(args, "critic_loss", "mse") or "mse"),
+        "critic_bins": int(getattr(args, "critic_bins", 51) or 51),
+        "critic_vmin": float(getattr(args, "critic_vmin", -10.0)),
+        "critic_vmax": float(getattr(args, "critic_vmax", 10.0)),
+        "critic_sigma_ratio": float(getattr(args, "critic_sigma_ratio", 0.75)),
+    }
+    if spec.is_foundation and critic_cfg["critic_loss"] == "hl_gauss":
+        raise ValueError("foundation 아키텍처는 현재 PopArt MSE 크리틱만 지원합니다.")
+
     lora_cfg: lora_mod.LoRAConfig | None = None
     lora_info: dict | None = None
     resumed_state: dict | None = None
@@ -939,6 +1011,21 @@ def main(args=None) -> None:
                 raise FileNotFoundError(f"이어서 학습할 가중치 파일을 찾을 수 없습니다: {resume_arg}")
             resume_path = p
 
+    r_ckpt_preloaded = None
+    if train_mode == "lora" and base_ckpt is not None:
+        critic_cfg = model_registry.infer_critic_config(base_ckpt)
+    elif train_mode != "lora" and resume_path is not None:
+        r_ckpt_preloaded = torch.load(resume_path, map_location="cpu", weights_only=False)
+        critic_cfg = model_registry.infer_critic_config(r_ckpt_preloaded)
+    args.critic_loss = critic_cfg["critic_loss"]
+    args.critic_bins = critic_cfg["critic_bins"]
+    args.critic_vmin = critic_cfg["critic_vmin"]
+    args.critic_vmax = critic_cfg["critic_vmax"]
+    args.critic_sigma_ratio = critic_cfg["critic_sigma_ratio"]
+
+    # Build policy and optionally load base weights + inject LoRA
+    policy = model_registry.build_policy(arch, heads=heads, **critic_cfg).to(device)
+
     base_sha256 = ""
     raw_warmup_arg = int(getattr(args, "lora_warmup_rounds", -1))
     lora_warmup_rounds = (2 if spec.is_foundation else 0) if raw_warmup_arg < 0 else max(0, raw_warmup_arg)
@@ -950,7 +1037,7 @@ def main(args=None) -> None:
         base_sha256 = lora_mod.compute_state_dict_sha256(base_ckpt["policy"])
         if list(checkpoint_heads(base_ckpt)) != heads:
             heads = list(checkpoint_heads(base_ckpt))
-            policy = model_registry.build_policy(arch, heads=heads).to(device)
+            policy = model_registry.build_policy(arch, heads=heads, **critic_cfg).to(device)
         policy.load_state_dict(base_ckpt["policy"], strict=True)
         raw_scope = str(getattr(args, "lora_scope", "") or "").strip()
         chosen_scope = raw_scope or ("foundation_track" if spec.is_foundation else "actor_only")
@@ -986,7 +1073,7 @@ def main(args=None) -> None:
         if spec.is_foundation and hasattr(policy, "set_critic_stem_grad_scale"):
             policy.set_critic_stem_grad_scale(float(getattr(args, "critic_stem_grad_scale", 0.25)))
         if resume_path is not None:
-            r_ckpt = torch.load(resume_path, map_location="cpu", weights_only=False)
+            r_ckpt = r_ckpt_preloaded if r_ckpt_preloaded is not None else torch.load(resume_path, map_location="cpu", weights_only=False)
             policy.load_state_dict(r_ckpt["policy"], strict=True)
             param_groups = (
                 policy.build_optimizer_param_groups(base_lr, weight_decay=1e-4)
@@ -1004,7 +1091,9 @@ def main(args=None) -> None:
             if getattr(args, "init", ""):
                 init_path, _ = _resolve_base_checkpoint("", args.init, models_dir=models_dir)
                 init_ckpt = torch.load(init_path, map_location="cpu", weights_only=False)
-                policy.load_state_dict(init_ckpt["policy"], strict=True)
+                critic_reinit = _load_unified_weights(policy, init_ckpt["policy"], allow_critic_mismatch=not spec.is_foundation)
+                if critic_reinit:
+                    print(f"critic head re-initialized for --critic-loss {critic_cfg['critic_loss']} (actor and critic body weights preserved)", flush=True)
             param_groups = (
                 policy.build_optimizer_param_groups(base_lr, weight_decay=1e-4)
                 if spec.is_foundation and hasattr(policy, "build_optimizer_param_groups")
@@ -1084,6 +1173,8 @@ def main(args=None) -> None:
     lam = float(getattr(args, "lam", None) or 0.95)
     clip = float(getattr(args, "clip", 0.2))
     entropy_coef = float(getattr(args, "entropy", 0.01))
+    vf_coef = float(getattr(args, "vf_coef", 0.5))
+    split_grad_clip = bool(getattr(args, "split_grad_clip", False))
     epochs = int(getattr(args, "epochs", 4))
     minibatch = max(32, min(int(getattr(args, "minibatch", 4096)), B * T))
     eval_every = max(1, int(getattr(args, "eval_every", 10)))
@@ -1101,6 +1192,7 @@ def main(args=None) -> None:
     print(
         f"UNIFIED_TRAIN mode={train_mode} arch={arch} backend={resolved_backend} "
         f"targets={len(entries)} activeSlots={len(pool.slots)} envs={B} rollout={T} obsDim={D} "
+        f"criticLoss={critic_cfg['critic_loss']} vfCoef={vf_coef:g} splitClip={int(split_grad_clip)} "
         f"modelDir={model_store.rel_display(weight_dir)} outputDir={model_store.rel_display(out_dir)}"
         + (f" base={base_name} loraRank={lora_cfg.rank} trainable={lora_info['trainable_params']}/{lora_info['total_params']}" if lora_cfg and lora_info else ""),
         flush=True,
@@ -1419,9 +1511,15 @@ def main(args=None) -> None:
                             return_normalized_value=True,
                         )
                     elif spec.uses_window and flat_win is not None:
-                        new_logp, ent, val = policy.evaluate(flat_obs[idx], flat_win[idx], flat_act[idx])
+                        if hasattr(policy, "evaluate_with_critic_logits"):
+                            new_logp, ent, val = policy.evaluate_with_critic_logits(flat_obs[idx], flat_win[idx], flat_act[idx])
+                        else:
+                            new_logp, ent, val = policy.evaluate(flat_obs[idx], flat_win[idx], flat_act[idx])
                     else:
-                        new_logp, ent, val = policy.evaluate(flat_obs[idx], flat_act[idx])
+                        if hasattr(policy, "evaluate_with_critic_logits"):
+                            new_logp, ent, val = policy.evaluate_with_critic_logits(flat_obs[idx], flat_act[idx])
+                        else:
+                            new_logp, ent, val = policy.evaluate(flat_obs[idx], flat_act[idx])
                     log_ratio = (new_logp - flat_logp[idx]).clamp(-20.0, 20.0)
                     ratio = log_ratio.exp()
                     kl = ((ratio - 1.0) - log_ratio).mean()
@@ -1432,14 +1530,23 @@ def main(args=None) -> None:
                     pg_loss = -torch.min(ratio * mb_adv, ratio.clamp(1.0 - clip, 1.0 + clip) * mb_adv).mean()
                     if spec.is_foundation:
                         v_loss = (val - flat_ret_target[idx]).pow(2).mean()
+                    elif hasattr(policy, "critic_loss_from_logits"):
+                        v_loss = policy.critic_loss_from_logits(val, flat_ret_target[idx])
                     else:
                         v_loss = 0.5 * (val - flat_ret_target[idx]).pow(2).mean()
-                    loss = pg_loss + 0.5 * v_loss - entropy_coef * ent.mean()
+                    loss = pg_loss + vf_coef * v_loss - entropy_coef * ent.mean()
                     optim.zero_grad(set_to_none=True)
                     loss.backward()
-                    nn.utils.clip_grad_norm_(
-                        lora_mod.trainable_parameters(policy) if train_mode == "lora" else policy.parameters(), 0.5
-                    )
+                    if split_grad_clip and train_mode != "lora" and not spec.is_foundation:
+                        actor_params, critic_params = _split_actor_critic_params(policy)
+                        if actor_params:
+                            nn.utils.clip_grad_norm_(actor_params, 0.5)
+                        if critic_params:
+                            nn.utils.clip_grad_norm_(critic_params, 0.5)
+                    else:
+                        nn.utils.clip_grad_norm_(
+                            lora_mod.trainable_parameters(policy) if train_mode == "lora" else policy.parameters(), 0.5
+                        )
                     optim.step()
                     kls.append(float(kl.item()))
                     v_losses.append(float(v_loss.item()))

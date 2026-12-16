@@ -1152,7 +1152,7 @@ def _cmd_merge_lora(args: argparse.Namespace) -> int:
 
     arch = model_registry.infer_arch(base_ckpt)
     heads = list(checkpoint_heads(base_ckpt))
-    policy = model_registry.build_policy(arch, heads=heads)
+    policy = model_registry.build_policy(arch, heads=heads, **model_registry.infer_critic_config(base_ckpt))
     policy.load_state_dict(base_ckpt["policy"], strict=True)
     cfg = lora_mod.LoRAConfig.from_dict(lora_ckpt.get("config"))
     lora_mod.inject_lora(policy, cfg)
@@ -1244,7 +1244,7 @@ def _cmd_eval(args: argparse.Namespace) -> int:
     device = base.choose_device(args.device, racing=True)
     if isinstance(device, tuple):
         device = device[0]
-    policy = model_registry.build_policy(arch, heads=heads).to(device)
+    policy = model_registry.build_policy(arch, heads=heads, **model_registry.infer_critic_config(ckpt)).to(device)
     policy.load_state_dict(ckpt["policy"], strict=True)
     if spec.is_foundation:
         policy.obs_schema = (

@@ -19,7 +19,7 @@ from foundation_model import (
     OBS_SCHEMA_NATIVE,
     KartFoundationPolicy,
 )
-from pro_model import DEFAULT_WINDOW, PRO_OBS_DIM, ProPolicy
+from pro_model import CRITIC_LOSS_MODES, DEFAULT_WINDOW, PRO_OBS_DIM, ProPolicy, hl_gauss_probs
 
 
 class WideMlpPolicy(nn.Module):
@@ -31,11 +31,19 @@ class WideMlpPolicy(nn.Module):
         heads: Sequence[int] | None = None,
         hidden_dim: int = 512,
         reverse_start: bool = False,
+        critic_loss: str = "mse",
+        critic_bins: int = 51,
+        critic_vmin: float = -10.0,
+        critic_vmax: float = 10.0,
+        critic_sigma_ratio: float = 0.75,
     ):
         super().__init__()
+        if critic_loss not in CRITIC_LOSS_MODES:
+            raise ValueError(f"unsupported critic_loss: {critic_loss}")
         self.obs_dim = int(obs_dim)
         self.heads = list(HEADS if heads is None else heads)
         self.hidden_dim = int(hidden_dim)
+        self.critic_loss = critic_loss
         self.register_buffer("obs_mean", torch.zeros(self.obs_dim))
         self.register_buffer("obs_var", torch.ones(self.obs_dim))
         self.register_buffer("obs_count", torch.tensor(1e-4))
@@ -59,7 +67,20 @@ class WideMlpPolicy(nn.Module):
             steer_bias = [0.0, 0.0, 0.0] + ([-4.6] if self.heads[0] == 4 else [])
             accel_bias = [-0.5, -1.0, 1.5] if reverse_start else [0.0, 1.5, -0.5]
             self.actor[-1].bias.copy_(torch.tensor(steer_bias + accel_bias + [1.0, -1.0, 0.5, -0.5, 1.0, -1.0]))
-        self.critic = mlp(1, 1.0)
+        if self.critic_loss == "hl_gauss":
+            bins = max(2, int(critic_bins))
+            vmin, vmax = float(critic_vmin), float(critic_vmax)
+            if vmax <= vmin:
+                raise ValueError(f"critic_vmax ({vmax}) must exceed critic_vmin ({vmin})")
+            self.critic = mlp(bins, 0.01)
+            edges = torch.linspace(vmin, vmax, bins + 1)
+            centers = 0.5 * (edges[:-1] + edges[1:])
+            self.register_buffer("critic_edges", edges)
+            self.register_buffer("critic_centers", centers)
+            self.critic_sigma = max(1e-6, float(critic_sigma_ratio) * (vmax - vmin) / bins)
+        else:
+            self.critic = mlp(1, 1.0)
+            self.critic_sigma = 0.0
 
     def update_norm(self, x: torch.Tensor) -> None:
         n = x.shape[0]
@@ -77,6 +98,18 @@ class WideMlpPolicy(nn.Module):
     def norm(self, x: torch.Tensor) -> torch.Tensor:
         return ((x - self.obs_mean) / (self.obs_var.sqrt() + 1e-6)).clamp(-8, 8)
 
+    def critic_value_from_logits(self, raw_out: torch.Tensor) -> torch.Tensor:
+        if self.critic_loss == "hl_gauss":
+            return (raw_out.float().softmax(-1) * self.critic_centers).sum(-1)
+        return raw_out.squeeze(-1).float()
+
+    def critic_loss_from_logits(self, raw_out: torch.Tensor, targets: torch.Tensor) -> torch.Tensor:
+        if self.critic_loss == "hl_gauss":
+            target_probs = hl_gauss_probs(targets, self.critic_edges, self.critic_sigma)
+            log_probs = raw_out.float().log_softmax(-1)
+            return -(target_probs * log_probs).sum(-1).mean()
+        return 0.5 * (raw_out.squeeze(-1).float() - targets.float()).pow(2).mean()
+
     def act(self, obs: torch.Tensor, deterministic: bool = False):
         x = self.norm(obs)
         logits = self.actor(x)
@@ -90,16 +123,20 @@ class WideMlpPolicy(nn.Module):
                 for lp in logps
             ]
         logp = sum(lp.gather(-1, a.unsqueeze(-1)).squeeze(-1) for lp, a in zip(logps, actions))
-        return torch.stack(actions, -1), logp, self.critic(x).squeeze(-1)
+        return torch.stack(actions, -1), logp, self.critic_value_from_logits(self.critic(x))
 
-    def evaluate(self, obs: torch.Tensor, action: torch.Tensor):
+    def evaluate_with_critic_logits(self, obs: torch.Tensor, action: torch.Tensor):
         x = self.norm(obs)
         logits = self.actor(x)
         parts = logits.split(self.heads, dim=-1)
         logps = [torch.log_softmax(p, dim=-1) for p in parts]
         logp = sum(lp.gather(-1, action[:, i : i + 1]).squeeze(-1) for i, lp in enumerate(logps))
         entropy = sum(-(lp.exp() * lp).sum(-1) for lp in logps)
-        return logp, entropy, self.critic(x).squeeze(-1)
+        return logp, entropy, self.critic(x)
+
+    def evaluate(self, obs: torch.Tensor, action: torch.Tensor):
+        logp, entropy, critic_out = self.evaluate_with_critic_logits(obs, action)
+        return logp, entropy, self.critic_value_from_logits(critic_out)
 
 
 @dataclass(frozen=True)
@@ -224,19 +261,58 @@ def inspect_checkpoint(path_or_dict: Path | str | dict) -> dict[str, Any]:
         "map": str(args.get("map") or ""),
         "kart": int(args.get("kart") or 0),
         "pet": int(args.get("flying_pet") or 0),
+        "criticLoss": infer_critic_config(ckpt)["critic_loss"],
     }
 
 
-def _build_mlp_82(heads: Sequence[int], reverse_start: bool = False, **_kwargs) -> nn.Module:
+def infer_critic_config(ckpt: dict | None) -> dict[str, Any]:
+    """Infer critic_loss and HL-Gauss support parameters from a checkpoint dict or its state_dict."""
+    saved_args = ckpt.get("args", {}) if isinstance(ckpt, dict) else {}
+    weights = ckpt.get("policy", {}) if isinstance(ckpt, dict) else {}
+    critic_loss = str((saved_args or {}).get("critic_loss") or "mse")
+    critic_bins = int((saved_args or {}).get("critic_bins") or 51)
+    critic_vmin = float((saved_args or {}).get("critic_vmin", -10.0))
+    critic_vmax = float((saved_args or {}).get("critic_vmax", 10.0))
+    critic_sigma_ratio = float((saved_args or {}).get("critic_sigma_ratio", 0.75))
+    if isinstance(weights, dict):
+        if "critic_edges" in weights and isinstance(weights["critic_edges"], torch.Tensor) and weights["critic_edges"].ndim == 1 and weights["critic_edges"].numel() >= 3:
+            edges = weights["critic_edges"]
+            critic_loss = "hl_gauss"
+            critic_bins = int(edges.numel() - 1)
+            critic_vmin = float(edges[0].item())
+            critic_vmax = float(edges[-1].item())
+        elif "critic_centers" in weights and isinstance(weights["critic_centers"], torch.Tensor) and weights["critic_centers"].ndim == 1 and weights["critic_centers"].numel() >= 2:
+            critic_loss = "hl_gauss"
+            critic_bins = int(weights["critic_centers"].numel())
+    return {
+        "critic_loss": critic_loss if critic_loss in CRITIC_LOSS_MODES else "mse",
+        "critic_bins": critic_bins,
+        "critic_vmin": critic_vmin,
+        "critic_vmax": critic_vmax,
+        "critic_sigma_ratio": critic_sigma_ratio,
+    }
+
+
+def _critic_kwargs(kwargs: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "critic_loss": str(kwargs.get("critic_loss") or "mse"),
+        "critic_bins": int(kwargs.get("critic_bins") or 51),
+        "critic_vmin": float(kwargs.get("critic_vmin", -10.0)),
+        "critic_vmax": float(kwargs.get("critic_vmax", 10.0)),
+        "critic_sigma_ratio": float(kwargs.get("critic_sigma_ratio", 0.75)),
+    }
+
+
+def _build_mlp_82(heads: Sequence[int], reverse_start: bool = False, **kwargs) -> nn.Module:
     from train import Policy
-    return Policy(82, heads=list(heads), reverse_start=reverse_start)
+    return Policy(82, heads=list(heads), reverse_start=reverse_start, **_critic_kwargs(kwargs))
 
 
-def _build_mlp_82_wide(heads: Sequence[int], reverse_start: bool = False, **_kwargs) -> nn.Module:
-    return WideMlpPolicy(82, heads=list(heads), hidden_dim=512, reverse_start=reverse_start)
+def _build_mlp_82_wide(heads: Sequence[int], reverse_start: bool = False, **kwargs) -> nn.Module:
+    return WideMlpPolicy(82, heads=list(heads), hidden_dim=512, reverse_start=reverse_start, **_critic_kwargs(kwargs))
 
 
-def _build_pro_137(heads: Sequence[int], window: int = DEFAULT_WINDOW, reverse_start: bool = False, **_kwargs) -> nn.Module:
+def _build_pro_137(heads: Sequence[int], window: int = DEFAULT_WINDOW, reverse_start: bool = False, **kwargs) -> nn.Module:
     return ProPolicy(
         obs_dim=PRO_OBS_DIM,
         heads=list(heads),
@@ -244,10 +320,11 @@ def _build_pro_137(heads: Sequence[int], window: int = DEFAULT_WINDOW, reverse_s
         actor_dim=512,
         critic_dim=768,
         reverse_start=reverse_start,
+        **_critic_kwargs(kwargs),
     )
 
 
-def _build_pro_137_xl(heads: Sequence[int], window: int = DEFAULT_WINDOW, reverse_start: bool = False, **_kwargs) -> nn.Module:
+def _build_pro_137_xl(heads: Sequence[int], window: int = DEFAULT_WINDOW, reverse_start: bool = False, **kwargs) -> nn.Module:
     return ProPolicy(
         obs_dim=PRO_OBS_DIM,
         heads=list(heads),
@@ -255,6 +332,7 @@ def _build_pro_137_xl(heads: Sequence[int], window: int = DEFAULT_WINDOW, revers
         actor_dim=768,
         critic_dim=1024,
         reverse_start=reverse_start,
+        **_critic_kwargs(kwargs),
     )
 
 

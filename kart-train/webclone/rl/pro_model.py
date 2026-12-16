@@ -8,6 +8,7 @@ Designed for large-VRAM CUDA GPUs (H100 / A100) to solve:
 from __future__ import annotations
 
 import json
+import math
 from pathlib import Path
 from typing import Sequence
 
@@ -183,6 +184,18 @@ class SpatioTemporalEncoder(nn.Module):
         return self.out_norm(h)
 
 
+CRITIC_LOSS_MODES = ("mse", "hl_gauss")
+
+
+def hl_gauss_probs(targets: torch.Tensor, edges: torch.Tensor, sigma: float) -> torch.Tensor:
+    """Project scalar targets onto categorical bin probabilities via Gaussian CDF (HL-Gauss)."""
+    y = targets.float().clamp(edges[0], edges[-1]).unsqueeze(-1)
+    denom = math.sqrt(2.0) * float(sigma)
+    cdf = 0.5 * (1.0 + torch.special.erf((edges - y) / denom))
+    probs = (cdf[..., 1:] - cdf[..., :-1]).clamp_min(0.0)
+    return probs / probs.sum(dim=-1, keepdim=True).clamp_min(1e-8)
+
+
 class ProPolicy(nn.Module):
     """Sliding-Window + Twin-Gamma Asymmetric Actor-Critic with Exact Cooldown Action Masking."""
 
@@ -196,12 +209,20 @@ class ProPolicy(nn.Module):
         actor_dim: int = 512,
         critic_dim: int = 768,
         reverse_start: bool = False,
+        critic_loss: str = "mse",
+        critic_bins: int = 51,
+        critic_vmin: float = -10.0,
+        critic_vmax: float = 10.0,
+        critic_sigma_ratio: float = 0.75,
     ):
         super().__init__()
         assert obs_dim == PRO_OBS_DIM, f"ProPolicy expects {PRO_OBS_DIM} obs dims, got {obs_dim}"
+        if critic_loss not in CRITIC_LOSS_MODES:
+            raise ValueError(f"unsupported critic_loss: {critic_loss}")
         self.obs_dim = obs_dim
         self.window = window
         self.heads = list(HEADS if heads is None else heads)
+        self.critic_loss = critic_loss
 
         self.actor_body = SpatioTemporalEncoder(obs_dim, window=window, out_dim=actor_dim, num_blocks=2)
         self.actor_head = nn.Linear(actor_dim, sum(self.heads))
@@ -213,11 +234,28 @@ class ProPolicy(nn.Module):
                 torch.tensor(steer_bias + accel_bias + [0.75, -0.75, 0.5, -0.5, 0.75, -0.75])
             )
 
-        # Asymmetric larger Twin-Gamma Critic: outputs [V_short, V_long]
+        # Asymmetric larger Twin-Gamma Critic: outputs [V_short, V_long] (scalar MSE or 2 x bins HL-Gauss)
         self.critic_body = SpatioTemporalEncoder(obs_dim, window=window, out_dim=critic_dim, num_blocks=3)
-        self.critic_head = nn.Linear(critic_dim, 2)
-        nn.init.orthogonal_(self.critic_head.weight, 1.0)
-        nn.init.zeros_(self.critic_head.bias)
+        if self.critic_loss == "hl_gauss":
+            bins = max(2, int(critic_bins))
+            vmin, vmax = float(critic_vmin), float(critic_vmax)
+            if vmax <= vmin:
+                raise ValueError(f"critic_vmax ({vmax}) must exceed critic_vmin ({vmin})")
+            self.critic_bins = bins
+            self.critic_head = nn.Linear(critic_dim, 2 * bins)
+            nn.init.orthogonal_(self.critic_head.weight, 0.01)
+            nn.init.zeros_(self.critic_head.bias)
+            edges = torch.linspace(vmin, vmax, bins + 1)
+            centers = 0.5 * (edges[:-1] + edges[1:])
+            self.register_buffer("critic_edges", edges)
+            self.register_buffer("critic_centers", centers)
+            self.critic_sigma = max(1e-6, float(critic_sigma_ratio) * (vmax - vmin) / bins)
+        else:
+            self.critic_bins = 1
+            self.critic_head = nn.Linear(critic_dim, 2)
+            nn.init.orthogonal_(self.critic_head.weight, 1.0)
+            nn.init.zeros_(self.critic_head.bias)
+            self.critic_sigma = 0.0
 
         self.register_buffer("obs_mean", torch.zeros(obs_dim))
         self.register_buffer("obs_var", torch.ones(obs_dim))
@@ -249,6 +287,20 @@ class ProPolicy(nn.Module):
         masked = raw_logits.masked_fill(~valid_mask, -1e9)
         return masked, valid_mask
 
+    def critic_value_from_logits(self, raw_out: torch.Tensor) -> torch.Tensor:
+        if self.critic_loss == "hl_gauss":
+            logits = raw_out.reshape(*raw_out.shape[:-1], 2, self.critic_bins).float()
+            return (logits.softmax(-1) * self.critic_centers).sum(-1)
+        return raw_out.float()
+
+    def critic_loss_from_logits(self, raw_out: torch.Tensor, targets: torch.Tensor) -> torch.Tensor:
+        if self.critic_loss == "hl_gauss":
+            logits = raw_out.reshape(*raw_out.shape[:-1], 2, self.critic_bins).float()
+            target_probs = hl_gauss_probs(targets, self.critic_edges, self.critic_sigma)
+            log_probs = logits.log_softmax(-1)
+            return -(target_probs * log_probs).sum(-1).mean()
+        return 0.5 * (raw_out.float() - targets.float()).pow(2).mean()
+
     @torch.no_grad()
     def act(self, raw_obs: torch.Tensor, raw_win: torch.Tensor,
             deterministic: bool = False) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
@@ -265,16 +317,16 @@ class ProPolicy(nn.Module):
                 choice = (log_probs + gumbel).argmax(-1)
             actions.append(choice)
             logp = logp + log_probs.gather(-1, choice.unsqueeze(-1)).squeeze(-1)
-        values = self.critic_head(self.critic_body(n_obs, n_win))  # [N, 2]: [V_short, V_long]
+        values = self.critic_value_from_logits(self.critic_head(self.critic_body(n_obs, n_win)))  # [N, 2]
         return torch.stack(actions, dim=-1), logp, values
 
     @torch.no_grad()
     def value(self, raw_obs: torch.Tensor, raw_win: torch.Tensor) -> torch.Tensor:
         n_obs, n_win = self.norm_obs_and_win(raw_obs, raw_win)
-        return self.critic_head(self.critic_body(n_obs, n_win))  # [N, 2]
+        return self.critic_value_from_logits(self.critic_head(self.critic_body(n_obs, n_win)))  # [N, 2]
 
-    def evaluate(self, raw_obs: torch.Tensor, raw_win: torch.Tensor,
-                 action: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    def evaluate_with_critic_logits(self, raw_obs: torch.Tensor, raw_win: torch.Tensor,
+                                    action: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         n_obs, n_win = self.norm_obs_and_win(raw_obs, raw_win)
         logits, valid_mask = self.masked_logits(raw_obs, n_obs, n_win)
         logp = torch.zeros(raw_obs.shape[0], dtype=torch.float32, device=raw_obs.device)
@@ -286,8 +338,13 @@ class ProPolicy(nn.Module):
             logp = logp + log_probs.gather(-1, action[:, i].unsqueeze(-1)).squeeze(-1)
             ent_terms = torch.where(mask_part, -probs * log_probs, torch.zeros_like(probs))
             entropy = entropy + ent_terms.sum(dim=-1)
-        values = self.critic_head(self.critic_body(n_obs, n_win))  # [N, 2]
-        return logp, entropy, values
+        critic_out = self.critic_head(self.critic_body(n_obs, n_win))
+        return logp, entropy, critic_out
+
+    def evaluate(self, raw_obs: torch.Tensor, raw_win: torch.Tensor,
+                 action: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        logp, entropy, critic_out = self.evaluate_with_critic_logits(raw_obs, raw_win, action)
+        return logp, entropy, self.critic_value_from_logits(critic_out)
 
 
 def verify_fingering_cooldown(trajectory_path: str | Path, min_repress_ms: int = 150) -> dict:

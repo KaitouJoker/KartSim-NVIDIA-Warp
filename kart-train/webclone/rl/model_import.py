@@ -63,7 +63,7 @@ def import_base_model(filename, payload, state, runs, name_override=""):
         arch = model_registry.infer_arch(checkpoint)
         spec = model_registry.get_backbone(arch)
         heads = checkpoint_heads(checkpoint)
-        policy = model_registry.build_policy(arch, heads=heads)
+        policy = model_registry.build_policy(arch, heads=heads, **model_registry.infer_critic_config(checkpoint))
         policy.load_state_dict(checkpoint["policy"], strict=True)
         if any(not torch.isfinite(value).all().item() for value in policy.state_dict().values()):
             raise ValueError("베이스 모델에 유효하지 않은 수치 값이 포함되어 있습니다.")
