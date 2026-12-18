@@ -18,6 +18,7 @@ import { createRuntimeReference } from '../map-viewer/section-runtime.mjs';
 import { resolveViewerTrack } from '../map-viewer/section-catalog.mjs';
 import { processSections } from '../map-viewer/section-work.mjs';
 import { prepareViewerResources } from '../map-viewer/viewer-resources.mjs';
+import { replayTrackBase, conventionalTrackAsset } from '../race-viewer/track-asset.mjs';
 
 const TICK = 10000;
 const METRIC_LABELS = {
@@ -263,15 +264,45 @@ export function startHeatmapViewer({ root = document } = {}) {
     if (!library || !viewerCatalog) throw new Error('리소스 또는 카탈로그를 초기화하지 못했습니다.');
   }
 
+  function resolveTrackChoice(rawTrackId) {
+    const baseId = replayTrackBase(rawTrackId);
+    try {
+      return resolveViewerTrack(viewerCatalog, baseId);
+    } catch {
+      // Fall through to conventional path and tw_-stripped fallback.
+    }
+    const normPath = p => String(p ?? '').replaceAll('\\', '/').toLowerCase();
+    const fallback = conventionalTrackAsset(baseId);
+    const targetPath = normPath(fallback.path);
+    const byPath = viewerCatalog.tracks.find(t => normPath(t.path) === targetPath);
+    if (byPath) return { ...byPath, id: byPath.id || baseId };
+
+    if (library?.get?.(fallback.path)) {
+      return { id: baseId, path: fallback.path, title: baseId, name: baseId, reverse: fallback.reverse };
+    }
+
+    const strippedTw = /^tw_/i.test(baseId) ? baseId.replace(/^tw_(?:facelift_)?/i, '') : '';
+    if (strippedTw) {
+      const byStripped = viewerCatalog.tracks.find(t => t.id.toLowerCase() === strippedTw.toLowerCase());
+      if (byStripped) return { ...byStripped, displayId: baseId };
+      const strippedAsset = conventionalTrackAsset(strippedTw);
+      if (library?.get?.(strippedAsset.path)) {
+        return { id: strippedTw, displayId: baseId, path: strippedAsset.path, title: baseId, name: baseId, reverse: strippedAsset.reverse };
+      }
+    }
+
+    throw new Error(`CATALOG_TRACK_NOT_FOUND: 리소스 목록에서 선택 가능한 맵 ${rawTrackId}을(를) 찾을 수 없습니다. (확인 경로: ${fallback.path})`);
+  }
+
   async function loadTrack3D(trackId) {
     await ensureResources();
-    const choice = resolveViewerTrack(viewerCatalog, trackId);
+    const choice = resolveTrackChoice(trackId);
     if (currentTrack === choice.id && world) return;
     disposeCurrentWorld();
     ensureRenderer();
     installWorldOverrides(_L);
     currentTrack = choice.id;
-    $('trackTitle').textContent = `${choice.name || choice.id} (${choice.id})`;
+    $('trackTitle').textContent = `${choice.name || choice.displayId || choice.id} (${choice.displayId || choice.id})`;
 
     setLoading(true, `${choice.id} 3D 맵 로드 중`, '원본 3D 트랙 모델과 구간 노면 메쉬를 구성하고 있습니다…');
     const secResp = await fetch(`/maps/api/sections?track=${encodeURIComponent(choice.id)}`);
@@ -676,11 +707,18 @@ export function startHeatmapViewer({ root = document } = {}) {
         opt.textContent = item.label;
         sel.appendChild(opt);
       }
+      let target = null;
       if (autoLoadFirst) {
         const queryTrace = new URLSearchParams(location.search).get('trace');
-        const target = queryTrace && items.some(i => i.url === queryTrace) ? queryTrace : items[0].url;
+        target = queryTrace && items.some(i => i.url === queryTrace) ? queryTrace : items[0].url;
         sel.value = target;
-        await loadTraceFromUrl(target);
+      }
+      if (target) {
+        try {
+          await loadTraceFromUrl(target);
+        } catch (err) {
+          setLoading(true, '3D 맵/트레이스 로드 실패', String(err.message || err), { spinning: false, showActions: true });
+        }
       }
     } catch (err) {
       sel.innerHTML = '<option value="">트레이스 목록 로드 실패</option>';
