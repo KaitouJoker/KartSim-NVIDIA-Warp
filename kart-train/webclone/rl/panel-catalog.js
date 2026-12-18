@@ -161,6 +161,59 @@ const OBSERVATION_GROUPS = [
   ]},
 ];
 const OBSERVATION_DIM_COUNT = OBSERVATION_GROUPS.reduce((total, group) => total + group.rows.length, 0);
+const PRO_KEY_LABELS = [
+  ["전진 (up)", "DrivingAction.Forward"],
+  ["후진/브레이크 (down)", "DrivingAction.Reverse"],
+  ["좌조향 (left)", "DrivingAction.SteerLeft"],
+  ["우조향 (right)", "DrivingAction.SteerRight"],
+  ["드리프트 (drift)", "DrivingAction.Drift"],
+  ["부스터 (boost)", "DrivingAction.UseItemOrBooster"],
+  ["익시드 (exceed)", "DrivingAction.GaugeState"],
+];
+const PRO_FAR_GATE_STEPS = [6, 8, 10, 13, 16, 20, 25];
+const OBSERVATION_GROUPS_137 = [
+  ...OBSERVATION_GROUPS,
+  {
+    name: "물리 키 유지 상태",
+    proOnly: true,
+    rows: PRO_KEY_LABELS.map(([label, action]) => [
+      `키 유지 · ${label}`,
+      `현재 스텝에서 ${action} 물리 키를 누르고 있으면 1, 아니면 0`,
+    ]),
+  },
+  {
+    name: "물리 키 재입력 쿨다운",
+    proOnly: true,
+    rows: PRO_KEY_LABELS.map(([label]) => [
+      `재입력 쿨다운 · ${label}`,
+      `minRepressTicks > 0일 때 repressCooldown / minRepressTicks (0~1, 0 초과 시 재입력 로짓 마스킹)`,
+    ]),
+  },
+  {
+    name: "드리프트·부스터·타이어 상세",
+    proOnly: true,
+    rows: [
+      ["드리프트 생명주기 B50", "driftLifecycleB50 / 0.5 (0~1 클리핑)"],
+      ["순부 드리프트 생명주기 B44", "physicsState = 2일 때 driftLifecycleB44 / 0.5 (0~1 클리핑), 아니면 0"],
+      ["듀얼 부스터 활성 창", "physicsState = 3 또는 4이며 dualBoosterState = 8일 때 1, 아니면 0"],
+      ["일반 부스터 경과율", "physicsState = 3 또는 4일 때 1 - stateRemainingMs / normalBoosterTime (0~1), 아니면 0"],
+      ["트랙 방향 진행 속도", "alongTrackSpeedMs / 80"],
+      ["타이어 그립 엔벨로프", "tireEnvelope (±2 클리핑)"],
+    ],
+  },
+  {
+    name: "원거리 경로 게이트 (+6~+25)",
+    proOnly: true,
+    rows: PRO_FAR_GATE_STEPS.flatMap(step => [
+      [`원거리 게이트 +${step} · 전방 거리`, "게이트 전방 거리 / 250 (±4 클리핑)"],
+      [`원거리 게이트 +${step} · 횡방향 거리`, "게이트 횡방향 거리 / 250 (±4 클리핑)"],
+      [`원거리 게이트 +${step} · 높이 차`, "(게이트 높이 - 차량 높이) / 50 (±2 클리핑)"],
+      [`원거리 게이트 +${step} · 법선 전방`, "게이트 법선과 차량 전방 내적"],
+      [`원거리 게이트 +${step} · 법선 횡방향`, "게이트 법선과 차량 우측 내적"],
+    ]),
+  },
+];
+const OBSERVATION_DIM_COUNT_137 = OBSERVATION_GROUPS_137.reduce((total, group) => total + group.rows.length, 0);
 // 16 ms per physics tick. 31.25 Hz (repeat 2) is the trained default; slower
 // rhythms make each decision cover more game time and need fewer network calls.
 const TASK_FREQUENCIES = [

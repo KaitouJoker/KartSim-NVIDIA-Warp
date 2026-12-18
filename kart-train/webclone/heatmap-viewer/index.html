@@ -27,8 +27,15 @@
           <strong id="trackTitle">3D 히트맵 분석</strong>
           <span id="traceSummary" class="hm-muted">트레이스 미로드</span>
         </div>
-        <div class="hm-hint">좌클릭 드래그: 회전 · 우클릭 드래그: 이동 · 휠: 줌 · 노면 클릭: 구간 팝오버 토글</div>
+        <div class="hm-mode-switch" role="tablist" aria-label="히트맵 표시 모드 전환">
+          <button type="button" id="btnMode3D" class="hm-mode-btn is-active" role="tab" aria-selected="true">3D 히트맵</button>
+          <button type="button" id="btnMode2D" class="hm-mode-btn" role="tab" aria-selected="false">2D 히트맵</button>
+        </div>
+        <div id="hmHint" class="hm-hint">좌클릭 드래그: 회전 · 우클릭 드래그: 이동 · 휠: 줌 · 노면 클릭: 구간 팝오버 토글</div>
       </div>
+
+      <canvas id="heatmap2dCanvas" class="hm-2d-canvas" hidden></canvas>
+      <div id="heatmap2dTip" class="hm-2d-tip" hidden></div>
 
       <div id="popoverLayer" class="hm-popover-layer" aria-label="구간별 세부 정보 팝오버"></div>
 

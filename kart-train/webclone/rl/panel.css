@@ -1754,3 +1754,90 @@ button, select, input, a { touch-action: manipulation; -webkit-tap-highlight-col
   box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.08);
   transition: background 0.25s ease;
 }
+
+/* Observation Dimensions 82 / 137 Architecture Tabs */
+.dimensionsTabs {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.dimensionsTab {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 8px 14px;
+  border-radius: 10px;
+  border: 1px solid #2b3d54;
+  background: rgba(15, 22, 32, 0.72);
+  color: var(--dim, #94a3b8);
+  cursor: pointer;
+  text-align: left;
+  transition: border-color 0.15s ease, background 0.15s ease, color 0.15s ease;
+}
+.dimensionsTab b {
+  font-size: 13px;
+  color: var(--text, #e2e8f0);
+}
+.dimensionsTab span {
+  font-size: 11px;
+  color: var(--dim, #94a3b8);
+}
+.dimensionsTab:hover {
+  border-color: #4f8cd1;
+}
+.dimensionsTab.is-active {
+  border-color: #4f8cd1;
+  background: linear-gradient(180deg, #1d3c60, #132842);
+  box-shadow: inset 0 0 0 1px rgba(125, 177, 255, 0.25);
+}
+.dimensionsTab.is-active b {
+  color: #e6f1ff;
+}
+.dimensionsTab.is-active span {
+  color: #a9ccf5;
+}
+.obsProTag {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(56, 189, 248, 0.16);
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  color: #7dd3fc;
+  font-size: 10.5px;
+  font-weight: 600;
+  vertical-align: middle;
+}
+.obsProStat {
+  border-color: rgba(56, 189, 248, 0.35) !important;
+  background: rgba(14, 42, 66, 0.45);
+}
+.obsProRow td {
+  background: rgba(56, 189, 248, 0.03);
+}
+
+/* Panel Header 3D / 2D Heatmap Mode Switcher */
+.heatmapModeSwitch {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  gap: 2px;
+  border-radius: 8px;
+  background: rgba(15, 22, 32, 0.85);
+  border: 1px solid #2b3d54;
+}
+.heatmapModeBtn {
+  border: 0 !important;
+  background: transparent !important;
+  color: var(--dim, #94a3b8) !important;
+  padding: 4px 10px !important;
+  border-radius: 6px !important;
+  font-weight: 600;
+}
+.heatmapModeBtn.is-active {
+  background: linear-gradient(180deg, #21456e, #16304e) !important;
+  color: #e6f1ff !important;
+  box-shadow: inset 0 0 0 1px rgba(125, 177, 255, 0.32);
+}

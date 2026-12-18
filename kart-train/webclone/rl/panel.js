@@ -443,7 +443,11 @@ function setView(view, focus = false) {
   if (S.view === "dimensions") renderDimensionsPage();
   if (S.view === "heatmap") {
     const frame = $("#heatmapFrame");
-    if (frame && !frame.getAttribute("src")) frame.setAttribute("src", "/heatmap/");
+    const mode = S.heatmapViewMode === "2d" ? "2d" : "3d";
+    syncPanelHeatmapModeUi(mode);
+    if (frame && !frame.getAttribute("src")) {
+      frame.setAttribute("src", `/heatmap/?mode=${mode}&t=${Date.now()}`);
+    }
   }
   if (S.view === "spectate") {
     renderSpectatePage();
@@ -453,15 +457,45 @@ function setView(view, focus = false) {
   if (S.view === "new") refresh();
 }
 
+function setDimensionsArch(archKey) {
+  const next = archKey === "137" ? "137" : "82";
+  S.dimensionsArch = next;
+  try { localStorage.setItem("panel.dimensionsArch", next); } catch {}
+  renderDimensionsPage();
+}
+
 function renderDimensionsPage() {
+  if (S.dimensionsArch !== "82" && S.dimensionsArch !== "137") {
+    let saved = "82";
+    try { saved = localStorage.getItem("panel.dimensionsArch") === "137" ? "137" : "82"; } catch {}
+    S.dimensionsArch = saved;
+  }
+  const is137 = S.dimensionsArch === "137";
+  const activeGroups = is137 && typeof OBSERVATION_GROUPS_137 !== "undefined" ? OBSERVATION_GROUPS_137 : OBSERVATION_GROUPS;
+  const totalDims = is137 && typeof OBSERVATION_DIM_COUNT_137 !== "undefined" ? OBSERVATION_DIM_COUNT_137 : OBSERVATION_DIM_COUNT;
   let index = 0;
-  const groups = OBSERVATION_GROUPS.map(group => {
+  const groups = activeGroups.map(group => {
     const start = index;
-    const rows = group.rows.map(([name, detail]) => `<tr><td class="obsIndex">${index++}</td><td>${esc(name)}</td><td>${esc(detail)}</td></tr>`).join("");
-    return `<tbody><tr class="obsGroup"><th colspan="3">${esc(group.name)} · ${group.rows.length}차원 (${start}–${index - 1}번)</th></tr>${rows}</tbody>`;
+    const proBadge = group.proOnly ? ' <span class="obsProTag">137 확장</span>' : "";
+    const rows = group.rows.map(([name, detail]) =>
+      `<tr${group.proOnly ? ' class="obsProRow"' : ""}><td class="obsIndex">${index++}</td><td>${esc(name)}</td><td>${esc(detail)}</td></tr>`).join("");
+    return `<tbody><tr class="obsGroup${group.proOnly ? " obsProGroup" : ""}"><th colspan="3">${esc(group.name)} · ${group.rows.length}차원 (${start}–${index - 1}번)${proBadge}</th></tr>${rows}</tbody>`;
   }).join("");
-  const stats = OBSERVATION_GROUPS.map(group => `<span><b>${group.rows.length}</b> ${esc(group.name)}</span>`).join("");
-  put("dimensionsBody", `<div class="dimensionsIntro"><div><h2>현재 관측 차원</h2><p>모델 입력은 ${OBSERVATION_DIM_COUNT}차원으로 고정됩니다. 순서는 학습 엔진 <code>observe()</code> 과 동일합니다 (구 76/78/80차원 폐기).</p></div><div class="dimensionsStats">${stats}</div></div>
+  const stats = activeGroups.map(group =>
+    `<span${group.proOnly ? ' class="obsProStat"' : ""}><b>${group.rows.length}</b> ${esc(group.name)}</span>`).join("");
+  const introDesc = is137
+    ? `Pro 137 아키텍처(<code>pro_137</code>, <code>pro_137_xl</code>) 입력은 <b>${totalDims}차원</b>으로 구성됩니다. 기본 82차원(0–81번)에 물리 키 상태·재입력 쿨다운(82–95번), 드리프트·부스터·타이어 상세(96–101번), 원거리 경로 게이트 +6~+25(102–136번) 총 55차원이 추가됩니다.`
+    : `표준 82 아키텍처(<code>mlp_82</code>, <code>mlp_82_wide</code>) 입력은 <b>${totalDims}차원</b>으로 고정됩니다. 순서는 학습 엔진 <code>observe()</code> 와 동일합니다 (구 76/78/80차원 폐기).`;
+  put("dimensionsBody", `
+    <div class="dimensionsTabs" role="tablist" aria-label="아키텍처별 관측 차원 선택">
+      <button type="button" role="tab" class="dimensionsTab${!is137 ? " is-active" : ""}" data-dim-arch="82" aria-selected="${!is137}">
+        <b>82 아키텍처</b><span>mlp_82 / mlp_82_wide · ${OBSERVATION_DIM_COUNT}차원</span>
+      </button>
+      <button type="button" role="tab" class="dimensionsTab${is137 ? " is-active" : ""}" data-dim-arch="137" aria-selected="${is137}">
+        <b>137 아키텍처</b><span>pro_137 / pro_137_xl · ${typeof OBSERVATION_DIM_COUNT_137 !== "undefined" ? OBSERVATION_DIM_COUNT_137 : 137}차원</span>
+      </button>
+    </div>
+    <div class="dimensionsIntro"><div><h2>${is137 ? "137 아키텍처 관측 차원" : "82 아키텍처 관측 차원"}</h2><p>${introDesc}</p></div><div class="dimensionsStats">${stats}</div></div>
     <div class="dimensionsTableWrap"><table class="dimensionsTable"><thead><tr><th>차원</th><th>항목명</th><th>값 / 설명</th></tr></thead>${groups}</table></div>`);
 }
 
@@ -3207,9 +3241,48 @@ async function runCriticTraceEval(button) {
     button.textContent = origText;
   }
 }
+function syncPanelHeatmapModeUi(mode) {
+  const next = mode === "2d" ? "2d" : "3d";
+  S.heatmapViewMode = next;
+  const b3 = $("#panelHeatmapMode3D");
+  const b2 = $("#panelHeatmapMode2D");
+  if (b3) { b3.classList.toggle("is-active", next === "3d"); b3.setAttribute("aria-selected", String(next === "3d")); }
+  if (b2) { b2.classList.toggle("is-active", next === "2d"); b2.setAttribute("aria-selected", String(next === "2d")); }
+  const openBtn = $("#heatmapOpenNewBtn");
+  if (openBtn) openBtn.setAttribute("href", next === "2d" ? "/heatmap/?mode=2d" : "/heatmap/");
+}
+
+function setPanelHeatmapMode(mode) {
+  const next = mode === "2d" ? "2d" : "3d";
+  syncPanelHeatmapModeUi(next);
+  const frame = $("#heatmapFrame");
+  if (!frame) return;
+  if (!frame.getAttribute("src")) {
+    frame.setAttribute("src", `/heatmap/?mode=${next}&t=${Date.now()}`);
+    return;
+  }
+  try {
+    frame.contentWindow?.postMessage({ type: "heatmap-set-mode", mode: next }, "*");
+  } catch {}
+}
+
+$("#panelHeatmapMode3D")?.addEventListener("click", () => setPanelHeatmapMode("3d"));
+$("#panelHeatmapMode2D")?.addEventListener("click", () => setPanelHeatmapMode("2d"));
 $("#heatmapReloadBtn")?.addEventListener("click", () => {
   const frame = $("#heatmapFrame");
-  if (frame) frame.setAttribute("src", `/heatmap/?t=${Date.now()}`);
+  const mode = S.heatmapViewMode === "2d" ? "2d" : "3d";
+  if (frame) frame.setAttribute("src", `/heatmap/?mode=${mode}&t=${Date.now()}`);
+});
+window.addEventListener("message", event => {
+  const msg = event?.data;
+  if (msg && msg.type === "heatmap-mode-changed" && (msg.mode === "2d" || msg.mode === "3d")) {
+    syncPanelHeatmapModeUi(msg.mode);
+  }
+});
+document.addEventListener("click", event => {
+  const tab = event.target?.closest?.("[data-dim-arch]");
+  if (!tab) return;
+  setDimensionsArch(tab.dataset.dimArch);
 });
 setView(S.view);
 setTaskLevel(S.taskLevel);
