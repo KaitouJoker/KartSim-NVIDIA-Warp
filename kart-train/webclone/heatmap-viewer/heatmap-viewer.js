@@ -1,6 +1,6 @@
 import {
   Box3, BufferGeometry, Color, DoubleSide, Float32BufferAttribute,
-  Group, Line, LineBasicMaterial, LineSegments, Mesh, MeshBasicMaterial,
+  Group, Line, LineBasicMaterial, Mesh, MeshBasicMaterial,
   PerspectiveCamera, Plane, Points, PointsMaterial, Raycaster, Scene,
   SRGBColorSpace, Vector2, Vector3, WebGLRenderer,
 } from 'three';
@@ -573,7 +573,7 @@ export function startHeatmapViewer({ root = document } = {}) {
       child.material?.dispose?.();
     }
     const rawSteps = (trace?.steps || []).filter(s => s.x !== null && s.y !== null && s.z !== null);
-    if (!rawSteps.length) {
+    if (rawSteps.length < 2) {
       trajectoryGroup.visible = trajectoryOn;
       return;
     }
@@ -586,36 +586,24 @@ export function startHeatmapViewer({ root = document } = {}) {
     const lift = 0.05;
     const hTop = halfH * 2 + lift;
 
-    // 4 continuous longitudinal hitbox corner rails (BL, BR, TR, TL)
-    const railBL = [], railBR = [], railTR = [], railTL = [];
-    // Batched 12-edge (6-face) 3D hitbox wireframes for sampled ticks & wall contacts
-    const boxEdges = [];
-    const wallBoxEdges = [];
+    // 8 corners of the tilted 3D kart hitbox, each tracked as an individual continuous Line
+    const cornerSpecs = [
+      { key: 'FBL', sr: -1, su: lift, sf:  1, color: '#38bdf8', opacity: 0.80 }, // Front-Bottom-Left
+      { key: 'FBR', sr:  1, su: lift, sf:  1, color: '#38bdf8', opacity: 0.80 }, // Front-Bottom-Right
+      { key: 'FTL', sr: -1, su: hTop, sf:  1, color: '#ffffff', opacity: 0.90 }, // Front-Top-Left
+      { key: 'FTR', sr:  1, su: hTop, sf:  1, color: '#ffffff', opacity: 0.90 }, // Front-Top-Right
+      { key: 'RBL', sr: -1, su: lift, sf: -1, color: '#a78bfa', opacity: 0.65 }, // Rear-Bottom-Left
+      { key: 'RBR', sr:  1, su: lift, sf: -1, color: '#a78bfa', opacity: 0.65 }, // Rear-Bottom-Right
+      { key: 'RTL', sr: -1, su: hTop, sf: -1, color: '#fbbf24', opacity: 0.72 }, // Rear-Top-Left
+      { key: 'RTR', sr:  1, su: hTop, sf: -1, color: '#fbbf24', opacity: 0.72 }, // Rear-Top-Right
+    ];
+    const cornerTrails = cornerSpecs.map(() => []);
+    const wallPts = [];
+
     const worldUp = new Vector3(0, 1, 0);
     const pos = new Vector3();
     const rVec = new Vector3(), uVec = new Vector3(), fVec = new Vector3();
     const prevPos = new Vector3(), nextPos = new Vector3();
-
-    const sampleStride = Math.max(1, Math.round(rawSteps.length / 110));
-
-    const pushBox12Edges = (dst, p, r, u, f) => {
-      // 8 corners of tilted 3D kart hitbox (Front/Rear x Bottom/Top x Left/Right)
-      const corner = (sr, su, sf) => [
-        p.x + r.x * (sr * halfW) + u.x * su + f.x * (sf * halfL),
-        p.y + r.y * (sr * halfW) + u.y * su + f.y * (sf * halfL),
-        p.z + r.z * (sr * halfW) + u.z * su + f.z * (sf * halfL),
-      ];
-      const fbl = corner(-1, lift, 1), fbr = corner(1, lift, 1);
-      const rbr = corner(1, lift, -1), rbl = corner(-1, lift, -1);
-      const ftl = corner(-1, hTop, 1), ftr = corner(1, hTop, 1);
-      const rtr = corner(1, hTop, -1), rtl = corner(-1, hTop, -1);
-      // Bottom face (4 edges), Top face (4 edges), Vertical side edges (4 edges) = 12 edges of 6 faces
-      dst.push(
-        fbl, fbr, fbr, rbr, rbr, rbl, rbl, fbl,
-        ftl, ftr, ftr, rtr, rtr, rtl, rtl, ftl,
-        fbl, ftl, fbr, ftr, rbr, rtr, rbl, rtl,
-      );
-    };
 
     for (let i = 0; i < rawSteps.length; i++) {
       const s = rawSteps[i];
@@ -626,7 +614,6 @@ export function startHeatmapViewer({ root = document } = {}) {
         uVec.set(s.u[0], s.u[1], s.u[2]).normalize();
         fVec.set(s.f[0], s.f[1], s.f[2]).normalize();
       } else {
-        // Fallback orthonormal tangent frame for legacy traces without stored body basis
         const i0 = Math.max(0, i - 1), i1 = Math.min(rawSteps.length - 1, i + 1);
         prevPos.set(rawSteps[i0].x, rawSteps[i0].z, rawSteps[i0].y);
         nextPos.set(rawSteps[i1].x, rawSteps[i1].z, rawSteps[i1].y);
@@ -639,36 +626,31 @@ export function startHeatmapViewer({ root = document } = {}) {
         uVec.crossVectors(fVec, rVec).normalize();
       }
 
-      railBL.push([pos.x - rVec.x * halfW + uVec.x * lift, pos.y - rVec.y * halfW + uVec.y * lift, pos.z - rVec.z * halfW + uVec.z * lift]);
-      railBR.push([pos.x + rVec.x * halfW + uVec.x * lift, pos.y + rVec.y * halfW + uVec.y * lift, pos.z + rVec.z * halfW + uVec.z * lift]);
-      railTR.push([pos.x + rVec.x * halfW + uVec.x * hTop, pos.y + rVec.y * halfW + uVec.y * hTop, pos.z + rVec.z * halfW + uVec.z * hTop]);
-      railTL.push([pos.x - rVec.x * halfW + uVec.x * hTop, pos.y - rVec.y * halfW + uVec.y * hTop, pos.z - rVec.z * halfW + uVec.z * hTop]);
-
-      if (s.wall) {
-        pushBox12Edges(wallBoxEdges, pos, rVec, uVec, fVec);
-      } else if (i === 0 || i === rawSteps.length - 1 || i % sampleStride === 0) {
-        pushBox12Edges(boxEdges, pos, rVec, uVec, fVec);
+      for (let c = 0; c < cornerSpecs.length; c++) {
+        const { sr, su, sf } = cornerSpecs[c];
+        cornerTrails[c].push([
+          pos.x + rVec.x * (sr * halfW) + uVec.x * su + fVec.x * (sf * halfL),
+          pos.y + rVec.y * (sr * halfW) + uVec.y * su + fVec.y * (sf * halfL),
+          pos.z + rVec.z * (sr * halfW) + uVec.z * su + fVec.z * (sf * halfL),
+        ]);
       }
+      if (s.wall) wallPts.push([pos.x + uVec.x * halfH, pos.y + uVec.y * halfH, pos.z + uVec.z * halfH]);
     }
 
-    if (railBL.length >= 2) {
-      const botMat = new LineBasicMaterial({ color: '#7dd3fc', transparent: true, opacity: 0.65 });
-      const topMat = new LineBasicMaterial({ color: '#ffffff', transparent: true, opacity: 0.88 });
-      for (const [pts, mat] of [[railBL, botMat], [railBR, botMat.clone()], [railTL, topMat], [railTR, topMat.clone()]]) {
-        const line = new Line(geometryFor(pts), mat);
-        line.renderOrder = 6;
-        trajectoryGroup.add(line);
-      }
+    for (let c = 0; c < cornerSpecs.length; c++) {
+      const spec = cornerSpecs[c];
+      const line = new Line(
+        geometryFor(cornerTrails[c]),
+        new LineBasicMaterial({ color: spec.color, transparent: true, opacity: spec.opacity }),
+      );
+      line.name = `hitbox-corner-${spec.key}`;
+      line.renderOrder = 6;
+      trajectoryGroup.add(line);
     }
-    if (boxEdges.length >= 2) {
-      const wire = new LineSegments(geometryFor(boxEdges), new LineBasicMaterial({ color: '#bae6fd', transparent: true, opacity: 0.42 }));
-      wire.renderOrder = 6;
-      trajectoryGroup.add(wire);
-    }
-    if (wallBoxEdges.length >= 2) {
-      const wallWire = new LineSegments(geometryFor(wallBoxEdges), new LineBasicMaterial({ color: '#f87171', transparent: true, opacity: 0.92 }));
-      wallWire.renderOrder = 7;
-      trajectoryGroup.add(wallWire);
+    if (wallPts.length) {
+      const dots = new Points(geometryFor(wallPts), new PointsMaterial({ color: '#f87171', size: 2.2, sizeAttenuation: true }));
+      dots.renderOrder = 7;
+      trajectoryGroup.add(dots);
     }
     trajectoryGroup.visible = trajectoryOn;
   }
