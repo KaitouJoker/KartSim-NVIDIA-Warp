@@ -1108,12 +1108,35 @@ export function startHeatmapViewer({ root = document } = {}) {
 
     const hb = trace?.meta?.hitbox || {};
     const ribbonHalfW = Math.max(1.2, (Number(hb.halfW) || 0.95) * 1.65);
-    const halfH = Math.max(0.2, Number(hb.halfH) || 0.5);
-    const liftY = -halfH + 0.03;
+    const roadClearance = 0.04;
     const worldUp = new Vector3(0, 1, 0);
+    const downDir = new Vector3(0, -1, 0);
+    const snapRay = new Raycaster();
+    snapRay.near = 0;
+    snapRay.far = 6.0;
+    const snapOrigin = new Vector3();
     const pos = new Vector3();
     const prevPos = new Vector3(), nextPos = new Vector3();
-    const rVec = new Vector3(), uVec = new Vector3(), fVec = new Vector3();
+    const rVec = new Vector3(), fVec = new Vector3();
+    const allSegMeshes = [...segmentMeshes.values()];
+
+    const sampleRoadY = (x, refY, z, primaryMesh) => {
+      snapOrigin.set(x, refY + 2.5, z);
+      snapRay.set(snapOrigin, downDir);
+      let hits = primaryMesh ? snapRay.intersectObject(primaryMesh, false) : [];
+      if (!hits.length && allSegMeshes.length) {
+        hits = snapRay.intersectObjects(allSegMeshes, false);
+      }
+      if (!hits.length) return null;
+      let bestY = hits[0].point.y;
+      let bestDiff = Math.abs(bestY - refY);
+      for (let h = 1; h < hits.length; h++) {
+        const y = hits[h].point.y;
+        const d = Math.abs(y - refY);
+        if (d < bestDiff) { bestDiff = d; bestY = y; }
+      }
+      return bestY;
+    };
 
     const n = rawSteps.length;
     const positions = new Float32Array(n * 2 * 3);
@@ -1123,26 +1146,33 @@ export function startHeatmapViewer({ root = document } = {}) {
     for (let i = 0; i < n; i++) {
       const s = rawSteps[i];
       pos.set(s.x, s.z, s.y);
-      if (Array.isArray(s.r) && Array.isArray(s.u) && Array.isArray(s.f)) {
-        rVec.set(s.r[0], s.r[1], s.r[2]).normalize();
-        uVec.set(s.u[0], s.u[1], s.u[2]).normalize();
-      } else {
-        const i0 = Math.max(0, i - 1), i1 = Math.min(n - 1, i + 1);
-        prevPos.set(rawSteps[i0].x, rawSteps[i0].z, rawSteps[i0].y);
-        nextPos.set(rawSteps[i1].x, rawSteps[i1].z, rawSteps[i1].y);
-        fVec.subVectors(nextPos, prevPos);
-        if (fVec.lengthSq() < 1e-6) fVec.set(0, 0, 1); else fVec.normalize();
-        rVec.crossVectors(worldUp, fVec);
-        if (rVec.lengthSq() < 1e-6) rVec.set(1, 0, 0); else rVec.normalize();
-        uVec.crossVectors(fVec, rVec).normalize();
-      }
 
-      const lx = pos.x - rVec.x * ribbonHalfW + uVec.x * liftY;
-      const ly = pos.y - rVec.y * ribbonHalfW + uVec.y * liftY;
-      const lz = pos.z - rVec.z * ribbonHalfW + uVec.z * liftY;
-      const rx = pos.x + rVec.x * ribbonHalfW + uVec.x * liftY;
-      const ry = pos.y + rVec.y * ribbonHalfW + uVec.y * liftY;
-      const rz = pos.z + rVec.z * ribbonHalfW + uVec.z * liftY;
+      // Compute horizontal lateral axis (ignoring kart body roll so tilting never dips ribbon underground)
+      const i0 = Math.max(0, i - 1), i1 = Math.min(n - 1, i + 1);
+      prevPos.set(rawSteps[i0].x, rawSteps[i0].z, rawSteps[i0].y);
+      nextPos.set(rawSteps[i1].x, rawSteps[i1].z, rawSteps[i1].y);
+      fVec.subVectors(nextPos, prevPos);
+      if (fVec.lengthSq() < 1e-6 && Array.isArray(s.f)) fVec.set(s.f[0], s.f[1], s.f[2]);
+      fVec.y = 0;
+      if (fVec.lengthSq() < 1e-6) fVec.set(0, 0, 1); else fVec.normalize();
+      rVec.crossVectors(worldUp, fVec);
+      if (rVec.lengthSq() < 1e-6) rVec.set(1, 0, 0); else rVec.normalize();
+
+      const segId = (s.section !== undefined && s.section >= 0) ? sectionToSegment.get(Number(s.section)) : null;
+      const primaryMesh = segId ? segmentMeshes.get(segId) : null;
+
+      const lx = pos.x - rVec.x * ribbonHalfW;
+      const lz = pos.z - rVec.z * ribbonHalfW;
+      const rx = pos.x + rVec.x * ribbonHalfW;
+      const rz = pos.z + rVec.z * ribbonHalfW;
+
+      const centerRoadY = sampleRoadY(pos.x, pos.y, pos.z, primaryMesh);
+      const fallbackY = centerRoadY !== null ? centerRoadY : pos.y;
+      const leftRoadY = sampleRoadY(lx, fallbackY, lz, primaryMesh);
+      const rightRoadY = sampleRoadY(rx, fallbackY, rz, primaryMesh);
+
+      const ly = (leftRoadY !== null ? leftRoadY : fallbackY) + roadClearance;
+      const ry = (rightRoadY !== null ? rightRoadY : fallbackY) + roadClearance;
 
       const vBase = i * 6;
       positions[vBase]     = lx; positions[vBase + 1] = ly; positions[vBase + 2] = lz;
