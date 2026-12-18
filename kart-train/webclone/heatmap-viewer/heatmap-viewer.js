@@ -251,7 +251,7 @@ export function startHeatmapViewer({ root = document } = {}) {
     // 1:1 cursor-locked right-drag pan (world point under pointer stays pinned to cursor)
     // and fixed-step wheel zoom (constant meters per notch regardless of camera distance),
     // matching kart-train/webclone/map-viewer/viewer.js.
-    const ZOOM_STEP_RATIO = 1.28;
+    const ZOOM_STEP_RATIO = 1.35;
     const panRaycaster = new Raycaster();
     const panPointer = new Vector2();
     const panHitPoint = new Vector3();
@@ -342,16 +342,61 @@ export function startHeatmapViewer({ root = document } = {}) {
     renderer.domElement.addEventListener('pointerup', endPan);
     renderer.domElement.addEventListener('pointercancel', endPan);
 
+    const zoomRaycaster = new Raycaster();
+    const zoomPointer = new Vector2();
+    const zoomForward = new Vector3();
+    const zoomToHit = new Vector3();
+
     viewport.addEventListener('wheel', event => {
       if (viewMode !== '3d' || !controls.enabled || !event.deltaY) return;
       if (event.target instanceof Element && event.target.closest('.hm-hud, .hm-loading, .hm-top-bar')) return;
       event.preventDefault();
+      camera.updateMatrixWorld();
       const dir = Math.sign(event.deltaY);
+      const minDist = controls.minDistance ?? 0.15;
+      const maxDist = controls.maxDistance ?? 120000;
+      camera.getWorldDirection(zoomForward).normalize();
+
+      // Re-anchor controls.target to actual 3D road depth along the view ray so a
+      // floating mid-air target never causes zoom-in to stall or lose magnification.
+      const roadMeshes = [...segmentMeshes.values()];
+      let surfaceDist = null;
+      if (roadMeshes.length) {
+        pointerToNdc(event, zoomPointer);
+        zoomRaycaster.setFromCamera(zoomPointer, camera);
+        let hits = zoomRaycaster.intersectObjects(roadMeshes, false);
+        if (!hits.length) {
+          zoomPointer.set(0, 0);
+          zoomRaycaster.setFromCamera(zoomPointer, camera);
+          hits = zoomRaycaster.intersectObjects(roadMeshes, false);
+        }
+        if (hits.length) {
+          zoomToHit.copy(hits[0].point).sub(camera.position);
+          const proj = zoomToHit.dot(zoomForward);
+          if (Number.isFinite(proj) && proj > 0.05) {
+            surfaceDist = proj;
+          }
+        }
+      }
+
+      if (surfaceDist !== null) {
+        controls.target.copy(camera.position).addScaledVector(zoomForward, surfaceDist);
+      }
+
       const offset = camera.position.clone().sub(controls.target);
       const currentDist = offset.length();
       if (currentDist < 1e-6) return;
-      const minDist = controls.minDistance ?? 0.15;
-      const maxDist = controls.maxDistance ?? 120000;
+
+      // If looking into empty space (no road hit) and already near minDist while zooming in,
+      // push both camera and target forward instead of stalling against a floating air point.
+      if (surfaceDist === null && dir < 0 && currentDist <= minDist * 2) {
+        const advance = Math.max(2.0, currentDist);
+        camera.position.addScaledVector(zoomForward, advance);
+        controls.target.addScaledVector(zoomForward, advance);
+        flushControlsPose();
+        return;
+      }
+
       const factor = dir < 0 ? (1 / ZOOM_STEP_RATIO) : ZOOM_STEP_RATIO;
       const nextDist = Math.max(minDist, Math.min(maxDist, currentDist * factor));
       offset.multiplyScalar(nextDist / currentDist);
