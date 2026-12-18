@@ -1,8 +1,8 @@
 import {
   Box3, BoxGeometry, BufferGeometry, Color, DoubleSide, Float32BufferAttribute,
   Frustum, Group, Line, LineBasicMaterial, Matrix4, Mesh, MeshBasicMaterial,
-  MeshDepthMaterial, NearestFilter, PerspectiveCamera, Plane, Points, PointsMaterial,
-  Quaternion, Raycaster, RGBADepthPacking, Scene, Sphere, SRGBColorSpace,
+  NearestFilter, PerspectiveCamera, Plane, Points, PointsMaterial,
+  Quaternion, Raycaster, Scene, ShaderMaterial, Sphere, SRGBColorSpace,
   Vector2, Vector3, WebGLRenderer, WebGLRenderTarget,
 } from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
@@ -27,6 +27,7 @@ const TICK = 10000;
 const MAX_KART_GHOSTS = 5000;
 const OCC_W = 160;
 const OCC_H = 90;
+const OCC_MAX_DIST = 24000;
 const METRIC_LABELS = {
   pred_value: '예상 V',
   pred_std: '분포 σ',
@@ -228,7 +229,7 @@ export function startHeatmapViewer({ root = document } = {}) {
     renderer.info.autoReset = false;
     viewport.prepend(renderer.domElement);
 
-    camera = new PerspectiveCamera(48, 1, 0.2, 12000);
+    camera = new PerspectiveCamera(48, 1, 0.1, 24000);
     controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = true;
     controls.dampingFactor = 0.12;
@@ -236,8 +237,8 @@ export function startHeatmapViewer({ root = document } = {}) {
     controls.enableRotate = false;
     controls.enablePan = false;
     controls.enableZoom = false;
-    controls.minDistance = 3;
-    controls.maxDistance = 6000;
+    controls.minDistance = 1.5;
+    controls.maxDistance = 12000;
     controls.addEventListener('change', () => { renderNeeded = true; });
 
     // 1:1 cursor-locked right-drag pan (world point under pointer stays pinned to cursor)
@@ -342,9 +343,10 @@ export function startHeatmapViewer({ root = document } = {}) {
       const offset = camera.position.clone().sub(controls.target);
       const currentDist = offset.length();
       if (currentDist < 1e-6) return;
-      const minDist = controls.minDistance ?? 3;
-      const maxDist = controls.maxDistance ?? 6000;
-      const nextDist = Math.max(minDist, Math.min(maxDist, currentDist + dir * ZOOM_STEP_METERS));
+      const minDist = controls.minDistance ?? 1.5;
+      const maxDist = controls.maxDistance ?? 12000;
+      const step = currentDist < 30 ? Math.max(0.5, currentDist * 0.25) : ZOOM_STEP_METERS;
+      const nextDist = Math.max(minDist, Math.min(maxDist, currentDist + dir * step));
       offset.multiplyScalar(nextDist / currentDist);
       camera.position.copy(controls.target).add(offset);
       flushControlsPose();
@@ -552,8 +554,8 @@ export function startHeatmapViewer({ root = document } = {}) {
     const offset = new Vector3(radius * 0.45, radius * 0.85, radius * 0.55);
     const distance = offset.length();
     controls.enableDamping = false;
-    controls.minDistance = 3;
-    controls.maxDistance = Math.max(6000, distance * 3);
+    controls.minDistance = 1.5;
+    controls.maxDistance = Math.max(12000, distance * 6);
     controls.target.copy(center);
     camera.position.copy(center).add(offset);
     camera.lookAt(center);
@@ -1106,7 +1108,8 @@ export function startHeatmapViewer({ root = document } = {}) {
 
     const hb = trace?.meta?.hitbox || {};
     const ribbonHalfW = Math.max(1.2, (Number(hb.halfW) || 0.95) * 1.65);
-    const liftY = 0.16;
+    const halfH = Math.max(0.2, Number(hb.halfH) || 0.5);
+    const liftY = -halfH + 0.03;
     const worldUp = new Vector3(0, 1, 0);
     const pos = new Vector3();
     const prevPos = new Vector3(), nextPos = new Vector3();
@@ -1170,7 +1173,7 @@ export function startHeatmapViewer({ root = document } = {}) {
       vertexColors: true,
       side: DoubleSide,
       transparent: true,
-      opacity: 0.92,
+      opacity: 0.7,
       depthWrite: false,
       polygonOffset: true,
       polygonOffsetFactor: -6,
@@ -1299,6 +1302,7 @@ export function startHeatmapViewer({ root = document } = {}) {
   }
 
   const tmpProj = new Vector3();
+  const tmpViewPt = new Vector3();
   const occClearColorBackup = new Color();
 
   function ensureGpuOcclusionResources() {
@@ -1309,26 +1313,31 @@ export function startHeatmapViewer({ root = document } = {}) {
         depthBuffer: true,
         stencilBuffer: false,
       });
-      occDepthMaterial = new MeshDepthMaterial({
-        depthPacking: RGBADepthPacking,
+      occDepthMaterial = new ShaderMaterial({
+        uniforms: { uMaxDist: { value: OCC_MAX_DIST } },
+        vertexShader: `
+          varying float vViewDist;
+          void main() {
+            vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
+            vViewDist = -mvPos.z;
+            gl_Position = projectionMatrix * mvPos;
+          }
+        `,
+        fragmentShader: `
+          uniform float uMaxDist;
+          varying float vViewDist;
+          void main() {
+            float t = clamp(vViewDist / uMaxDist, 0.0, 1.0);
+            float s = floor(t * 65535.0 + 0.5);
+            float hi = floor(s / 256.0) / 255.0;
+            float lo = mod(s, 256.0) / 255.0;
+            gl_FragColor = vec4(hi, lo, 0.0, 1.0);
+          }
+        `,
         side: DoubleSide,
       });
       occPixels = new Uint8Array(OCC_W * OCC_H * 4);
     }
-  }
-
-  function linearizeDepth01(d, near, far) {
-    const zNdc = d * 2 - 1;
-    const denom = far + near - zNdc * (far - near);
-    return denom > 1e-6 ? (2 * near * far) / denom : far;
-  }
-
-  function unpackRgbaDepth(pixels, offset) {
-    const r = pixels[offset] / 255;
-    const g = pixels[offset + 1] / 255;
-    const b = pixels[offset + 2] / 255;
-    const a = pixels[offset + 3] / 255;
-    return (r / (256 * 256 * 256)) + (g / (256 * 256)) + (b / 256) + a;
   }
 
   function updateGpuOcclusionDepth() {
@@ -1340,6 +1349,7 @@ export function startHeatmapViewer({ root = document } = {}) {
     renderer.getClearColor(occClearColorBackup);
     const prevAlpha = renderer.getClearAlpha();
 
+    camera.updateMatrixWorld();
     scene.overrideMaterial = occDepthMaterial;
     renderer.setRenderTarget(occRenderTarget);
     renderer.autoClear = true;
@@ -1359,26 +1369,28 @@ export function startHeatmapViewer({ root = document } = {}) {
     if (!occPixels) return false;
     const pts = segmentSamplePoints.get(segId);
     if (!pts || !pts.length) return false;
-    const near = camera.near, far = camera.far;
     for (let k = 0; k < pts.length; k++) {
-      tmpProj.copy(pts[k]).project(camera);
+      const pt = pts[k];
+      tmpProj.copy(pt).project(camera);
       if (tmpProj.z > 1 || tmpProj.z < -1) continue;
       const cx = Math.floor((tmpProj.x * 0.5 + 0.5) * OCC_W);
       const cy = Math.floor((tmpProj.y * 0.5 + 0.5) * OCC_H);
       if (cx < 0 || cx >= OCC_W || cy < 0 || cy >= OCC_H) continue;
-      const ptLinear = linearizeDepth01(tmpProj.z * 0.5 + 0.5, near, far);
-      let maxSceneLinear = 0;
+      tmpViewPt.copy(pt).applyMatrix4(camera.matrixWorldInverse);
+      const ptViewDist = -tmpViewPt.z;
+      if (ptViewDist <= 0.1) continue;
+      let maxSceneDist = 0;
       for (let dy = -1; dy <= 1; dy++) {
         const py = Math.max(0, Math.min(OCC_H - 1, cy + dy));
         for (let dx = -1; dx <= 1; dx++) {
           const px = Math.max(0, Math.min(OCC_W - 1, cx + dx));
           const off = (py * OCC_W + px) * 4;
-          const d01 = unpackRgbaDepth(occPixels, off);
-          const lin = d01 >= 0.9999 ? far : linearizeDepth01(d01, near, far);
-          if (lin > maxSceneLinear) maxSceneLinear = lin;
+          const packed = occPixels[off] * 256 + occPixels[off + 1];
+          const linDist = (packed / 65535) * OCC_MAX_DIST;
+          if (linDist > maxSceneDist) maxSceneDist = linDist;
         }
       }
-      if (ptLinear <= maxSceneLinear + 2.5) return false;
+      if (ptViewDist <= maxSceneDist + 3.0) return false;
     }
     return true;
   }
