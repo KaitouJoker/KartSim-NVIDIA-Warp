@@ -251,7 +251,7 @@ export function startHeatmapViewer({ root = document } = {}) {
     // 1:1 cursor-locked right-drag pan (world point under pointer stays pinned to cursor)
     // and fixed-step wheel zoom (constant meters per notch regardless of camera distance),
     // matching kart-train/webclone/map-viewer/viewer.js.
-    const ZOOM_STEP_METERS = 25;
+    const ZOOM_STEP_RATIO = 1.28;
     const panRaycaster = new Raycaster();
     const panPointer = new Vector2();
     const panHitPoint = new Vector3();
@@ -352,10 +352,8 @@ export function startHeatmapViewer({ root = document } = {}) {
       if (currentDist < 1e-6) return;
       const minDist = controls.minDistance ?? 0.15;
       const maxDist = controls.maxDistance ?? 120000;
-      const step = currentDist < 30
-        ? Math.max(0.05, currentDist * 0.25)
-        : (currentDist > 200 ? Math.max(ZOOM_STEP_METERS, currentDist * 0.15) : ZOOM_STEP_METERS);
-      const nextDist = Math.max(minDist, Math.min(maxDist, currentDist + dir * step));
+      const factor = dir < 0 ? (1 / ZOOM_STEP_RATIO) : ZOOM_STEP_RATIO;
+      const nextDist = Math.max(minDist, Math.min(maxDist, currentDist * factor));
       offset.multiplyScalar(nextDist / currentDist);
       camera.position.copy(controls.target).add(offset);
       flushControlsPose();
