@@ -1,8 +1,8 @@
 import {
   Box3, BoxGeometry, BufferGeometry, Color, DoubleSide, Float32BufferAttribute,
-  Group, Line, LineBasicMaterial, Matrix4, Mesh, MeshBasicMaterial,
+  Frustum, Group, Line, LineBasicMaterial, Matrix4, Mesh, MeshBasicMaterial,
   PerspectiveCamera, Plane, Points, PointsMaterial, Quaternion, Raycaster, Scene,
-  SRGBColorSpace, Vector2, Vector3, WebGLRenderer,
+  Sphere, SRGBColorSpace, Vector2, Vector3, WebGLRenderer,
 } from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { Tr } from '@game/generated/library.js';
@@ -20,6 +20,7 @@ import { processSections } from '../map-viewer/section-work.mjs';
 import { prepareViewerResources } from '../map-viewer/viewer-resources.mjs';
 import { replayTrackBase, conventionalTrackAsset } from '../race-viewer/track-asset.mjs';
 import { raceKartIdentity } from '../race-viewer/native-kart.js';
+import { updateVisibleWorldMatrices } from '@game/multiplayer/race-presenter-participants.ts';
 
 const TICK = 10000;
 const METRIC_LABELS = {
@@ -91,7 +92,9 @@ export function startHeatmapViewer({ root = document } = {}) {
   let kartGhostGroup = null;
   let currentMapEnv = null;
   let currentSource = null;
-  let kartTemplateCache = new Map();    // kartId -> { root, isNative }
+  let kartTemplateCache = new Map();    // kartId -> { isNative, hostScene?, view?, asset?, root? }
+  let activeNativeKart = null;
+  let kartGhostSamples = [];
   let kartGhostCount = 0;
   let kartGhostCapped = false;
   let renderer = null;
@@ -196,6 +199,8 @@ export function startHeatmapViewer({ root = document } = {}) {
     currentMapEnv = null;
     currentSource = null;
     kartTemplateCache.clear();
+    activeNativeKart = null;
+    kartGhostSamples = [];
     kartGhostCount = 0;
     kartGhostCapped = false;
   }
@@ -465,10 +470,43 @@ export function startHeatmapViewer({ root = document } = {}) {
           e4(scene, camera, false);
           yo(renderer, () => renderer.render(scene, camera));
         }
-        if (kartGhostsOn && kartGhostScene && kartGhostGroup?.children.length) {
-          kartGhostScene.updateMatrixWorld(true);
-          e4(kartGhostScene, camera, false);
-          yo(renderer, () => renderer.render(kartGhostScene, camera));
+        if (kartGhostsOn) {
+          if (activeNativeKart && kartGhostSamples.length) {
+            const { hostScene, view, asset } = activeNativeKart;
+            const ghostFrustum = new Frustum();
+            const ghostViewProj = new Matrix4();
+            const ghostSphere = new Sphere(new Vector3(), 4.5);
+            ghostViewProj.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+            ghostFrustum.setFromProjectionMatrix(ghostViewProj);
+            asset.imported.renderScene.setOutlinesSkipped?.(true);
+            const root = view.root;
+            const updateNativeMatrices = () => {
+              root.matrixWorld.copy(root.matrix);
+              root.matrixWorldNeedsUpdate = false;
+              for (const child of root.children) if (child.visible) updateVisibleWorldMatrices(child);
+            };
+            for (let i = 0; i < kartGhostSamples.length; i++) {
+              const s = kartGhostSamples[i];
+              ghostSphere.center.copy(s.p);
+              if (!ghostFrustum.intersectsSphere(ghostSphere)) continue;
+              root.visible = true;
+              view.update({
+                x: s.p.x, y: s.p.y, z: s.p.z,
+                right: s.r, up: s.u, forward: s.f,
+                vx: 0, vy: 0, vz: 0, steering: 0, motorcyclePresentation: 0,
+                wheelCompression: [0, 0, 0, 0], visualScale: { x: 1, y: 1, z: 1 },
+              }, TICK, { displaySpeedKmh: 0, physicsState: 0, dualMode: 0 });
+              updateNativeMatrices();
+              asset.imported.renderScene.update(camera, w, h);
+              updateNativeMatrices();
+              e4(hostScene, camera, false);
+              yo(renderer, () => renderer.render(hostScene, camera));
+            }
+          } else if (kartGhostScene && kartGhostGroup?.children.length) {
+            kartGhostScene.updateMatrixWorld(true);
+            e4(kartGhostScene, camera, false);
+            yo(renderer, () => renderer.render(kartGhostScene, camera));
+          }
         }
         renderer.setTransparentSort(null);
         renderer.render(overlay, camera);
@@ -820,63 +858,18 @@ export function startHeatmapViewer({ root = document } = {}) {
             library, currentMapEnv.environment, currentMapEnv.stageBinding,
             profile, undefined, undefined, undefined, identity.systemKey, false, true,
           );
-          const tempScene = new Scene();
-          const view = new Vg(tempScene);
+          const hostScene = new Scene();
+          if (world) kv(hostScene, { fog: world.fog, cameraFar: 12000 });
+          const view = new Vg(hostScene);
           view.setModel(
             asset.imported.object, asset.visual, asset.imported.animation,
             asset.imported.model, asset.imported.scene,
           );
+          view.root.matrixWorldAutoUpdate = false;
           view.resetAnimation?.();
-          view.update({
-            x: 0, y: 0, z: 0,
-            right: { x: 1, y: 0, z: 0 }, up: { x: 0, y: 1, z: 0 }, forward: { x: 0, y: 0, z: 1 },
-            vx: 0, vy: 0, vz: 0, steering: 0, motorcyclePresentation: 0,
-            wheelCompression: [0, 0, 0, 0], visualScale: { x: 1, y: 1, z: 1 },
-          }, 1000, { displaySpeedKmh: 0, physicsState: 0, dualMode: 0 });
-          currentMapEnv.stageBinding?.beginFrame?.(TICK);
-          view.root.updateMatrixWorld(true);
-          if (camera) {
-            asset.imported.renderScene.update(camera, Math.max(1, viewport.clientWidth), Math.max(1, viewport.clientHeight));
-          }
-          view.root.updateMatrixWorld(true);
-
-          // Bake every visible Mesh & SkinnedMesh (chassis + wheels) into a clean static Group
-          // in local kart coordinates so cloning never breaks SkinnedMesh bone/bind matrices.
-          const bakedRoot = new Group();
-          const tmpV = new Vector3();
-          let meshCount = 0;
-          const bakeVisit = node => {
-            if (!node.visible) return;
-            if (node.isMesh && node.geometry) {
-              const geom = node.geometry.clone();
-              if (node.isSkinnedMesh && typeof node.applyBoneTransform === 'function') {
-                node.skeleton?.update?.();
-                const posAttr = geom.attributes.position;
-                if (posAttr) {
-                  for (let vi = 0; vi < posAttr.count; vi++) {
-                    tmpV.fromBufferAttribute(posAttr, vi);
-                    node.applyBoneTransform(vi, tmpV);
-                    posAttr.setXYZ(vi, tmpV.x, tmpV.y, tmpV.z);
-                  }
-                  posAttr.needsUpdate = true;
-                }
-              }
-              geom.applyMatrix4(node.matrixWorld);
-              geom.computeBoundingBox();
-              geom.computeBoundingSphere();
-              const bakedMesh = new Mesh(geom, node.material);
-              bakedMesh.frustumCulled = false;
-              bakedRoot.add(bakedMesh);
-              meshCount++;
-            }
-            for (const child of node.children) bakeVisit(child);
-          };
-          bakeVisit(view.root);
-          if (meshCount > 0) {
-            const entry = { root: bakedRoot, isNative: true };
-            kartTemplateCache.set(key, entry);
-            return entry;
-          }
+          const entry = { isNative: true, hostScene, view, asset };
+          kartTemplateCache.set(key, entry);
+          return entry;
         }
       }
     } catch (err) {
@@ -903,6 +896,8 @@ export function startHeatmapViewer({ root = document } = {}) {
     if (!kartGhostGroup) return;
     const token = ++kartGhostBuildToken;
     kartGhostGroup.clear();
+    activeNativeKart = null;
+    kartGhostSamples = [];
     kartGhostCount = 0;
     kartGhostCapped = false;
     if (!kartGhostsOn || !trace) {
@@ -972,17 +967,22 @@ export function startHeatmapViewer({ root = document } = {}) {
       if (tEnd <= tStart) break;
     }
 
-    const rotMat = new Matrix4();
-    for (const sample of samples) {
-      const wrapper = new Group();
-      const instance = tpl.root.clone(true);
-      instance.visible = true;
-      wrapper.add(instance);
-      rotMat.makeBasis(sample.r, sample.u, sample.f);
-      wrapper.setRotationFromMatrix(rotMat);
-      wrapper.position.copy(sample.p);
-      wrapper.updateMatrixWorld(true);
-      kartGhostGroup.add(wrapper);
+    if (tpl.isNative) {
+      activeNativeKart = tpl;
+      kartGhostSamples = samples;
+    } else {
+      const rotMat = new Matrix4();
+      for (const sample of samples) {
+        const wrapper = new Group();
+        const instance = tpl.root.clone(true);
+        instance.visible = true;
+        wrapper.add(instance);
+        rotMat.makeBasis(sample.r, sample.u, sample.f);
+        wrapper.setRotationFromMatrix(rotMat);
+        wrapper.position.copy(sample.p);
+        wrapper.updateMatrixWorld(true);
+        kartGhostGroup.add(wrapper);
+      }
     }
     kartGhostCount = samples.length;
     renderNeeded = true;
@@ -1263,7 +1263,8 @@ export function startHeatmapViewer({ root = document } = {}) {
         }
       }
       const isHovered = segId === hoveredSegmentId;
-      el.classList.remove('is-compact');
+      const compact = !isHovered;
+      el.classList.toggle('is-compact', compact);
       el.classList.toggle('is-hovered', isHovered);
       el.style.display = '';
       el.style.left = `${x.toFixed(1)}px`;
