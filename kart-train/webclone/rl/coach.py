@@ -134,7 +134,7 @@ def learning_rows(progress_lines):
     return points
 
 
-def digest(task, settings, switches_on, log_lines, progress_lines, *, history=(), previous=None):
+def digest(task, settings, switches_on, log_lines, progress_lines, *, history=(), previous=None, heatmap=None):
     """What the coach is told about one training.
 
     task: plain facts for the reader (job, map, kart, stage, status, hours…), already free of paths and host names.
@@ -171,6 +171,7 @@ def digest(task, settings, switches_on, log_lines, progress_lines, *, history=()
         "learning": learning_rows(progress_lines),
         "rollbacks": sum(1 for line in log_lines if line.startswith("ROLLBACK")),
         "history": list(history), "previousAdvice": previous,
+        **({"heatmap": heatmap} if heatmap else {}),
     }
 
 
@@ -204,6 +205,8 @@ def _prompt_context(knobs, switches):
 - learning: 학습 과정 샘플. entropy는 정책 엔트로피(낮을수록 행동이 고정되며 너무 낮아지면 새로운 주행 라인을 시도하지 않음), kl은 라운드당 정책 변화량, fell과 stalled는 연습 주행에서 트랙 이탈 및 멈춤 비율, episodeMps는 연습 주행 평균 속도(m/s)입니다.
 - rollbacks: 롤백이 발동된 횟수.
 - history: 이 트랙과 카트의 이전 학습 기록(오래된 순). previousAdvice: 이전에 당신이 제안한 조언과 적용 결과.
+- heatmap: 최신 크리틱 히트맵 트레이스 세부 요약(있을 때만 포함). overall은 전체 평균 예상 V/리턴 G/분포 σ/예측 오차 |V-G|/속도/벽 충돌 틱 수, topErrorSections는 가치 예측 오차가 가장 큰 상위 구간, topUncertaintySections는 불확실성(σ)이 가장 큰 상위 구간, wallSections는 벽 충돌 발생 구간, sections는 구간별 세부 수치(predV, returnG, std, absError, speedKmh, walls, ticks)입니다. 특정 구간에 오차·불확실성·충돌이 집중되어 있으면 진단 근거로 적극 활용하세요.
+- HL-Gauss 지지 구간(--critic-vmin / --critic-vmax) 점검 지침: heatmap.criticLoss가 hl_gauss일 때 heatmap.metrics.predV·returnG의 실제 min/max(및 overall.meanStd, 피니시 직전 상단 꼬리)를 현재 criticVmin/criticVmax와 비교하세요. 후반 미세 조정 단계에서 실제 분포가 전체 지지 구간의 일부분에만 과도하게 몰려 있다면(예: [-10, 10] 중 2.5~4.7에만 집중), 실제 min/max 바깥으로 최소 1.0~1.5 여유 마진을 두고(충돌·음수 리턴 신호 보존을 위해 --critic-vmin은 0.0 이하 권장) --critic-vmin/--critic-vmax를 좁혀 bin 해상도를 높이는 방안을 검토하세요. 단, vmin/vmax 변경 시 이어 학습(--init)에서 액터와 관측 정규화는 유지되지만 크리틱 헤드는 새 축에 맞춰 재초기화되므로 최소 0.5~1시간 이상의 충분한 학습 시간과 보수적인 --lr을 함께 제안하세요.
 
 조정할 수 있는 설정(아래 항목만 사용하며 이름은 그대로 입력):
 {knob_lines}

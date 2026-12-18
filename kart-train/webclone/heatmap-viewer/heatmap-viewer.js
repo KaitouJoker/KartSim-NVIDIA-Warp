@@ -27,7 +27,7 @@ const TICK = 10000;
 const MAX_KART_GHOSTS = 5000;
 const OCC_W = 160;
 const OCC_H = 90;
-const OCC_MAX_DIST = 24000;
+const OCC_MAX_DIST = 240000;
 const METRIC_LABELS = {
   pred_value: '예상 V',
   pred_std: '분포 σ',
@@ -236,7 +236,7 @@ export function startHeatmapViewer({ root = document } = {}) {
     renderer.info.autoReset = false;
     viewport.prepend(renderer.domElement);
 
-    camera = new PerspectiveCamera(48, 1, 0.1, 24000);
+    camera = new PerspectiveCamera(48, 1, 0.05, 240000);
     controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = true;
     controls.dampingFactor = 0.12;
@@ -244,8 +244,8 @@ export function startHeatmapViewer({ root = document } = {}) {
     controls.enableRotate = false;
     controls.enablePan = false;
     controls.enableZoom = false;
-    controls.minDistance = 1.5;
-    controls.maxDistance = 12000;
+    controls.minDistance = 0.15;
+    controls.maxDistance = 120000;
     controls.addEventListener('change', () => { renderNeeded = true; });
 
     // 1:1 cursor-locked right-drag pan (world point under pointer stays pinned to cursor)
@@ -350,9 +350,11 @@ export function startHeatmapViewer({ root = document } = {}) {
       const offset = camera.position.clone().sub(controls.target);
       const currentDist = offset.length();
       if (currentDist < 1e-6) return;
-      const minDist = controls.minDistance ?? 1.5;
-      const maxDist = controls.maxDistance ?? 12000;
-      const step = currentDist < 30 ? Math.max(0.5, currentDist * 0.25) : ZOOM_STEP_METERS;
+      const minDist = controls.minDistance ?? 0.15;
+      const maxDist = controls.maxDistance ?? 120000;
+      const step = currentDist < 30
+        ? Math.max(0.05, currentDist * 0.25)
+        : (currentDist > 200 ? Math.max(ZOOM_STEP_METERS, currentDist * 0.15) : ZOOM_STEP_METERS);
       const nextDist = Math.max(minDist, Math.min(maxDist, currentDist + dir * step));
       offset.multiplyScalar(nextDist / currentDist);
       camera.position.copy(controls.target).add(offset);
@@ -562,8 +564,8 @@ export function startHeatmapViewer({ root = document } = {}) {
     const offset = new Vector3(radius * 0.45, radius * 0.85, radius * 0.55);
     const distance = offset.length();
     controls.enableDamping = false;
-    controls.minDistance = 1.5;
-    controls.maxDistance = Math.max(12000, distance * 6);
+    controls.minDistance = 0.15;
+    controls.maxDistance = Math.max(120000, distance * 60);
     controls.target.copy(center);
     camera.position.copy(center).add(offset);
     camera.lookAt(center);
