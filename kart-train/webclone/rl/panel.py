@@ -434,6 +434,197 @@ def evaluate_critic_trace(name, which="best"):
         CRITIC_TRACE_LOCK.release()
 
 
+def _find_latest_job_critic_trace(name, job=None):
+    out_dir = model_store.output_dir(name, job=job, runs_dir=farm.RUNS)
+    candidates = []
+    for folder in (out_dir / "records", out_dir):
+        if folder.is_dir():
+            for p in folder.glob("*-critic-trace.json"):
+                if p.is_file():
+                    candidates.append(p)
+    if not candidates:
+        return None
+    candidates.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+    return candidates[0]
+
+
+def _heatmap_metric_ranges(sections):
+    """Compute per-metric min, max, and quantile color-stop percentages (0..100) across all track sections."""
+    out = {}
+    for key in ("predV", "std", "returnG", "absError", "speedKmh"):
+        vals = sorted(float(r[key]) for r in sections if r.get(key) is not None and math.isfinite(float(r[key])))
+        if not vals:
+            continue
+        vmin, vmax = vals[0], vals[-1]
+        span = vmax - vmin
+        n = len(vals)
+        if span <= 1e-6 or n <= 1:
+            stops = [0.0, 25.0, 50.0, 75.0, 100.0]
+        else:
+            def _q(p):
+                pos = p * (n - 1)
+                lo = int(math.floor(pos))
+                hi = min(n - 1, lo + 1)
+                frac = pos - lo
+                qv = vals[lo] * (1.0 - frac) + vals[hi] * frac
+                return round(max(0.0, min(100.0, ((qv - vmin) / span) * 100.0)), 1)
+            stops = [0.0, _q(0.25), _q(0.50), _q(0.75), 100.0]
+        out[key] = {"min": round(vmin, 3), "max": round(vmax, 3), "stops": stops}
+    return out
+
+
+def job_heatmap_range(name, job=None):
+    """Fast mtime-cached corner/section heatmap min/max + dynamic color stops for active job cards."""
+    path = _find_latest_job_critic_trace(name, job=job)
+    if path is None:
+        return None
+
+    def read():
+        summary = job_heatmap_summary(name, job=job, include_probs=False)
+        if summary is None:
+            return None
+        return {
+            "traceFile": summary.get("traceFile"),
+            "mtime": summary.get("mtime"),
+            "round": summary.get("round"),
+            "sectionCount": summary.get("sectionCount", 0),
+            "criticLoss": summary.get("criticLoss", "mse"),
+            "metrics": summary.get("metrics") or {},
+        }
+
+    return cached(("job_heatmap_range", name, str(path)), stamp(path), read)
+
+
+def job_heatmap_summary(name, job=None, include_probs=False):
+    """Aggregate the latest *-critic-trace.json of a training job by track section."""
+    path = _find_latest_job_critic_trace(name, job=job)
+    if path is None:
+        return None
+    try:
+        doc = json.loads(path.read_text("utf-8"))
+    except Exception:
+        return None
+    if not isinstance(doc, dict):
+        return None
+    meta = doc.get("meta") if isinstance(doc.get("meta"), dict) else {}
+    steps = doc.get("steps") if isinstance(doc.get("steps"), list) else []
+    if not steps:
+        return None
+
+    buckets = {}
+    order = []
+    tot_v = tot_g = tot_std = tot_err = tot_spd = 0.0
+    max_err = 0.0
+    tot_walls = 0
+    for s in steps:
+        if not isinstance(s, dict):
+            continue
+        sec = s.get("section")
+        key = str(int(sec)) if isinstance(sec, (int, float)) and int(sec) >= 0 else "unknown"
+        if key not in buckets:
+            buckets[key] = []
+            order.append(key)
+        buckets[key].append(s)
+        v = float(s.get("pred_value") or 0.0)
+        g = float(s.get("normalized_return") or 0.0)
+        sd = float(s.get("pred_std") or 0.0)
+        err = abs(v - g)
+        tot_v += v
+        tot_g += g
+        tot_std += sd
+        tot_err += err
+        if err > max_err:
+            max_err = err
+        tot_spd += float(s.get("speed_kmh") or 0.0)
+        if s.get("wall"):
+            tot_walls += 1
+
+    total_n = max(1, len(steps))
+    sections = []
+    for key in order:
+        arr = buckets[key]
+        n = len(arr)
+        sv = sg = ss = se = ssp = 0.0
+        ms = 0.0
+        sw = 0
+        prob_sum = None
+        for s in arr:
+            v = float(s.get("pred_value") or 0.0)
+            g = float(s.get("normalized_return") or 0.0)
+            sd = float(s.get("pred_std") or 0.0)
+            sv += v
+            sg += g
+            ss += sd
+            if sd > ms:
+                ms = sd
+            se += abs(v - g)
+            ssp += float(s.get("speed_kmh") or 0.0)
+            if s.get("wall"):
+                sw += 1
+            if include_probs and isinstance(s.get("probs"), list) and s["probs"]:
+                if prob_sum is None:
+                    prob_sum = [0.0] * len(s["probs"])
+                for idx, pv in enumerate(s["probs"]):
+                    if idx < len(prob_sum):
+                        prob_sum[idx] += float(pv or 0.0)
+        entry = {
+            "section": f"S{key}" if key.isdigit() else key,
+            "sectionIndex": int(key) if key.isdigit() else -1,
+            "ticks": n,
+            "predV": round(sv / n, 3),
+            "returnG": round(sg / n, 3),
+            "std": round(ss / n, 3),
+            "maxStd": round(ms, 3),
+            "absError": round(se / n, 3),
+            "speedKmh": round(ssp / n, 1),
+            "walls": sw,
+        }
+        if include_probs and prob_sum is not None:
+            entry["probs"] = [round(p / n, 5) for p in prob_sum]
+        sections.append(entry)
+
+    sections.sort(key=lambda r: (r["sectionIndex"] < 0, r["sectionIndex"]))
+    compact_row = lambda r: {k: v for k, v in r.items() if k != "probs"}
+    top_err = [compact_row(r) for r in sorted(sections, key=lambda r: r["absError"], reverse=True)[:5]]
+    top_std = [compact_row(r) for r in sorted(sections, key=lambda r: r["std"], reverse=True)[:5]]
+    wall_secs = [compact_row(r) for r in sections if r["walls"] > 0][:10]
+
+    metrics_ranges = _heatmap_metric_ranges(sections)
+    round_val = meta.get("round")
+    try:
+        round_num = int(round_val) if round_val is not None else None
+    except (TypeError, ValueError):
+        round_num = None
+    return {
+        "traceFile": path.name,
+        "mtime": round(path.stat().st_mtime, 3),
+        "round": round_num,
+        "track": str(meta.get("track") or meta.get("track_id") or ""),
+        "arch": str(meta.get("arch") or ""),
+        "criticLoss": str(meta.get("critic_loss") or "mse"),
+        "metrics": metrics_ranges,
+        "criticVmin": meta.get("critic_vmin"),
+        "criticVmax": meta.get("critic_vmax"),
+        "outcome": meta.get("outcome"),
+        "seconds": meta.get("seconds"),
+        "totalTicks": len(steps),
+        "sectionCount": len(sections),
+        "overall": {
+            "meanV": round(tot_v / total_n, 3),
+            "meanG": round(tot_g / total_n, 3),
+            "meanStd": round(tot_std / total_n, 3),
+            "meanAbsError": round(tot_err / total_n, 3),
+            "maxAbsError": round(max_err, 3),
+            "meanSpeedKmh": round(tot_spd / total_n, 1),
+            "totalWallTicks": tot_walls,
+        },
+        "topErrorSections": top_err,
+        "topUncertaintySections": top_std,
+        "wallSections": wall_secs,
+        "sections": sections if include_probs else [compact_row(r) for r in sections],
+    }
+
+
 def resolve_critic_trace(rel_path):
     if not rel_path or ".." in rel_path.split("/") or not rel_path.endswith("-critic-trace.json"):
         return None
@@ -1562,13 +1753,16 @@ def live_progress_snapshot() -> dict:
     """Fast polling payload for active jobs' live computation telemetry."""
     data = hub_data()
     out = {}
+    hm_ranges = {}
     for name, job in data.get("jobs", {}).items():
         if newmap.status_of(job) not in farm.ACTIVE:
             continue
         out[name] = live_progress(name, job)
+        hm_ranges[name] = job_heatmap_range(name, job)
     settings = load_panel_settings()
     return {
         "jobs": out,
+        "heatmapRanges": hm_ranges,
         "progressIntervalMs": settings["progressIntervalMs"],
         "now": round(time.time(), 3),
     }
@@ -1691,7 +1885,9 @@ def jobs(data):
                      "recent": {"median": round(statistics.median(recent), 3) if recent else None, "finished": len(recent),
                                 "races": len(races[-RECENT:])},
                       "oldRules": newmap.old_rules(job),
-                      "pace": live_pace, "live": live_state, "lastUpdate": stamp(run_log)[0] / 1e9 if stamp(run_log) else None})
+                      "pace": live_pace, "live": live_state,
+                      "heatmapRange": job_heatmap_range(name, job) if status in farm.ACTIVE else None,
+                      "lastUpdate": stamp(run_log)[0] / 1e9 if stamp(run_log) else None})
     return rows
 
 
@@ -1713,6 +1909,7 @@ def overview_job(row, kart_names, map_names):
     })
     if row.get("active"):
         result["races"] = row.get("races")
+        result["heatmapRange"] = row.get("heatmapRange")
     return result
 
 
@@ -3055,8 +3252,9 @@ def coach_gather(name):
                     "bestBeforeS": before["best"], "bestAfterS": row["best"],
                     "recentMedianBeforeS": (before.get("recent") or {}).get("median"),
                     "recentMedianAfterS": (row.get("recent") or {}).get("median")}
+    heatmap = job_heatmap_summary(name, job=job, include_probs=False)
     facts = coach_ai.digest(task, settings, switches, log_lines, _run_lines(name, "progress.csv"),
-                            history=history, previous=previous)
+                            history=history, previous=previous, heatmap=heatmap)
     return facts, coach_ai.basis(log_lines, row["status"]), settings, switches
 
 
@@ -3805,6 +4003,22 @@ def act(body):
             return {"ok": False, "text": "메모는 영문자로 시작하는 영문·숫자만 사용할 수 있으며 최대 16자입니다."}
         if tag:
             args += ["--tag", tag]
+        arch = str(body.get("arch") or "").strip()
+        if arch and arch != "mlp_82":
+            try:
+                model_registry.get_backbone(arch)
+            except ValueError as error:
+                return {"ok": False, "text": str(error)}
+            args += ["--arch", arch]
+        raw_mrt = body.get("minRepressTicks")
+        if raw_mrt is not None and raw_mrt != "" and raw_mrt != "auto":
+            try:
+                mrt_val = int(raw_mrt)
+            except (TypeError, ValueError):
+                return {"ok": False, "text": "키 입력 쿨다운(틱)은 0~60 사이의 정수여야 합니다."}
+            if isinstance(raw_mrt, bool) or not 0 <= mrt_val <= 60:
+                return {"ok": False, "text": "키 입력 쿨다운(틱)은 0~60 사이의 정수여야 합니다."}
+            args += ["--min-repress-ticks", str(mrt_val)]
         if critic_loss == "hl_gauss":
             args += ["--critic-loss", "hl_gauss"]
         if body.get("queue"):
@@ -4106,6 +4320,15 @@ class Handler(BaseHTTPRequestHandler):
                 if target is None:
                     return self.reply(404, {"error": "요청한 크리틱 트레이스 파일을 찾을 수 없습니다."})
                 self.reply(200, target.read_bytes(), "application/json; charset=utf-8")
+            elif url.path == "/api/job-heatmap":
+                job_name = (query.get("job") or "").strip()
+                if not job_name:
+                    return self.reply(400, {"ok": False, "error": "작업 이름이 필요합니다."})
+                raw_job = (hub_data().get("jobs") or {}).get(job_name)
+                summary = job_heatmap_summary(job_name, job=raw_job, include_probs=True)
+                if summary is None:
+                    return self.reply(200, {"ok": True, "available": False, "job": job_name})
+                self.reply(200, {"ok": True, "available": True, "job": job_name, "heatmap": summary})
             elif url.path == "/heatmap":
                 location = "/heatmap/" + (f"?{url.query}" if url.query else "")
                 self.send_response(302)

@@ -630,6 +630,7 @@ def _eval_one_target(
     traj_path: Path | None = None,
     trace_path: Path | None = None,
     driver_name: str = "AI",
+    round_num: int | None = None,
 ) -> tuple[str, float, float, str]:
     import train as base
     use_native_obs = (
@@ -706,7 +707,7 @@ def _eval_one_target(
                 )
                 if trace_steps is not None and trace_path is not None:
                     try:
-                        t_meta = {"track": entry["track"], "arch": spec.arch, "outcome": outcome, "seconds": sec, "progress_m": prog, **critic_viz.extract_policy_critic_meta(policy)}
+                        t_meta = {"track": entry["track"], "arch": spec.arch, "outcome": outcome, "seconds": sec, "progress_m": prog, **({"round": int(round_num)} if round_num is not None else {}), **critic_viz.extract_policy_critic_meta(policy)}
                         critic_viz.save_critic_trace_and_report(trace_path, pose_tmp if (pose_tmp is not None and pose_tmp.is_file()) else None, trace_steps, t_meta, gamma=float(getattr(args, "gamma", 0.997)), ret_std=1.0)
                     except Exception as error:
                         print(f"WARNING critic trace not saved: {error}", flush=True)
@@ -1645,7 +1646,7 @@ def main(args=None) -> None:
                     latest_trace = records_path / "latest-critic-trace.json"
                     outcome, sec, prog, did = _eval_one_target(
                         policy, spec, entries[0], device, args,
-                        ksv_path=pending_ksv, traj_path=pending_traj, trace_path=latest_trace, driver_name=f"R{state['rounds']}",
+                        ksv_path=pending_ksv, traj_path=pending_traj, trace_path=latest_trace, driver_name=f"R{state['rounds']}", round_num=state["rounds"],
                     )
                     improved = outcome == "finished" and (state["best"] is None or sec < state["best"])
                     if improved:

@@ -581,7 +581,8 @@ def cmd_drill(key, machine, section, hours, local, flying=False, entropy=None, k
 
 
 def cmd_custom(key, machine, hours, local, kart=0, start=None, settings=None, switches=(), tag="", queue=False, dry_run=False,
-               repeat=frequency.DEFAULT_REPEAT, race=race_options.DEFAULT, ksv_reference=None, critic_loss="mse"):
+               repeat=frequency.DEFAULT_REPEAT, race=race_options.DEFAULT, ksv_reference=None, critic_loss="mse",
+               arch="", min_repress_ticks=None):
     """自己配的一次训练：从哪起步、练多久、KNOBS 和 SWITCHES 里的设置都自己定，没给的和标准两步一样。
 
     With nothing set it submits exactly what start (no `start`) or next (a `start`) would, under another job name.
@@ -631,6 +632,19 @@ def cmd_custom(key, machine, hours, local, kart=0, start=None, settings=None, sw
         args += ["--init", f"{source}.pt" if which == "best" else f"{source}-last.pt"]
     if ksv_reference:
         args += ["--ksv-reference", f"ksv-ref-{ksv_reference}.json"]
+    arch = str(arch or "").strip()
+    if arch and arch != "mlp_82":
+        import model_registry
+        try:
+            model_registry.get_backbone(arch)
+        except ValueError as error:
+            raise SystemExit(str(error))
+        args += ["--train-mode", "single", "--arch", arch]
+    if min_repress_ticks is not None:
+        mrt_val = int(min_repress_ticks)
+        if not 0 <= mrt_val <= 60:
+            raise SystemExit("--min-repress-ticks 값은 0~60 범위여야 합니다.")
+        args += ["--min-repress-ticks", str(mrt_val)]
     if critic_loss == "hl_gauss":
         args += ["--critic-loss", "hl_gauss"]
     for name, _, kind, default, *_ in KNOBS:
@@ -639,6 +653,8 @@ def cmd_custom(key, machine, hours, local, kart=0, start=None, settings=None, sw
     args += [name for name, *_ in SWITCHES if name in switches]
     changed = ([f"{labels[name]} {value:g}" for name, value in settings_of({"args": args}).items()]
                + [label for name, label, *_ in SWITCHES if name in switches]
+               + ([f"아키텍처 {arch}"] if arch and arch != "mlp_82" else [])
+               + ([f"키 입력 쿨다운 {int(min_repress_ticks)}틱"] if min_repress_ticks is not None else [])
                + (["크리틱 HL-Gauss"] if critic_loss == "hl_gauss" else [])
                + ([f"KSV 참고 {reference.get('source', ksv_reference)}"] if ksv_reference else []))
     base = f"{row['track']}-x{kart_suffix(kart)}{race_options.tag(*race)}{frequency.tag(repeat)}" \
@@ -1122,7 +1138,7 @@ def main():
         if borrow_kart is not None:
             raise SystemExit("custom 에서는 다른 카트의 모델을 빌려올 수 없습니다. 다른 카트의 주행 라인을 빌려오려면 next 에 --borrow-kart 를 사용하세요.")
         kinds = {name: kind for name, _, kind, *_ in KNOBS}
-        settings, switches, parts, chosen, words = {}, [], [], {"--from": None, "--tag": "", "--ksv-reference": None, "--critic-loss": "mse"}, iter(rest)
+        settings, switches, parts, chosen, words = {}, [], [], {"--from": None, "--tag": "", "--ksv-reference": None, "--critic-loss": "mse", "--arch": "", "--min-repress-ticks": None}, iter(rest)
         for word in words:
             if word in kinds or word in chosen:
                 value = next(words, None)
@@ -1146,9 +1162,17 @@ def main():
             raise SystemExit(__doc__)
         if chosen["--critic-loss"] not in ("mse", "hl_gauss"):
             raise SystemExit("--critic-loss 값은 mse 또는 hl_gauss여야 합니다.")
+        mrt_val = None
+        if chosen["--min-repress-ticks"] is not None:
+            try:
+                mrt_val = int(chosen["--min-repress-ticks"])
+            except ValueError:
+                raise SystemExit("--min-repress-ticks 뒤에 0~60 사이의 정수를 지정해야 합니다.")
+            if not 0 <= mrt_val <= 60:
+                raise SystemExit("--min-repress-ticks 값은 0~60 범위여야 합니다.")
         cmd_custom(parts[0], parts[1], float(parts[2]) if len(parts) == 3 else 1.0, local, kart, chosen["--from"], settings, switches,
                    chosen["--tag"], "--queue" in flags, "--dry-run" in flags, repeat, race, chosen["--ksv-reference"],
-                   critic_loss=chosen["--critic-loss"])
+                   critic_loss=chosen["--critic-loss"], arch=str(chosen["--arch"] or "").strip(), min_repress_ticks=mrt_val)
     elif command in HOURS and len(rest) in (2, 3):
         if borrow_kart == kart and not race_options.build_of(race):
             raise SystemExit("자기 자신에게 빌려올 수는 없습니다. --borrow-kart 에는 다른 카트 번호를 입력하세요.")

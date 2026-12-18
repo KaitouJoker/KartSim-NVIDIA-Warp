@@ -1229,7 +1229,7 @@ function customSubmit(button, track, name) {
                 ...(minRepressTicks !== null ? { minRepressTicks } : {}),
                 ...(S.singleArch && S.singleArch !== "mlp_82" ? { arch: S.singleArch } : {}),
                 switches: d.switches.filter(item => c.switches[item.name]).map(item => item.name), tag: c.tag, queue: Boolean(machine && freeSlots(machine) === 0) },
-    `로컬에서 고급 훈련을 시작할까요?\n[${name}] · ${kartName()} · ${taskRaceLabel()} · ${c.hours}시간 · ${taskFrequencyNow()} Hz · 크리틱: ${taskCriticLossLabel()}\n시작점: ${start}\n`
+    `로컬에서 고급 훈련을 시작할까요?\n[${name}] · ${kartName()} · ${taskRaceLabel()} · ${c.hours}시간 · ${taskFrequencyNow()} Hz · 크리틱: ${taskCriticLossLabel()}${S.singleArch && S.singleArch !== "mlp_82" ? ` · 아키텍처: ${S.singleArch}` : ""}\n시작점: ${start}\n`
       + (rows.length ? `기본 설정과 다른 항목: ${rows.join("; ")}` : "기본 설정과 동일")
       + (machine && freeSlots(machine) === 0 ? "\n로컬 슬롯이 모두 사용 중이므로 대기열 등록 후 자동 시작됩니다." : ""));
 }
@@ -1517,6 +1517,7 @@ function jobCardHTML(j, history = false) {
     </div>
     ${metrics}
     ${liveBar}
+    ${history ? "" : renderRunHeatmapRangeBar(j.name, S.liveHeatmapRanges?.[j.name] || j.heatmapRange || null)}
     <details class="runDetails" data-job-details="${esc(j.name)}" ${S.taskDetails.has(j.name) ? "open" : ""}>
       <summary>작업 상세</summary>
       <div class="runDetailsBody">
@@ -1530,6 +1531,10 @@ function jobCardHTML(j, history = false) {
         <div class="runDetail wide"><span>결승선 정보</span><b>${esc(finishModeLabel(j.finishMode))}</b></div>
       </div>
     </details>
+    ${history ? "" : `<details class="runDetails runHeatmapDetails" data-job-heatmap="${esc(j.name)}" ${S.taskHeatmapDetails?.has(j.name) ? "open" : ""}>
+      <summary>구간별 히트맵 세부 데이터 (팝오버 상세)</summary>
+      <div class="runHeatmapBody" data-job-heatmap-body="${esc(j.name)}"><div class="runHeatmapEmpty">펼치면 최신 크리틱 히트맵 구간별 팝오버 세부 데이터를 불러옵니다.</div></div>
+    </details>`}
   </article>`;
 }
 
@@ -1548,6 +1553,8 @@ function renderActiveJobs() {
     ${running.length ? `<div class="runCards">${cards}</div>` : '<div class="runningEmpty" role="status"><b>진행 중인 작업이 없습니다</b><span>“새 작업” 탭에서 트랙과 카트를 선택해 훈련을 시작하면 여기에 표시됩니다.</span></div>'}</div>`, changed);
   scheduleTaskCurves("activeJobs", running);
   tickCountdowns();
+  syncActiveJobHeatmapRanges(running);
+  hydrateOpenActiveHeatmaps();
 }
 
 const historyHours = value => {
@@ -3137,6 +3144,17 @@ document.addEventListener("toggle", event => {
     S.custom.positionsOpen = event.target.open;
     return;
   }
+  if (event.target.matches(".runHeatmapDetails")) {
+    if (!(S.taskHeatmapDetails instanceof Set)) S.taskHeatmapDetails = new Set();
+    const name = event.target.dataset.jobHeatmap;
+    if (event.target.open) {
+      S.taskHeatmapDetails.add(name);
+      void loadAndRenderJobHeatmap(name, false);
+    } else {
+      S.taskHeatmapDetails.delete(name);
+    }
+    return;
+  }
   if (event.target.matches(".runDetails")) {
     const name = event.target.dataset.jobDetails;
     if (event.target.open) S.taskDetails.add(name);
@@ -3572,10 +3590,17 @@ function updateLiveBarElement(el, live) {
   }
 }
 
-function applyLiveProgressMap(jobsMap) {
+function applyLiveProgressMap(jobsMap, heatmapRanges) {
   if (!jobsMap || typeof jobsMap !== "object") return;
+  if (!S.liveHeatmapRanges) S.liveHeatmapRanges = {};
   for (const [name, live] of Object.entries(jobsMap)) {
     if (live) S.liveProgress[name] = live;
+  }
+  if (heatmapRanges && typeof heatmapRanges === "object") {
+    for (const [name, range] of Object.entries(heatmapRanges)) {
+      if (range) S.liveHeatmapRanges[name] = range;
+      updateRunHeatmapRangeBar(name, S.liveHeatmapRanges[name] || null);
+    }
   }
   for (const el of document.querySelectorAll("[data-live-job]")) {
     const name = el.dataset.liveJob;
@@ -3583,6 +3608,7 @@ function applyLiveProgressMap(jobsMap) {
       updateLiveBarElement(el, jobsMap[name]);
     }
   }
+  checkRoundHeatmapUpdates(jobsMap, heatmapRanges);
 }
 
 function applyPanelSettings(settings) {
@@ -3619,7 +3645,7 @@ function scheduleLiveProgressPoll(reset = false) {
         if (Number.isFinite(Number(data?.progressIntervalMs))) {
           S.panelSettings.progressIntervalMs = clampProgressIntervalMs(data.progressIntervalMs);
         }
-        applyLiveProgressMap(data?.jobs || {});
+        applyLiveProgressMap(data?.jobs || {}, data?.heatmapRanges || null);
       } catch {
         // Ignore transient network hiccups; next tick or overview refresh will recover.
       } finally {
@@ -3714,4 +3740,370 @@ async function savePanelSettings() {
 
 document.addEventListener("visibilitychange", () => {
   if (!document.hidden) scheduleLiveProgressPoll();
+});
+
+/* === Active Job Collapsible Per-Section Heatmap Popover Cards === */
+const JOB_HM_METRIC_LABELS = {
+  predV: "예상 V",
+  std: "분포 σ",
+  returnG: "리턴 G",
+  absError: "오차 |V-G|",
+  speedKmh: "속도 km/h",
+};
+
+function jobHmRampCss(t) {
+  const c = Math.max(0, Math.min(1, t));
+  const stops = [[29, 78, 216], [6, 182, 212], [16, 185, 129], [245, 158, 11], [239, 68, 68]];
+  const scaled = c * (stops.length - 1);
+  const idx = Math.min(stops.length - 2, Math.floor(scaled));
+  const f = scaled - idx;
+  const a = stops[idx], b = stops[idx + 1];
+  return `rgb(${Math.round(a[0] + (b[0] - a[0]) * f)},${Math.round(a[1] + (b[1] - a[1]) * f)},${Math.round(a[2] + (b[2] - a[2]) * f)})`;
+}
+
+function drawJobPopHistogram(canvas, sec, hm) {
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return;
+  const W = canvas.width, H = canvas.height;
+  ctx.clearRect(0, 0, W, H);
+  const probs = sec.probs;
+  if (!Array.isArray(probs) || !probs.length) {
+    ctx.fillStyle = "#94a3b8";
+    ctx.font = "10px sans-serif";
+    ctx.fillText("MSE 단일 스칼라 (분포 없음)", 8, H / 2 + 3);
+    return;
+  }
+  const maxP = Math.max(...probs, 0.04);
+  const padX = 5, padT = 4, padB = 14;
+  const plotW = W - padX * 2, plotH = H - padT - padB;
+  const bw = plotW / probs.length;
+  for (let i = 0; i < probs.length; i++) {
+    const bh = (probs[i] / maxP) * plotH;
+    ctx.fillStyle = "#4d9cff";
+    ctx.fillRect(padX + i * bw, padT + plotH - bh, Math.max(1, bw - 1), bh);
+  }
+  const vmin = Number.isFinite(Number(hm.criticVmin)) ? Number(hm.criticVmin) : -10;
+  const vmax = Number.isFinite(Number(hm.criticVmax)) ? Number(hm.criticVmax) : 10;
+  const xOf = v => padX + Math.max(0, Math.min(1, (v - vmin) / Math.max(vmax - vmin, 1e-6))) * plotW;
+
+  ctx.beginPath(); ctx.moveTo(padX, padT + plotH); ctx.lineTo(W - padX, padT + plotH);
+  ctx.strokeStyle = "rgba(148,163,184,0.35)"; ctx.lineWidth = 1; ctx.stroke();
+
+  const gx = xOf(Number(sec.returnG || 0));
+  ctx.beginPath(); ctx.moveTo(gx, padT); ctx.lineTo(gx, padT + plotH);
+  ctx.strokeStyle = "#34d399"; ctx.lineWidth = 1.5; ctx.stroke();
+
+  const vx = xOf(Number(sec.predV || 0));
+  ctx.beginPath(); ctx.setLineDash([3, 2]); ctx.moveTo(vx, padT); ctx.lineTo(vx, padT + plotH);
+  ctx.strokeStyle = "#ffffff"; ctx.lineWidth = 1.3; ctx.stroke();
+  ctx.setLineDash([]);
+
+  const ticks = [
+    { val: vmin, align: "left" },
+    { val: vmin * 0.5, align: "center" },
+    { val: 0.0, align: "center" },
+    { val: vmax * 0.5, align: "center" },
+    { val: vmax, align: "right" },
+  ];
+  ctx.fillStyle = "#94a3b8";
+  ctx.strokeStyle = "rgba(148,163,184,0.45)";
+  ctx.lineWidth = 1;
+  ctx.font = "9px sans-serif";
+  ctx.textBaseline = "bottom";
+  for (const tk of ticks) {
+    const tx = xOf(tk.val);
+    ctx.beginPath(); ctx.moveTo(tx, padT + plotH); ctx.lineTo(tx, padT + plotH + 2.5); ctx.stroke();
+    ctx.textAlign = tk.align;
+    ctx.fillText(Number(tk.val).toFixed(1), tx, H - 0.5);
+  }
+}
+
+function renderJobHeatmapBody(jobName, payload) {
+  const bodies = [...document.querySelectorAll(`[data-job-heatmap-body="${CSS.escape(jobName)}"]`)];
+  if (!bodies.length) return;
+  if (!S.taskHeatmapUi) S.taskHeatmapUi = new Map();
+  const ui = S.taskHeatmapUi.get(jobName) || { metric: "predV", sort: "section" };
+  S.taskHeatmapUi.set(jobName, ui);
+
+  for (const body of bodies) {
+    if (!payload || payload.loading) {
+      body.innerHTML = '<div class="runHeatmapEmpty">구간별 히트맵 세부 데이터를 불러오는 중…</div>';
+      continue;
+    }
+    if (payload.error) {
+      body.innerHTML = `<div class="runHeatmapEmpty">${esc(payload.error)} <button type="button" class="small" data-job-hm-refresh="${esc(jobName)}">다시 시도</button></div>`;
+      continue;
+    }
+    if (!payload.available || !payload.heatmap) {
+      body.innerHTML = `<div class="runHeatmapEmpty"><span>아직 생성된 크리틱 히트맵 트레이스가 없습니다.</span><button type="button" class="small" data-act="critic-trace-eval" data-job="${esc(jobName)}" data-which="best">지금 히트맵 평가</button><button type="button" class="small" data-job-hm-refresh="${esc(jobName)}">새로고침</button></div>`;
+      continue;
+    }
+    const hm = payload.heatmap;
+    const rawSections = Array.isArray(hm.sections) ? hm.sections : [];
+    const vals = rawSections.map(s => Number(s[ui.metric] ?? 0)).filter(Number.isFinite);
+    const minV = vals.length ? Math.min(...vals) : 0;
+    const maxV = vals.length ? Math.max(...vals) : 1;
+    const denom = Math.max(maxV - minV, 1e-6);
+
+    const sorted = rawSections.slice();
+    if (ui.sort === "absError") sorted.sort((a, b) => (b.absError || 0) - (a.absError || 0));
+    else if (ui.sort === "std") sorted.sort((a, b) => (b.std || 0) - (a.std || 0));
+    else if (ui.sort === "walls") sorted.sort((a, b) => (b.walls || 0) - (a.walls || 0) || (b.absError || 0) - (a.absError || 0));
+    else sorted.sort((a, b) => (a.sectionIndex < 0 ? 1 : 0) - (b.sectionIndex < 0 ? 1 : 0) || a.sectionIndex - b.sectionIndex);
+
+    const ov = hm.overall || {};
+    const fmt2 = v => (v == null || Number.isNaN(Number(v))) ? "-" : Number(v).toFixed(2);
+    const cardsHtml = sorted.map((sec, idx) => {
+      const color = jobHmRampCss((Number(sec[ui.metric] ?? 0) - minV) / denom);
+      return `<div class="runPopCard">
+        <div class="runPopHead">
+          <span class="runPopTitle"><span class="runPopSwatch" style="background:${color}"></span>${esc(hm.track ? `${hm.track}:${sec.section}` : sec.section)}</span>
+          <span class="runPopTicks">${Number(sec.ticks || 0)} ticks</span>
+        </div>
+        <div class="runPopGrid">
+          <div class="runPopCell"><span class="k">예상 V</span><span class="v">${fmt2(sec.predV)}</span></div>
+          <div class="runPopCell"><span class="k">리턴 G</span><span class="v">${fmt2(sec.returnG)}</span></div>
+          <div class="runPopCell"><span class="k">분포 σ</span><span class="v">${fmt2(sec.std)}</span></div>
+          <div class="runPopCell"><span class="k">오차</span><span class="v">${fmt2(sec.absError)}</span></div>
+          <div class="runPopCell"><span class="k">속도</span><span class="v">${Math.round(Number(sec.speedKmh || 0))}</span></div>
+          <div class="runPopCell"><span class="k">벽 충돌</span><span class="v">${Number(sec.walls || 0)}</span></div>
+        </div>
+        <canvas class="runPopHist" width="204" height="58" data-pop-hist-idx="${idx}"></canvas>
+        <div class="runPopFoot"><span>${esc(JOB_HM_METRIC_LABELS[ui.metric] || ui.metric)}: ${fmt2(sec[ui.metric])}</span><span>최대 σ ${fmt2(sec.maxStd)}</span></div>
+      </div>`;
+    }).join("");
+
+    body.innerHTML = `
+      <div class="runHeatmapToolbar">
+        <div class="runHeatmapSummary">
+          <b>${esc(hm.traceFile || "최신 트레이스")}</b>
+          <span>${esc((hm.criticLoss || "mse").toUpperCase())} · 구간 ${Number(hm.sectionCount || 0)}개 · 평균 V ${fmt2(ov.meanV)} · 평균 σ ${fmt2(ov.meanStd)} · 평균 오차 ${fmt2(ov.meanAbsError)} · 벽 충돌 ${Number(ov.totalWallTicks || 0)}틱</span>
+        </div>
+        <div class="runHeatmapControls">
+          <select class="runHmSelect" data-job-hm-metric="${esc(jobName)}" aria-label="히트맵 지표">
+            <option value="predV"${ui.metric === "predV" ? " selected" : ""}>예상 V</option>
+            <option value="std"${ui.metric === "std" ? " selected" : ""}>분포 σ</option>
+            <option value="returnG"${ui.metric === "returnG" ? " selected" : ""}>리턴 G</option>
+            <option value="absError"${ui.metric === "absError" ? " selected" : ""}>오차 |V-G|</option>
+            <option value="speedKmh"${ui.metric === "speedKmh" ? " selected" : ""}>속도</option>
+          </select>
+          <select class="runHmSelect" data-job-hm-sort="${esc(jobName)}" aria-label="정렬 기준">
+            <option value="section"${ui.sort === "section" ? " selected" : ""}>구간 순</option>
+            <option value="absError"${ui.sort === "absError" ? " selected" : ""}>오차 큰 순</option>
+            <option value="std"${ui.sort === "std" ? " selected" : ""}>불확실성 큰 순</option>
+            <option value="walls"${ui.sort === "walls" ? " selected" : ""}>벽 충돌 순</option>
+          </select>
+          <button type="button" class="small" data-job-hm-refresh="${esc(jobName)}">새로고침</button>
+        </div>
+      </div>
+      <div class="runHeatmapGrid">${cardsHtml || '<div class="runHeatmapEmpty">구간 데이터가 없습니다.</div>'}</div>
+    `;
+
+    body.querySelectorAll("canvas[data-pop-hist-idx]").forEach(cv => {
+      const sec = sorted[Number(cv.dataset.popHistIdx)];
+      if (sec) drawJobPopHistogram(cv, sec, hm);
+    });
+  }
+}
+
+function buildHeatmapRangeGradient(stops) {
+  const s = Array.isArray(stops) && stops.length === 5
+    ? stops.map(v => Math.max(0, Math.min(100, Number(v) || 0)))
+    : [0, 25, 50, 75, 100];
+  return `linear-gradient(90deg, #1d4ed8 ${s[0]}%, #06b6d4 ${s[1]}%, #10b981 ${s[2]}%, #f59e0b ${s[3]}%, #ef4444 ${s[4]}%)`;
+}
+
+function getJobHeatmapMetricKey(jobName) {
+  return S.taskHeatmapUi?.get(jobName)?.metric || "predV";
+}
+
+function formatHmRangeBound(val, metric) {
+  if (val == null || !Number.isFinite(Number(val))) return "—";
+  const n = Number(val);
+  return metric === "speedKmh" ? `${Math.round(n)}` : n.toFixed(2);
+}
+
+function renderRunHeatmapRangeBar(jobName, rangeData) {
+  const metric = getJobHeatmapMetricKey(jobName);
+  const metricLabel = JOB_HM_METRIC_LABELS[metric] || metric;
+  const m = rangeData?.metrics?.[metric] || null;
+  const minTxt = m ? formatHmRangeBound(m.min, metric) : "—";
+  const maxTxt = m ? formatHmRangeBound(m.max, metric) : "—";
+  const grad = m ? buildHeatmapRangeGradient(m.stops) : "linear-gradient(90deg, #334155, #475569)";
+  const roundNum = rangeData?.round ?? S.liveProgress?.[jobName]?.round ?? null;
+  const secCount = Number(rangeData?.sectionCount || 0);
+  const metaNote = m
+    ? `${roundNum != null ? `R${roundNum} · ` : ""}코너 ${secCount}개`
+    : "첫 평가 대기 중";
+  return `<div class="runHeatmapRangeBar${m ? "" : " empty"}" data-hm-range-job="${esc(jobName)}" title="맵 코너 전체 히트맵 최소/최대치 (라운드 진행 시 자동 갱신)">
+    <div class="runHmRangeMeta">
+      <span class="runHmRangeLabel">코너 히트맵</span>
+      <span class="runHmRangeMetric" data-hm-range-metric>${esc(metricLabel)}</span>
+      <span class="runHmRangeTag" data-hm-range-tag>${esc(metaNote)}</span>
+    </div>
+    <div class="runHmColorbar" aria-label="맵 코너 전체 히트맵 최소 최대 범위">
+      <span class="runHmRangeVal" data-hm-range-min>${minTxt}</span>
+      <span class="runHmGrad" data-hm-range-grad style="background:${grad}"></span>
+      <span class="runHmRangeVal" data-hm-range-max>${maxTxt}</span>
+    </div>
+  </div>`;
+}
+
+function updateRunHeatmapRangeBar(jobName, rangeData) {
+  const els = [...document.querySelectorAll(`[data-hm-range-job="${CSS.escape(jobName)}"]`)];
+  if (!els.length) return;
+  const metric = getJobHeatmapMetricKey(jobName);
+  const metricLabel = JOB_HM_METRIC_LABELS[metric] || metric;
+  const m = rangeData?.metrics?.[metric] || null;
+  const minTxt = m ? formatHmRangeBound(m.min, metric) : "—";
+  const maxTxt = m ? formatHmRangeBound(m.max, metric) : "—";
+  const grad = m ? buildHeatmapRangeGradient(m.stops) : "linear-gradient(90deg, #334155, #475569)";
+  const roundNum = rangeData?.round ?? S.liveProgress?.[jobName]?.round ?? null;
+  const secCount = Number(rangeData?.sectionCount || 0);
+  const metaNote = m
+    ? `${roundNum != null ? `R${roundNum} · ` : ""}코너 ${secCount}개`
+    : "첫 평가 대기 중";
+  for (const el of els) {
+    el.classList.toggle("empty", !m);
+    const mEl = el.querySelector("[data-hm-range-metric]");
+    if (mEl) mEl.textContent = metricLabel;
+    const tEl = el.querySelector("[data-hm-range-tag]");
+    if (tEl) tEl.textContent = metaNote;
+    const minEl = el.querySelector("[data-hm-range-min]");
+    if (minEl) minEl.textContent = minTxt;
+    const maxEl = el.querySelector("[data-hm-range-max]");
+    if (maxEl) maxEl.textContent = maxTxt;
+    const gEl = el.querySelector("[data-hm-range-grad]");
+    if (gEl) gEl.style.background = grad;
+  }
+}
+
+function syncActiveJobHeatmapRanges(running) {
+  if (!S.liveHeatmapRanges) S.liveHeatmapRanges = {};
+  const liveMap = {};
+  const rangeMap = {};
+  for (const j of (running || [])) {
+    if (j.heatmapRange) {
+      S.liveHeatmapRanges[j.name] = j.heatmapRange;
+      rangeMap[j.name] = j.heatmapRange;
+    }
+    if (S.liveProgress?.[j.name] || j.live) {
+      liveMap[j.name] = S.liveProgress?.[j.name] || j.live;
+    }
+    updateRunHeatmapRangeBar(j.name, S.liveHeatmapRanges[j.name] || null);
+  }
+  checkRoundHeatmapUpdates(liveMap, rangeMap);
+}
+
+function checkRoundHeatmapUpdates(jobsMap, heatmapRanges) {
+  if (!(S.taskHeatmapRoundSig instanceof Map)) S.taskHeatmapRoundSig = new Map();
+  if (!(S.taskHeatmapCache instanceof Map)) S.taskHeatmapCache = new Map();
+  const names = new Set([
+    ...Object.keys(jobsMap || {}),
+    ...Object.keys(heatmapRanges || {}),
+  ]);
+  for (const name of names) {
+    const live = jobsMap?.[name] || S.liveProgress?.[name] || null;
+    const range = heatmapRanges?.[name] || S.liveHeatmapRanges?.[name] || null;
+    const roundPart = live?.round != null ? `r:${live.round}` : "";
+    const tracePart = range?.mtime != null ? `m:${range.mtime}` : "";
+    const sig = `${roundPart}|${tracePart}`;
+    if (!sig || sig === "|") continue;
+    const prevSig = S.taskHeatmapRoundSig.get(name);
+    if (prevSig === sig) continue;
+    S.taskHeatmapRoundSig.set(name, sig);
+
+    const cached = S.taskHeatmapCache.get(name);
+    const cachedMtime = cached?.heatmap?.mtime ?? null;
+    const traceChanged = range?.mtime != null && cachedMtime !== range.mtime;
+    const roundChanged = prevSig !== undefined && roundPart && !prevSig.startsWith(roundPart + "|");
+    if (!traceChanged && !roundChanged) continue;
+
+    if (S.taskHeatmapDetails instanceof Set && S.taskHeatmapDetails.has(name)) {
+      if (document.querySelector(`[data-job-heatmap-body="${CSS.escape(name)}"]`)) {
+        void loadAndRenderJobHeatmap(name, true, { silent: true });
+      }
+    } else {
+      S.taskHeatmapCache.delete(name);
+    }
+  }
+}
+
+async function loadAndRenderJobHeatmap(jobName, force = false, opts = {}) {
+  if (!jobName) return;
+  if (!(S.taskHeatmapCache instanceof Map)) S.taskHeatmapCache = new Map();
+  if (!(S.taskHeatmapInFlight instanceof Set)) S.taskHeatmapInFlight = new Set();
+  if (!force && S.taskHeatmapCache.has(jobName)) {
+    renderJobHeatmapBody(jobName, S.taskHeatmapCache.get(jobName));
+    return;
+  }
+  if (S.taskHeatmapInFlight.has(jobName)) return;
+  S.taskHeatmapInFlight.add(jobName);
+  if (!opts.silent || !S.taskHeatmapCache.has(jobName)) {
+    renderJobHeatmapBody(jobName, { loading: true });
+  }
+  try {
+    const resp = await fetch(`/api/job-heatmap?job=${encodeURIComponent(jobName)}`);
+    const data = await resp.json();
+    if (!resp.ok || !data.ok) throw new Error(data.error || `HTTP ${resp.status}`);
+    S.taskHeatmapCache.set(jobName, data);
+    if (data.available && data.heatmap) {
+      if (!S.liveHeatmapRanges) S.liveHeatmapRanges = {};
+      S.liveHeatmapRanges[jobName] = {
+        traceFile: data.heatmap.traceFile,
+        mtime: data.heatmap.mtime,
+        round: data.heatmap.round ?? null,
+        sectionCount: data.heatmap.sectionCount || 0,
+        criticLoss: data.heatmap.criticLoss || "mse",
+        metrics: data.heatmap.metrics || {},
+      };
+      updateRunHeatmapRangeBar(jobName, S.liveHeatmapRanges[jobName]);
+    }
+    renderJobHeatmapBody(jobName, data);
+  } catch (err) {
+    if (!opts.silent || !S.taskHeatmapCache.has(jobName)) {
+      renderJobHeatmapBody(jobName, { error: `히트맵 데이터 로드 실패: ${err.message || err}` });
+    }
+  } finally {
+    S.taskHeatmapInFlight.delete(jobName);
+  }
+}
+
+function hydrateOpenActiveHeatmaps() {
+  if (!(S.taskHeatmapDetails instanceof Set) || !S.taskHeatmapDetails.size) return;
+  for (const name of S.taskHeatmapDetails) {
+    if (document.querySelector(`[data-job-heatmap-body="${CSS.escape(name)}"]`)) {
+      void loadAndRenderJobHeatmap(name, false);
+    }
+  }
+}
+
+document.addEventListener("click", event => {
+  const btn = event.target?.closest?.("[data-job-hm-refresh]");
+  if (!btn) return;
+  event.stopPropagation();
+  void loadAndRenderJobHeatmap(btn.dataset.jobHmRefresh, true);
+});
+
+document.addEventListener("change", event => {
+  const mSel = event.target?.closest?.("[data-job-hm-metric]");
+  if (mSel) {
+    const name = mSel.dataset.jobHmMetric;
+    if (!S.taskHeatmapUi) S.taskHeatmapUi = new Map();
+    const ui = S.taskHeatmapUi.get(name) || { metric: "predV", sort: "section" };
+    ui.metric = mSel.value;
+    S.taskHeatmapUi.set(name, ui);
+    if (S.taskHeatmapCache?.has(name)) renderJobHeatmapBody(name, S.taskHeatmapCache.get(name));
+    updateRunHeatmapRangeBar(name, S.liveHeatmapRanges?.[name] || null);
+    return;
+  }
+  const sSel = event.target?.closest?.("[data-job-hm-sort]");
+  if (sSel) {
+    const name = sSel.dataset.jobHmSort;
+    if (!S.taskHeatmapUi) S.taskHeatmapUi = new Map();
+    const ui = S.taskHeatmapUi.get(name) || { metric: "predV", sort: "section" };
+    ui.sort = sSel.value;
+    S.taskHeatmapUi.set(name, ui);
+    if (S.taskHeatmapCache?.has(name)) renderJobHeatmapBody(name, S.taskHeatmapCache.get(name));
+  }
 });
