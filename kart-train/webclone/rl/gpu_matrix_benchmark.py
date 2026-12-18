@@ -2,18 +2,18 @@
 """GPU Matrix Benchmark, VRAM Ceiling Calibrator & Auto-Applier for KartSim Warp RL Training.
 
 Supports all 6 registered model backbones (`mlp_82`, `mlp_82_wide`, `pro_137`, `pro_137_xl`,
-`foundation_base`, `foundation_xl`) in a two-phase benchmark workflow:
+`foundation_base`, `foundation_xl`) across BOTH FP32 and BF16 precisions in a two-phase workflow:
   Phase 1 (VRAM Ceiling Pre-Measurement):
-    Probes each model architecture with fast trials to find the maximum (`envs`, `minibatch`)
+    Probes each (model, precision) pair with fast trials to find the maximum (`envs`, `minibatch`)
     that fits within the GPU's VRAM limit without OOM.
   Phase 2 (Calibrated Upper-Bound Matrix Benchmark):
     Calibrates the matrix upper bound directly from the measured VRAM ceiling, benchmarks
     steady-state FPS, peak VRAM headroom, and stability, and optionally writes per-architecture
-    profiles to `webclone/farm/state/gpu-profile.json` so `farm.py` applies them automatically.
+    FP32 & BF16 profiles to `webclone/farm/state/gpu-profile.json` so `farm.py` applies them automatically.
 
 Usage:
   python webclone/rl/gpu_matrix_benchmark.py --rollout 256 --apply
-  python webclone/rl/gpu_matrix_benchmark.py --rollout 256 --archs mlp,mlp_xl,pro_137,pro_137_xl,foundation,foundation_xl --apply
+  python webclone/rl/gpu_matrix_benchmark.py --rollout 256 --archs mlp,mlp_xl,pro_137,pro_137_xl,foundation,foundation_xl --precisions fp32,bf16 --apply
   python webclone/rl/gpu_matrix_benchmark.py --rollout 256 --archs pro_137_xl --bf16 --apply
   python webclone/rl/gpu_matrix_benchmark.py --dry-run
   python webclone/rl/gpu_matrix_benchmark.py --show-profile
@@ -54,6 +54,8 @@ OOM_PATTERNS = (
     "warp error",
     "cumemalloc",
 )
+
+DEFAULT_PRECISIONS: tuple[str, ...] = ("fp32", "bf16")
 
 BENCHMARK_ARCHS: tuple[dict[str, Any], ...] = (
     {
@@ -163,6 +165,31 @@ def parse_arch_list(raw: str) -> list[str]:
     return out
 
 
+def parse_precision_list(raw: str, *, bf16_flag: bool = False) -> list[str]:
+    text = str(raw or "").strip().lower()
+    if not text:
+        return ["bf16"] if bf16_flag else list(DEFAULT_PRECISIONS)
+    if text == "all":
+        return list(DEFAULT_PRECISIONS)
+    out: list[str] = []
+    for tok in text.split(","):
+        tok = tok.strip().lower()
+        if not tok:
+            continue
+        if tok == "all":
+            for p in DEFAULT_PRECISIONS:
+                if p not in out:
+                    out.append(p)
+            continue
+        if tok not in DEFAULT_PRECISIONS:
+            raise ValueError(f"지원하지 않는 정밀도입니다: {tok!r} (지원: fp32, bf16, all)")
+        if tok not in out:
+            out.append(tok)
+    if not out:
+        return list(DEFAULT_PRECISIONS)
+    return out
+
+
 def get_arch_meta(arch_id: str) -> dict[str, Any]:
     return ARCH_BY_ID[resolve_arch_id(arch_id)]
 
@@ -235,12 +262,6 @@ def snap_envs(value: int, *, floor: int = 64, ceiling: int | None = None) -> int
 
 
 def choose_probe_graph_steps(arch_id: str, rollout: int) -> int:
-    meta = get_arch_meta(arch_id)
-    if not meta["uses_graph_steps"]:
-        for g in (64, 32, 16, 8, 4, 2, 1):
-            if g <= rollout and rollout % g == 0:
-                return g
-        return 0
     for g in (64, 32, 16, 8, 4, 2, 1):
         if g <= rollout and rollout % g == 0:
             return g
@@ -253,7 +274,6 @@ def choose_probe_minibatch(envs: int, rollout: int, max_mb: int | None = None) -
     target = max(4096, batch // 16)
     if max_mb is not None:
         target = min(target, int(max_mb))
-    # Largest power-of-2 <= target that divides batch
     mb = 1
     while mb * 2 <= target:
         mb *= 2
@@ -312,7 +332,6 @@ def build_calibrated_minibatches(
         return []
     max_batch = max(envs_list) * rollout
     cap = min(max_batch, max(1024, int(max_vram_minibatch)))
-    # Collect power-of-2 values that divide at least one (envs * rollout)
     pows: list[int] = []
     cur = 1024
     while cur <= cap:
@@ -321,10 +340,8 @@ def build_calibrated_minibatches(
                 pows.append(cur)
         cur *= 2
     if not pows:
-        # Fallback: largest divisor of max_batch <= cap
         p = choose_probe_minibatch(max(envs_list), rollout, max_mb=cap)
         pows = [p]
-    # Keep up to `max_count` highest/representative levels (always preserving the upper bound)
     if len(pows) > max_count:
         pows = pows[-max_count:]
     return sorted(set(pows))
@@ -404,8 +421,9 @@ def build_candidates(
     arch: str = "mlp_82",
     bf16: bool = False,
 ) -> list[dict[str, Any]]:
-    """Generate valid (arch, envs, minibatch, graph_steps) matrix entries for the given rollout."""
+    """Generate valid (arch, precision, envs, minibatch, graph_steps) matrix entries for the given rollout."""
     candidates: list[dict[str, Any]] = []
+    precision = "bf16" if bf16 else "fp32"
     for envs, minibatch, gsteps in itertools.product(envs_list, minibatch_list, graph_steps_list):
         if envs <= 0 or minibatch <= 0 or gsteps < 0:
             continue
@@ -416,6 +434,7 @@ def build_candidates(
             continue
         candidates.append({
             "arch": arch,
+            "precision": precision,
             "bf16": bool(bf16),
             "rollout": rollout,
             "envs": envs,
@@ -538,8 +557,9 @@ def run_single_trial(
 ) -> dict[str, Any]:
     arch = str(candidate.get("arch") or "mlp_82")
     bf16 = bool(candidate.get("bf16", False))
+    prec = "bf16" if bf16 else "fp32"
     run_name = (
-        f"bench_{arch}_r{candidate['rollout']}_e{candidate['envs']}"
+        f"bench_{arch}_{prec}_r{candidate['rollout']}_e{candidate['envs']}"
         f"_mb{candidate['minibatch']}_g{candidate['graph_steps']}_{trial_idx}"
     )
     cmd = [
@@ -632,6 +652,7 @@ def run_single_trial(
     return {
         **candidate,
         "arch": arch,
+        "precision": prec,
         "bf16": bf16,
         "status": status,
         "error": error_msg,
@@ -670,8 +691,10 @@ def probe_vram_ceiling(
     max_probe_envs: int | None = None,
     trial_runner=run_single_trial,
 ) -> dict[str, Any]:
-    """Phase 1: Pre-measure the maximum (envs, minibatch) that VRAM can accommodate for `arch_id`."""
+    """Phase 1: Pre-measure the maximum (envs, minibatch) that VRAM can accommodate for `(arch_id, bf16)`."""
     meta = get_arch_meta(arch_id)
+    prec = "bf16" if bf16 else "fp32"
+    prec_u = prec.upper()
     total_mib = int(gpu.get("totalMib") or 0)
     total_gib = float(gpu.get("totalGib") or 24.0)
     hard_max = int(meta["probe_hard_max_envs"])
@@ -694,6 +717,7 @@ def probe_vram_ceiling(
         probe_idx += 1
         cand = {
             "arch": arch_id,
+            "precision": prec,
             "bf16": bool(bf16),
             "rollout": rollout,
             "envs": int(envs),
@@ -703,7 +727,7 @@ def probe_vram_ceiling(
             "num_minibatches": (int(envs) * rollout) // int(minibatch),
         }
         print(
-            f"  [선측정/{phase_tag}] arch={arch_id} envs={envs} minibatch={minibatch} gsteps={gsteps} ...",
+            f"  [선측정/{phase_tag}] arch={arch_id} ({prec_u}) envs={envs} minibatch={minibatch} gsteps={gsteps} ...",
             flush=True,
         )
         res = trial_runner(
@@ -719,6 +743,7 @@ def probe_vram_ceiling(
         fits = _probe_fits_vram(res, vram_limit_pct)
         res_summary = {
             "phase": phase_tag,
+            "precision": prec,
             "envs": int(envs),
             "minibatch": int(minibatch),
             "graph_steps": gsteps,
@@ -808,6 +833,8 @@ def probe_vram_ceiling(
     if low_ok is None or best_ok_res is None:
         return {
             "arch": arch_id,
+            "precision": prec,
+            "bf16": bool(bf16),
             "enabled": True,
             "ok": False,
             "vramLimitPct": vram_limit_pct,
@@ -837,6 +864,8 @@ def probe_vram_ceiling(
 
     return {
         "arch": arch_id,
+        "precision": prec,
+        "bf16": bool(bf16),
         "enabled": True,
         "ok": True,
         "vramLimitPct": vram_limit_pct,
@@ -885,7 +914,7 @@ def evaluate_results(results: list[dict[str, Any]], max_vram_pct: float = 92.0) 
 def format_table(evaluated: list[dict[str, Any]], *, show_arch: bool = False) -> str:
     if show_arch:
         header = (
-            f"{'순위':>4} | {'모델':<15} | {'envs':>6} | {'minibatch':>9} | {'gsteps':>6} | "
+            f"{'순위':>4} | {'모델':<15} | {'정밀도':>4} | {'envs':>6} | {'minibatch':>9} | {'gsteps':>6} | "
             f"{'안정 FPS':>9} | {'VRAM':>13} | {'소요':>6} | {'평가 점수':>9} | 상태"
         )
     else:
@@ -900,8 +929,9 @@ def format_table(evaluated: list[dict[str, Any]], *, show_arch: bool = False) ->
         vram_s = f"{r['peakVramMib']}MiB({r['peakVramPct']:.0f}%)" if r["peakVramMib"] else "-"
         if show_arch:
             arch_s = str(r.get("arch") or "mlp_82")
+            prec_s = "BF16" if r.get("bf16") else "FP32"
             lines.append(
-                f"{rank_s:>4} | {arch_s:<15} | {r['envs']:>6} | {r['minibatch']:>9} | {r['graph_steps']:>6} | "
+                f"{rank_s:>4} | {arch_s:<15} | {prec_s:>4} | {r['envs']:>6} | {r['minibatch']:>9} | {r['graph_steps']:>6} | "
                 f"{r['steadyFps']:>9.1f} | {vram_s:>13} | {r['wallSec']:>5.1f}s | {r['score']:>9.1f} | {r['note']}"
             )
         else:
@@ -912,17 +942,31 @@ def format_table(evaluated: list[dict[str, Any]], *, show_arch: bool = False) ->
     return "\n".join(lines)
 
 
+def _iter_arch_precision_reports(arch_reports: dict[str, dict[str, Any]]):
+    """Yield `(arch_id, label, precision, prec_report)` for both v2 and v3 report shapes."""
+    for arch_id, rep in arch_reports.items():
+        label = rep.get("label") or arch_id
+        prec_map = rep.get("precisions")
+        if isinstance(prec_map, dict) and prec_map:
+            for prec, p_rep in prec_map.items():
+                if isinstance(p_rep, dict):
+                    yield arch_id, label, str(prec).lower(), p_rep
+        else:
+            prec = "bf16" if (rep.get("probe") or {}).get("bf16") else "fp32"
+            yield arch_id, label, prec, rep
+
+
 def format_arch_summary_table(arch_reports: dict[str, dict[str, Any]]) -> str:
     header = (
-        f"{'모델':<15} | {'선측정 최대 envs':>15} | {'최대 mb':>9} | {'보정 상한 envs':>13} | "
+        f"{'모델':<15} | {'정밀도':>4} | {'선측정 최대 envs':>15} | {'최대 mb':>9} | {'보정 상한 envs':>13} | "
         f"{'최적 envs':>9} | {'최적 mb':>9} | {'안정 FPS':>9} | {'피크 VRAM':>14}"
     )
     sep = "-" * len(header)
     lines = [header, sep]
-    for arch_id, rep in arch_reports.items():
-        probe = rep.get("probe") or {}
-        cal = rep.get("calibratedMatrix") or {}
-        win = rep.get("winner")
+    for arch_id, _label, prec, p_rep in _iter_arch_precision_reports(arch_reports):
+        probe = p_rep.get("probe") or {}
+        cal = p_rep.get("calibratedMatrix") or {}
+        win = p_rep.get("winner")
         max_e = str(probe.get("maxVramEnvs") or "-")
         max_mb = str(probe.get("maxVramMinibatch") or "-")
         cal_e = str(cal.get("calibratedMaxEnvs") or (max(cal["envs"]) if cal.get("envs") else "-"))
@@ -934,7 +978,7 @@ def format_arch_summary_table(arch_reports: dict[str, dict[str, Any]]) -> str:
         else:
             win_e = win_mb = fps_s = vram_s = "-"
         lines.append(
-            f"{arch_id:<15} | {max_e:>15} | {max_mb:>9} | {cal_e:>13} | "
+            f"{arch_id:<15} | {prec.upper():>4} | {max_e:>15} | {max_mb:>9} | {cal_e:>13} | "
             f"{win_e:>9} | {win_mb:>9} | {fps_s:>9} | {vram_s:>14}"
         )
     return "\n".join(lines)
@@ -943,30 +987,32 @@ def format_arch_summary_table(arch_reports: dict[str, dict[str, Any]]) -> str:
 def write_reports(
     gpu: dict[str, Any],
     args: argparse.Namespace,
+    precisions: list[str],
     arch_reports: dict[str, dict[str, Any]],
 ) -> None:
     FARM_STATE.mkdir(parents=True, exist_ok=True)
     all_results: list[dict[str, Any]] = []
-    for rep in arch_reports.values():
-        all_results.extend(rep.get("results") or [])
+    for _aid, _lbl, _prec, p_rep in _iter_arch_precision_reports(arch_reports):
+        all_results.extend(p_rep.get("results") or [])
 
     primary_winner = None
     if "mlp_82" in arch_reports and arch_reports["mlp_82"].get("winner"):
         primary_winner = arch_reports["mlp_82"]["winner"]
     else:
-        for rep in arch_reports.values():
-            if rep.get("winner"):
-                primary_winner = rep["winner"]
+        for _aid, _lbl, _prec, p_rep in _iter_arch_precision_reports(arch_reports):
+            if p_rep.get("winner"):
+                primary_winner = p_rep["winner"]
                 break
 
     payload = {
-        "version": 2,
+        "version": 3,
         "generatedAt": now_str(),
         "gpu": gpu,
         "track": args.map,
         "rollout": args.rollout,
         "rounds": args.rounds,
-        "bf16": bool(getattr(args, "bf16", False)),
+        "precisions": list(precisions),
+        "bf16": ("bf16" in precisions and "fp32" not in precisions),
         "maxVramPct": float(args.max_vram_pct),
         "vramHeadroomScale": float(getattr(args, "vram_headroom_scale", 1.0)),
         "winner": primary_winner,
@@ -975,42 +1021,40 @@ def write_reports(
     }
     REPORT_JSON_PATH.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
-    prec_label = "BF16" if getattr(args, "bf16", False) else "FP32"
+    prec_label = " / ".join(p.upper() for p in precisions)
     md = [
-        "# KartSim GPU 매트릭스 벤치마크 리포트 (모델별 VRAM 상한 보정)",
+        "# KartSim GPU 매트릭스 벤치마크 리포트 (모델·정밀도별 VRAM 상한 보정)",
         "",
         f"- **생성 시각**: {payload['generatedAt']}",
         f"- **GPU**: {gpu['name']} ({gpu['totalGib']} GiB / {gpu['totalMib']} MiB)",
         f"- **기준 설정**: `--map {args.map} --rollout {args.rollout} --rounds {args.rounds}` · 정밀도 **{prec_label}** · VRAM 상한 **{args.max_vram_pct:.1f}%**",
         "",
-        "## 모델별 선 측정 VRAM 최대치 & 최적 조합 요약",
+        "## 모델·정밀도별 선 측정 VRAM 최대치 & 최적 조합 요약",
         "",
-        "| 모델 | 설명 | 선 측정 최대 envs | 선 측정 최대 mb | 보정 상한 envs | 최적 envs | 최적 minibatch | graph-steps | 안정 FPS | 피크 VRAM |",
-        "| :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+        "| 모델 | 정밀도 | 설명 | 선 측정 최대 envs | 선 측정 최대 mb | 보정 상한 envs | 최적 envs | 최적 minibatch | graph-steps | 안정 FPS | 피크 VRAM |",
+        "| :--- | :---: | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
     ]
-    for arch_id, rep in arch_reports.items():
-        probe = rep.get("probe") or {}
-        cal = rep.get("calibratedMatrix") or {}
-        win = rep.get("winner")
-        label = rep.get("label") or arch_id
+    for arch_id, label, prec, p_rep in _iter_arch_precision_reports(arch_reports):
+        probe = p_rep.get("probe") or {}
+        cal = p_rep.get("calibratedMatrix") or {}
+        win = p_rep.get("winner")
         max_e = probe.get("maxVramEnvs") or "-"
         max_mb = probe.get("maxVramMinibatch") or "-"
         cal_e = cal.get("calibratedMaxEnvs") or (max(cal["envs"]) if cal.get("envs") else "-")
         if win:
             vram_s = f"{win['peakVramMib']} MiB ({win['peakVramPct']:.1f}%)" if win.get("peakVramMib") else "-"
             md.append(
-                f"| `{arch_id}` | {label} | {max_e} | {max_mb} | {cal_e} | "
+                f"| `{arch_id}` | **{prec.upper()}** | {label} | {max_e} | {max_mb} | {cal_e} | "
                 f"**{win['envs']}** | **{win['minibatch']}** | {win['graph_steps']} | **{win['steadyFps']:.1f}** | {vram_s} |"
             )
         else:
-            md.append(f"| `{arch_id}` | {label} | {max_e} | {max_mb} | {cal_e} | - | - | - | - | - |")
+            md.append(f"| `{arch_id}` | **{prec.upper()}** | {label} | {max_e} | {max_mb} | {cal_e} | - | - | - | - | - |")
 
-    for arch_id, rep in arch_reports.items():
-        label = rep.get("label") or arch_id
-        evaluated = rep.get("results") or []
+    for arch_id, label, prec, p_rep in _iter_arch_precision_reports(arch_reports):
+        evaluated = p_rep.get("results") or []
         md += [
             "",
-            f"## `{arch_id}` — {label}",
+            f"## `{arch_id}` ({prec.upper()}) — {label}",
             "",
             "| 순위 | envs | minibatch | graph-steps | 안정 FPS | 피크 VRAM | 소요(초) | 점수 | 비고 |",
             "| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :--- |",
@@ -1196,47 +1240,48 @@ def apply_from_saved_report(select_rank: int | None = None, auto_apply: bool = F
 
     gpu = report.get("gpu") or detect_gpu()
     track = str(report.get("track") or "village_R01")
-    bf16 = bool(report.get("bf16", False))
+    precisions = report.get("precisions") or (["bf16"] if report.get("bf16") else ["fp32"])
     arch_reports = report.get("archs")
 
     print(f"=== 저장된 벤치마크 결과 선택 ({report.get('generatedAt', '')}) ===")
-    print(f"GPU: {gpu.get('name', 'Unknown GPU')} ({gpu.get('totalGib', 0)} GiB) | 트랙: {track} | 정밀도: {'BF16' if bf16 else 'FP32'}")
+    print(f"GPU: {gpu.get('name', 'Unknown GPU')} ({gpu.get('totalGib', 0)} GiB) | 트랙: {track} | 정밀도: {'/'.join(p.upper() for p in precisions)}")
 
     if isinstance(arch_reports, dict) and arch_reports:
         print(format_arch_summary_table(arch_reports))
         applied = 0
-        for arch_id, rep in arch_reports.items():
-            evaluated = rep.get("results") or []
+        for arch_id, label, prec, p_rep in _iter_arch_precision_reports(arch_reports):
+            evaluated = p_rep.get("results") or []
             if not any(r.get("eligible") for r in evaluated):
                 continue
-            print(f"\n--- {arch_id} ({rep.get('label', arch_id)}) ---")
+            tag = f"{arch_id}/{prec.upper()}"
+            print(f"\n--- {tag} ({label}) ---")
             print(format_table(evaluated))
             try:
                 chosen = choose_result_to_apply(
-                    evaluated, select_rank=select_rank, auto_apply=auto_apply, arch_label=arch_id
+                    evaluated, select_rank=select_rank, auto_apply=auto_apply, arch_label=tag
                 )
             except ValueError as exc:
                 print(f"오류: {exc}", file=sys.stderr)
                 return 2
             if chosen:
-                cal = rep.get("calibratedMatrix") or {}
+                cal = p_rep.get("calibratedMatrix") or {}
                 saved = save_gpu_profile(
                     gpu,
                     chosen,
                     track,
                     arch=arch_id,
-                    bf16=bf16,
-                    probe=rep.get("probe"),
+                    bf16=(prec == "bf16"),
+                    probe=p_rep.get("probe"),
                     calibrated_max_envs=cal.get("calibratedMaxEnvs"),
                 )
                 applied += 1
                 print(
-                    f"[적용 완료] {arch_id} #{chosen['rank']} -> envs={saved['envs']}, "
+                    f"[적용 완료] {tag} #{chosen['rank']} -> envs={saved['envs']}, "
                     f"minibatch={saved['minibatch']}, graph-steps={saved['graph_steps']}"
                 )
         if applied:
-            print(f"\n총 {applied}개 모델 프로파일이 {GPU_PROFILE_PATH} 에 저장되었습니다.")
-            print("허브(start.bat)를 재시작하거나 새 작업을 시작하면 모델별 설정이 자동 적용됩니다.")
+            print(f"\n총 {applied}개 모델·정밀도 프로파일이 {GPU_PROFILE_PATH} 에 저장되었습니다.")
+            print("허브(start.bat)를 재시작하거나 새 작업을 시작하면 모델·정밀도별 설정이 자동 적용됩니다.")
         return 0
 
     evaluated = report.get("results") or []
@@ -1248,7 +1293,13 @@ def apply_from_saved_report(select_rank: int | None = None, auto_apply: bool = F
         return 2
     if not chosen:
         return 0
-    saved = save_gpu_profile(gpu, chosen, track, arch=str(chosen.get("arch") or "mlp_82"), bf16=bf16)
+    saved = save_gpu_profile(
+        gpu,
+        chosen,
+        track,
+        arch=str(chosen.get("arch") or "mlp_82"),
+        bf16=bool(chosen.get("bf16") or report.get("bf16")),
+    )
     print(
         f"\n[적용 완료] #{chosen['rank']} 조합이 {GPU_PROFILE_PATH} 에 저장되었습니다 "
         f"(GPU: {saved['gpu']}, envs={saved['envs']}, rollout={saved['rollout']}, "
@@ -1260,7 +1311,7 @@ def apply_from_saved_report(select_rank: int | None = None, auto_apply: bool = F
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap = argparse.ArgumentParser(
-        description="KartSim 모델별(MLP/MLP XL/Pro 137/Pro 137 XL/Foundation/Foundation XL) VRAM 선 측정 및 GPU 매트릭스 벤치마크 도구"
+        description="KartSim 모델·정밀도별(FP32/BF16 · MLP/MLP XL/Pro 137/Pro 137 XL/Foundation/Foundation XL) VRAM 선 측정 및 GPU 매트릭스 벤치마크 도구"
     )
     ap.add_argument(
         "--archs",
@@ -1271,9 +1322,14 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
             "별칭 mlp, mlp_xl, pro_137, pro_137_xl, foundation, foundation_xl 지원)"
         ),
     )
+    ap.add_argument(
+        "--precisions",
+        default="",
+        help="측정할 정밀도 목록(쉼표 구분: fp32, bf16, all; 기본: fp32,bf16 모두 측정)",
+    )
     ap.add_argument("--map", default="village_R01", help="벤치마크 기준 트랙 ID (기본: village_R01)")
     ap.add_argument("--rollout", type=int, default=256, help="고정 rollout 스텝 수 (기본: 256)")
-    ap.add_argument("--bf16", action="store_true", help="BF16 혼합정밀도 모드로 벤치마크 및 프로파일 저장")
+    ap.add_argument("--bf16", action="store_true", help="--precisions 미지정 시 BF16만 단독 측정 (호환 옵션)")
     ap.add_argument("--envs-list", default="", help="테스트할 --envs 쉼표 구분 목록 (선 측정 활성화 시 측정 상한으로 자동 보정)")
     ap.add_argument("--minibatch-list", default="", help="테스트할 --minibatch 쉼표 구분 목록 (선 측정 활성화 시 측정 상한으로 자동 보정)")
     ap.add_argument("--graph-steps-list", default="", help="테스트할 --graph-steps 쉼표 구분 목록 (비우면 아키텍처별 자동 선택)")
@@ -1284,7 +1340,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--vram-probe",
         action=argparse.BooleanOptionalAction,
         default=True,
-        help="본 매트릭스 전에 모델별 VRAM 최대 수용치를 선 측정하고 상한을 자동 보정 (기본: 켜짐)",
+        help="본 매트릭스 전에 모델·정밀도별 VRAM 최대 수용치를 선 측정하고 상한을 자동 보정 (기본: 켜짐)",
     )
     ap.add_argument("--probe-rounds", type=int, default=2, help="선 측정(VRAM 상한 탐색) 트라이얼당 라운드 수 (기본: 2)")
     ap.add_argument("--probe-timeout", type=float, default=90.0, help="선 측정 트라이얼당 제한 시간(초, 기본: 90)")
@@ -1302,10 +1358,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="특정 envs에서 OOM 발생 시 그 이상 envs 조합 자동 건너뛰기 (기본: 켜짐)",
     )
     ap.add_argument("--apply", action="store_true", help="벤치마크 완료 후 선택한 조합을 webclone/farm/state/gpu-profile.json에 적용")
-    ap.add_argument("--auto-apply", action="store_true", help="대화형 선택 없이 모델별 1위 조합을 즉시 자동 적용")
+    ap.add_argument("--auto-apply", action="store_true", help="대화형 선택 없이 모델·정밀도별 1위 조합을 즉시 자동 적용")
     ap.add_argument("--select-rank", type=int, default=None, help="대화형 입력 대신 지정한 순위 번호(예: 1, 2, 3 / 0=미적용)를 바로 적용")
     ap.add_argument("--select-from-report", action="store_true", help="벤치마크를 다시 돌리지 않고 마지막 리포트에서 순위를 골라 적용")
-    ap.add_argument("--dry-run", action="store_true", help="실제 실행 없이 모델별 선 측정 계획 및 예상 매트릭스 출력")
+    ap.add_argument("--dry-run", action="store_true", help="실제 실행 없이 모델·정밀도별 선 측정 계획 및 예상 매트릭스 출력")
     ap.add_argument("--show-profile", action="store_true", help="현재 저장된 GPU 프로파일 출력 후 종료")
     ap.add_argument("--reset-profile", action="store_true", help="저장된 GPU 프로파일 삭제(기본 자동 설정 복원)")
     return ap.parse_args(argv)
@@ -1331,6 +1387,7 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         arch_ids = parse_arch_list(args.archs)
+        precisions = parse_precision_list(args.precisions, bf16_flag=bool(args.bf16))
     except ValueError as exc:
         print(f"오류: {exc}", file=sys.stderr)
         return 2
@@ -1344,12 +1401,12 @@ def main(argv: list[str] | None = None) -> int:
     user_mb = parse_int_list(args.minibatch_list) if args.minibatch_list else None
     user_gs = parse_int_list(args.graph_steps_list) if args.graph_steps_list else None
     total_gib = float(gpu["totalGib"] or 24.0)
-    prec_label = "BF16" if args.bf16 else "FP32"
+    prec_label = ", ".join(p.upper() for p in precisions)
 
-    print(f"=== KartSim GPU 매트릭스 벤치마크 (rollout={args.rollout}, {prec_label}) ===")
+    print(f"=== KartSim GPU 매트릭스 벤치마크 (rollout={args.rollout}, 정밀도={prec_label}) ===")
     print(f"GPU: {gpu['name']} ({gpu['totalGib']} GiB / {gpu['totalMib']} MiB)")
     print(f"트랙: {args.map} | 본 측정 라운드: {args.rounds} | VRAM 선 측정: {'ON' if args.vram_probe else 'OFF'} (상한 {args.max_vram_pct:.1f}%)")
-    print(f"대상 모델 ({len(arch_ids)}종): {', '.join(arch_ids)}")
+    print(f"대상 모델 ({len(arch_ids)}종 × {len(precisions)}정밀도 = {len(arch_ids) * len(precisions)}세트): {', '.join(arch_ids)}")
 
     if args.dry_run:
         for arch_id in arch_ids:
@@ -1360,219 +1417,261 @@ def main(argv: list[str] | None = None) -> int:
             envs_preview = user_envs or def_e
             mb_preview = user_mb or def_mb
             gs_preview = user_gs or def_gs
-            cands = build_candidates(args.rollout, envs_preview, mb_preview, gs_preview, arch=arch_id, bf16=args.bf16)
-            print(f"\n[{arch_id}] {meta['label']}")
-            if args.vram_probe:
-                print(
-                    f"  1단계 선 측정 계획: 시작 envs={seed}, 최대 탐색={hard_cap}, "
-                    f"probe-rounds={args.probe_rounds}, VRAM 상한={args.max_vram_pct:.1f}%, "
-                    f"상한 보정 계수={args.vram_headroom_scale:.2f}"
+            print(f"\n[{arch_id}] {meta['label']} | 정밀도: {prec_label}")
+            for prec in precisions:
+                cands = build_candidates(
+                    args.rollout, envs_preview, mb_preview, gs_preview, arch=arch_id, bf16=(prec == "bf16")
                 )
-            print(f"  예시 매트릭스 ({len(cands)}개): envs={envs_preview} | minibatch={mb_preview} | graph-steps={gs_preview}")
+                if args.vram_probe:
+                    print(
+                        f"  ({prec.upper()}) 1단계 선 측정: 시작 envs={seed}, 최대 탐색={hard_cap}, "
+                        f"probe-rounds={args.probe_rounds}, VRAM 상한={args.max_vram_pct:.1f}%, "
+                        f"상한 보정 계수={args.vram_headroom_scale:.2f} | 예시 매트릭스 {len(cands)}개"
+                    )
+                else:
+                    print(
+                        f"  ({prec.upper()}) 예시 매트릭스 ({len(cands)}개): "
+                        f"envs={envs_preview} | minibatch={mb_preview} | graph-steps={gs_preview}"
+                    )
         return 0
 
     arch_reports: dict[str, dict[str, Any]] = {}
+    total_sets = len(arch_ids) * len(precisions)
+    set_num = 0
+
     with tempfile.TemporaryDirectory(prefix="kart_gpu_bench_") as td:
         tmp_root = Path(td)
-        for arch_num, arch_id in enumerate(arch_ids, 1):
+        for arch_id in arch_ids:
             meta = get_arch_meta(arch_id)
-            print(f"\n================ [{arch_num}/{len(arch_ids)}] {arch_id} — {meta['label']} ================", flush=True)
+            prec_reports: dict[str, dict[str, Any]] = {}
 
-            probe_info: dict[str, Any] = {"arch": arch_id, "enabled": bool(args.vram_probe), "ok": False}
-            if args.vram_probe:
-                probe_info = probe_vram_ceiling(
-                    arch_id=arch_id,
-                    python_exe=sys.executable,
-                    track=args.map,
-                    rollout=args.rollout,
-                    bf16=bool(args.bf16),
-                    gpu=gpu,
-                    probe_rounds=max(1, int(args.probe_rounds)),
-                    probe_timeout_s=min(float(args.timeout), float(args.probe_timeout)),
-                    vram_limit_pct=float(args.max_vram_pct),
-                    tmp_root=tmp_root,
-                    max_probe_envs=int(args.max_probe_envs) if args.max_probe_envs > 0 else None,
+            for prec in precisions:
+                set_num += 1
+                use_bf16 = (prec == "bf16")
+                tag = f"{arch_id}/{prec.upper()}"
+                print(
+                    f"\n================ [{set_num}/{total_sets}] {tag} — {meta['label']} ================",
+                    flush=True,
                 )
-                if not probe_info.get("ok"):
-                    print(
-                        f"  [경고] {arch_id} 선 측정에서 VRAM 수용 가능한 최소 envs를 찾지 못해 이 모델을 건너뜁니다.",
-                        file=sys.stderr,
-                        flush=True,
+
+                probe_info: dict[str, Any] = {
+                    "arch": arch_id,
+                    "precision": prec,
+                    "bf16": use_bf16,
+                    "enabled": bool(args.vram_probe),
+                    "ok": False,
+                }
+                if args.vram_probe:
+                    probe_info = probe_vram_ceiling(
+                        arch_id=arch_id,
+                        python_exe=sys.executable,
+                        track=args.map,
+                        rollout=args.rollout,
+                        bf16=use_bf16,
+                        gpu=gpu,
+                        probe_rounds=max(1, int(args.probe_rounds)),
+                        probe_timeout_s=min(float(args.timeout), float(args.probe_timeout)),
+                        vram_limit_pct=float(args.max_vram_pct),
+                        tmp_root=tmp_root,
+                        max_probe_envs=int(args.max_probe_envs) if args.max_probe_envs > 0 else None,
                     )
-                    arch_reports[arch_id] = {
-                        "arch": arch_id,
-                        "label": meta["label"],
-                        "probe": probe_info,
-                        "calibratedMatrix": {"envs": [], "minibatch": [], "graph_steps": [], "calibratedMaxEnvs": 0},
-                        "winner": None,
-                        "results": [],
-                    }
-                    continue
+                    if not probe_info.get("ok"):
+                        print(
+                            f"  [경고] {tag} 선 측정에서 VRAM 수용 가능한 최소 envs를 찾지 못해 이 세트를 건너뜁니다.",
+                            file=sys.stderr,
+                            flush=True,
+                        )
+                        prec_reports[prec] = {
+                            "arch": arch_id,
+                            "precision": prec,
+                            "bf16": use_bf16,
+                            "probe": probe_info,
+                            "calibratedMatrix": {"envs": [], "minibatch": [], "graph_steps": [], "calibratedMaxEnvs": 0},
+                            "winner": None,
+                            "results": [],
+                        }
+                        continue
 
-                envs_list, mb_list, gs_list, calibrated_max_envs = calibrate_matrix_from_ceiling(
-                    arch_id=arch_id,
-                    rollout=args.rollout,
-                    total_gib=total_gib,
-                    max_vram_envs=int(probe_info["maxVramEnvs"]),
-                    max_vram_minibatch=int(probe_info["maxVramMinibatch"]),
-                    headroom_scale=float(args.vram_headroom_scale),
-                    user_envs_list=user_envs,
-                    user_mb_list=user_mb,
-                    user_gs_list=user_gs,
-                )
-                print(
-                    f"  [상한 보정 완료] {arch_id}: 선 측정 최대 envs={probe_info['maxVramEnvs']} "
-                    f"(minibatch={probe_info['maxVramMinibatch']}, VRAM={probe_info['peakVramMib']} MiB / {probe_info['peakVramPct']:.1f}%) "
-                    f"-> 보정 상한 envs={calibrated_max_envs}",
-                    flush=True,
-                )
-            else:
-                def_e, def_mb, def_gs = default_matrix_for_vram(total_gib, args.rollout, arch_id=arch_id)
-                envs_list = user_envs or def_e
-                mb_list = user_mb or def_mb
-                gs_list = user_gs or def_gs
-                calibrated_max_envs = max(envs_list) if envs_list else 0
-
-            candidates = build_candidates(
-                args.rollout, envs_list, mb_list, gs_list, arch=arch_id, bf16=bool(args.bf16)
-            )
-            print(
-                f"  [2단계 본 측정] {arch_id} 조합 {len(candidates)}개 | "
-                f"envs={envs_list} | minibatch={mb_list} | graph-steps={gs_list}",
-                flush=True,
-            )
-
-            results: list[dict[str, Any]] = []
-            oom_envs_ceiling: int | None = None
-            consecutive_errors = 0
-            printed_detail_errors: set[str] = set()
-
-            for idx, cand in enumerate(candidates, 1):
-                if args.prune_oom and oom_envs_ceiling is not None and cand["envs"] >= oom_envs_ceiling:
-                    results.append({
-                        **cand,
-                        "status": "skipped_oom",
-                        "error": f"envs>={oom_envs_ceiling} OOM으로 자동 건너뜀",
-                        "roundsCompleted": 0,
-                        "steadyFps": 0.0,
-                        "warmupFps": 0.0,
-                        "fpsCv": 0.0,
-                        "peakVramMib": 0,
-                        "peakVramPct": 0.0,
-                        "wallSec": 0.0,
-                    })
-                    continue
-                print(
-                    f"  [{arch_id} {idx}/{len(candidates)}] 측정 중: envs={cand['envs']} minibatch={cand['minibatch']} "
-                    f"graph-steps={cand['graph_steps']} ...",
-                    flush=True,
-                )
-                res = run_single_trial(
-                    sys.executable,
-                    args.map,
-                    cand,
-                    args.rounds,
-                    args.timeout,
-                    gpu["totalMib"],
-                    tmp_root,
-                    arch_num * 1000 + idx,
-                )
-                results.append(res)
-                if res["status"] == "ok":
-                    consecutive_errors = 0
+                    envs_list, mb_list, gs_list, calibrated_max_envs = calibrate_matrix_from_ceiling(
+                        arch_id=arch_id,
+                        rollout=args.rollout,
+                        total_gib=total_gib,
+                        max_vram_envs=int(probe_info["maxVramEnvs"]),
+                        max_vram_minibatch=int(probe_info["maxVramMinibatch"]),
+                        headroom_scale=float(args.vram_headroom_scale),
+                        user_envs_list=user_envs,
+                        user_mb_list=user_mb,
+                        user_gs_list=user_gs,
+                    )
                     print(
-                        f"    -> 안정 FPS={res['steadyFps']:.1f} | 피크 VRAM={res['peakVramMib']} MiB ({res['peakVramPct']:.1f}%) "
-                        f"| 소요={res['wallSec']:.1f}s",
+                        f"  [상한 보정 완료] {tag}: 선 측정 최대 envs={probe_info['maxVramEnvs']} "
+                        f"(minibatch={probe_info['maxVramMinibatch']}, VRAM={probe_info['peakVramMib']} MiB / {probe_info['peakVramPct']:.1f}%) "
+                        f"-> 보정 상한 envs={calibrated_max_envs}",
                         flush=True,
                     )
                 else:
-                    print(f"    -> 실패 ({res['status']}): {res['error']}", flush=True)
-                    if res["status"] == "oom":
-                        consecutive_errors = 0
-                        if oom_envs_ceiling is None or cand["envs"] < oom_envs_ceiling:
-                            oom_envs_ceiling = cand["envs"]
-                    else:
-                        tail_lines = res.get("errorTail") or []
-                        err_key = res["error"]
-                        if tail_lines and err_key not in printed_detail_errors:
-                            printed_detail_errors.add(err_key)
-                            print("    --- train.py 상세 로그 (마지막 12줄) ---", flush=True)
-                            for tl in tail_lines:
-                                print(f"    | {tl}", flush=True)
-                            print("    ---------------------------------------", flush=True)
-                        consecutive_errors += 1
-                        if consecutive_errors >= 3 and not any(r["status"] == "ok" for r in results):
-                            print(
-                                f"\n[중단] {arch_id} 연속 3회 일반 오류로 나머지 조합을 중단합니다.",
-                                file=sys.stderr,
-                                flush=True,
-                            )
-                            break
+                    def_e, def_mb, def_gs = default_matrix_for_vram(total_gib, args.rollout, arch_id=arch_id)
+                    envs_list = user_envs or def_e
+                    mb_list = user_mb or def_mb
+                    gs_list = user_gs or def_gs
+                    calibrated_max_envs = max(envs_list) if envs_list else 0
 
-            evaluated = evaluate_results(results, max_vram_pct=args.max_vram_pct)
-            winner = evaluated[0] if evaluated and evaluated[0]["eligible"] else None
+                candidates = build_candidates(
+                    args.rollout, envs_list, mb_list, gs_list, arch=arch_id, bf16=use_bf16
+                )
+                print(
+                    f"  [2단계 본 측정] {tag} 조합 {len(candidates)}개 | "
+                    f"envs={envs_list} | minibatch={mb_list} | graph-steps={gs_list}",
+                    flush=True,
+                )
+
+                results: list[dict[str, Any]] = []
+                oom_envs_ceiling: int | None = None
+                consecutive_errors = 0
+                printed_detail_errors: set[str] = set()
+
+                for idx, cand in enumerate(candidates, 1):
+                    if args.prune_oom and oom_envs_ceiling is not None and cand["envs"] >= oom_envs_ceiling:
+                        results.append({
+                            **cand,
+                            "status": "skipped_oom",
+                            "error": f"envs>={oom_envs_ceiling} OOM으로 자동 건너뜀",
+                            "roundsCompleted": 0,
+                            "steadyFps": 0.0,
+                            "warmupFps": 0.0,
+                            "fpsCv": 0.0,
+                            "peakVramMib": 0,
+                            "peakVramPct": 0.0,
+                            "wallSec": 0.0,
+                        })
+                        continue
+                    print(
+                        f"  [{tag} {idx}/{len(candidates)}] 측정 중: envs={cand['envs']} minibatch={cand['minibatch']} "
+                        f"graph-steps={cand['graph_steps']} ...",
+                        flush=True,
+                    )
+                    res = run_single_trial(
+                        sys.executable,
+                        args.map,
+                        cand,
+                        args.rounds,
+                        args.timeout,
+                        gpu["totalMib"],
+                        tmp_root,
+                        set_num * 1000 + idx,
+                    )
+                    results.append(res)
+                    if res["status"] == "ok":
+                        consecutive_errors = 0
+                        print(
+                            f"    -> 안정 FPS={res['steadyFps']:.1f} | 피크 VRAM={res['peakVramMib']} MiB ({res['peakVramPct']:.1f}%) "
+                            f"| 소요={res['wallSec']:.1f}s",
+                            flush=True,
+                        )
+                    else:
+                        print(f"    -> 실패 ({res['status']}): {res['error']}", flush=True)
+                        if res["status"] == "oom":
+                            consecutive_errors = 0
+                            if oom_envs_ceiling is None or cand["envs"] < oom_envs_ceiling:
+                                oom_envs_ceiling = cand["envs"]
+                        else:
+                            tail_lines = res.get("errorTail") or []
+                            err_key = res["error"]
+                            if tail_lines and err_key not in printed_detail_errors:
+                                printed_detail_errors.add(err_key)
+                                print("    --- train.py 상세 로그 (마지막 12줄) ---", flush=True)
+                                for tl in tail_lines:
+                                    print(f"    | {tl}", flush=True)
+                                print("    ---------------------------------------", flush=True)
+                            consecutive_errors += 1
+                            if consecutive_errors >= 3 and not any(r["status"] == "ok" for r in results):
+                                print(
+                                    f"\n[중단] {tag} 연속 3회 일반 오류로 나머지 조합을 중단합니다.",
+                                    file=sys.stderr,
+                                    flush=True,
+                                )
+                                break
+
+                evaluated = evaluate_results(results, max_vram_pct=args.max_vram_pct)
+                winner = evaluated[0] if evaluated and evaluated[0]["eligible"] else None
+                prec_reports[prec] = {
+                    "arch": arch_id,
+                    "precision": prec,
+                    "bf16": use_bf16,
+                    "probe": probe_info,
+                    "calibratedMatrix": {
+                        "envs": envs_list,
+                        "minibatch": mb_list,
+                        "graph_steps": gs_list,
+                        "calibratedMaxEnvs": calibrated_max_envs,
+                    },
+                    "winner": winner,
+                    "results": evaluated,
+                }
+                print(f"\n  [{tag} 순위]")
+                print(format_table(evaluated))
+
+            primary_prec = "fp32" if "fp32" in prec_reports else next(iter(prec_reports))
+            primary_rep = prec_reports[primary_prec]
             arch_reports[arch_id] = {
                 "arch": arch_id,
                 "label": meta["label"],
-                "probe": probe_info,
-                "calibratedMatrix": {
-                    "envs": envs_list,
-                    "minibatch": mb_list,
-                    "graph_steps": gs_list,
-                    "calibratedMaxEnvs": calibrated_max_envs,
-                },
-                "winner": winner,
-                "results": evaluated,
+                "precisions": prec_reports,
+                "probe": primary_rep["probe"],
+                "calibratedMatrix": primary_rep["calibratedMatrix"],
+                "winner": primary_rep["winner"],
+                "results": primary_rep["results"],
             }
-            print(f"\n  [{arch_id} 순위]")
-            print(format_table(evaluated))
 
-    write_reports(gpu, args, arch_reports)
+    write_reports(gpu, args, precisions, arch_reports)
 
-    print("\n================ 모델별 GPU 벤치마크 최종 요약 ================")
+    print("\n================ 모델·정밀도별 GPU 벤치마크 최종 요약 ================")
     print(format_arch_summary_table(arch_reports))
     print(f"\n리포트 저장 완료: {REPORT_MD_PATH}")
 
-    winners = {aid: rep["winner"] for aid, rep in arch_reports.items() if rep.get("winner")}
-    if not winners:
+    has_any_winner = any(
+        p_rep.get("winner") for _aid, _lbl, _prec, p_rep in _iter_arch_precision_reports(arch_reports)
+    )
+    if not has_any_winner:
         print("경고: 적용 가능한 유효 조합이 없습니다. VRAM 상한이나 조합 범위를 낮춰 다시 시도하세요.", file=sys.stderr)
         return 3
 
     if args.apply or args.auto_apply or args.select_rank is not None:
         applied_count = 0
-        for arch_id, rep in arch_reports.items():
-            evaluated = rep.get("results") or []
+        for arch_id, _label, prec, p_rep in _iter_arch_precision_reports(arch_reports):
+            evaluated = p_rep.get("results") or []
             if not any(r.get("eligible") for r in evaluated):
                 continue
+            tag = f"{arch_id}/{prec.upper()}"
             try:
                 chosen = choose_result_to_apply(
                     evaluated,
                     select_rank=args.select_rank,
                     auto_apply=args.auto_apply,
-                    arch_label=arch_id,
+                    arch_label=tag,
                 )
             except ValueError as exc:
-                print(f"오류 ({arch_id}): {exc}", file=sys.stderr)
+                print(f"오류 ({tag}): {exc}", file=sys.stderr)
                 return 2
             if chosen:
-                cal = rep.get("calibratedMatrix") or {}
+                cal = p_rep.get("calibratedMatrix") or {}
                 saved = save_gpu_profile(
                     gpu,
                     chosen,
                     args.map,
                     arch=arch_id,
-                    bf16=bool(args.bf16),
-                    probe=rep.get("probe"),
+                    bf16=(prec == "bf16"),
+                    probe=p_rep.get("probe"),
                     calibrated_max_envs=cal.get("calibratedMaxEnvs"),
                 )
                 applied_count += 1
                 print(
-                    f"[적용 완료] {arch_id} #{chosen['rank']} -> envs={saved['envs']}, "
+                    f"[적용 완료] {tag} #{chosen['rank']} -> envs={saved['envs']}, "
                     f"rollout={saved['rollout']}, minibatch={saved['minibatch']}, graph-steps={saved['graph_steps']}"
                 )
         if applied_count:
-            print(f"\n총 {applied_count}개 모델 프로파일이 {GPU_PROFILE_PATH} 에 저장되었습니다.")
-            print("허브(start.bat)를 재시작하거나 새 작업을 시작하면 모델별 설정이 자동 적용됩니다.")
+            print(f"\n총 {applied_count}개 모델·정밀도 프로파일이 {GPU_PROFILE_PATH} 에 저장되었습니다.")
+            print("허브(start.bat)를 재시작하거나 새 작업을 시작하면 모델·정밀도별 설정이 자동 적용됩니다.")
     else:
         print("원하는 순위를 적용하려면 --apply 또는 --select-from-report 옵션을 사용해 주세요.")
     return 0

@@ -259,7 +259,8 @@ def _read_oom_limits():
                 e = int(row.get("envs") or 0)
                 m = int(row.get("minibatch") or 0)
                 if e > 0 and m > 0:
-                    oom[prec].append([e, m])
+                    row_prec = "bf16" if (row.get("bf16") or str(row.get("precision", "")).lower() == "bf16") else prec
+                    oom[row_prec].append([e, m])
     return oom
 
 
