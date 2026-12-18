@@ -380,7 +380,7 @@ def evaluate_critic_trace(name, which="best"):
                 "--race", "--races", "1",
                 "--map", track, "--kart", str(kart),
                 "--init", str(checkpoint),
-                "--name", str(scratch / "race"),
+                "--name", re.sub(r"[^A-Za-z0-9._-]", "_", name)[:64] or "critic-eval",
                 "--critic-trace", str(trace_path),
                 "--device", "cpu", "--torch-threads", "1", "--inference-threads", "1",
                 "--repeat", repeat,
