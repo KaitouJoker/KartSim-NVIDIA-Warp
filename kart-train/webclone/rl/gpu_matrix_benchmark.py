@@ -67,6 +67,8 @@ BENCHMARK_ARCHS: tuple[dict[str, Any], ...] = (
         "probe_hard_max_envs": 131072,
         "min_envs": 256,
         "max_probe_minibatch": 4194304,
+        "probe_timeout_s": 90.0,
+        "trial_timeout_s": 180.0,
     },
     {
         "id": "mlp_82_wide",
@@ -74,9 +76,11 @@ BENCHMARK_ARCHS: tuple[dict[str, Any], ...] = (
         "aliases": ("mlp_xl", "mlp-xl", "mlp xl", "mlp_82_wide", "mlp_wide", "mlpxl"),
         "uses_graph_steps": False,
         "probe_seed_envs": ((10.5, 1024), (18.5, 2048), (28.5, 4096), (9999.0, 8192)),
-        "probe_hard_max_envs": 65536,
+        "probe_hard_max_envs": 131072,
         "min_envs": 256,
         "max_probe_minibatch": 2097152,
+        "probe_timeout_s": 120.0,
+        "trial_timeout_s": 240.0,
     },
     {
         "id": "pro_137",
@@ -87,6 +91,8 @@ BENCHMARK_ARCHS: tuple[dict[str, Any], ...] = (
         "probe_hard_max_envs": 32768,
         "min_envs": 128,
         "max_probe_minibatch": 1048576,
+        "probe_timeout_s": 180.0,
+        "trial_timeout_s": 360.0,
     },
     {
         "id": "pro_137_xl",
@@ -97,6 +103,8 @@ BENCHMARK_ARCHS: tuple[dict[str, Any], ...] = (
         "probe_hard_max_envs": 32768,
         "min_envs": 128,
         "max_probe_minibatch": 1048576,
+        "probe_timeout_s": 180.0,
+        "trial_timeout_s": 360.0,
     },
     {
         "id": "foundation_base",
@@ -107,6 +115,8 @@ BENCHMARK_ARCHS: tuple[dict[str, Any], ...] = (
         "probe_hard_max_envs": 16384,
         "min_envs": 64,
         "max_probe_minibatch": 524288,
+        "probe_timeout_s": 240.0,
+        "trial_timeout_s": 480.0,
     },
     {
         "id": "foundation_xl",
@@ -117,6 +127,8 @@ BENCHMARK_ARCHS: tuple[dict[str, Any], ...] = (
         "probe_hard_max_envs": 16384,
         "min_envs": 64,
         "max_probe_minibatch": 524288,
+        "probe_timeout_s": 240.0,
+        "trial_timeout_s": 480.0,
     },
 )
 
@@ -133,6 +145,23 @@ DEFAULT_ARCH_IDS: tuple[str, ...] = tuple(spec["id"] for spec in BENCHMARK_ARCHS
 
 def now_str() -> str:
     return dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+
+def resolve_timeouts_for_arch(
+    arch_id: str,
+    *,
+    timeout_override: float = 0.0,
+    probe_timeout_override: float = 0.0,
+) -> tuple[float, float]:
+    """Return (probe_timeout_s, trial_timeout_s) for an architecture, honoring explicit CLI overrides."""
+    meta = ARCH_BY_ID.get(arch_id) or BENCHMARK_ARCHS[0]
+    trial_t = float(timeout_override) if float(timeout_override) > 0 else float(meta.get("trial_timeout_s", 180.0))
+    probe_t = (
+        float(probe_timeout_override)
+        if float(probe_timeout_override) > 0
+        else float(meta.get("probe_timeout_s", 90.0))
+    )
+    return min(trial_t, probe_t), trial_t
 
 
 def resolve_arch_id(raw: str) -> str:
@@ -524,14 +553,19 @@ def extract_failure_reason(stdout: str, stderr: str, rc: int) -> tuple[str, list
             if not ln[:1].isspace():
                 return stripped[:240], tb_block[-12:]
 
-    for stream in (stderr, stdout):
-        s_lines = [ln.strip() for ln in stream.splitlines() if ln.strip()]
-        for ln in reversed(s_lines):
-            if ln.startswith("RESULT shortcutEntries="):
-                continue
-            return ln[:240], lines[-12:]
+    stderr_lines = [ln.strip() for ln in stderr.splitlines() if ln.strip()]
+    for ln in reversed(stderr_lines):
+        if ln.startswith("RESULT shortcutEntries="):
+            continue
+        return f"exit code {rc}: {ln[:200]}", (stderr_lines[-15:] or lines[-15:])
 
-    return f"exit code {rc}", lines[-12:]
+    stdout_lines = [ln.strip() for ln in stdout.splitlines() if ln.strip()]
+    for ln in reversed(stdout_lines):
+        if ln.startswith("RESULT shortcutEntries="):
+            continue
+        return f"exit code {rc} (no stderr; last stdout: {ln[:160]})", lines[-15:]
+
+    return f"exit code {rc}", lines[-15:]
 
 
 def build_trial_env() -> dict[str, str]:
@@ -649,14 +683,17 @@ def run_single_trial(
 
     shutil.rmtree(tmp_root / run_name, ignore_errors=True)
 
+    stderr_tail = [ln.rstrip() for ln in stderr.splitlines() if ln.strip()][-15:]
     return {
         **candidate,
         "arch": arch,
         "precision": prec,
         "bf16": bf16,
         "status": status,
+        "returnCode": rc,
         "error": error_msg,
         "errorTail": error_tail,
+        "stderrTail": stderr_tail,
         "roundsCompleted": len(fps_series),
         "steadyFps": steady_fps,
         "warmupFps": warmup_fps,
@@ -1334,7 +1371,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--minibatch-list", default="", help="테스트할 --minibatch 쉼표 구분 목록 (선 측정 활성화 시 측정 상한으로 자동 보정)")
     ap.add_argument("--graph-steps-list", default="", help="테스트할 --graph-steps 쉼표 구분 목록 (비우면 아키텍처별 자동 선택)")
     ap.add_argument("--rounds", type=int, default=6, help="본 매트릭스 조합당 PPO 라운드 수 (1라운드는 워밍업 제외, 기본: 6)")
-    ap.add_argument("--timeout", type=float, default=180.0, help="조합당 최대 제한 시간(초, 기본: 180)")
+    ap.add_argument("--timeout", type=float, default=0.0, help="조합당 최대 제한 시간(초, 0=모델별 자동: MLP 180s / MLP XL 240s / Pro 360s / Foundation 480s)")
     ap.add_argument("--max-vram-pct", type=float, default=92.0, help="안전 VRAM 상한 백분율 (선 측정 및 평가 기준, 기본: 92.0)")
     ap.add_argument(
         "--vram-probe",
@@ -1343,7 +1380,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="본 매트릭스 전에 모델·정밀도별 VRAM 최대 수용치를 선 측정하고 상한을 자동 보정 (기본: 켜짐)",
     )
     ap.add_argument("--probe-rounds", type=int, default=2, help="선 측정(VRAM 상한 탐색) 트라이얼당 라운드 수 (기본: 2)")
-    ap.add_argument("--probe-timeout", type=float, default=90.0, help="선 측정 트라이얼당 제한 시간(초, 기본: 90)")
+    ap.add_argument("--probe-timeout", type=float, default=0.0, help="선 측정 트라이얼당 제한 시간(초, 0=모델별 자동: MLP 90s / MLP XL 120s / Pro 180s / Foundation 240s)")
     ap.add_argument(
         "--vram-headroom-scale",
         type=float,
@@ -1417,7 +1454,10 @@ def main(argv: list[str] | None = None) -> int:
             envs_preview = user_envs or def_e
             mb_preview = user_mb or def_mb
             gs_preview = user_gs or def_gs
-            print(f"\n[{arch_id}] {meta['label']} | 정밀도: {prec_label}")
+            p_to, t_to = resolve_timeouts_for_arch(
+                arch_id, timeout_override=float(args.timeout), probe_timeout_override=float(args.probe_timeout)
+            )
+            print(f"\n[{arch_id}] {meta['label']} | 정밀도: {prec_label} | 제한시간: 선측정 {p_to:.0f}s / 본측정 {t_to:.0f}s")
             for prec in precisions:
                 cands = build_candidates(
                     args.rollout, envs_preview, mb_preview, gs_preview, arch=arch_id, bf16=(prec == "bf16")
@@ -1443,6 +1483,9 @@ def main(argv: list[str] | None = None) -> int:
         tmp_root = Path(td)
         for arch_id in arch_ids:
             meta = get_arch_meta(arch_id)
+            arch_probe_timeout_s, arch_trial_timeout_s = resolve_timeouts_for_arch(
+                arch_id, timeout_override=float(args.timeout), probe_timeout_override=float(args.probe_timeout)
+            )
             prec_reports: dict[str, dict[str, Any]] = {}
 
             for prec in precisions:
@@ -1470,7 +1513,7 @@ def main(argv: list[str] | None = None) -> int:
                         bf16=use_bf16,
                         gpu=gpu,
                         probe_rounds=max(1, int(args.probe_rounds)),
-                        probe_timeout_s=min(float(args.timeout), float(args.probe_timeout)),
+                        probe_timeout_s=arch_probe_timeout_s,
                         vram_limit_pct=float(args.max_vram_pct),
                         tmp_root=tmp_root,
                         max_probe_envs=int(args.max_probe_envs) if args.max_probe_envs > 0 else None,
@@ -1555,7 +1598,7 @@ def main(argv: list[str] | None = None) -> int:
                         args.map,
                         cand,
                         args.rounds,
-                        args.timeout,
+                        arch_trial_timeout_s,
                         gpu["totalMib"],
                         tmp_root,
                         set_num * 1000 + idx,

@@ -1383,8 +1383,84 @@ def main(args=None) -> None:
             trunc_buf = torch.zeros_like(val_buf)
 
             use_bf16 = bool(getattr(args, "bf16", False)) and device.type == "cuda"
-            max_infer_chunk = 8192 if spec.is_foundation else (32768 if spec.uses_window else 262144)
-            max_train_micro = 4096 if spec.is_foundation else (16384 if spec.uses_window else 262144)
+            is_foundation_xl = spec.is_foundation and ("xl" in str(getattr(spec, "name", arch)).lower())
+            if spec.is_foundation:
+                max_infer_chunk = 512 if is_foundation_xl else 1024
+                max_train_micro = 256 if is_foundation_xl else 512
+            elif spec.uses_window:
+                max_infer_chunk = 32768
+                max_train_micro = 16384
+            else:
+                max_infer_chunk = 262144
+                max_train_micro = 262144
+
+            def _act_foundation_chunked(
+                obs_in: torch.Tensor,
+                win_in: torch.Tensor | None,
+                veh_phys_in: torch.Tensor | None,
+                veh_present_in: torch.Tensor | None,
+                hvalid_in: torch.Tensor | None,
+            ):
+                n_in = obs_in.shape[0]
+                if n_in <= max_infer_chunk:
+                    with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
+                        a_c, lp_c, v_c = policy.act(
+                            obs_in,
+                            win_in,
+                            deterministic=False,
+                            veh_phys=veh_phys_in,
+                            veh_present=veh_present_in,
+                            history_valid_frame=hvalid_in,
+                        )
+                    return a_c, lp_c.float(), v_c.float()
+                acts, logps, vals = [], [], []
+                for s0 in range(0, n_in, max_infer_chunk):
+                    s1 = min(n_in, s0 + max_infer_chunk)
+                    with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
+                        a_c, lp_c, v_c = policy.act(
+                            obs_in[s0:s1],
+                            win_in[s0:s1] if win_in is not None else None,
+                            deterministic=False,
+                            veh_phys=veh_phys_in[s0:s1] if veh_phys_in is not None else None,
+                            veh_present=veh_present_in[s0:s1] if veh_present_in is not None else None,
+                            history_valid_frame=hvalid_in[s0:s1] if hvalid_in is not None else None,
+                        )
+                    acts.append(a_c)
+                    logps.append(lp_c.float())
+                    vals.append(v_c.float())
+                return torch.cat(acts, dim=0), torch.cat(logps, dim=0), torch.cat(vals, dim=0)
+
+            def _value_foundation_chunked(
+                obs_in: torch.Tensor,
+                win_in: torch.Tensor | None,
+                veh_phys_in: torch.Tensor | None,
+                veh_present_in: torch.Tensor | None,
+                hvalid_in: torch.Tensor | None,
+            ):
+                n_in = obs_in.shape[0]
+                if n_in <= max_infer_chunk:
+                    with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
+                        v_c = policy.value(
+                            obs_in,
+                            win_in,
+                            veh_phys=veh_phys_in,
+                            veh_present=veh_present_in,
+                            history_valid_frame=hvalid_in,
+                        )
+                    return v_c.float()
+                vals = []
+                for s0 in range(0, n_in, max_infer_chunk):
+                    s1 = min(n_in, s0 + max_infer_chunk)
+                    with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
+                        v_c = policy.value(
+                            obs_in[s0:s1],
+                            win_in[s0:s1] if win_in is not None else None,
+                            veh_phys=veh_phys_in[s0:s1] if veh_phys_in is not None else None,
+                            veh_present=veh_present_in[s0:s1] if veh_present_in is not None else None,
+                            history_valid_frame=hvalid_in[s0:s1] if hvalid_in is not None else None,
+                        )
+                    vals.append(v_c.float())
+                return torch.cat(vals, dim=0)
 
             def _act_pro_chunked(obs_in: torch.Tensor, win_in: torch.Tensor):
                 n_in = obs_in.shape[0]
@@ -1416,13 +1492,12 @@ def main(args=None) -> None:
                     ep_start_buf[t] = cur_ep_start
                 with torch.no_grad():
                     if spec.is_foundation:
-                        act, logp, val = policy.act(
+                        act, logp, val = _act_foundation_chunked(
                             obs,
                             win,
-                            deterministic=False,
-                            veh_phys=pool.veh_phys,
-                            veh_present=pool.veh_present,
-                            history_valid_frame=hvalid,
+                            pool.veh_phys,
+                            pool.veh_present,
+                            hvalid,
                         )
                     elif spec.uses_window:
                         act, logp, val = _act_pro_chunked(obs, win)
@@ -1458,12 +1533,12 @@ def main(args=None) -> None:
                     with torch.no_grad():
                         if spec.is_foundation and f_hist is not None:
                             f_win, f_valid = f_hist.build_final_window(final_obs[trunc_mask], env_mask=trunc_mask)
-                            bval = policy.value(
+                            bval = _value_foundation_chunked(
                                 final_obs[trunc_mask],
                                 f_win,
-                                veh_phys=pool.veh_phys[trunc_mask],
-                                veh_present=pool.veh_present[trunc_mask],
-                                history_valid_frame=f_valid,
+                                pool.veh_phys[trunc_mask],
+                                pool.veh_present[trunc_mask],
+                                f_valid,
                             )
                         elif spec.uses_window and hist is not None and win is not None:
                             f_dyn = final_obs[trunc_mask].to(device).index_select(-1, hist.dyn_idx)
@@ -1489,12 +1564,12 @@ def main(args=None) -> None:
 
             with torch.no_grad():
                 if spec.is_foundation:
-                    last_val = policy.value(
+                    last_val = _value_foundation_chunked(
                         obs,
                         win,
-                        veh_phys=pool.veh_phys,
-                        veh_present=pool.veh_present,
-                        history_valid_frame=hvalid,
+                        pool.veh_phys,
+                        pool.veh_present,
+                        hvalid,
                     )
                 elif spec.uses_window:
                     _, _, last_val = _act_pro_chunked(obs, win)
@@ -1581,10 +1656,11 @@ def main(args=None) -> None:
                                 veh_present=pool.veh_present[env_idx],
                                 history_valid_frame=mb_hvalid,
                             )
-                            with torch.no_grad():
-                                tok_mb, tok_valid_mb, z_mb, _ = policy.actor.encode_tokens(fobs_mb, policy.veh_normalizer)
-                            val_norm = policy.critic.forward_normalized(tok_mb.detach(), tok_valid_mb, z_mb.detach())
-                            v_loss = (val_norm - flat_ret_target[c_idx]).pow(2).mean()
+                            with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
+                                with torch.no_grad():
+                                    tok_mb, tok_valid_mb, z_mb, _ = policy.actor.encode_tokens(fobs_mb, policy.veh_normalizer)
+                                val_norm = policy.critic.forward_normalized(tok_mb.detach(), tok_valid_mb, z_mb.detach())
+                            v_loss = (val_norm.float() - flat_ret_target[c_idx]).pow(2).mean()
                             (0.5 * v_loss * c_w).backward()
                             vloss_acc += float(v_loss.item()) * c_w
                         nn.utils.clip_grad_norm_(lora_mod.trainable_parameters(policy), 0.5)
