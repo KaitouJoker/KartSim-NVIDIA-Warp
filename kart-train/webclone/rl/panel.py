@@ -262,7 +262,15 @@ def ensure_heatmap_bundle():
 
 def _critic_trace_roots():
     roots = []
-    for candidate in (getattr(newmap, "RUNS", None), config.LOCAL / "runs"):
+    candidates = (
+        getattr(config, "FARM_RUNS", None),
+        getattr(model_store, "DEFAULT_FARM_RUNS", None),
+        getattr(model_store, "DEFAULT_MODELS_DIR", None),
+        getattr(newmap, "RUNS", None),
+        config.LOCAL / "runs",
+        HERE / "runs",
+    )
+    for candidate in candidates:
         if candidate is not None:
             p = Path(candidate).resolve()
             if p.is_dir() and p not in roots:

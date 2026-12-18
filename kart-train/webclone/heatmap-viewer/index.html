@@ -10,9 +10,15 @@
   <div id="app" class="hm-app">
     <div id="viewport" class="hm-viewport">
       <div id="loading" class="hm-loading" role="status">
-        <div class="hm-spinner"></div>
-        <strong id="loadTitle">히트맵 트레이스를 선택하세요</strong>
-        <span id="loadDetail">하단 HUD에서 저장된 크리틱 트레이스(JSON)를 선택하거나 파일을 열면 3D 트랙 노면 히트맵을 표시합니다.</span>
+        <div class="hm-loading-card">
+          <div id="loadSpinner" class="hm-spinner"></div>
+          <strong id="loadTitle">히트맵 트레이스를 선택하세요</strong>
+          <span id="loadDetail">하단 HUD에서 저장된 크리틱 트레이스(JSON)를 선택하거나 파일을 열면 3D 트랙 노면 히트맵을 표시합니다.</span>
+          <div id="loadActions" class="hm-loading-actions" hidden>
+            <button type="button" id="btnEmptyOpenFile" class="hm-toggle is-on">JSON 파일 열기</button>
+            <button type="button" id="btnEmptyRefresh" class="hm-btn">목록 새로고침</button>
+          </div>
+        </div>
       </div>
 
       <div class="hm-top-bar">

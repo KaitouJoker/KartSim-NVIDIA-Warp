@@ -109,9 +109,11 @@ export function startHeatmapViewer({ root = document } = {}) {
   const hiddenPopovers = new Set();     // individually turned OFF when popoversAllOn = true
   const pinnedPopovers = new Set();     // individually turned ON when popoversAllOn = false
 
-  function setLoading(show, title = '', detail = '') {
+  function setLoading(show, title = '', detail = '', { spinning = true, showActions = false } = {}) {
     const el = $('loading');
     el.hidden = !show;
+    if ($('loadSpinner')) $('loadSpinner').hidden = !spinning;
+    if ($('loadActions')) $('loadActions').hidden = !showActions;
     if (title) $('loadTitle').textContent = title;
     if (detail) $('loadDetail').textContent = detail;
   }
@@ -648,7 +650,7 @@ export function startHeatmapViewer({ root = document } = {}) {
       sel.innerHTML = '';
       if (!items.length) {
         sel.innerHTML = '<option value="">저장된 트레이스 없음 (평가 후 자동 생성 또는 JSON 열기)</option>';
-        setLoading(true, '저장된 크리틱 트레이스가 없습니다', '공식 타임어택 평가가 완료되면 자동 표시되며, 하단 [JSON 열기]로 직접 불러올 수도 있습니다.');
+        setLoading(true, '저장된 크리틱 트레이스가 없습니다', '공식 타임어택 평가가 완료되면 자동 표시되며, 아래 [JSON 파일 열기] 또는 하단 HUD에서 직접 불러올 수 있습니다.', { spinning: false, showActions: true });
         return;
       }
       for (const item of items) {
@@ -665,7 +667,7 @@ export function startHeatmapViewer({ root = document } = {}) {
       }
     } catch (err) {
       sel.innerHTML = '<option value="">트레이스 목록 로드 실패</option>';
-      setLoading(true, '트레이스 목록 확인 실패', String(err.message || err));
+      setLoading(true, '트레이스 목록 확인 실패', String(err.message || err), { spinning: false, showActions: true });
     }
   }
 
@@ -674,7 +676,9 @@ export function startHeatmapViewer({ root = document } = {}) {
     if (e.target.value) void loadTraceFromUrl(e.target.value).catch(err => setLoading(true, '로드 오류', String(err.message || err)));
   });
   $('btnRefreshTraces').addEventListener('click', () => void refreshTraceList(false));
+  $('btnEmptyRefresh')?.addEventListener('click', () => void refreshTraceList(true));
   $('btnOpenFile').addEventListener('click', () => $('traceFileInput').click());
+  $('btnEmptyOpenFile')?.addEventListener('click', () => $('traceFileInput').click());
   $('traceFileInput').addEventListener('change', async e => {
     const file = e.target.files?.[0];
     if (!file) return;
