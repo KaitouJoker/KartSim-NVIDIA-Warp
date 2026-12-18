@@ -43,6 +43,14 @@
           <button type="button" id="btnRefreshTraces" class="hm-btn" title="저장된 트레이스 목록 새로고침">새로고침</button>
           <button type="button" id="btnOpenFile" class="hm-btn">JSON 열기</button>
           <input id="traceFileInput" type="file" accept="application/json,.json" hidden>
+          <span class="hm-sep" aria-hidden="true"></span>
+          <label class="hm-field">
+            <span>기존 모델</span>
+            <select id="jobEvalSelect" aria-label="즉시 평가할 기존 작업 모델 선택">
+              <option value="">모델 목록 불러오는 중…</option>
+            </select>
+          </label>
+          <button type="button" id="btnEvalJob" class="hm-toggle is-on" title="선택한 모델(.pt)을 1회 평가해 *-critic-trace.json을 생성하고 즉시 표시합니다">즉시 평가 → 열기</button>
 
           <label class="hm-field">
             <span>히트맵 지표</span>

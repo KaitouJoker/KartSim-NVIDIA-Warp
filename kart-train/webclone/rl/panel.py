@@ -102,6 +102,7 @@ HEATMAP_INDEX = HEATMAP_VIEWER / "index.html"
 HEATMAP_STYLE = HEATMAP_VIEWER / "style.css"
 HEATMAP_BUNDLE = config.CACHE / "workspace" / "heatmap" / "viewer.js"
 HEATMAP_BUILD_LOCK = threading.Lock()
+CRITIC_TRACE_LOCK = threading.Lock()
 OWN_ORIGINS = {f"http://127.0.0.1:{PORT}", f"http://localhost:{PORT}"}
 
 
@@ -309,6 +310,126 @@ def list_critic_traces(limit=60):
                 continue
     items.sort(key=lambda item: item["mtime"], reverse=True)
     return items[:limit]
+
+
+
+
+def list_critic_trace_jobs():
+    """Return existing training jobs that have a best.pt or last.pt checkpoint."""
+    result = []
+    try:
+        rows = jobs(hub_data())
+    except Exception:
+        return result
+    for row in rows:
+        name = row.get("name")
+        if not name:
+            continue
+        has_best = bool(row.get("model"))
+        has_last = bool(row.get("last"))
+        if not (has_best or has_last):
+            continue
+        which = "best" if has_best else "last"
+        track = str(row.get("map") or "")
+        arch = str(row.get("arch") or "mlp_82")
+        best_s = job_best_seconds(row)
+        best_str = f"{best_s:.2f}s" if isinstance(best_s, (int, float)) else "-"
+        result.append({
+            "name": name,
+            "which": which,
+            "hasBest": has_best,
+            "hasLast": has_last,
+            "track": track,
+            "arch": arch,
+            "label": f"{name} ({track or '?'} · {arch} · {which} · {best_str})",
+        })
+    return result
+
+
+def evaluate_critic_trace(name, which="best"):
+    """Run one deterministic official eval (--race) on a job's checkpoint and save *-critic-trace.json."""
+    if not isinstance(name, str) or not name.strip():
+        raise ValueError("평가할 학습 작업을 선택해 주세요.")
+    name = name.strip()
+    which = "last" if str(which) == "last" else "best"
+    model, _ = model_export(name, which)
+    hub = hub_data()
+    row = next((candidate for candidate in jobs(hub) if candidate["name"] == name), None)
+    if row is None:
+        raise FileNotFoundError("해당 학습 작업을 찾을 수 없습니다. 패널을 새로고침한 뒤 다시 시도해 주세요.")
+    raw_job = hub["jobs"].get(name) or {}
+    if not CRITIC_TRACE_LOCK.acquire(blocking=False):
+        raise RuntimeError("다른 크리틱 트레이스 평가가 진행 중입니다. 완료된 후 다시 시도해 주세요.")
+    try:
+        out_dir = model_store.output_dir(name, job=raw_job, runs_dir=farm.RUNS, create=True)
+        records_dir = out_dir / "records"
+        records_dir.mkdir(parents=True, exist_ok=True)
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        trace_path = records_dir / f"manual-{which}-{stamp}-critic-trace.json"
+
+        config.LOCAL.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="critic-eval-", dir=config.LOCAL) as scratch:
+            scratch = Path(scratch)
+            checkpoint = scratch / f"{which}.pt"
+            checkpoint.write_bytes(model)
+            track = str(row["map"])
+            kart = int(row.get("kart") or 0)
+            repeat = str(row.get("repeat") or newmap.option(raw_job, "--repeat", "2"))
+            command = [
+                sys.executable, "-X", "utf8", "-u", str(HERE / "train.py"),
+                "--race", "--races", "1",
+                "--map", track, "--kart", str(kart),
+                "--init", str(checkpoint),
+                "--name", str(scratch / "race"),
+                "--critic-trace", str(trace_path),
+                "--device", "cpu", "--torch-threads", "1", "--inference-threads", "1",
+                "--repeat", repeat,
+                *race_options.cli_args(*row_race(row)),
+            ]
+            for flag in ("--equal-branch-progress", "--no-finish-drift-guard"):
+                if flag in (raw_job.get("args") or []):
+                    command.append(flag)
+            node = ksv_node()
+            env = {**os.environ, "PYTHONIOENCODING": "utf-8", "KART_EVAL_SECONDS": "300"}
+            if node:
+                env["PATH"] = str(Path(node).parent) + os.pathsep + env.get("PATH", "")
+            done = subprocess.run(command, cwd=HERE, capture_output=True, text=True,
+                                  encoding="utf-8", errors="replace", timeout=600, env=env)
+            if done.returncode != 0 or not trace_path.is_file():
+                detail = (done.stdout + "\n" + done.stderr).strip()[-1200:]
+                raise RuntimeError("크리틱 트레이스 생성에 실패했습니다." + (f"\n{detail}" if detail else ""))
+
+        # Build API URL relative to the first matching root in _critic_trace_roots()
+        rel = None
+        trace_resolved = trace_path.resolve()
+        for root in _critic_trace_roots():
+            try:
+                rel = trace_resolved.relative_to(root).as_posix()
+                break
+            except ValueError:
+                continue
+        if rel is None:
+            raise RuntimeError("생성된 트레이스 파일 경로가 검색 루트 밖에 있습니다.")
+        doc = json.loads(trace_path.read_text("utf-8"))
+        meta = doc.get("meta") if isinstance(doc, dict) else {}
+        sec = meta.get("seconds")
+        loss = str(meta.get("critic_loss") or "mse").upper()
+        arch = str(meta.get("arch") or row.get("arch") or "")
+        sec_str = f"{float(sec):.2f}s" if isinstance(sec, (int, float)) else "-"
+        return {
+            "id": rel,
+            "label": f"{name} / {trace_path.name} ({track or '?'} · {arch} · {loss} · {sec_str})",
+            "track": track,
+            "arch": arch,
+            "criticLoss": loss,
+            "seconds": sec,
+            "outcome": meta.get("outcome"),
+            "url": f"/api/critic-trace?file={quote(rel, safe='/')}",
+        }
+    except subprocess.TimeoutExpired:
+        raise RuntimeError("크리틱 트레이스 평가 시간이 초과되었습니다(600초). 잠시 후 다시 시도해 주세요.") from None
+    finally:
+        CRITIC_TRACE_LOCK.release()
 
 
 def resolve_critic_trace(rel_path):
@@ -3977,7 +4098,7 @@ class Handler(BaseHTTPRequestHandler):
                     return self.reply(503, "경기 플레이어 리소스가 아직 준비되지 않았습니다. 잠시 후 다시 시도해 주세요.", "text/plain; charset=utf-8")
                 self.reply(200, RACE_BUNDLE.read_bytes(), "text/javascript; charset=utf-8")
             elif url.path == "/api/critic-traces":
-                self.reply(200, {"traces": list_critic_traces()})
+                self.reply(200, {"traces": list_critic_traces(), "jobs": list_critic_trace_jobs()})
             elif url.path == "/api/critic-trace":
                 target = resolve_critic_trace(query.get("file", ""))
                 if target is None:
@@ -4115,6 +4236,24 @@ class Handler(BaseHTTPRequestHandler):
                 self.path = self.path[len("/maps"):]
                 self.map_viewer().do_POST()
                 return
+            if self.path == "/api/critic-trace-eval":
+                if not is_allowed_origin(origin, host_header, server_port) or self.headers.get_content_type() != "application/json":
+                    return self.reply(403, {"error": "요청 출처가 올바르지 않습니다."})
+                try:
+                    size = int(self.headers.get("Content-Length", 0))
+                    if not 0 < size <= 4096:
+                        raise ValueError("요청 내용이 올바르지 않습니다.")
+                    body = json.loads(self.rfile.read(size))
+                    job_name = body.get("job")
+                    which = body.get("which") or "best"
+                    trace = evaluate_critic_trace(job_name, which)
+                except (ValueError, UnicodeError) as error:
+                    return self.reply(400, {"error": str(error)})
+                except FileNotFoundError as error:
+                    return self.reply(404, {"error": str(error)})
+                except RuntimeError as error:
+                    return self.reply(409, {"error": str(error)})
+                return self.reply(200, {"ok": True, "trace": trace})
             if self.path == "/api/updates":
                 if not is_allowed_origin(origin, host_header, server_port) or self.headers.get_content_type() != "application/json":
                     return self.reply(403, {"error": "요청 출처가 올바르지 않습니다."})

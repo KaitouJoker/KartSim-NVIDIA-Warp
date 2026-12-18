@@ -647,10 +647,30 @@ export function startHeatmapViewer({ root = document } = {}) {
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
       const payload = await resp.json();
       const items = payload.traces || [];
+      const jobItems = payload.jobs || [];
+      const jobSel = $('jobEvalSelect');
+      if (jobSel) {
+        const prevJob = jobSel.value;
+        jobSel.innerHTML = '';
+        if (!jobItems.length) {
+          jobSel.innerHTML = '<option value="">평가 가능한 모델(.pt) 없음</option>';
+          $('btnEvalJob').disabled = true;
+        } else {
+          for (const j of jobItems) {
+            const opt = document.createElement('option');
+            opt.value = `${j.name}|${j.which}`;
+            opt.textContent = j.label;
+            jobSel.appendChild(opt);
+          }
+          if (prevJob && jobItems.some(j => `${j.name}|${j.which}` === prevJob)) jobSel.value = prevJob;
+          $('btnEvalJob').disabled = false;
+        }
+      }
       sel.innerHTML = '';
-      if (!items.length) {
-        sel.innerHTML = '<option value="">저장된 트레이스 없음 (평가 후 자동 생성 또는 JSON 열기)</option>';
-        setLoading(true, '저장된 크리틱 트레이스가 없습니다', '공식 타임어택 평가가 완료되면 자동 표시되며, 아래 [JSON 파일 열기] 또는 하단 HUD에서 직접 불러올 수 있습니다.', { spinning: false, showActions: true });
+      const queryTrace = new URLSearchParams(location.search).get('trace');
+      if (!items.length && !queryTrace) {
+        sel.innerHTML = '<option value="">저장된 트레이스 없음 (하단에서 기존 모델 즉시 평가 가능)</option>';
+        setLoading(true, '저장된 크리틱 트레이스가 없습니다', '하단 [기존 모델 → 즉시 평가 → 열기]로 체크포인트(.pt)를 바로 평가하거나, [JSON 파일 열기]로 직접 불러올 수 있습니다.', { spinning: false, showActions: true });
         return;
       }
       for (const item of items) {
@@ -679,6 +699,35 @@ export function startHeatmapViewer({ root = document } = {}) {
   $('btnEmptyRefresh')?.addEventListener('click', () => void refreshTraceList(true));
   $('btnOpenFile').addEventListener('click', () => $('traceFileInput').click());
   $('btnEmptyOpenFile')?.addEventListener('click', () => $('traceFileInput').click());
+  $('btnEvalJob')?.addEventListener('click', async () => {
+    const val = $('jobEvalSelect')?.value || '';
+    if (!val) return;
+    const sep = val.lastIndexOf('|');
+    const job = sep >= 0 ? val.slice(0, sep) : val;
+    const which = sep >= 0 ? val.slice(sep + 1) : 'best';
+    const btn = $('btnEvalJob');
+    const origText = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = '평가 중…';
+    setLoading(true, `${job} (${which}.pt) 평가 중`, '공식 타임어택 1회 주행 후 크리틱 트레이스(JSON)를 생성하고 있습니다… (수 초~수십 초 소요)', { spinning: true, showActions: false });
+    try {
+      const resp = await fetch('/api/critic-trace-eval', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ job, which }),
+      });
+      const data = await resp.json();
+      if (!resp.ok || !data.ok || !data.trace?.url) throw new Error(data.error || `HTTP ${resp.status}`);
+      await refreshTraceList(false);
+      $('traceSelect').value = data.trace.url;
+      await loadTraceFromUrl(data.trace.url);
+    } catch (err) {
+      setLoading(true, '크리틱 트레이스 평가 실패', String(err.message || err), { spinning: false, showActions: true });
+    } finally {
+      btn.disabled = false;
+      btn.textContent = origText;
+    }
+  });
   $('traceFileInput').addEventListener('change', async e => {
     const file = e.target.files?.[0];
     if (!file) return;

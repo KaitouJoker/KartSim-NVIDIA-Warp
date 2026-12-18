@@ -1496,7 +1496,7 @@ function jobCardHTML(j, history = false) {
         <div class="runRaceSettings" aria-label="경기 설정"><span class="runSetting mode"><span>모드</span><b>${esc(race.mode)}</b></span><span class="runSetting speed"><span>속도</span><b>${esc(race.speed)}</b></span><span class="runSetting"><span>빈도</span><b>${esc(race.frequency)}</b></span>${petSetting}</div>
         <div class="runCardMeta">${meta}</div>
       </div>
-      <div class="runActions">${loraExportBtns}${j.model ? `<button class="small" data-act="export-model" data-job="${esc(j.name)}" data-which="best" title="${j.trainMode === "lora" ? "자동 병합된 전체 최고 모델(best.pt) 다운로드" : "이 작업의 최고 기록 모델 PT 다운로드"}">${j.trainMode === "lora" ? "병합 PT 내보내기" : "최고 PT 내보내기"}</button>` : ""}${j.last ? `<button class="small" data-act="export-model" data-job="${esc(j.name)}" data-which="last" title="이 작업의 마지막 모델 PT 다운로드">마지막 PT 내보내기</button>` : ""}${j.model ? `<button class="small" data-act="export-keys" data-job="${esc(j.name)}" title="최고 모델로 로컬에서 1회 주행(수 초 소요)해 틱별 키 입력 및 차량 상태 JSON 다운로드">키 입력 내보내기</button>` : ""}<button class="small" data-act="analysis-job" data-job="${esc(j.name)}">기록 분석</button><button class="small" data-act="lineage" data-job="${esc(j.name)}">계보 보기</button>${!history && j.active ? `${extendControlHtml(j)}<button class="small danger" data-act="stop" data-job="${esc(j.name)}" aria-label="작업 중지 ${esc(j.name)}">중지</button>` : ""}</div>
+      <div class="runActions">${loraExportBtns}${j.model ? `<button class="small" data-act="export-model" data-job="${esc(j.name)}" data-which="best" title="${j.trainMode === "lora" ? "자동 병합된 전체 최고 모델(best.pt) 다운로드" : "이 작업의 최고 기록 모델 PT 다운로드"}">${j.trainMode === "lora" ? "병합 PT 내보내기" : "최고 PT 내보내기"}</button>` : ""}${j.last ? `<button class="small" data-act="export-model" data-job="${esc(j.name)}" data-which="last" title="이 작업의 마지막 모델 PT 다운로드">마지막 PT 내보내기</button>` : ""}${j.model ? `<button class="small" data-act="export-keys" data-job="${esc(j.name)}" title="최고 모델로 로컬에서 1회 주행(수 초 소요)해 틱별 키 입력 및 차량 상태 JSON 다운로드">키 입력 내보내기</button>` : ""}${j.model || j.last ? `<button class="small" data-act="critic-trace-eval" data-job="${esc(j.name)}" data-which="${j.model ? "best" : "last"}" title="이 모델(.pt)을 1회 평가해 *-critic-trace.json을 생성하고 3D 히트맵 분석 탭에서 바로 엽니다">히트맵 평가</button>` : ""}<button class="small" data-act="analysis-job" data-job="${esc(j.name)}">기록 분석</button><button class="small" data-act="lineage" data-job="${esc(j.name)}">계보 보기</button>${!history && j.active ? `${extendControlHtml(j)}<button class="small danger" data-act="stop" data-job="${esc(j.name)}" aria-label="작업 중지 ${esc(j.name)}">중지</button>` : ""}</div>
     </div>
     <div class="runMain">
       <section class="runPerformance" aria-label="기록 현황">
@@ -1611,7 +1611,7 @@ function historyRowHTML(job) {
     ${job.hasLoraLast ? `<button class="small" data-act="export-model" data-job="${esc(job.name)}" data-which="last_lora">마지막 LoRA PT 내보내기</button>` : ""}
     ${job.model ? `<button class="small" data-act="export-model" data-job="${esc(job.name)}" data-which="best">${job.trainMode === "lora" ? "병합 최고 PT 내보내기" : "최고 PT 내보내기"}</button>` : ""}
     ${job.last ? `<button class="small" data-act="export-model" data-job="${esc(job.name)}" data-which="last">마지막 PT 내보내기</button>` : ""}
-    ${job.model ? `<button class="small" data-act="export-keys" data-job="${esc(job.name)}" title="최고 모델로 로컬에서 1회 주행(수 초 소요)해 틱별 키 입력 및 차량 상태 JSON 다운로드">키 입력 내보내기</button>` : ""}
+    ${job.model ? `<button class="small" data-act="export-keys" data-job="${esc(job.name)}" title="최고 모델로 로컬에서 1회 주행(수 초 소요)해 틱별 키 입력 및 차량 상태 JSON 다운로드">키 입력 내보내기</button>` : ""}${job.model || job.last ? `<button class="small" data-act="critic-trace-eval" data-job="${esc(job.name)}" data-which="${job.model ? "best" : "last"}" title="이 모델(.pt)을 1회 평가해 *-critic-trace.json을 생성하고 3D 히트맵 분석 탭에서 바로 엽니다">히트맵 평가</button>` : ""}
     ${job.evolution ? `<button class="small" data-act="evolution-merge" data-job="${esc(job.name)}">진화전 관전 ${Number(job.evolution)}</button>` : ""}
     ${!job.active ? `<button class="small danger" data-act="job-trash-open" data-job="${esc(job.name)}" title="이 모델과 작업 기록을 별도 휴지통 폴더(webclone/farm/trash)로 이동합니다">휴지통으로 이동…</button>` : ""}
   </div></details>`;
@@ -2218,7 +2218,7 @@ function renderJobs() {
       <td class="num jobScore" title="${job.best == null ? "기록 없음" : sec(job.best) + "초"}">${raceTime(job.best)}${job.best == null ? "" : collisionLabel(job.collisions?.best) + resourceSummary(job.resources?.best)}${job.oldRules ? "<small>구 규칙</small>" : ""}</td>
       <td class="num">${raceTime(recent.median)}${recent.finished < recent.races ? `<small>${recent.races}회 중 ${recent.finished}회 완주</small>` : ""}${job.resources?.recent?.recorded ? `<small class="finishInfo" title="최근 ${S.d.recent}회 평가 중 부스터 잔량 기록이 있는 완주만 집계합니다 (미기록은 0으로 계산하지 않음).">잔여 0: ${job.resources.recent.zero} / ${job.resources.recent.recorded}회</small>` : ""}</td>
       <td class="num">${!last ? "—" : (last[1] === "finished" ? raceTime(last[2]) : `<span class="dim">미완주</span>`) + collisionLabel(job.collisions?.last) + resourceSummary(job.resources?.last)}</td>
-      <td><div class="jobActions">${!S.d.outdated && job.model ? `<button class="small" data-act="export-model" data-job="${esc(job.name)}" data-which="best" title="이 작업의 최고 모델 PT 다운로드">최고 PT 내보내기</button>` : ""}${!S.d.outdated && job.last ? `<button class="small" data-act="export-model" data-job="${esc(job.name)}" data-which="last" title="이 작업의 마지막 모델 PT 다운로드">마지막 PT 내보내기</button>` : ""}${!S.d.outdated && job.model ? `<button class="small" data-act="export-keys" data-job="${esc(job.name)}" title="최고 모델로 로컬에서 1회 주행(수 초 소요)해 틱별 키 입력 및 차량 상태 JSON 다운로드">키 입력 내보내기</button>` : ""}${more}${job.active ? `${extendControlHtml(job)}<button class="small danger" data-act="stop" data-job="${esc(job.name)}" data-kart="${job.kart}">중지</button>` : ""}</div></td></tr>${historyCurve}`;
+      <td><div class="jobActions">${!S.d.outdated && job.model ? `<button class="small" data-act="export-model" data-job="${esc(job.name)}" data-which="best" title="이 작업의 최고 모델 PT 다운로드">최고 PT 내보내기</button>` : ""}${!S.d.outdated && job.last ? `<button class="small" data-act="export-model" data-job="${esc(job.name)}" data-which="last" title="이 작업의 마지막 모델 PT 다운로드">마지막 PT 내보내기</button>` : ""}${!S.d.outdated && job.model ? `<button class="small" data-act="export-keys" data-job="${esc(job.name)}" title="최고 모델로 로컬에서 1회 주행(수 초 소요)해 틱별 키 입력 및 차량 상태 JSON 다운로드">키 입력 내보내기</button>` : ""}${!S.d.outdated && (job.model || job.last) ? `<button class="small" data-act="critic-trace-eval" data-job="${esc(job.name)}" data-which="${job.model ? "best" : "last"}" title="이 모델(.pt)을 1회 평가해 *-critic-trace.json을 생성하고 3D 히트맵 분석 탭에서 바로 엽니다">히트맵 평가</button>` : ""}${more}${job.active ? `${extendControlHtml(job)}<button class="small danger" data-act="stop" data-job="${esc(job.name)}" data-kart="${job.kart}">중지</button>` : ""}</div></td></tr>${historyCurve}`;
   }).join("")}</tbody></table></div>${jobs.some(job => job.oldRules) ? `<p class="dim" style="margin-top:10px;font-size:12px">"구 규칙" 기록은 이전 훈련 규칙의 결과이므로 새 규칙 기록과 구분해 비교하세요.</p>` : ""}`
     : `<div class="jobsEmpty">${allDetailJobs().length ? S.jobFilter === "running" ? "현재 트랙에 진행 중인 작업이 없습니다. '전체' 또는 '기록'으로 전환해 기존 기록을 확인하세요." : "현재 필터에 해당하는 작업이 없습니다." : "이 트랙에는 아직 훈련 작업이 없습니다."}</div>`));
   if (openMenu) for (const menu of document.querySelectorAll("#jobs details")) if (menu.dataset.jobMore === openMenu) { menu.open = true; positionJobMenu(menu); }
@@ -2883,6 +2883,7 @@ document.addEventListener("click", event => {
       "environment-repair": () => fetch("/api/environment-repair", {method: "POST"}).then(() => note(true, "복구 창을 열었습니다. 완료 후 환경 검사를 새로고침하세요."), () => note(false, "복구 창을 열지 못했습니다. 프로젝트 폴더에서 setup.bat을 직접 실행하세요.")),
       "export-model": () => downloadModel(target),
       "export-keys": () => downloadKeys(target),
+      "critic-trace-eval": () => runCriticTraceEval(target),
       "import-model": () => $("#importModelFile").click(),
       "choose-trajectory": () => $("#importTrajectoryFile").click(),
       "convert-ksv": () => convertTrajectory(data.mode),
@@ -3161,6 +3162,33 @@ if (typeof ResizeObserver !== "undefined") new ResizeObserver(entries => {
 }).observe($(".top"));
 bindPickerPageNavigation("map", "#mapPickerList");
 bindPickerPageNavigation("kart", "#kartPickerList");
+async function runCriticTraceEval(button) {
+  const job = button?.dataset?.job;
+  const which = button?.dataset?.which || "best";
+  if (!job) return;
+  const origText = button.textContent;
+  button.disabled = true;
+  button.textContent = "평가 중…";
+  note(true, `${job} (${which}.pt) 크리틱 트레이스 평가를 시작했습니다…`);
+  try {
+    const response = await fetch("/api/critic-trace-eval", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ job, which }),
+    });
+    const data = await response.json();
+    if (!response.ok || !data.ok || !data.trace?.url) throw new Error(data.error || `HTTP ${response.status}`);
+    note(true, `${job}: 크리틱 트레이스 생성 완료. 히트맵 분석 탭에서 엽니다.`);
+    setView("heatmap");
+    const frame = $("#heatmapFrame");
+    if (frame) frame.setAttribute("src", `/heatmap/?trace=${encodeURIComponent(data.trace.url)}&t=${Date.now()}`);
+  } catch (error) {
+    note(false, error.message || String(error));
+  } finally {
+    button.disabled = false;
+    button.textContent = origText;
+  }
+}
 $("#heatmapReloadBtn")?.addEventListener("click", () => {
   const frame = $("#heatmapFrame");
   if (frame) frame.setAttribute("src", `/heatmap/?t=${Date.now()}`);
