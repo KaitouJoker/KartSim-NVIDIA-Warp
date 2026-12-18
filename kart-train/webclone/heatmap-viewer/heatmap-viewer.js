@@ -1,8 +1,9 @@
 import {
   Box3, BoxGeometry, BufferGeometry, Color, DoubleSide, Float32BufferAttribute,
   Frustum, Group, Line, LineBasicMaterial, Matrix4, Mesh, MeshBasicMaterial,
-  PerspectiveCamera, Plane, Points, PointsMaterial, Quaternion, Raycaster, Scene,
-  Sphere, SRGBColorSpace, Vector2, Vector3, WebGLRenderer,
+  MeshDepthMaterial, NearestFilter, PerspectiveCamera, Plane, Points, PointsMaterial,
+  Quaternion, Raycaster, RGBADepthPacking, Scene, Sphere, SRGBColorSpace,
+  Vector2, Vector3, WebGLRenderer, WebGLRenderTarget,
 } from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { Tr } from '@game/generated/library.js';
@@ -23,6 +24,9 @@ import { raceKartIdentity } from '../race-viewer/native-kart.js';
 import { updateVisibleWorldMatrices } from '@game/multiplayer/race-presenter-participants.ts';
 
 const TICK = 10000;
+const MAX_KART_GHOSTS = 5000;
+const OCC_W = 160;
+const OCC_H = 90;
 const METRIC_LABELS = {
   pred_value: '예상 V',
   pred_std: '분포 σ',
@@ -38,7 +42,8 @@ function fmt(v, d = 2) {
 function rampRgb(t) {
   const c = Math.max(0, Math.min(1, t));
   const stops = [
-    [59, 130, 246],
+    [29, 78, 216],
+    [6, 182, 212],
     [16, 185, 129],
     [245, 158, 11],
     [239, 68, 68],
@@ -96,7 +101,16 @@ export function startHeatmapViewer({ root = document } = {}) {
   let activeNativeKart = null;
   let kartGhostSamples = [];
   let kartGhostCount = 0;
+  let kartRenderedCount = 0;
+  let lastHudKartCount = -1;
   let kartGhostCapped = false;
+  let heatmapRibbonMesh = null;
+  let occRenderTarget = null;
+  let occDepthMaterial = null;
+  let occPixels = null;
+  const ghostFrustum = new Frustum();
+  const ghostViewProj = new Matrix4();
+  const ghostSphere = new Sphere(new Vector3(), 4.5);
   let renderer = null;
   let camera = null;
   let controls = null;
@@ -112,7 +126,6 @@ export function startHeatmapViewer({ root = document } = {}) {
   const sectionToSegment = new Map();   // engine sectionId -> segmentId
   const segmentStats = new Map();       // segmentId -> aggregated trace stats
   const popoverNodes = new Map();       // segmentId -> { el, canvas }
-  let occluderMeshes = [];              // opaque terrain/world meshes for experimental occlusion culling
   const segmentOcclusionCache = new Map(); // segmentId -> boolean (true if occluded)
   let lastOcclusionCamKey = '';
   let lastOcclusionCheckMs = 0;
@@ -123,9 +136,8 @@ export function startHeatmapViewer({ root = document } = {}) {
   let popoversAllOn = true;
   let popoverOcclusionOn = (() => {
     try {
-      const saved = localStorage.getItem('hm_popover_occlusion');
-      return saved === null ? true : saved !== '0';
-    } catch { return true; }
+      return localStorage.getItem('hm_popover_occlusion_gpu') === '1';
+    } catch { return false; }
   })();
   let popoverUserScale = (() => {
     try {
@@ -171,7 +183,6 @@ export function startHeatmapViewer({ root = document } = {}) {
     segmentAnchors.clear();
     segmentSamplePoints.clear();
     sectionToSegment.clear();
-    occluderMeshes = [];
     segmentOcclusionCache.clear();
     lastOcclusionCamKey = '';
     if (occlusionSettleTimer) { clearTimeout(occlusionSettleTimer); occlusionSettleTimer = null; }
@@ -202,7 +213,10 @@ export function startHeatmapViewer({ root = document } = {}) {
     activeNativeKart = null;
     kartGhostSamples = [];
     kartGhostCount = 0;
+    kartRenderedCount = 0;
+    lastHudKartCount = -1;
     kartGhostCapped = false;
+    heatmapRibbonMesh = null;
   }
 
   function ensureRenderer() {
@@ -470,14 +484,12 @@ export function startHeatmapViewer({ root = document } = {}) {
           e4(scene, camera, false);
           yo(renderer, () => renderer.render(scene, camera));
         }
+        let drawnKarts = 0;
         if (kartGhostsOn) {
+          ghostViewProj.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+          ghostFrustum.setFromProjectionMatrix(ghostViewProj);
           if (activeNativeKart && kartGhostSamples.length) {
             const { hostScene, view, asset } = activeNativeKart;
-            const ghostFrustum = new Frustum();
-            const ghostViewProj = new Matrix4();
-            const ghostSphere = new Sphere(new Vector3(), 4.5);
-            ghostViewProj.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
-            ghostFrustum.setFromProjectionMatrix(ghostViewProj);
             asset.imported.renderScene.setOutlinesSkipped?.(true);
             const root = view.root;
             const updateNativeMatrices = () => {
@@ -501,12 +513,25 @@ export function startHeatmapViewer({ root = document } = {}) {
               updateNativeMatrices();
               e4(hostScene, camera, false);
               yo(renderer, () => renderer.render(hostScene, camera));
+              drawnKarts++;
             }
           } else if (kartGhostScene && kartGhostGroup?.children.length) {
+            for (let i = 0; i < kartGhostGroup.children.length; i++) {
+              const child = kartGhostGroup.children[i];
+              ghostSphere.center.copy(child.position);
+              const vis = ghostFrustum.intersectsSphere(ghostSphere);
+              child.visible = vis;
+              if (vis) drawnKarts++;
+            }
             kartGhostScene.updateMatrixWorld(true);
             e4(kartGhostScene, camera, false);
             yo(renderer, () => renderer.render(kartGhostScene, camera));
           }
+        }
+        kartRenderedCount = drawnKarts;
+        if (kartRenderedCount !== lastHudKartCount) {
+          lastHudKartCount = kartRenderedCount;
+          updateHudStatus();
         }
         renderer.setTransparentSort(null);
         renderer.render(overlay, camera);
@@ -899,6 +924,8 @@ export function startHeatmapViewer({ root = document } = {}) {
     activeNativeKart = null;
     kartGhostSamples = [];
     kartGhostCount = 0;
+    kartRenderedCount = 0;
+    lastHudKartCount = -1;
     kartGhostCapped = false;
     if (!kartGhostsOn || !trace) {
       renderNeeded = true;
@@ -943,7 +970,6 @@ export function startHeatmapViewer({ root = document } = {}) {
     const tStart = frames[0].t;
     const tEnd = frames[frames.length - 1].t;
     const stepMs = Math.max(5, Math.min(5000, Math.round(kartIntervalMs / 5) * 5));
-    const MAX_KART_GHOSTS = 500;
 
     const samples = [];
     let cursor = 0;
@@ -1050,16 +1076,124 @@ export function startHeatmapViewer({ root = document } = {}) {
     }
   }
 
+  function stepMetricValue(s, metric) {
+    if (metric === 'abs_error') {
+      return Math.abs(Number(s.pred_value || 0) - Number(s.normalized_return || 0));
+    }
+    return Number(s[metric] ?? 0);
+  }
+
+  function percentileRange(values) {
+    if (!values.length) return [0, 1];
+    const sorted = values.slice().sort((a, b) => a - b);
+    const lo = sorted[Math.floor((sorted.length - 1) * 0.05)];
+    const hi = sorted[Math.ceil((sorted.length - 1) * 0.95)];
+    if (hi - lo > 1e-5) return [lo, hi];
+    const mn = sorted[0], mx = sorted[sorted.length - 1];
+    return mx - mn > 1e-6 ? [mn, mx] : [mn, mn + 1];
+  }
+
+  function rebuildHeatmapRibbon(trace, metric, minV, denom) {
+    if (heatmapRibbonMesh && heatmapGroup) {
+      heatmapGroup.remove(heatmapRibbonMesh);
+      heatmapRibbonMesh.geometry?.dispose?.();
+      heatmapRibbonMesh.material?.dispose?.();
+      heatmapRibbonMesh = null;
+    }
+    if (!heatmapGroup || !trace) return;
+    const rawSteps = (trace.steps || []).filter(s => s.x !== null && s.y !== null && s.z !== null);
+    if (rawSteps.length < 2) return;
+
+    const hb = trace?.meta?.hitbox || {};
+    const ribbonHalfW = Math.max(1.2, (Number(hb.halfW) || 0.95) * 1.65);
+    const liftY = 0.16;
+    const worldUp = new Vector3(0, 1, 0);
+    const pos = new Vector3();
+    const prevPos = new Vector3(), nextPos = new Vector3();
+    const rVec = new Vector3(), uVec = new Vector3(), fVec = new Vector3();
+
+    const n = rawSteps.length;
+    const positions = new Float32Array(n * 2 * 3);
+    const colors = new Float32Array(n * 2 * 3);
+    const indices = new Uint32Array((n - 1) * 6);
+
+    for (let i = 0; i < n; i++) {
+      const s = rawSteps[i];
+      pos.set(s.x, s.z, s.y);
+      if (Array.isArray(s.r) && Array.isArray(s.u) && Array.isArray(s.f)) {
+        rVec.set(s.r[0], s.r[1], s.r[2]).normalize();
+        uVec.set(s.u[0], s.u[1], s.u[2]).normalize();
+      } else {
+        const i0 = Math.max(0, i - 1), i1 = Math.min(n - 1, i + 1);
+        prevPos.set(rawSteps[i0].x, rawSteps[i0].z, rawSteps[i0].y);
+        nextPos.set(rawSteps[i1].x, rawSteps[i1].z, rawSteps[i1].y);
+        fVec.subVectors(nextPos, prevPos);
+        if (fVec.lengthSq() < 1e-6) fVec.set(0, 0, 1); else fVec.normalize();
+        rVec.crossVectors(worldUp, fVec);
+        if (rVec.lengthSq() < 1e-6) rVec.set(1, 0, 0); else rVec.normalize();
+        uVec.crossVectors(fVec, rVec).normalize();
+      }
+
+      const lx = pos.x - rVec.x * ribbonHalfW + uVec.x * liftY;
+      const ly = pos.y - rVec.y * ribbonHalfW + uVec.y * liftY;
+      const lz = pos.z - rVec.z * ribbonHalfW + uVec.z * liftY;
+      const rx = pos.x + rVec.x * ribbonHalfW + uVec.x * liftY;
+      const ry = pos.y + rVec.y * ribbonHalfW + uVec.y * liftY;
+      const rz = pos.z + rVec.z * ribbonHalfW + uVec.z * liftY;
+
+      const vBase = i * 6;
+      positions[vBase]     = lx; positions[vBase + 1] = ly; positions[vBase + 2] = lz;
+      positions[vBase + 3] = rx; positions[vBase + 4] = ry; positions[vBase + 5] = rz;
+
+      const t = (stepMetricValue(s, metric) - minV) / denom;
+      const [cr, cg, cb] = rampRgb(t);
+      const rf = cr / 255, gf = cg / 255, bf = cb / 255;
+      colors[vBase]     = rf; colors[vBase + 1] = gf; colors[vBase + 2] = bf;
+      colors[vBase + 3] = rf; colors[vBase + 4] = gf; colors[vBase + 5] = bf;
+
+      if (i < n - 1) {
+        const a = i * 2, b = a + 1, c = a + 2, d = a + 3;
+        const idx = i * 6;
+        indices[idx] = a; indices[idx + 1] = b; indices[idx + 2] = c;
+        indices[idx + 3] = b; indices[idx + 4] = d; indices[idx + 5] = c;
+      }
+    }
+
+    const geom = new BufferGeometry();
+    geom.setAttribute('position', new Float32BufferAttribute(positions, 3));
+    geom.setAttribute('color', new Float32BufferAttribute(colors, 3));
+    geom.setIndex(Array.from(indices));
+    geom.computeBoundingBox();
+    geom.computeBoundingSphere();
+
+    const mat = new MeshBasicMaterial({
+      vertexColors: true,
+      side: DoubleSide,
+      transparent: true,
+      opacity: 0.92,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -6,
+      polygonOffsetUnits: -6,
+    });
+    heatmapRibbonMesh = new Mesh(geom, mat);
+    heatmapRibbonMesh.renderOrder = 4;
+    heatmapGroup.add(heatmapRibbonMesh);
+  }
+
   function applyHeatmapMetric() {
     if (!heatmapGroup) return;
     const metric = $('metricSelect').value;
-    let minV = Infinity, maxV = -Infinity;
-    for (const st of segmentStats.values()) {
-      const v = Number(st[metric] ?? 0);
-      if (v < minV) minV = v;
-      if (v > maxV) maxV = v;
+    const stepVals = [];
+    for (const s of (currentTrace?.steps || [])) {
+      if (s.x !== null && s.y !== null && s.z !== null) {
+        const v = stepMetricValue(s, metric);
+        if (Number.isFinite(v)) stepVals.push(v);
+      }
     }
-    if (!Number.isFinite(minV)) { minV = 0; maxV = 1; }
+    const [minV, maxV] = stepVals.length
+      ? percentileRange(stepVals)
+      : percentileRange([...segmentStats.values()].map(st => Number(st[metric] ?? 0)).filter(Number.isFinite));
     $('cbMin').textContent = fmt(minV, 2);
     $('cbMax').textContent = fmt(maxV, 2);
     const denom = Math.max(maxV - minV, 1e-6);
@@ -1070,14 +1204,15 @@ export function startHeatmapViewer({ root = document } = {}) {
         const t = (Number(st[metric] ?? 0) - minV) / denom;
         const [r, g, b] = rampRgb(t);
         mesh.material.color.setRGB(r / 255, g / 255, b / 255);
-        mesh.material.opacity = 0.72;
+        mesh.material.opacity = 0.14;
         st._colorCss = rampCss(t);
       } else {
         mesh.material.color.set('#475569');
-        mesh.material.opacity = 0.10;
+        mesh.material.opacity = 0.05;
       }
       mesh.material.needsUpdate = true;
     }
+    rebuildHeatmapRibbon(currentTrace, metric, minV, denom);
     heatmapGroup.visible = heatmapAllOn;
     rebuildPopoverNodes(metric);
     renderNeeded = true;
@@ -1139,6 +1274,18 @@ export function startHeatmapViewer({ root = document } = {}) {
     return popoversAllOn ? !hiddenPopovers.has(segId) : pinnedPopovers.has(segId);
   }
 
+  let visiblePopoverCount = 0;
+  function updateHudStatus() {
+    if (currentTrace?.steps?.length && segmentStats.size === 0) {
+      $('hudStatus').textContent = '좌표/구간 데이터 없음 (구버전 트레이스 · 모델 재평가 필요)';
+      return;
+    }
+    const kartTxt = kartGhostsOn
+      ? ` · 카트 ${kartRenderedCount}/${MAX_KART_GHOSTS}${kartGhostCapped ? '(상한)' : ''}`
+      : ` · 카트 0/${MAX_KART_GHOSTS}`;
+    $('hudStatus').textContent = `구간 ${segmentStats.size}개 · 팝오버 ${visiblePopoverCount}개${kartTxt}`;
+  }
+
   function syncPopoverVisibility() {
     let visibleCount = 0;
     for (const [segId, { el }] of popoverNodes) {
@@ -1147,65 +1294,91 @@ export function startHeatmapViewer({ root = document } = {}) {
       el.classList.toggle('is-selected', segId === selectedSegmentId);
       if (show) visibleCount++;
     }
-    if (currentTrace?.steps?.length && segmentStats.size === 0) {
-      $('hudStatus').textContent = '좌표/구간 데이터 없음 (구버전 트레이스 · 모델 재평가 필요)';
-    } else {
-      const kartTxt = kartGhostsOn && kartGhostCount > 0
-        ? ` · 카트 ${kartGhostCount}대${kartGhostCapped ? '(상한)' : ''}`
-        : '';
-      $('hudStatus').textContent = `구간 ${segmentStats.size}개 · 팝오버 ${visibleCount}개${kartTxt}`;
-    }
+    visiblePopoverCount = visibleCount;
+    updateHudStatus();
   }
 
   const tmpProj = new Vector3();
-  const occRaycaster = new Raycaster();
-  const occDir = new Vector3();
+  const occClearColorBackup = new Color();
 
-  function isObjectVisible(obj) {
-    for (let cur = obj; cur; cur = cur.parent) {
-      if (!cur.visible) return false;
+  function ensureGpuOcclusionResources() {
+    if (!occRenderTarget) {
+      occRenderTarget = new WebGLRenderTarget(OCC_W, OCC_H, {
+        minFilter: NearestFilter,
+        magFilter: NearestFilter,
+        depthBuffer: true,
+        stencilBuffer: false,
+      });
+      occDepthMaterial = new MeshDepthMaterial({
+        depthPacking: RGBADepthPacking,
+        side: DoubleSide,
+      });
+      occPixels = new Uint8Array(OCC_W * OCC_H * 4);
     }
+  }
+
+  function linearizeDepth01(d, near, far) {
+    const zNdc = d * 2 - 1;
+    const denom = far + near - zNdc * (far - near);
+    return denom > 1e-6 ? (2 * near * far) / denom : far;
+  }
+
+  function unpackRgbaDepth(pixels, offset) {
+    const r = pixels[offset] / 255;
+    const g = pixels[offset + 1] / 255;
+    const b = pixels[offset + 2] / 255;
+    const a = pixels[offset + 3] / 255;
+    return (r / (256 * 256 * 256)) + (g / (256 * 256)) + (b / 256) + a;
+  }
+
+  function updateGpuOcclusionDepth() {
+    if (!renderer || !scene || !camera) return false;
+    ensureGpuOcclusionResources();
+    const prevTarget = renderer.getRenderTarget();
+    const prevOverride = scene.overrideMaterial;
+    const prevAutoClear = renderer.autoClear;
+    renderer.getClearColor(occClearColorBackup);
+    const prevAlpha = renderer.getClearAlpha();
+
+    scene.overrideMaterial = occDepthMaterial;
+    renderer.setRenderTarget(occRenderTarget);
+    renderer.autoClear = true;
+    renderer.setClearColor(0xffffff, 1);
+    renderer.clear(true, true, false);
+    renderer.render(scene, camera);
+    renderer.readRenderTargetPixels(occRenderTarget, 0, 0, OCC_W, OCC_H, occPixels);
+
+    scene.overrideMaterial = prevOverride;
+    renderer.setRenderTarget(prevTarget);
+    renderer.setClearColor(occClearColorBackup, prevAlpha);
+    renderer.autoClear = prevAutoClear;
     return true;
   }
 
-  function ensureOccluderMeshes() {
-    if (occluderMeshes.length || !world?.group) return;
-    world.group.updateMatrixWorld(true);
-    const list = [];
-    world.group.traverse(node => {
-      if (!node.isMesh || !node.geometry || !isObjectVisible(node)) return;
-      const mats = Array.isArray(node.material) ? node.material : [node.material];
-      const hasOpaque = mats.some(m => m && (!m.transparent || (m.opacity ?? 1) >= 0.85));
-      if (!hasOpaque) return;
-      if (!node.geometry.boundingSphere) node.geometry.computeBoundingSphere();
-      list.push(node);
-    });
-    occluderMeshes = list;
-  }
-
-  function isSegmentOccludedByTerrain(segId) {
-    if (!occluderMeshes.length) return false;
+  function isSegmentOccludedByGpuDepth(segId) {
+    if (!occPixels) return false;
     const pts = segmentSamplePoints.get(segId);
     if (!pts || !pts.length) return false;
-    const camPos = camera.position;
-    for (const pt of pts) {
-      occDir.subVectors(pt, camPos);
-      const dist = occDir.length();
-      if (dist <= 2.5) return false;
-      occDir.divideScalar(dist);
-      occRaycaster.set(camPos, occDir);
-      occRaycaster.near = 0.5;
-      occRaycaster.far = Math.max(0.6, dist - 1.5);
-      let blocked = false;
-      for (let i = 0; i < occluderMeshes.length; i++) {
-        const m = occluderMeshes[i];
-        if (!m.visible) continue;
-        if (occRaycaster.intersectObject(m, false).length > 0) {
-          blocked = true;
-          break;
+    const near = camera.near, far = camera.far;
+    for (let k = 0; k < pts.length; k++) {
+      tmpProj.copy(pts[k]).project(camera);
+      if (tmpProj.z > 1 || tmpProj.z < -1) continue;
+      const cx = Math.floor((tmpProj.x * 0.5 + 0.5) * OCC_W);
+      const cy = Math.floor((tmpProj.y * 0.5 + 0.5) * OCC_H);
+      if (cx < 0 || cx >= OCC_W || cy < 0 || cy >= OCC_H) continue;
+      const ptLinear = linearizeDepth01(tmpProj.z * 0.5 + 0.5, near, far);
+      let maxSceneLinear = 0;
+      for (let dy = -1; dy <= 1; dy++) {
+        const py = Math.max(0, Math.min(OCC_H - 1, cy + dy));
+        for (let dx = -1; dx <= 1; dx++) {
+          const px = Math.max(0, Math.min(OCC_W - 1, cx + dx));
+          const off = (py * OCC_W + px) * 4;
+          const d01 = unpackRgbaDepth(occPixels, off);
+          const lin = d01 >= 0.9999 ? far : linearizeDepth01(d01, near, far);
+          if (lin > maxSceneLinear) maxSceneLinear = lin;
         }
       }
-      if (!blocked) return false;
+      if (ptLinear <= maxSceneLinear + 2.5) return false;
     }
     return true;
   }
@@ -1216,21 +1389,20 @@ export function startHeatmapViewer({ root = document } = {}) {
     const useOcclusion = popoverOcclusionOn && sceneryOn && Boolean(world?.group);
     let recomputeOcclusion = false;
     if (useOcclusion) {
-      ensureOccluderMeshes();
       const p = camera.position, q = camera.quaternion;
       const camKey = `${Math.round(p.x * 4)},${Math.round(p.y * 4)},${Math.round(p.z * 4)}|${Math.round(q.x * 200)},${Math.round(q.y * 200)},${Math.round(q.z * 200)},${Math.round(q.w * 200)}`;
       const now = performance.now();
-      if (forceOcclusion || camKey !== lastOcclusionCamKey) {
-        if (forceOcclusion || now - lastOcclusionCheckMs >= 80 || segmentOcclusionCache.size === 0) {
+      if (forceOcclusion || camKey !== lastOcclusionCamKey || !occPixels) {
+        if (forceOcclusion || now - lastOcclusionCheckMs >= 60 || !occPixels) {
           lastOcclusionCamKey = camKey;
           lastOcclusionCheckMs = now;
-          recomputeOcclusion = true;
+          recomputeOcclusion = updateGpuOcclusionDepth();
           if (occlusionSettleTimer) { clearTimeout(occlusionSettleTimer); occlusionSettleTimer = null; }
         } else if (!occlusionSettleTimer) {
           occlusionSettleTimer = setTimeout(() => {
             occlusionSettleTimer = null;
             updatePopoverPositions(true);
-          }, 90);
+          }, 80);
         }
       }
     }
@@ -1254,7 +1426,7 @@ export function startHeatmapViewer({ root = document } = {}) {
       if (useOcclusion) {
         let occluded = segmentOcclusionCache.get(segId);
         if (recomputeOcclusion || occluded === undefined) {
-          occluded = isSegmentOccludedByTerrain(segId);
+          occluded = isSegmentOccludedByGpuDepth(segId);
           segmentOcclusionCache.set(segId, occluded);
         }
         if (occluded) {
@@ -1444,11 +1616,11 @@ export function startHeatmapViewer({ root = document } = {}) {
 
   const btnOcc = $('btnPopoverOcclusion');
   if (btnOcc) {
-    updateToggleButton(btnOcc, '가림 숨김(실험)', popoverOcclusionOn);
+    updateToggleButton(btnOcc, '가림 숨김(GPU·실험)', popoverOcclusionOn);
     btnOcc.addEventListener('click', () => {
       popoverOcclusionOn = !popoverOcclusionOn;
-      updateToggleButton(btnOcc, '가림 숨김(실험)', popoverOcclusionOn);
-      try { localStorage.setItem('hm_popover_occlusion', popoverOcclusionOn ? '1' : '0'); } catch { /* ignore */ }
+      updateToggleButton(btnOcc, '가림 숨김(GPU·실험)', popoverOcclusionOn);
+      try { localStorage.setItem('hm_popover_occlusion_gpu', popoverOcclusionOn ? '1' : '0'); } catch { /* ignore */ }
       segmentOcclusionCache.clear();
       lastOcclusionCamKey = '';
       updatePopoverPositions(true);
