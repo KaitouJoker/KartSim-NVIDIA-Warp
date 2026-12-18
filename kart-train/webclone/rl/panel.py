@@ -241,13 +241,27 @@ def replay_library():
 
 
 
+def _heatmap_source_hash():
+    """Content SHA-256 of heatmap-viewer JS sources (immune to ZIP/timezone mtime skew)."""
+    h = hashlib.sha256()
+    for p in (HEATMAP_VIEWER / "heatmap-entry.js", HEATMAP_VIEWER / "heatmap-viewer.js", HEATMAP_VIEWER / "build.mjs"):
+        if p.is_file():
+            h.update(p.name.encode("utf-8"))
+            h.update(p.read_bytes())
+    return h.hexdigest()[:16]
+
+
 def ensure_heatmap_bundle():
-    """Build heatmap-viewer/viewer.js lazily when missing or older than sources."""
+    """Build heatmap-viewer/viewer.js lazily when missing or source content hash changed."""
     with HEATMAP_BUILD_LOCK:
-        sources = [p for p in (HEATMAP_VIEWER / "heatmap-entry.js", HEATMAP_VIEWER / "heatmap-viewer.js", HEATMAP_VIEWER / "build.mjs") if p.is_file()]
-        newest = max((p.stat().st_mtime for p in sources), default=0.0)
-        if HEATMAP_BUNDLE.is_file() and HEATMAP_BUNDLE.stat().st_mtime >= newest:
-            return HEATMAP_BUNDLE
+        sig = _heatmap_source_hash()
+        sig_file = HEATMAP_BUNDLE.with_suffix(".sha256")
+        if HEATMAP_BUNDLE.is_file() and sig_file.is_file():
+            try:
+                if sig_file.read_text("utf-8").strip() == sig:
+                    return HEATMAP_BUNDLE
+            except OSError:
+                pass
         client = config.CLIENT
         if not (client / "node_modules" / "esbuild").is_dir():
             client = config.RESOURCES / "webclone" / "KartSim-src" / "client"
@@ -258,7 +272,13 @@ def ensure_heatmap_bundle():
             [node, str(HEATMAP_VIEWER / "build.mjs"), str(client), str(HEATMAP_BUNDLE)],
             check=True, cwd=config.ROOT, capture_output=True, text=True,
         )
-        return HEATMAP_BUNDLE if HEATMAP_BUNDLE.is_file() else None
+        if HEATMAP_BUNDLE.is_file():
+            try:
+                sig_file.write_text(sig, "utf-8")
+            except OSError:
+                pass
+            return HEATMAP_BUNDLE
+        return None
 
 
 def _critic_trace_roots():
@@ -4336,7 +4356,12 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_header("Content-Length", "0")
                 self.end_headers()
             elif url.path in ("/heatmap/", "/heatmap/index.html"):
-                self.reply(200, HEATMAP_INDEX.read_bytes(), "text/html; charset=utf-8")
+                v_js = _heatmap_source_hash()
+                v_css = hashlib.sha256(HEATMAP_STYLE.read_bytes()).hexdigest()[:12] if HEATMAP_STYLE.is_file() else v_js
+                html = HEATMAP_INDEX.read_text("utf-8")
+                html = html.replace('href="style.css"', f'href="style.css?v={v_css}"')
+                html = html.replace('src="viewer.js"', f'src="viewer.js?v={v_js}"')
+                self.reply(200, html.encode("utf-8"), "text/html; charset=utf-8")
             elif url.path == "/heatmap/style.css":
                 self.reply(200, HEATMAP_STYLE.read_bytes(), "text/css; charset=utf-8")
             elif url.path == "/heatmap/viewer.js":
