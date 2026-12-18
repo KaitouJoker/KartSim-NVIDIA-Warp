@@ -30,7 +30,7 @@ const N = Number(nArg ?? 8), repeat = Number(repeatArg ?? 2), maxSteps = Number(
 const evalMode = mode === "eval";
 let trajectoryFile = evalMode ? process.env.KART_TRAJECTORY : undefined;
 let evalPoseFile = evalMode ? process.env.KART_EVAL_POSE : undefined;
-let evalPoseRows: { step: number; timeMs: number; progress: number; x: number; y: number; z: number; speedKmh: number; reward: number; wall: number; section: number }[] = [];
+let evalPoseRows: { step: number; timeMs: number; progress: number; x: number; y: number; z: number; r: [number, number, number]; u: [number, number, number]; f: [number, number, number]; speedKmh: number; reward: number; wall: number; section: number }[] = [];
 let seed = (Number(seedArg ?? 1) * 2654435761) >>> 0;
 const rng = () => { seed = (seed + 0x6D2B79F5) >>> 0; let t = seed; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
 
@@ -179,7 +179,10 @@ function startGhost(): void {
 }
 function recordEvalPose(e: RlEnv, reward: number, done: number): void {
   if (!evalPoseFile) return;
-  const p = e.env.v.body.position;
+  const body = e.env.v.body;
+  const p = body.position;
+  const r = body.right, u = body.up, f = body.forward;
+  const q4 = (v: number) => Number(v.toFixed(4));
   evalPoseRows.push({
     step: e.steps,
     timeMs: Math.max(0, e.env.now - e.env.startAt),
@@ -187,13 +190,24 @@ function recordEvalPose(e: RlEnv, reward: number, done: number): void {
     x: Number(p.x.toFixed(3)),
     y: Number(p.z.toFixed(3)),
     z: Number(p.y.toFixed(3)),
+    r: [q4(r.x), q4(r.y), q4(r.z)],
+    u: [q4(u.x), q4(u.y), q4(u.z)],
+    f: [q4(f.x), q4(f.y), q4(f.z)],
     speedKmh: Number(e.env.v.displaySpeedKmh().toFixed(2)),
     reward: Number(reward.toFixed(5)),
     wall: e.wall ? 1 : 0,
     section: e.section,
   });
   if (!done) return;
-  writeFileSync(evalPoseFile, JSON.stringify({ trackId, lapLength: info.lapLength, repeat, ticks: evalPoseRows }));
+  const sh: any = (e.env.v as any).shape ?? {};
+  const sx = Number(sh.scaleX) || 1;
+  const sy = Number(sh.scaleY) || 1;
+  const hitbox = {
+    halfW: q4((Number(sh.rawHalfWidth) || 0.95) * sx),
+    halfH: q4((Number(sh.rawHeight) || 1.0) * 0.5),
+    halfL: q4((Number(sh.rawHalfLength) || 1.55) * sy),
+  };
+  writeFileSync(evalPoseFile, JSON.stringify({ trackId, lapLength: info.lapLength, repeat, hitbox, ticks: evalPoseRows }));
   evalPoseFile = undefined;
 }
 function saveTrajectory(e: RlEnv, done: number): void {

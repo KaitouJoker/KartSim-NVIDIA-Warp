@@ -155,6 +155,7 @@ def build_critic_trace(
                 "track_id": pose_doc.get("trackId"),
                 "lap_length_m": pose_doc.get("lapLength"),
                 "repeat": pose_doc.get("repeat"),
+                **({"hitbox": pose_doc["hitbox"]} if isinstance(pose_doc.get("hitbox"), dict) else {}),
             }
         except Exception:
             pose_ticks = []
@@ -209,6 +210,10 @@ def build_critic_trace(
         if "pred_std_short" in rec:
             row["pred_std_short"] = round(float(rec["pred_std_short"]), 4)
             row["pred_std_long"] = round(float(rec["pred_std_long"]), 4)
+        for axis_key in ("r", "u", "f"):
+            vec = pose.get(axis_key)
+            if isinstance(vec, list) and len(vec) == 3:
+                row[axis_key] = [round(float(vec[0]), 4), round(float(vec[1]), 4), round(float(vec[2]), 4)]
         if rec.get("probs") is not None:
             row["probs"] = rec["probs"]
         merged_steps.append(row)

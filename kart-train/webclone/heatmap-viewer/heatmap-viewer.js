@@ -1,6 +1,6 @@
 import {
   Box3, BufferGeometry, Color, DoubleSide, Float32BufferAttribute,
-  Group, Line, LineBasicMaterial, Mesh, MeshBasicMaterial,
+  Group, Line, LineBasicMaterial, LineSegments, Mesh, MeshBasicMaterial,
   PerspectiveCamera, Plane, Points, PointsMaterial, Raycaster, Scene,
   SRGBColorSpace, Vector2, Vector3, WebGLRenderer,
 } from 'three';
@@ -572,23 +572,103 @@ export function startHeatmapViewer({ root = document } = {}) {
       child.geometry?.dispose?.();
       child.material?.dispose?.();
     }
-    const pts = [];
-    const wallPts = [];
-    for (const s of (trace?.steps || [])) {
-      if (s.x === null || s.y === null || s.z === null) continue;
-      const p = [s.x, s.z + 0.55, s.y];
-      pts.push(p);
-      if (s.wall) wallPts.push(p);
+    const rawSteps = (trace?.steps || []).filter(s => s.x !== null && s.y !== null && s.z !== null);
+    if (!rawSteps.length) {
+      trajectoryGroup.visible = trajectoryOn;
+      return;
     }
-    if (pts.length >= 2) {
-      const line = new Line(geometryFor(pts), new LineBasicMaterial({ color: '#ffffff', transparent: true, opacity: 0.85 }));
-      line.renderOrder = 6;
-      trajectoryGroup.add(line);
+
+    // Kart 3D hitbox half-extents (fallback to standard kart body dimensions if absent)
+    const hb = trace?.meta?.hitbox || {};
+    const halfW = Math.max(0.2, Number(hb.halfW) || 0.95);
+    const halfH = Math.max(0.2, Number(hb.halfH) || 0.5);
+    const halfL = Math.max(0.3, Number(hb.halfL) || 1.55);
+    const lift = 0.05;
+    const hTop = halfH * 2 + lift;
+
+    // 4 continuous longitudinal hitbox corner rails (BL, BR, TR, TL)
+    const railBL = [], railBR = [], railTR = [], railTL = [];
+    // Batched 12-edge (6-face) 3D hitbox wireframes for sampled ticks & wall contacts
+    const boxEdges = [];
+    const wallBoxEdges = [];
+    const worldUp = new Vector3(0, 1, 0);
+    const pos = new Vector3();
+    const rVec = new Vector3(), uVec = new Vector3(), fVec = new Vector3();
+    const prevPos = new Vector3(), nextPos = new Vector3();
+
+    const sampleStride = Math.max(1, Math.round(rawSteps.length / 110));
+
+    const pushBox12Edges = (dst, p, r, u, f) => {
+      // 8 corners of tilted 3D kart hitbox (Front/Rear x Bottom/Top x Left/Right)
+      const corner = (sr, su, sf) => [
+        p.x + r.x * (sr * halfW) + u.x * su + f.x * (sf * halfL),
+        p.y + r.y * (sr * halfW) + u.y * su + f.y * (sf * halfL),
+        p.z + r.z * (sr * halfW) + u.z * su + f.z * (sf * halfL),
+      ];
+      const fbl = corner(-1, lift, 1), fbr = corner(1, lift, 1);
+      const rbr = corner(1, lift, -1), rbl = corner(-1, lift, -1);
+      const ftl = corner(-1, hTop, 1), ftr = corner(1, hTop, 1);
+      const rtr = corner(1, hTop, -1), rtl = corner(-1, hTop, -1);
+      // Bottom face (4 edges), Top face (4 edges), Vertical side edges (4 edges) = 12 edges of 6 faces
+      dst.push(
+        fbl, fbr, fbr, rbr, rbr, rbl, rbl, fbl,
+        ftl, ftr, ftr, rtr, rtr, rtl, rtl, ftl,
+        fbl, ftl, fbr, ftr, rbr, rtr, rbl, rtl,
+      );
+    };
+
+    for (let i = 0; i < rawSteps.length; i++) {
+      const s = rawSteps[i];
+      pos.set(s.x, s.z, s.y);
+
+      if (Array.isArray(s.r) && Array.isArray(s.u) && Array.isArray(s.f)) {
+        rVec.set(s.r[0], s.r[1], s.r[2]).normalize();
+        uVec.set(s.u[0], s.u[1], s.u[2]).normalize();
+        fVec.set(s.f[0], s.f[1], s.f[2]).normalize();
+      } else {
+        // Fallback orthonormal tangent frame for legacy traces without stored body basis
+        const i0 = Math.max(0, i - 1), i1 = Math.min(rawSteps.length - 1, i + 1);
+        prevPos.set(rawSteps[i0].x, rawSteps[i0].z, rawSteps[i0].y);
+        nextPos.set(rawSteps[i1].x, rawSteps[i1].z, rawSteps[i1].y);
+        fVec.subVectors(nextPos, prevPos);
+        if (fVec.lengthSq() < 1e-6) fVec.set(0, 0, 1);
+        else fVec.normalize();
+        rVec.crossVectors(worldUp, fVec);
+        if (rVec.lengthSq() < 1e-6) rVec.set(1, 0, 0);
+        else rVec.normalize();
+        uVec.crossVectors(fVec, rVec).normalize();
+      }
+
+      railBL.push([pos.x - rVec.x * halfW + uVec.x * lift, pos.y - rVec.y * halfW + uVec.y * lift, pos.z - rVec.z * halfW + uVec.z * lift]);
+      railBR.push([pos.x + rVec.x * halfW + uVec.x * lift, pos.y + rVec.y * halfW + uVec.y * lift, pos.z + rVec.z * halfW + uVec.z * lift]);
+      railTR.push([pos.x + rVec.x * halfW + uVec.x * hTop, pos.y + rVec.y * halfW + uVec.y * hTop, pos.z + rVec.z * halfW + uVec.z * hTop]);
+      railTL.push([pos.x - rVec.x * halfW + uVec.x * hTop, pos.y - rVec.y * halfW + uVec.y * hTop, pos.z - rVec.z * halfW + uVec.z * hTop]);
+
+      if (s.wall) {
+        pushBox12Edges(wallBoxEdges, pos, rVec, uVec, fVec);
+      } else if (i === 0 || i === rawSteps.length - 1 || i % sampleStride === 0) {
+        pushBox12Edges(boxEdges, pos, rVec, uVec, fVec);
+      }
     }
-    if (wallPts.length) {
-      const dots = new Points(geometryFor(wallPts), new PointsMaterial({ color: '#f87171', size: 2.2, sizeAttenuation: true }));
-      dots.renderOrder = 7;
-      trajectoryGroup.add(dots);
+
+    if (railBL.length >= 2) {
+      const botMat = new LineBasicMaterial({ color: '#7dd3fc', transparent: true, opacity: 0.65 });
+      const topMat = new LineBasicMaterial({ color: '#ffffff', transparent: true, opacity: 0.88 });
+      for (const [pts, mat] of [[railBL, botMat], [railBR, botMat.clone()], [railTL, topMat], [railTR, topMat.clone()]]) {
+        const line = new Line(geometryFor(pts), mat);
+        line.renderOrder = 6;
+        trajectoryGroup.add(line);
+      }
+    }
+    if (boxEdges.length >= 2) {
+      const wire = new LineSegments(geometryFor(boxEdges), new LineBasicMaterial({ color: '#bae6fd', transparent: true, opacity: 0.42 }));
+      wire.renderOrder = 6;
+      trajectoryGroup.add(wire);
+    }
+    if (wallBoxEdges.length >= 2) {
+      const wallWire = new LineSegments(geometryFor(wallBoxEdges), new LineBasicMaterial({ color: '#f87171', transparent: true, opacity: 0.92 }));
+      wallWire.renderOrder = 7;
+      trajectoryGroup.add(wallWire);
     }
     trajectoryGroup.visible = trajectoryOn;
   }
