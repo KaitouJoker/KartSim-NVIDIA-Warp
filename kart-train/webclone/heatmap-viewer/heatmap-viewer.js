@@ -257,13 +257,10 @@ export function startHeatmapViewer({ root = document } = {}) {
   async function ensureResources() {
     if (library && viewerCatalog) return;
     setLoading(true, '3D 게임 리소스 준비 중', '트랙 공용 리소스 및 카탈로그를 불러오고 있습니다…');
-    const [res, catResp] = await Promise.all([
-      prepareViewerResources(msg => setLoading(true, '3D 게임 리소스 준비 중', String(msg || ''))),
-      fetch('/maps/api/catalog'),
-    ]);
-    library = res.library ?? res;
-    if (!catResp.ok) throw new Error(`카탈로그 로드 실패: HTTP ${catResp.status}`);
-    viewerCatalog = await catResp.json();
+    const res = await prepareViewerResources(msg => setLoading(true, '3D 게임 리소스 준비 중', String(msg || '')));
+    library = res.library;
+    viewerCatalog = res.catalog;
+    if (!library || !viewerCatalog) throw new Error('리소스 또는 카탈로그를 초기화하지 못했습니다.');
   }
 
   async function loadTrack3D(trackId) {
