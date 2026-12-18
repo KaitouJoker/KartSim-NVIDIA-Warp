@@ -1662,3 +1662,11 @@ button, select, input, a { touch-action: manipulation; -webkit-tap-highlight-col
     display: block;
   }
 }
+
+.heatmapPage { display: flex; flex-direction: column; gap: 12px; }
+.heatmapFrameBar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
+.heatmapFrameBar h2 { margin: 0 0 2px; font-size: 16px; }
+.heatmapFrameBar p { margin: 0; font-size: 12.5px; }
+.heatmapFrameActions { display: flex; align-items: center; gap: 8px; }
+.heatmapFrameWrap { width: 100%; height: calc(100vh - 190px); min-height: 620px; border-radius: 12px; overflow: hidden; border: 1px solid var(--border, rgba(148,163,184,0.22)); background: #0c1017; }
+#heatmapFrame { width: 100%; height: 100%; border: 0; display: block; }

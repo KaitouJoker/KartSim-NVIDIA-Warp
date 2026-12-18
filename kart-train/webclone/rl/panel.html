@@ -18,6 +18,7 @@
     <button type="button" role="tab" data-view="history" aria-selected="false">작업 기록</button>
     <button type="button" role="tab" data-view="spectate" aria-selected="false">경기 관전</button>
     <button type="button" role="tab" data-view="dimensions" aria-selected="false">관측 차원</button>
+    <button type="button" role="tab" data-view="heatmap" aria-selected="false">히트맵 분석</button>
   </nav>
   <div class="pageTools"><div class="liveTop" id="liveTop" aria-label="게임 본체 및 AI 드라이버"><div class="liveTopControls off"><span class="liveTopState"><i></i><b>게임 본체 / AI 드라이버</b><span>불러오는 중…</span></span></div></div><button type="button" class="pageTool coachTool" id="coachTool" data-act="coach-open" title="DeepSeek / OpenAI를 연동해 AI가 기록을 분석하고 다음 라운드를 제안합니다">AI 코치</button><button type="button" class="pageTool" data-act="maps-open">맵 구간 / 가상 벽</button><button type="button" class="pageTool" id="specInspectorTool" title="현재 선택된 카트의 파츠·강화·플라잉펫 및 실제 전송 파라미터를 확인합니다 (F8)">차량 스펙 진단</button><button type="button" class="pageTool" data-act="diagnostics-open">서비스 진단</button><button type="button" class="pageTool" data-act="appearance-open">외형 설정</button><button type="button" class="pageTool" id="panelSettingsTool" data-act="panel-settings-open" title="연산 진행률(%) 갱신 간격 등 패널 표시 설정을 변경합니다">표시 설정</button><button type="button" class="pageTool inboxTool" id="inboxTool" data-act="inbox-open" title="작업 알림 및 실행 로그를 확인합니다">Inbox<span class="inboxBadge" id="inboxBadge" hidden>0</span></button></div>
 </div>
@@ -167,6 +168,18 @@
       <div id="replayList" class="replayList" role="status"></div>
     </section>
     <section class="card dimensionsPage" id="dimensionsPage" hidden><div id="dimensionsBody" role="status">현재 관측 차원 불러오는 중…</div></section>
+    <section class="card heatmapPage" id="heatmapPage" hidden>
+      <div class="heatmapFrameBar">
+        <div><h2>3D 크리틱 히트맵 분석</h2><p class="dim">3D 트랙 노면 위 구간별 HL-Gauss/크리틱 히트맵과 팝오버·하단 제어 HUD를 제공합니다.</p></div>
+        <div class="heatmapFrameActions">
+          <button type="button" class="small" id="heatmapReloadBtn">뷰어 새로고침</button>
+          <a class="button small" href="/heatmap/" target="_blank" rel="noopener">새 창에서 열기 ↗</a>
+        </div>
+      </div>
+      <div class="heatmapFrameWrap">
+        <iframe id="heatmapFrame" title="3D 크리틱 히트맵 분석" loading="lazy"></iframe>
+      </div>
+    </section>
   </main>
 </div>
 <input id="importModelFile" type="file" accept=".pt" hidden>

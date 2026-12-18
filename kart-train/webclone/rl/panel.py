@@ -97,6 +97,11 @@ RACE_INDEX = config.RACE_VIEWER / "index.html"
 RACE_STYLE = config.RACE_VIEWER / "style.css"
 RACE_BUNDLE = config.CACHE / "workspace" / "race" / "viewer.js"
 MAP_BUNDLE = config.CACHE / "workspace" / "maps" / "viewer.js"
+HEATMAP_VIEWER = config.WEBCLONE / "heatmap-viewer"
+HEATMAP_INDEX = HEATMAP_VIEWER / "index.html"
+HEATMAP_STYLE = HEATMAP_VIEWER / "style.css"
+HEATMAP_BUNDLE = config.CACHE / "workspace" / "heatmap" / "viewer.js"
+HEATMAP_BUILD_LOCK = threading.Lock()
 OWN_ORIGINS = {f"http://127.0.0.1:{PORT}", f"http://localhost:{PORT}"}
 
 
@@ -231,6 +236,85 @@ def replay_library():
                 raise ValueError("Node.js를 찾을 수 없습니다. 먼저 초기 설치를 완료해 주세요")
             REPLAY_LIBRARY = ReplayLibrary(config.LOCAL / "replays", node)
         return REPLAY_LIBRARY
+
+
+
+
+def ensure_heatmap_bundle():
+    """Build heatmap-viewer/viewer.js lazily when missing or older than sources."""
+    with HEATMAP_BUILD_LOCK:
+        sources = [p for p in (HEATMAP_VIEWER / "heatmap-entry.js", HEATMAP_VIEWER / "heatmap-viewer.js", HEATMAP_VIEWER / "build.mjs") if p.is_file()]
+        newest = max((p.stat().st_mtime for p in sources), default=0.0)
+        if HEATMAP_BUNDLE.is_file() and HEATMAP_BUNDLE.stat().st_mtime >= newest:
+            return HEATMAP_BUNDLE
+        client = config.CLIENT
+        if not (client / "node_modules" / "esbuild").is_dir():
+            client = config.RESOURCES / "webclone" / "KartSim-src" / "client"
+        node = shutil.which("node")
+        if not node or not (client / "node_modules" / "esbuild").is_dir():
+            return None
+        subprocess.run(
+            [node, str(HEATMAP_VIEWER / "build.mjs"), str(client), str(HEATMAP_BUNDLE)],
+            check=True, cwd=config.ROOT, capture_output=True, text=True,
+        )
+        return HEATMAP_BUNDLE if HEATMAP_BUNDLE.is_file() else None
+
+
+def _critic_trace_roots():
+    roots = []
+    for candidate in (getattr(newmap, "RUNS", None), config.LOCAL / "runs"):
+        if candidate is not None:
+            p = Path(candidate).resolve()
+            if p.is_dir() and p not in roots:
+                roots.append(p)
+    return roots
+
+
+def list_critic_traces(limit=60):
+    items = []
+    for root in _critic_trace_roots():
+        for path in root.rglob("*-critic-trace.json"):
+            if not path.is_file():
+                continue
+            try:
+                rel = path.relative_to(root).as_posix()
+                stat = path.stat()
+                head = json.loads(path.read_text("utf-8"))
+                meta = head.get("meta") if isinstance(head, dict) else {}
+                track = str(meta.get("track") or meta.get("track_id") or "")
+                arch = str(meta.get("arch") or "")
+                loss = str(meta.get("critic_loss") or "mse").upper()
+                sec = meta.get("seconds")
+                sec_str = f"{float(sec):.2f}s" if isinstance(sec, (int, float)) else "-"
+                run_name = path.parent.parent.name if path.parent.name == "records" else path.parent.name
+                items.append({
+                    "id": rel,
+                    "label": f"{run_name} / {path.name} ({track or '?'} · {arch} · {loss} · {sec_str})",
+                    "track": track,
+                    "arch": arch,
+                    "criticLoss": loss,
+                    "seconds": sec,
+                    "mtime": stat.st_mtime,
+                    "url": f"/api/critic-trace?file={quote(rel, safe='/')}",
+                })
+            except Exception:
+                continue
+    items.sort(key=lambda item: item["mtime"], reverse=True)
+    return items[:limit]
+
+
+def resolve_critic_trace(rel_path):
+    if not rel_path or ".." in rel_path.split("/") or not rel_path.endswith("-critic-trace.json"):
+        return None
+    for root in _critic_trace_roots():
+        candidate = (root / rel_path).resolve()
+        try:
+            candidate.relative_to(root)
+        except ValueError:
+            continue
+        if candidate.is_file():
+            return candidate
+    return None
 
 
 def map_viewer_handler():
@@ -3884,6 +3968,39 @@ class Handler(BaseHTTPRequestHandler):
                 if not RACE_BUNDLE.is_file():
                     return self.reply(503, "경기 플레이어 리소스가 아직 준비되지 않았습니다. 잠시 후 다시 시도해 주세요.", "text/plain; charset=utf-8")
                 self.reply(200, RACE_BUNDLE.read_bytes(), "text/javascript; charset=utf-8")
+            elif url.path == "/api/critic-traces":
+                self.reply(200, {"traces": list_critic_traces()})
+            elif url.path == "/api/critic-trace":
+                target = resolve_critic_trace(query.get("file", ""))
+                if target is None:
+                    return self.reply(404, {"error": "요청한 크리틱 트레이스 파일을 찾을 수 없습니다."})
+                self.reply(200, target.read_bytes(), "application/json; charset=utf-8")
+            elif url.path == "/heatmap":
+                location = "/heatmap/" + (f"?{url.query}" if url.query else "")
+                self.send_response(302)
+                self.send_header("Location", location)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+            elif url.path in ("/heatmap/", "/heatmap/index.html"):
+                self.reply(200, HEATMAP_INDEX.read_bytes(), "text/html; charset=utf-8")
+            elif url.path == "/heatmap/style.css":
+                self.reply(200, HEATMAP_STYLE.read_bytes(), "text/css; charset=utf-8")
+            elif url.path == "/heatmap/viewer.js":
+                bundle = ensure_heatmap_bundle()
+                if bundle is None:
+                    return self.reply(503, "3D 히트맵 뷰어 번들이 아직 준비되지 않았습니다. 클라이언트 설치 후 다시 시도해 주세요.", "text/plain; charset=utf-8")
+                self.reply(200, bundle.read_bytes(), "text/javascript; charset=utf-8")
+            elif url.path.startswith("/heatmap/chunks/"):
+                chunk_name = url.path[len("/heatmap/chunks/"):]
+                chunk_dir = (HEATMAP_BUNDLE.parent / "chunks").resolve()
+                chunk_file = (chunk_dir / chunk_name).resolve()
+                try:
+                    chunk_file.relative_to(chunk_dir)
+                except ValueError:
+                    return self.reply(403, {"error": "forbidden"})
+                if not chunk_file.is_file():
+                    return self.reply(404, {"error": "chunk not found"})
+                self.reply(200, chunk_file.read_bytes(), "text/javascript; charset=utf-8")
             elif url.path == "/api/diagnostics":
                 data, filename = diagnostics.create_archive()
                 self.send_response(200)

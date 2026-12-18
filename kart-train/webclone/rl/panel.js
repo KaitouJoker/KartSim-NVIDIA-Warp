@@ -413,7 +413,7 @@ async function convertTrajectory(mode) {
   finally { S.ksvBusy = false; renderKsvFile(); }
 }
 
-const PAGE_VIEWS = ["new", "current", "history", "spectate", "dimensions"];
+const PAGE_VIEWS = ["new", "current", "history", "spectate", "dimensions", "heatmap"];
 const isTaskSetupView = () => S.view === "new";
 function setView(view, focus = false) {
   S.view = PAGE_VIEWS.includes(view) ? view : "new";
@@ -426,7 +426,7 @@ function setView(view, focus = false) {
     if (selected && focus) tab.focus();
   }
   const modulePages = { new: "newTaskPage", current: "activeJobs", history: "globalTasks",
-    spectate: "spectatePage", dimensions: "dimensionsPage" };
+    spectate: "spectatePage", dimensions: "dimensionsPage", heatmap: "heatmapPage" };
   for (const [moduleView, id] of Object.entries(modulePages)) {
     const page = $("#" + id);
     if (page) page.hidden = S.view !== moduleView;
@@ -441,6 +441,10 @@ function setView(view, focus = false) {
     void refresh();
   }
   if (S.view === "dimensions") renderDimensionsPage();
+  if (S.view === "heatmap") {
+    const frame = $("#heatmapFrame");
+    if (frame && !frame.getAttribute("src")) frame.setAttribute("src", "/heatmap/");
+  }
   if (S.view === "spectate") {
     renderSpectatePage();
     void loadSpectateReplays();
@@ -3157,6 +3161,10 @@ if (typeof ResizeObserver !== "undefined") new ResizeObserver(entries => {
 }).observe($(".top"));
 bindPickerPageNavigation("map", "#mapPickerList");
 bindPickerPageNavigation("kart", "#kartPickerList");
+$("#heatmapReloadBtn")?.addEventListener("click", () => {
+  const frame = $("#heatmapFrame");
+  if (frame) frame.setAttribute("src", `/heatmap/?t=${Date.now()}`);
+});
 setView(S.view);
 setTaskLevel(S.taskLevel);
 if (typeof setTrainMode === "function") setTrainMode(S.trainMode);

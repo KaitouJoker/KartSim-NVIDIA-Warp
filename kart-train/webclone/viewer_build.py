@@ -12,6 +12,6 @@ def build(resources, cache, node):
         client = resources / "webclone/KartSim-src/client"
     if not (client / "node_modules/esbuild").is_dir():
         raise ValueError("请先运行 setup.bat 安装客户端和依赖")
-    for name, destination in (("map-viewer", "maps"), ("race-viewer", "race")):
+    for name, destination in (("map-viewer", "maps"), ("race-viewer", "race"), ("heatmap-viewer", "heatmap")):
         subprocess.run([node, str(config.WEBCLONE / name / "build.mjs"), str(client),
                         str(cache / destination / "viewer.js")], check=True, cwd=config.ROOT)

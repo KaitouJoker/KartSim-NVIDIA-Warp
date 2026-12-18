@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>3D 크리틱 히트맵 분석</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div id="app" class="hm-app">
+    <div id="viewport" class="hm-viewport">
+      <div id="loading" class="hm-loading" role="status">
+        <div class="hm-spinner"></div>
+        <strong id="loadTitle">히트맵 트레이스를 선택하세요</strong>
+        <span id="loadDetail">하단 HUD에서 저장된 크리틱 트레이스(JSON)를 선택하거나 파일을 열면 3D 트랙 노면 히트맵을 표시합니다.</span>
+      </div>
+
+      <div class="hm-top-bar">
+        <div class="hm-title-pill">
+          <span class="hm-dot"></span>
+          <strong id="trackTitle">3D 히트맵 분석</strong>
+          <span id="traceSummary" class="hm-muted">트레이스 미로드</span>
+        </div>
+        <div class="hm-hint">좌클릭 드래그: 회전 · 우클릭 드래그: 이동 · 휠: 줌 · 노면 클릭: 구간 팝오버 토글</div>
+      </div>
+
+      <div id="popoverLayer" class="hm-popover-layer" aria-label="구간별 세부 정보 팝오버"></div>
+
+      <aside id="heatmapHud" class="hm-hud" aria-label="히트맵 제어 HUD">
+        <div class="hm-hud-row">
+          <label class="hm-field">
+            <span>트레이스</span>
+            <select id="traceSelect" aria-label="저장된 크리틱 트레이스 선택">
+              <option value="">저장된 트레이스 불러오는 중…</option>
+            </select>
+          </label>
+          <button type="button" id="btnRefreshTraces" class="hm-btn" title="저장된 트레이스 목록 새로고침">새로고침</button>
+          <button type="button" id="btnOpenFile" class="hm-btn">JSON 열기</button>
+          <input id="traceFileInput" type="file" accept="application/json,.json" hidden>
+
+          <label class="hm-field">
+            <span>히트맵 지표</span>
+            <select id="metricSelect" aria-label="히트맵 색상 지표">
+              <option value="pred_value">크리틱 예상 점수 (V)</option>
+              <option value="pred_std">HL-Gauss 분포 σ (불확실성)</option>
+              <option value="normalized_return">정규화 리턴 (G)</option>
+              <option value="abs_error">예측 오차 |V - G|</option>
+              <option value="speed_kmh">속도 (km/h)</option>
+            </select>
+          </label>
+        </div>
+
+        <div class="hm-hud-row hm-hud-controls">
+          <div class="hm-toggle-group" role="group" aria-label="전체 표시 제어">
+            <button type="button" id="btnHeatmapAll" class="hm-toggle is-on" aria-pressed="true">히트맵 전체: ON</button>
+            <button type="button" id="btnPopoversAll" class="hm-toggle is-on" aria-pressed="true">팝오버 전체: ON</button>
+            <button type="button" id="btnTrajectory" class="hm-toggle is-on" aria-pressed="true">주행 궤적: ON</button>
+            <button type="button" id="btnScenery" class="hm-toggle is-on" aria-pressed="true">게임 배경: ON</button>
+            <button type="button" id="btnOverview" class="hm-btn">전체 보기</button>
+          </div>
+
+          <div class="hm-colorbar">
+            <span id="cbMin">-</span>
+            <div class="hm-cb-gradient"></div>
+            <span id="cbMax">-</span>
+          </div>
+          <span id="hudStatus" class="hm-muted"></span>
+        </div>
+      </aside>
+    </div>
+  </div>
+  <script type="module" src="viewer.js"></script>
+</body>
+</html>
