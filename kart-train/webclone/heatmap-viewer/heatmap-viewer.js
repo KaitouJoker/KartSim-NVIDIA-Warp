@@ -361,6 +361,7 @@ export function startHeatmapViewer({ root = document } = {}) {
         const w = Math.max(1, viewport.clientWidth);
         const h = Math.max(1, viewport.clientHeight);
         // Disable occlusion culling (null camera) so road surfaces stay solid from every viewing angle.
+        currentMapEnv?.stageBinding?.beginFrame?.(TICK);
         world.renderScene?.update?.(TICK, null, w, h);
         renderer.autoClear = false;
         renderer.clear(true, true, true);
@@ -371,6 +372,7 @@ export function startHeatmapViewer({ root = document } = {}) {
           yo(renderer, () => renderer.render(scene, camera));
         }
         if (kartGhostsOn && kartGhostScene && kartGhostGroup?.children.length) {
+          kartGhostScene.updateMatrixWorld(true);
           e4(kartGhostScene, camera, false);
           yo(renderer, () => renderer.render(kartGhostScene, camera));
         }
@@ -471,7 +473,7 @@ export function startHeatmapViewer({ root = document } = {}) {
     };
     currentSource = source;
     const map = await new ul(source).loadAssetMap(choice.path, choice.id);
-    currentMapEnv = { environment: map.environment, stageBinding: map.stageBinding };
+    currentMapEnv = { environment: map.environment, stageBinding: map.stageBinding || source.toonStageBinding };
     if (reference.source === 'runtime') {
       const digest = await crypto.subtle.digest('SHA-256', await source.requireAsset(map.path).bytes());
       reference = createRuntimeReference(map.data, {
@@ -727,13 +729,28 @@ export function startHeatmapViewer({ root = document } = {}) {
             vx: 0, vy: 0, vz: 0, steering: 0, motorcyclePresentation: 0,
             wheelCompression: [0, 0, 0, 0], visualScale: { x: 1, y: 1, z: 1 },
           }, 0, { displaySpeedKmh: 0, physicsState: 0, dualMode: 0 });
+          currentMapEnv.stageBinding?.beginFrame?.(TICK);
           if (camera) {
             asset.imported.renderScene.update(camera, Math.max(1, viewport.clientWidth), Math.max(1, viewport.clientHeight));
           }
           view.root.updateMatrixWorld(true);
-          const entry = { root: view.root, isNative: true };
-          kartTemplateCache.set(key, entry);
-          return entry;
+          let meshCount = 0;
+          view.root.traverse(node => {
+            if (!node.matrixAutoUpdate) {
+              node.matrix.decompose(node.position, node.quaternion, node.scale);
+              node.matrixAutoUpdate = true;
+            }
+            node.matrixWorldAutoUpdate = true;
+            if (node.isMesh) {
+              node.frustumCulled = false;
+              meshCount++;
+            }
+          });
+          if (meshCount > 0) {
+            const entry = { root: view.root, isNative: true };
+            kartTemplateCache.set(key, entry);
+            return entry;
+          }
         }
       }
     } catch (err) {
@@ -834,10 +851,19 @@ export function startHeatmapViewer({ root = document } = {}) {
       const wrapper = new Group();
       const instance = cloneSkinned(tpl.root);
       instance.visible = true;
+      instance.traverse(node => {
+        if (!node.matrixAutoUpdate) {
+          node.matrix.decompose(node.position, node.quaternion, node.scale);
+          node.matrixAutoUpdate = true;
+        }
+        node.matrixWorldAutoUpdate = true;
+        if (node.isMesh) node.frustumCulled = false;
+      });
       wrapper.add(instance);
       rotMat.makeBasis(sample.r, sample.u, sample.f);
       wrapper.setRotationFromMatrix(rotMat);
       wrapper.position.copy(sample.p);
+      wrapper.updateMatrixWorld(true);
       kartGhostGroup.add(wrapper);
     }
     kartGhostCount = samples.length;
