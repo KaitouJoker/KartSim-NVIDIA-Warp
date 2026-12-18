@@ -1361,9 +1361,18 @@ def main(args=None) -> None:
                 f_hist.begin_rollout(T)
 
             obs_buf = torch.zeros((T, B, D), dtype=torch.float32, device=device)
-            win_buf = (
-                torch.zeros((T, B, window_len, 53), dtype=torch.float32, device=device)
-                if (spec.uses_window and not spec.is_foundation)
+            # Reconstruct Pro sliding windows on-the-fly per PPO minibatch instead of materializing
+            # a full (T, B, window_len, 53) buffer (which would allocate 53 GiB at T*B=16M, K=16).
+            use_pro_win_gather = bool(spec.uses_window and not spec.is_foundation and hist is not None)
+            win_prefix = (
+                hist.buf[:, :-1, :].transpose(0, 1).contiguous().clone()
+                if (use_pro_win_gather and window_len > 1)
+                else None
+            )
+            ep_start_buf = torch.empty((T, B), dtype=torch.int32, device=device) if use_pro_win_gather else None
+            cur_ep_start = (
+                torch.full((B,), -(window_len - 1), dtype=torch.int32, device=device)
+                if use_pro_win_gather
                 else None
             )
             act_buf = torch.zeros((T, B, 5), dtype=torch.int64, device=device)
@@ -1384,8 +1393,8 @@ def main(args=None) -> None:
                 obs_buf[t] = obs
                 if f_hist is not None:
                     win, hvalid = f_hist.record_step(t)
-                elif win_buf is not None and win is not None:
-                    win_buf[t] = win
+                elif ep_start_buf is not None and cur_ep_start is not None:
+                    ep_start_buf[t] = cur_ep_start
                 with torch.no_grad():
                     if spec.is_foundation:
                         act, logp, val = policy.act(
@@ -1447,6 +1456,8 @@ def main(args=None) -> None:
                 returns_acc = torch.where(done != 0, torch.zeros_like(returns_acc), returns_acc)
 
                 obs = nxt_obs
+                if cur_ep_start is not None:
+                    cur_ep_start = torch.where(done != 0, torch.full_like(cur_ep_start, t + 1), cur_ep_start)
                 if f_hist is not None:
                     win, hvalid = f_hist.step(obs, done)
                 elif hist is not None:
@@ -1485,7 +1496,26 @@ def main(args=None) -> None:
                 adv = (adv - adv.mean()) / (adv.std() + 1e-8)
 
             flat_obs = obs_buf.reshape(-1, D)
-            flat_win = win_buf.reshape(-1, window_len, 53) if win_buf is not None else None
+            win_offsets = (
+                torch.arange(-(window_len - 1), 1, device=device, dtype=torch.int32).unsqueeze(0)
+                if use_pro_win_gather
+                else None
+            )
+
+            def _gather_pro_windows(mb_idx: torch.Tensor) -> torch.Tensor:
+                t_idx = torch.div(mb_idx, B, rounding_mode="floor")
+                b_idx = mb_idx % B
+                if window_len <= 1:
+                    return obs_buf[t_idx, b_idx].index_select(-1, hist.dyn_idx).unsqueeze(1)
+                ep_s = ep_start_buf[t_idx, b_idx].unsqueeze(1)
+                src_t = torch.maximum(t_idx.to(torch.int32).unsqueeze(1) + win_offsets, ep_s)
+                b_exp = b_idx.unsqueeze(1).expand(-1, window_len)
+                obs_part = obs_buf[src_t.clamp_min(0).long(), b_exp].index_select(-1, hist.dyn_idx)
+                if win_prefix is None:
+                    return obs_part
+                pre_t = (src_t + (window_len - 1)).clamp(0, window_len - 2).long()
+                pre_part = win_prefix[pre_t, b_exp]
+                return torch.where((src_t >= 0).unsqueeze(-1), obs_part, pre_part)
             flat_act = act_buf.reshape(-1, 5)
             flat_logp = logp_buf.reshape(-1)
             flat_adv = adv.reshape(-1)
@@ -1555,11 +1585,12 @@ def main(args=None) -> None:
                             history_valid_frame=mb_hvalid,
                             return_normalized_value=True,
                         )
-                    elif spec.uses_window and flat_win is not None:
+                    elif spec.uses_window and use_pro_win_gather:
+                        mb_win = _gather_pro_windows(idx)
                         if hasattr(policy, "evaluate_with_critic_logits"):
-                            new_logp, ent, val = policy.evaluate_with_critic_logits(flat_obs[idx], flat_win[idx], flat_act[idx])
+                            new_logp, ent, val = policy.evaluate_with_critic_logits(flat_obs[idx], mb_win, flat_act[idx])
                         else:
-                            new_logp, ent, val = policy.evaluate(flat_obs[idx], flat_win[idx], flat_act[idx])
+                            new_logp, ent, val = policy.evaluate(flat_obs[idx], mb_win, flat_act[idx])
                     else:
                         if hasattr(policy, "evaluate_with_critic_logits"):
                             new_logp, ent, val = policy.evaluate_with_critic_logits(flat_obs[idx], flat_act[idx])
