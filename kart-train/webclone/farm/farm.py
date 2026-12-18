@@ -144,8 +144,22 @@ def capacity(record):
 GPU_PROFILE_FILE = STATE / "gpu-profile.json"
 
 
-def load_gpu_profile(record, precision="fp32"):
-    """Load per-GPU benchmarked Warp profile from state/gpu-profile.json when present."""
+def _extract_job_arch(job_args):
+    """Extract `--arch` value from job CLI args (defaults to `mlp_82`)."""
+    if not isinstance(job_args, (list, tuple)):
+        return "mlp_82"
+    for idx, tok in enumerate(job_args):
+        if tok == "--arch" and idx + 1 < len(job_args):
+            val = str(job_args[idx + 1] or "").strip()
+            return val or "mlp_82"
+        if isinstance(tok, str) and tok.startswith("--arch="):
+            val = tok.split("=", 1)[1].strip()
+            return val or "mlp_82"
+    return "mlp_82"
+
+
+def load_gpu_profile(record, precision="fp32", arch=None):
+    """Load per-GPU (and optional per-architecture) benchmarked Warp profile from state/gpu-profile.json."""
     runtime = record.get("python_runtime") or {}
     if runtime.get("device") != "cuda":
         return None
@@ -170,6 +184,11 @@ def load_gpu_profile(record, precision="fp32"):
             entry = next(iter(profiles.values()))
         if not isinstance(entry, dict):
             return None
+        arch_key = str(arch or "").strip()
+        if arch_key and isinstance(entry.get("archs"), dict):
+            arch_entry = entry["archs"].get(arch_key)
+            if isinstance(arch_entry, dict):
+                entry = arch_entry
         if precision == "bf16" and isinstance(entry.get("bf16"), dict):
             sub = entry["bf16"]
             if int(sub.get("envs") or 0) > 0 and int(sub.get("minibatch") or 0) > 0:
@@ -222,7 +241,7 @@ def _extract_profile_meta(entry, parent_total_vram=0):
 def _read_oom_limits():
     """Return {precision: [(envs, minibatch), ...]} of benchmark trials that hit OOM."""
     oom = {"fp32": [], "bf16": []}
-    for fname, prec in (("gpu-matrix-report.json", "fp32"), ("bf16-scale-report.json", "bf16")):
+    for fname, prec in (("gpu-benchmark-report.json", "fp32"), ("gpu-matrix-report.json", "fp32"), ("bf16-scale-report.json", "bf16")):
         path = STATE / fname
         if not path.is_file():
             continue
@@ -249,6 +268,7 @@ def read_gpu_profiles(record=None):
     rec = record if isinstance(record, dict) else {}
     fp32 = None
     bf16 = None
+    archs_out = {}
     gpu_name = str((rec.get("python_runtime") or {}).get("gpu") or "").strip()
     if GPU_PROFILE_FILE.is_file():
         try:
@@ -267,9 +287,24 @@ def read_gpu_profiles(record=None):
                     fp32 = _extract_profile_meta(entry, parent_total)
                     if isinstance(entry.get("bf16"), dict):
                         bf16 = _extract_profile_meta(entry["bf16"], parent_total)
+                    archs_raw = entry.get("archs")
+                    if isinstance(archs_raw, dict):
+                        for arch_id, a_entry in archs_raw.items():
+                            if not isinstance(a_entry, dict):
+                                continue
+                            a_fp32 = _extract_profile_meta(a_entry, parent_total)
+                            a_bf16 = _extract_profile_meta(a_entry.get("bf16"), parent_total) if isinstance(a_entry.get("bf16"), dict) else None
+                            if a_fp32 or a_bf16:
+                                archs_out[str(arch_id)] = {
+                                    "fp32": a_fp32,
+                                    "bf16": a_bf16,
+                                    "maxVramEnvs": int(a_entry.get("maxVramEnvs") or 0),
+                                    "maxVramMinibatch": int(a_entry.get("maxVramMinibatch") or 0),
+                                    "calibratedMaxEnvs": int(a_entry.get("calibratedMaxEnvs") or 0),
+                                }
         except (OSError, ValueError, TypeError):
             pass
-    return {"gpu": gpu_name, "fp32": fp32, "bf16": bf16, "oom": _read_oom_limits()}
+    return {"gpu": gpu_name, "fp32": fp32, "bf16": bf16, "archs": archs_out, "oom": _read_oom_limits()}
 
 
 def training_profile(record):
@@ -561,9 +596,21 @@ class Hub:
         starting = queued[:0 if body.get("draining") or python_wait or python_pending or self.stopping else start_count]
         gpu_prof = load_gpu_profile(record, precision="fp32")
         gpu_prof_bf16 = load_gpu_profile(record, precision="bf16")
+        _arch_prof_cache = {}
 
         def _select_gpu_profile(job_args):
-            if "--bf16" in job_args and gpu_prof_bf16 is not None:
+            prec = "bf16" if "--bf16" in job_args else "fp32"
+            job_arch = _extract_job_arch(job_args)
+            key = (prec, job_arch)
+            if key not in _arch_prof_cache:
+                prof = load_gpu_profile(record, precision=prec, arch=job_arch)
+                if prof is None and prec == "bf16":
+                    prof = load_gpu_profile(record, precision="fp32", arch=job_arch)
+                _arch_prof_cache[key] = prof
+            prof = _arch_prof_cache[key]
+            if prof is not None:
+                return prof
+            if prec == "bf16" and gpu_prof_bf16 is not None:
                 return gpu_prof_bf16
             return gpu_prof
 
