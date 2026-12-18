@@ -576,7 +576,7 @@ export function startHeatmapViewer({ root = document } = {}) {
     const wallPts = [];
     for (const s of (trace?.steps || [])) {
       if (s.x === null || s.y === null || s.z === null) continue;
-      const p = [s.x, s.z + 0.4, s.y];
+      const p = [s.x, s.z + 0.55, s.y];
       pts.push(p);
       if (s.wall) wallPts.push(p);
     }
@@ -586,7 +586,7 @@ export function startHeatmapViewer({ root = document } = {}) {
       trajectoryGroup.add(line);
     }
     if (wallPts.length) {
-      const dots = new Points(geometryFor(wallPts), new PointsMaterial({ color: '#f87171', size: 1.6, sizeAttenuation: true }));
+      const dots = new Points(geometryFor(wallPts), new PointsMaterial({ color: '#f87171', size: 2.2, sizeAttenuation: true }));
       dots.renderOrder = 7;
       trajectoryGroup.add(dots);
     }
@@ -731,7 +731,11 @@ export function startHeatmapViewer({ root = document } = {}) {
       el.classList.toggle('is-selected', segId === selectedSegmentId);
       if (show) visibleCount++;
     }
-    $('hudStatus').textContent = `구간 ${segmentStats.size}개 · 표시 팝오버 ${visibleCount}개`;
+    if (currentTrace?.steps?.length && segmentStats.size === 0) {
+      $('hudStatus').textContent = '좌표/구간 데이터 없음 (구버전 트레이스 · 모델 재평가 필요)';
+    } else {
+      $('hudStatus').textContent = `구간 ${segmentStats.size}개 · 표시 팝오버 ${visibleCount}개`;
+    }
   }
 
   const tmpProj = new Vector3();

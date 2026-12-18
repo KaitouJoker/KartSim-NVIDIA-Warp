@@ -1328,7 +1328,7 @@ def main():
         return VecEnv([Worker(track, 1, 999, "eval", args.repeat, int(300 / (args.repeat * TICK_S)), 1, args.laps,
                               local_wall_penalty=args.local_wall_penalty,
                               local_section_start=args.local_section_start, local_section_end=args.local_section_end,
-                              kart=args.kart, env=ghost if record is None else record_env,
+                              kart=args.kart, env=record_env,
                               equal_branch_progress=args.equal_branch_progress,
                               steer_choices=args.steer_choices, finish_aware=args.finish_aware,
                               finish_drift_guard=args.finish_drift_guard, shortcut_reward=args.shortcut_reward,
