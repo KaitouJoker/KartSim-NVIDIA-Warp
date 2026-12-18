@@ -1,11 +1,10 @@
 import {
   Box3, BoxGeometry, BufferGeometry, Color, DoubleSide, Float32BufferAttribute,
   Group, Line, LineBasicMaterial, Matrix4, Mesh, MeshBasicMaterial,
-  PerspectiveCamera, Plane, Points, PointsMaterial, Raycaster, Scene,
+  PerspectiveCamera, Plane, Points, PointsMaterial, Quaternion, Raycaster, Scene,
   SRGBColorSpace, Vector2, Vector3, WebGLRenderer,
 } from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { clone as cloneSkinned } from 'three/addons/utils/SkeletonUtils.js';
 import { Tr } from '@game/generated/library.js';
 import { ha, e4, yo, jm } from '@game/generated/formats.js';
 import { ul } from '@game/generated/vehicle.js';
@@ -106,17 +105,29 @@ export function startHeatmapViewer({ root = document } = {}) {
   // Section lookup & meshes
   const segmentMeshes = new Map();      // segmentId -> Mesh
   const segmentAnchors = new Map();     // segmentId -> Vector3 (3D centroid)
+  const segmentSamplePoints = new Map(); // segmentId -> Vector3[] (visibility test points)
   const sectionToSegment = new Map();   // engine sectionId -> segmentId
   const segmentStats = new Map();       // segmentId -> aggregated trace stats
   const popoverNodes = new Map();       // segmentId -> { el, canvas }
+  let occluderMeshes = [];              // opaque terrain/world meshes for experimental occlusion culling
+  const segmentOcclusionCache = new Map(); // segmentId -> boolean (true if occluded)
+  let lastOcclusionCamKey = '';
+  let lastOcclusionCheckMs = 0;
+  let occlusionSettleTimer = null;
 
   // UI toggles
   let heatmapAllOn = true;
   let popoversAllOn = true;
+  let popoverOcclusionOn = (() => {
+    try {
+      const saved = localStorage.getItem('hm_popover_occlusion');
+      return saved === null ? true : saved !== '0';
+    } catch { return true; }
+  })();
   let popoverUserScale = (() => {
     try {
       const saved = Number(localStorage.getItem('hm_popover_scale'));
-      return Number.isFinite(saved) ? Math.max(0.5, Math.min(2.5, saved)) : 1.0;
+      return Number.isFinite(saved) ? Math.max(0.3, Math.min(2.5, saved)) : 1.0;
     } catch { return 1.0; }
   })();
   let trajectoryOn = true;
@@ -155,7 +166,12 @@ export function startHeatmapViewer({ root = document } = {}) {
     clearPopovers();
     segmentMeshes.clear();
     segmentAnchors.clear();
+    segmentSamplePoints.clear();
     sectionToSegment.clear();
+    occluderMeshes = [];
+    segmentOcclusionCache.clear();
+    lastOcclusionCamKey = '';
+    if (occlusionSettleTimer) { clearTimeout(occlusionSettleTimer); occlusionSettleTimer = null; }
     if (overlay) {
       overlay.traverse(obj => {
         if (obj.geometry) obj.geometry.dispose();
@@ -198,6 +214,7 @@ export function startHeatmapViewer({ root = document } = {}) {
     controls.enableDamping = true;
     controls.dampingFactor = 0.12;
     controls.maxPolarAngle = Math.PI * 0.97;
+    controls.enableRotate = false;
     controls.enablePan = false;
     controls.enableZoom = false;
     controls.minDistance = 3;
@@ -298,8 +315,9 @@ export function startHeatmapViewer({ root = document } = {}) {
     renderer.domElement.addEventListener('pointerup', endPan);
     renderer.domElement.addEventListener('pointercancel', endPan);
 
-    renderer.domElement.addEventListener('wheel', event => {
+    viewport.addEventListener('wheel', event => {
       if (!controls.enabled || !event.deltaY) return;
+      if (event.target instanceof Element && event.target.closest('.hm-hud, .hm-loading, .hm-top-bar')) return;
       event.preventDefault();
       const dir = Math.sign(event.deltaY);
       const offset = camera.position.clone().sub(controls.target);
@@ -324,26 +342,94 @@ export function startHeatmapViewer({ root = document } = {}) {
     new ResizeObserver(resize).observe(viewport);
     resize();
 
-    // Click on 3D road section to toggle its individual popover ON/OFF
+    // Left-drag: orbit around clicked 3D surface point with calm angular sensitivity;
+    // Left-click (without drag): toggle clicked road section's individual popover ON/OFF.
+    const ROTATE_RAD_PER_PX = 0.0030;
     const raycaster = new Raycaster();
     const pointer = new Vector2();
-    let downPos = null;
+    const worldUpAxis = new Vector3(0, 1, 0);
+    const orbitRightAxis = new Vector3();
+    const orbitForwardCheck = new Vector3();
+    const qYaw = new Quaternion();
+    const qPitch = new Quaternion();
+    const qCombined = new Quaternion();
+    let orbitState = null;
+
     renderer.domElement.addEventListener('pointerdown', e => {
-      if (e.button === 0) downPos = { x: e.clientX, y: e.clientY };
+      if (e.button !== 0 || !controls.enabled) return;
+      camera.updateMatrixWorld();
+      pointerToNdc(e, pointer);
+      raycaster.setFromCamera(pointer, camera);
+      let pivot = null;
+      const hits = raycaster.intersectObjects([...segmentMeshes.values()], false);
+      if (hits.length) {
+        pivot = hits[0].point.clone();
+      } else {
+        const fallbackPlane = new Plane(new Vector3(0, 1, 0), -controls.target.y);
+        const hit = new Vector3();
+        if (raycaster.ray.intersectPlane(fallbackPlane, hit) && hit.distanceTo(camera.position) < 6000) {
+          pivot = hit;
+        }
+      }
+      if (!pivot) pivot = controls.target.clone();
+      orbitState = {
+        pointerId: e.pointerId,
+        pivot,
+        startX: e.clientX,
+        startY: e.clientY,
+        startCamPos: camera.position.clone(),
+        startTarget: controls.target.clone(),
+        startQuat: camera.quaternion.clone(),
+        moved: false,
+      };
+      try { renderer.domElement.setPointerCapture(e.pointerId); } catch { /* ignore */ }
     });
-    renderer.domElement.addEventListener('pointerup', e => {
-      if (e.button !== 0 || !downPos || !heatmapGroup) return;
-      const moved = Math.hypot(e.clientX - downPos.x, e.clientY - downPos.y);
-      downPos = null;
-      if (moved > 6) return;
-      const rect = renderer.domElement.getBoundingClientRect();
-      pointer.set(
-        ((e.clientX - rect.left) / Math.max(1, rect.width)) * 2 - 1,
-        -((e.clientY - rect.top) / Math.max(1, rect.height)) * 2 + 1,
-      );
+
+    renderer.domElement.addEventListener('pointermove', e => {
+      if (!orbitState || e.pointerId !== orbitState.pointerId) return;
+      const dx = e.clientX - orbitState.startX;
+      const dy = e.clientY - orbitState.startY;
+      if (!orbitState.moved && Math.hypot(dx, dy) > 4) orbitState.moved = true;
+      if (!orbitState.moved) return;
+
+      const yawAngle = -dx * ROTATE_RAD_PER_PX;
+      let pitchAngle = -dy * ROTATE_RAD_PER_PX;
+
+      // Clamp pitch against flipping past vertical
+      orbitForwardCheck.set(0, 0, -1).applyQuaternion(orbitState.startQuat);
+      const startElev = Math.asin(Math.max(-0.999, Math.min(0.999, orbitForwardCheck.y)));
+      const minElev = -Math.PI * 0.485;
+      const maxElev = Math.PI * 0.46;
+      const targetElev = Math.max(minElev, Math.min(maxElev, startElev + pitchAngle));
+      pitchAngle = targetElev - startElev;
+
+      orbitRightAxis.set(1, 0, 0).applyQuaternion(orbitState.startQuat).normalize();
+      qYaw.setFromAxisAngle(worldUpAxis, yawAngle);
+      qPitch.setFromAxisAngle(orbitRightAxis, pitchAngle);
+      qCombined.copy(qYaw).multiply(qPitch);
+
+      camera.position.copy(orbitState.startCamPos).sub(orbitState.pivot).applyQuaternion(qCombined).add(orbitState.pivot);
+      controls.target.copy(orbitState.startTarget).sub(orbitState.pivot).applyQuaternion(qCombined).add(orbitState.pivot);
+      flushControlsPose();
+    });
+
+    const endOrbit = e => {
+      if (!orbitState || e.pointerId !== orbitState.pointerId) return;
+      const wasDrag = orbitState.moved;
+      try { renderer.domElement.releasePointerCapture(e.pointerId); } catch { /* ignore */ }
+      orbitState = null;
+      if (wasDrag || e.type !== 'pointerup' || !heatmapGroup) return;
+      pointerToNdc(e, pointer);
       raycaster.setFromCamera(pointer, camera);
       const hits = raycaster.intersectObjects([...segmentMeshes.values()], false);
-      if (!hits.length) return;
+      if (!hits.length) {
+        if (selectedSegmentId !== null) {
+          selectedSegmentId = null;
+          syncPopoverVisibility();
+          updatePopoverPositions();
+        }
+        return;
+      }
       const segId = hits[0].object.userData.segmentId;
       if (!segId || !segmentStats.has(segId)) return;
       selectedSegmentId = segId;
@@ -356,7 +442,9 @@ export function startHeatmapViewer({ root = document } = {}) {
       }
       syncPopoverVisibility();
       renderNeeded = true;
-    });
+    };
+    renderer.domElement.addEventListener('pointerup', endOrbit);
+    renderer.domElement.addEventListener('pointercancel', endOrbit);
 
     const loop = () => {
       frameHandle = requestAnimationFrame(loop);
@@ -540,6 +628,15 @@ export function startHeatmapViewer({ root = document } = {}) {
         geom.boundingBox.getCenter(c);
         c.y = geom.boundingBox.max.y + 1.2;
         segmentAnchors.set(segment.id, c);
+        const pts = [c.clone()];
+        const nPts = surface.points.length;
+        if (nPts >= 6) {
+          for (const frac of [0.2, 0.5, 0.8]) {
+            const p = surface.points[Math.min(nPts - 1, Math.floor(nPts * frac))];
+            if (p) pts.push(new Vector3(p[0], p[1] + 1.2, p[2]));
+          }
+        }
+        segmentSamplePoints.set(segment.id, pts);
       }
     }, {
       maxBatch: 8,
@@ -729,31 +826,54 @@ export function startHeatmapViewer({ root = document } = {}) {
             asset.imported.object, asset.visual, asset.imported.animation,
             asset.imported.model, asset.imported.scene,
           );
+          view.resetAnimation?.();
           view.update({
             x: 0, y: 0, z: 0,
             right: { x: 1, y: 0, z: 0 }, up: { x: 0, y: 1, z: 0 }, forward: { x: 0, y: 0, z: 1 },
             vx: 0, vy: 0, vz: 0, steering: 0, motorcyclePresentation: 0,
             wheelCompression: [0, 0, 0, 0], visualScale: { x: 1, y: 1, z: 1 },
-          }, 0, { displaySpeedKmh: 0, physicsState: 0, dualMode: 0 });
+          }, 1000, { displaySpeedKmh: 0, physicsState: 0, dualMode: 0 });
           currentMapEnv.stageBinding?.beginFrame?.(TICK);
+          view.root.updateMatrixWorld(true);
           if (camera) {
             asset.imported.renderScene.update(camera, Math.max(1, viewport.clientWidth), Math.max(1, viewport.clientHeight));
           }
           view.root.updateMatrixWorld(true);
+
+          // Bake every visible Mesh & SkinnedMesh (chassis + wheels) into a clean static Group
+          // in local kart coordinates so cloning never breaks SkinnedMesh bone/bind matrices.
+          const bakedRoot = new Group();
+          const tmpV = new Vector3();
           let meshCount = 0;
-          view.root.traverse(node => {
-            if (!node.matrixAutoUpdate) {
-              node.matrix.decompose(node.position, node.quaternion, node.scale);
-              node.matrixAutoUpdate = true;
-            }
-            node.matrixWorldAutoUpdate = true;
-            if (node.isMesh) {
-              node.frustumCulled = false;
+          const bakeVisit = node => {
+            if (!node.visible) return;
+            if (node.isMesh && node.geometry) {
+              const geom = node.geometry.clone();
+              if (node.isSkinnedMesh && typeof node.applyBoneTransform === 'function') {
+                node.skeleton?.update?.();
+                const posAttr = geom.attributes.position;
+                if (posAttr) {
+                  for (let vi = 0; vi < posAttr.count; vi++) {
+                    tmpV.fromBufferAttribute(posAttr, vi);
+                    node.applyBoneTransform(vi, tmpV);
+                    posAttr.setXYZ(vi, tmpV.x, tmpV.y, tmpV.z);
+                  }
+                  posAttr.needsUpdate = true;
+                }
+              }
+              geom.applyMatrix4(node.matrixWorld);
+              geom.computeBoundingBox();
+              geom.computeBoundingSphere();
+              const bakedMesh = new Mesh(geom, node.material);
+              bakedMesh.frustumCulled = false;
+              bakedRoot.add(bakedMesh);
               meshCount++;
             }
-          });
+            for (const child of node.children) bakeVisit(child);
+          };
+          bakeVisit(view.root);
           if (meshCount > 0) {
-            const entry = { root: view.root, isNative: true };
+            const entry = { root: bakedRoot, isNative: true };
             kartTemplateCache.set(key, entry);
             return entry;
           }
@@ -855,16 +975,8 @@ export function startHeatmapViewer({ root = document } = {}) {
     const rotMat = new Matrix4();
     for (const sample of samples) {
       const wrapper = new Group();
-      const instance = cloneSkinned(tpl.root);
+      const instance = tpl.root.clone(true);
       instance.visible = true;
-      instance.traverse(node => {
-        if (!node.matrixAutoUpdate) {
-          node.matrix.decompose(node.position, node.quaternion, node.scale);
-          node.matrixAutoUpdate = true;
-        }
-        node.matrixWorldAutoUpdate = true;
-        if (node.isMesh) node.frustumCulled = false;
-      });
       wrapper.add(instance);
       rotMat.makeBasis(sample.r, sample.u, sample.f);
       wrapper.setRotationFromMatrix(rotMat);
@@ -1011,8 +1123,9 @@ export function startHeatmapViewer({ root = document } = {}) {
         }, 120);
       });
       el.addEventListener('click', () => {
-        selectedSegmentId = segId;
+        selectedSegmentId = selectedSegmentId === segId ? null : segId;
         syncPopoverVisibility();
+        updatePopoverPositions();
       });
       const histCanvas = el.querySelector('.hm-pop-hist');
       drawMiniHistogram(histCanvas, st);
@@ -1045,9 +1158,84 @@ export function startHeatmapViewer({ root = document } = {}) {
   }
 
   const tmpProj = new Vector3();
-  function updatePopoverPositions() {
+  const occRaycaster = new Raycaster();
+  const occDir = new Vector3();
+
+  function isObjectVisible(obj) {
+    for (let cur = obj; cur; cur = cur.parent) {
+      if (!cur.visible) return false;
+    }
+    return true;
+  }
+
+  function ensureOccluderMeshes() {
+    if (occluderMeshes.length || !world?.group) return;
+    world.group.updateMatrixWorld(true);
+    const list = [];
+    world.group.traverse(node => {
+      if (!node.isMesh || !node.geometry || !isObjectVisible(node)) return;
+      const mats = Array.isArray(node.material) ? node.material : [node.material];
+      const hasOpaque = mats.some(m => m && (!m.transparent || (m.opacity ?? 1) >= 0.85));
+      if (!hasOpaque) return;
+      if (!node.geometry.boundingSphere) node.geometry.computeBoundingSphere();
+      list.push(node);
+    });
+    occluderMeshes = list;
+  }
+
+  function isSegmentOccludedByTerrain(segId) {
+    if (!occluderMeshes.length) return false;
+    const pts = segmentSamplePoints.get(segId);
+    if (!pts || !pts.length) return false;
+    const camPos = camera.position;
+    for (const pt of pts) {
+      occDir.subVectors(pt, camPos);
+      const dist = occDir.length();
+      if (dist <= 2.5) return false;
+      occDir.divideScalar(dist);
+      occRaycaster.set(camPos, occDir);
+      occRaycaster.near = 0.5;
+      occRaycaster.far = Math.max(0.6, dist - 1.5);
+      let blocked = false;
+      for (let i = 0; i < occluderMeshes.length; i++) {
+        const m = occluderMeshes[i];
+        if (!m.visible) continue;
+        if (occRaycaster.intersectObject(m, false).length > 0) {
+          blocked = true;
+          break;
+        }
+      }
+      if (!blocked) return false;
+    }
+    return true;
+  }
+
+  function updatePopoverPositions(forceOcclusion = false) {
     if (!camera || !popoverNodes.size) return;
     const w = viewport.clientWidth, h = viewport.clientHeight;
+    const useOcclusion = popoverOcclusionOn && sceneryOn && Boolean(world?.group);
+    let recomputeOcclusion = false;
+    if (useOcclusion) {
+      ensureOccluderMeshes();
+      const p = camera.position, q = camera.quaternion;
+      const camKey = `${Math.round(p.x * 4)},${Math.round(p.y * 4)},${Math.round(p.z * 4)}|${Math.round(q.x * 200)},${Math.round(q.y * 200)},${Math.round(q.z * 200)},${Math.round(q.w * 200)}`;
+      const now = performance.now();
+      if (forceOcclusion || camKey !== lastOcclusionCamKey) {
+        if (forceOcclusion || now - lastOcclusionCheckMs >= 80 || segmentOcclusionCache.size === 0) {
+          lastOcclusionCamKey = camKey;
+          lastOcclusionCheckMs = now;
+          recomputeOcclusion = true;
+          if (occlusionSettleTimer) { clearTimeout(occlusionSettleTimer); occlusionSettleTimer = null; }
+        } else if (!occlusionSettleTimer) {
+          occlusionSettleTimer = setTimeout(() => {
+            occlusionSettleTimer = null;
+            updatePopoverPositions(true);
+          }, 90);
+        }
+      }
+    }
+
+    const uniformScale = popoverUserScale;
     for (const [segId, { el }] of popoverNodes) {
       if (el.hidden) continue;
       const anchor = segmentAnchors.get(segId);
@@ -1063,19 +1251,24 @@ export function startHeatmapViewer({ root = document } = {}) {
         el.style.display = 'none';
         continue;
       }
-      const dist = camera.position.distanceTo(anchor);
-      const rawScale = Math.max(0.32, Math.min(1, 95 / Math.max(1, dist)));
+      if (useOcclusion) {
+        let occluded = segmentOcclusionCache.get(segId);
+        if (recomputeOcclusion || occluded === undefined) {
+          occluded = isSegmentOccludedByTerrain(segId);
+          segmentOcclusionCache.set(segId, occluded);
+        }
+        if (occluded) {
+          el.style.display = 'none';
+          continue;
+        }
+      }
       const isHovered = segId === hoveredSegmentId;
-      const focused = segId === selectedSegmentId || isHovered;
-      const compact = !focused && (rawScale * popoverUserScale) < 0.48;
-      el.classList.toggle('is-compact', compact);
+      el.classList.remove('is-compact');
       el.classList.toggle('is-hovered', isHovered);
-      const baseScale = focused ? Math.max(rawScale, 0.88) : (compact ? Math.max(0.68, rawScale * 1.45) : rawScale);
-      const scale = baseScale * popoverUserScale;
       el.style.display = '';
       el.style.left = `${x.toFixed(1)}px`;
       el.style.top = `${y.toFixed(1)}px`;
-      el.style.transform = `translate(-50%, calc(-100% - 6px)) scale(${scale.toFixed(3)})`;
+      el.style.transform = `translate(-50%, calc(-100% - 6px)) scale(${uniformScale.toFixed(3)})`;
     }
   }
 
@@ -1238,7 +1431,7 @@ export function startHeatmapViewer({ root = document } = {}) {
     popScaleInput.value = popoverUserScale.toFixed(1);
     if (popScaleVal) popScaleVal.textContent = `${Math.round(popoverUserScale * 100)}%`;
     const onPopScaleChange = () => {
-      const v = Math.max(0.5, Math.min(2.5, Number(popScaleInput.value) || 1.0));
+      const v = Math.max(0.3, Math.min(2.5, Number(popScaleInput.value) || 1.0));
       popoverUserScale = v;
       if (popScaleVal) popScaleVal.textContent = `${Math.round(v * 100)}%`;
       try { localStorage.setItem('hm_popover_scale', v.toFixed(1)); } catch { /* ignore */ }
@@ -1246,6 +1439,19 @@ export function startHeatmapViewer({ root = document } = {}) {
     };
     popScaleInput.addEventListener('input', onPopScaleChange);
     popScaleInput.addEventListener('change', onPopScaleChange);
+  }
+
+  const btnOcc = $('btnPopoverOcclusion');
+  if (btnOcc) {
+    updateToggleButton(btnOcc, '가림 숨김(실험)', popoverOcclusionOn);
+    btnOcc.addEventListener('click', () => {
+      popoverOcclusionOn = !popoverOcclusionOn;
+      updateToggleButton(btnOcc, '가림 숨김(실험)', popoverOcclusionOn);
+      try { localStorage.setItem('hm_popover_occlusion', popoverOcclusionOn ? '1' : '0'); } catch { /* ignore */ }
+      segmentOcclusionCache.clear();
+      lastOcclusionCamKey = '';
+      updatePopoverPositions(true);
+    });
   }
 
   $('btnTrajectory').addEventListener('click', () => {
@@ -1279,7 +1485,10 @@ export function startHeatmapViewer({ root = document } = {}) {
   $('btnScenery').addEventListener('click', () => {
     sceneryOn = !sceneryOn;
     updateToggleButton($('btnScenery'), '게임 배경', sceneryOn);
+    segmentOcclusionCache.clear();
+    lastOcclusionCamKey = '';
     renderNeeded = true;
+    updatePopoverPositions(true);
   });
 
   $('btnOverview').addEventListener('click', () => frameOverview());
