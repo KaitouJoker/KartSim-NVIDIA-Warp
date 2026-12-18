@@ -37,6 +37,7 @@ import fingering
 import flying_pet
 import kart_build
 import lora as lora_mod
+import critic_viz
 import model_registry
 import model_store
 import race_options
@@ -376,6 +377,7 @@ def _make_node_env(
     spec: model_registry.BackboneSpec,
     ksv_path: Path | None = None,
     traj_path: Path | None = None,
+    pose_path: Path | None = None,
     driver_name: str = "AI",
     use_native_obs: bool | None = None,
 ):
@@ -415,6 +417,8 @@ def _make_node_env(
     if mode == "eval" and traj_path is not None:
         env_vars["KART_TRAJECTORY"] = str(traj_path.resolve())
         env_vars["KART_TRAJECTORY_PARTIAL"] = "1"
+    if mode == "eval" and pose_path is not None:
+        env_vars["KART_EVAL_POSE"] = str(pose_path.resolve())
 
     max_steps = int(300.0 / (args.repeat * base.TICK_S)) if mode == "eval" else int(args.episode_steps)
     workers_n = 1 if mode == "eval" else max(1, min(int(args.workers), num_envs))
@@ -624,6 +628,7 @@ def _eval_one_target(
     args,
     ksv_path: Path | None = None,
     traj_path: Path | None = None,
+    trace_path: Path | None = None,
     driver_name: str = "AI",
 ) -> tuple[str, float, float, str]:
     import train as base
@@ -632,9 +637,13 @@ def _eval_one_target(
         if spec.foundation_obs and hasattr(policy, "obs_schema")
         else _resolve_use_native_obs(spec, args)
     )
+    pose_tmp = trace_path.with_suffix(".pose.tmp.json") if trace_path is not None else None
+    if pose_tmp is not None:
+        pose_tmp.parent.mkdir(parents=True, exist_ok=True)
+        pose_tmp.unlink(missing_ok=True)
     eval_env = _make_node_env(
         entry, 1, 999, "eval", args, spec,
-        ksv_path=ksv_path, traj_path=traj_path, driver_name=driver_name,
+        ksv_path=ksv_path, traj_path=traj_path, pose_path=pose_tmp, driver_name=driver_name,
         use_native_obs=use_native_obs,
     )
     try:
@@ -655,7 +664,12 @@ def _eval_one_target(
         collisions, touching = 0, False
         steps = drifting = 0
         speed_sum = 0.0
+        trace_steps = [] if trace_path is not None else None
         while True:
+            critic_step = (
+                critic_viz.extract_critic_step(policy, obs_t, win_t, is_foundation=spec.is_foundation, hvalid_t=hvalid_t)
+                if trace_steps is not None else None
+            )
             with torch.no_grad():
                 if spec.is_foundation and hasattr(policy, "predict_actor"):
                     action, _ = policy.predict_actor(obs_t, win_t, deterministic=True, history_valid_frame=hvalid_t)
@@ -674,6 +688,13 @@ def _eval_one_target(
             for key, idx in (("boosters", 17), ("mini", 16), ("dual", 18), ("exceeds", 21)):
                 counts[key] += int(cur[idx] > 0.5 and was[key] <= 0.5)
                 was[key] = float(cur[idx])
+            if trace_steps is not None and critic_step is not None:
+                critic_step["reward"] = float(tail[0, 0])
+                critic_step["progress_m"] = float(tail[0, 3])
+                critic_step["time_ms"] = float(steps * args.repeat * base.TICK_S * 1000.0)
+                critic_step["speed_kmh"] = max(0.0, float(cur[0]) * 60.0 * 3.6)
+                critic_step["wall"] = int(contact)
+                trace_steps.append(critic_step)
             if tail[0, 1] != 0:
                 outcome = base.OUTCOMES[int(tail[0, 2])]
                 sec = float(tail[0, 5]) / 1000.0 if outcome == "finished" else float(tail[0, 4]) * args.repeat * base.TICK_S
@@ -683,6 +704,12 @@ def _eval_one_target(
                     f"exceeds={counts['exceeds']} drifting={drifting / max(steps, 1):.0%} "
                     f"collisions={collisions} mean_kmh={speed_sum / max(steps, 1):.1f}"
                 )
+                if trace_steps is not None and trace_path is not None:
+                    try:
+                        t_meta = {"track": entry["track"], "arch": spec.arch, "outcome": outcome, "seconds": sec, "progress_m": prog, **critic_viz.extract_policy_critic_meta(policy)}
+                        critic_viz.save_critic_trace_and_report(trace_path, pose_tmp if (pose_tmp is not None and pose_tmp.is_file()) else None, trace_steps, t_meta, gamma=float(getattr(args, "gamma", 0.997)), ret_std=1.0)
+                    except Exception as error:
+                        print(f"WARNING critic trace not saved: {error}", flush=True)
                 return outcome, sec, prog, did
             obs_t = torch.from_numpy(nxt_np).to(device)
             if f_hist is not None:
@@ -691,6 +718,8 @@ def _eval_one_target(
                 win_t = hist.step(obs_t)
     finally:
         eval_env.close()
+        if pose_tmp is not None:
+            pose_tmp.unlink(missing_ok=True)
 
 
 def _save_checkpoints(
@@ -903,6 +932,7 @@ def main(args=None) -> None:
         ap.add_argument("--ksv", default="")
         ap.add_argument("--trajectory", default="")
         ap.add_argument("--ksv-name", default="AI")
+        ap.add_argument("--critic-trace", default="")
         ap.add_argument("--steer-choices", type=int, choices=(3, 4), default=4)
         args = ap.parse_args()
 
@@ -979,10 +1009,13 @@ def main(args=None) -> None:
         policy.eval()
         ksv_out = Path(args.ksv) if getattr(args, "ksv", "") else None
         traj_out = Path(args.trajectory) if getattr(args, "trajectory", "") else None
+        trace_out = Path(args.critic_trace) if getattr(args, "critic_trace", "") else (ksv_out.with_name(ksv_out.stem + "-critic-trace.json") if ksv_out is not None else None)
         outcome, sec, prog, did = _eval_one_target(
             policy, spec, entries[0], device, args,
-            ksv_path=ksv_out, traj_path=traj_out, driver_name=str(getattr(args, "ksv_name", "AI") or "AI"),
+            ksv_path=ksv_out, traj_path=traj_out, trace_path=trace_out, driver_name=str(getattr(args, "ksv_name", "AI") or "AI"),
         )
+        if trace_out is not None and trace_out.is_file():
+            print(f"RESULT critic_trace={trace_out} critic_report={trace_out.with_suffix('.html')}", flush=True)
         print(f"RESULT map={entries[0]['track']} laps={entries[0]['laps']} deterministic: outcome={outcome} time={sec:.2f} s progress={prog:.0f} m {did}", flush=True)
         return
 
@@ -1609,9 +1642,10 @@ def main(args=None) -> None:
                     )
                     pending_ksv = records_path / f".pending-{state['rounds']}.ksv"
                     pending_traj = records_path / f".pending-{state['rounds']}-fingering.json"
+                    latest_trace = records_path / "latest-critic-trace.json"
                     outcome, sec, prog, did = _eval_one_target(
                         policy, spec, entries[0], device, args,
-                        ksv_path=pending_ksv, traj_path=pending_traj, driver_name=f"R{state['rounds']}",
+                        ksv_path=pending_ksv, traj_path=pending_traj, trace_path=latest_trace, driver_name=f"R{state['rounds']}",
                     )
                     improved = outcome == "finished" and (state["best"] is None or sec < state["best"])
                     if improved:
@@ -1625,6 +1659,11 @@ def main(args=None) -> None:
                             final_traj = records_path / f"{state['rounds']:05d}-{sec:.3f}s-fingering.json"
                             pending_traj.replace(final_traj)
                             shutil.copyfile(final_traj, out_dir / "best_fingering.json")
+                        if latest_trace.is_file():
+                            best_trace_stem = f"{state['rounds']:05d}-{sec:.3f}s-critic-trace"
+                            shutil.copyfile(latest_trace, records_path / f"{best_trace_stem}.json")
+                            if latest_trace.with_suffix(".html").is_file():
+                                shutil.copyfile(latest_trace.with_suffix(".html"), records_path / f"{best_trace_stem}.html")
                     else:
                         pending_ksv.unlink(missing_ok=True)
                         pending_traj.unlink(missing_ok=True)

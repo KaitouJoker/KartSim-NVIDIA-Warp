@@ -38,6 +38,7 @@ if torch.cuda.is_available():
 
 import flying_pet
 import kart_build
+import critic_viz
 import model_store
 import race_options
 import virtual_walls
@@ -790,7 +791,7 @@ def encode(action):
 OBS_DRIFTING, OBS_WALL, OBS_MINI_BOOST, OBS_BOOSTER, OBS_EXCEEDING = 7, 15, 16, 17, 21
 
 
-def race(policy, env, device, deterministic, repeat, stop_file=None):
+def race(policy, env, device, deterministic, repeat, stop_file=None, trace_steps=None):
     """Interrupt the eval subprocess even if Python is blocked reading its pipe."""
     done = threading.Event()
     interrupted = []
@@ -814,7 +815,7 @@ def race(policy, env, device, deterministic, repeat, stop_file=None):
     watchdog = threading.Thread(target=watch, daemon=True)
     watchdog.start()
     try:
-        result = drive_race(policy, env, device, deterministic, repeat)
+        result = drive_race(policy, env, device, deterministic, repeat, trace_steps=trace_steps)
     except (SystemExit, OSError):
         if not interrupted:
             raise
@@ -827,7 +828,7 @@ def race(policy, env, device, deterministic, repeat, stop_file=None):
     return result
 
 
-def drive_race(policy, env, device, deterministic, repeat):
+def drive_race(policy, env, device, deterministic, repeat, trace_steps=None):
     """One full race from the official start. Returns (outcome, seconds, progress m, what the driver did)."""
     obs = env.reset()
     counts = {"boosters": 0, "mini_boosts": 0, "exceeds": 0}
@@ -837,7 +838,9 @@ def drive_race(policy, env, device, deterministic, repeat):
     previous = obs[0].copy()
     last_charge = last_use = final_500_at = None
     while True:
-        action, _, _ = policy.act(torch.from_numpy(obs).to(device), deterministic)
+        obs_t = torch.from_numpy(obs).to(device)
+        critic_step = critic_viz.extract_critic_step(policy, obs_t) if trace_steps is not None else None
+        action, _, _ = policy.act(obs_t, deterministic)
         obs, final, tail = env.step(encode(action))
         # VecEnv resets finished karts before returning obs. The terminal decision's
         # contact flag survives only in final; count it before returning the result.
@@ -862,6 +865,13 @@ def drive_race(policy, env, device, deterministic, repeat):
             last_charge = remaining
         if current[12] < previous[12] - 0.25 or (current[OBS_BOOSTER] > 0.5 and previous[OBS_BOOSTER] <= 0.5):
             last_use = remaining
+        if trace_steps is not None and critic_step is not None:
+            critic_step["reward"] = float(tail[0, 0])
+            critic_step["progress_m"] = float(tail[0, 3])
+            critic_step["time_ms"] = float(elapsed * 1000.0)
+            critic_step["speed_kmh"] = max(0.0, float(current[0]) * 60.0 * 3.6)
+            critic_step["wall"] = int(contact)
+            trace_steps.append(critic_step)
         previous = current.copy()
         if tail[0, 1] != 0:
             outcome = OUTCOMES[int(tail[0, 2])]
@@ -1011,6 +1021,8 @@ def main():
     ap.add_argument("--ksv-look", default="",
                     help="a ghost file of the game whose kart and character the saved ghost wears (default: result_r01.ksv)")
     ap.add_argument("--ksv-name", default="AI", help="driver name shown on the saved ghost")
+    ap.add_argument("--critic-trace", default="",
+                    help="optional JSON path to save per-step official eval critic/HL-Gauss trace and HTML heatmap")
     ap.add_argument("--evolution", action=argparse.BooleanOptionalAction, default=True,
                     help="keep a KSV of every timed evaluation that beats this run's best (default: on)")
     ap.add_argument("--seed", type=int, default=1)
@@ -1286,12 +1298,14 @@ def main():
     if args.evolution and not args.race and not look.is_file():
         print(f"WARNING evolution recordings disabled: look file not found: {look}", flush=True)
         args.evolution = False
-    def make_eval_env(record=None, record_name="AI"):
-        record_env = None
+    def make_eval_env(record=None, record_name="AI", pose_path=None):
+        record_env = dict(ghost) if ghost is not None else None
         if record is not None:
-            record_env = {**os.environ, "KART_KSV": str(Path(record).resolve()), "KART_KSV_LOOK": str(look.resolve()),
+            record_env = {**(record_env or os.environ), "KART_KSV": str(Path(record).resolve()), "KART_KSV_LOOK": str(look.resolve()),
                           "KART_KSV_NAME": record_name, "KART_KSV_KART": str(args.kart)}
-        if args.eval_backend == "warp" and record is None and ghost is None:
+        if pose_path is not None:
+            record_env = {**(record_env or os.environ), "KART_EVAL_POSE": str(Path(pose_path).resolve())}
+        if args.eval_backend == "warp" and record is None and ghost is None and pose_path is None:
             WarpKartVecEnv, _, _ = warp_backend.load_warp_components()
             return WarpKartVecEnv(
                 str(CLIENT / track), 1, seed=999, mode="eval",
@@ -1349,14 +1363,35 @@ def main():
         if inference_threads != torch_threads:
             torch.set_num_threads(inference_threads)
         policy.load_state_dict(weights)
-        for label, det in [("deterministic", True), *[("sampled", False)] * (args.races - 1)]:
+        if checkpoint is not None and isinstance(checkpoint.get("state"), dict):
+            state.update({key: checkpoint["state"][key] for key in ("ret_var", "ret_count") if key in checkpoint["state"]})
+        trace_out = Path(args.critic_trace) if args.critic_trace else (Path(args.ksv).with_name(Path(args.ksv).stem + "-critic-trace.json") if args.ksv else None)
+        pose_tmp = None
+        if trace_out is not None:
+            pose_tmp = trace_out.with_suffix(".pose.tmp.json")
+            pose_tmp.parent.mkdir(parents=True, exist_ok=True)
+            pose_tmp.unlink(missing_ok=True)
+            eval_env.close()
+            eval_env = make_eval_env(pose_path=pose_tmp)
+        for race_idx, (label, det) in enumerate([("deterministic", True), *[("sampled", False)] * (args.races - 1)]):
+            trace_steps = [] if (trace_out is not None and race_idx == 0) else None
             try:
-                outcome, seconds, progress, did = race(policy, eval_env, device, det, args.repeat)
+                outcome, seconds, progress, did = race(policy, eval_env, device, det, args.repeat, trace_steps=trace_steps)
             except InterruptedError as error:
                 print(f"RESULT map={args.map} laps={args.laps} {label}: outcome=truncated time=unknown progress=unknown {error}", flush=True)
+                if pose_tmp is not None:
+                    pose_tmp.unlink(missing_ok=True)
                 eval_env.close()
                 raise SystemExit(1)
             print(f"RESULT map={args.map} laps={args.laps} {label}: outcome={outcome} time={seconds:.2f} s progress={progress:.0f} m {did}", flush=True)
+            if trace_steps is not None and trace_out is not None:
+                try:
+                    trace_meta = {"track": args.map, "arch": "mlp_82", "outcome": outcome, "seconds": seconds, "progress_m": progress, **critic_viz.extract_policy_critic_meta(policy)}
+                    j_path, h_path = critic_viz.save_critic_trace_and_report(trace_out, pose_tmp, trace_steps, trace_meta, gamma=args.gamma, ret_std=math.sqrt(max(float(state.get("ret_var", 1.0)), 1e-8)))
+                    print(f"RESULT critic_trace={j_path} critic_report={h_path}", flush=True)
+                finally:
+                    if pose_tmp is not None:
+                        pose_tmp.unlink(missing_ok=True)
         eval_env.close()
         return
 
@@ -1874,14 +1909,20 @@ def main():
             )
             print(f"EVAL round={state['rounds']} starting", flush=True)
             record = None
+            pose_tmp = out / "records" / f".pending-{state['rounds']}-pose.json"
+            pose_tmp.parent.mkdir(parents=True, exist_ok=True)
+            pose_tmp.unlink(missing_ok=True)
             if args.evolution:
                 record = out / "records" / f".pending-{state['rounds']}.ksv"
-                record.parent.mkdir(parents=True, exist_ok=True)
                 record.unlink(missing_ok=True)
                 eval_env.close()
-                eval_env = make_eval_env(record, f"R{state['rounds']}")
+                eval_env = make_eval_env(record, f"R{state['rounds']}", pose_path=pose_tmp)
+            elif args.eval_backend != "warp":
+                eval_env.close()
+                eval_env = make_eval_env(pose_path=pose_tmp)
+            trace_steps = []
             try:
-                det = race(actor if split else policy, eval_env, act_device if split else device, True, args.repeat, out / "STOP")
+                det = race(actor if split else policy, eval_env, act_device if split else device, True, args.repeat, out / "STOP", trace_steps=trace_steps)
             except InterruptedError as error:
                 print(f"EVAL round={state['rounds']} interrupted: {error}", flush=True)
                 if record is not None:
@@ -1896,6 +1937,20 @@ def main():
                 state["best"] = det[1]
                 state["regression_evals"] = 0
                 save(weight_dir / "best.pt")
+            if trace_steps:
+                try:
+                    eval_pol = actor if split else policy
+                    trace_meta = {"track": args.map, "arch": "mlp_82", "round": state["rounds"], "outcome": det[0], "seconds": det[1], "progress_m": det[2], **critic_viz.extract_policy_critic_meta(eval_pol)}
+                    latest_json = out / "records" / "latest-critic-trace.json"
+                    j_path, h_path = critic_viz.save_critic_trace_and_report(latest_json, pose_tmp if pose_tmp.is_file() else None, trace_steps, trace_meta, gamma=args.gamma, ret_std=math.sqrt(max(float(state.get("ret_var", 1.0)), 1e-8)))
+                    if improved:
+                        best_stem = f"{state['rounds']:05d}-{det[1]:.3f}s-critic-trace"
+                        shutil.copyfile(j_path, out / "records" / f"{best_stem}.json")
+                        shutil.copyfile(h_path, out / "records" / f"{best_stem}.html")
+                except Exception as error:
+                    print(f"WARNING critic trace not saved: {error}", flush=True)
+                finally:
+                    pose_tmp.unlink(missing_ok=True)
             if record is not None:
                 try:
                     if improved and record.is_file():

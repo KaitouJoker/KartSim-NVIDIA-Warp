@@ -1,0 +1,761 @@
+"""Critic evaluation trace recorder and interactive HTML visualizer.
+
+Captures per-step official time-attack telemetry (progress_m, x, y, z, speed_kmh,
+normalized_return, critic predicted value, and HL-Gauss bin distribution / std)
+and renders a self-contained interactive HTML report with:
+  1) 2D track map heatmap (selectable metric + wall-contact markers)
+  2) Distance-based charts (normalized return vs. critic expected value +/- 1 std, speed)
+  3) Per-tick HL-Gauss bin probability distribution inspector (synced hover & scrubber)
+
+CLI usage:
+    python critic_viz.py path/to/critic-trace.json [--out path/to/report.html]
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import math
+from pathlib import Path
+from typing import Any
+
+
+def _round_list(values: list[float], digits: int = 4) -> list[float]:
+    return [round(float(v), digits) for v in values]
+
+
+def extract_critic_step(
+    policy: Any,
+    obs_t: Any,
+    win_t: Any = None,
+    *,
+    is_foundation: bool = False,
+    hvalid_t: Any = None,
+) -> dict[str, Any]:
+    """Evaluate policy critic at the current step (batch size 1) without gradients.
+
+    Works for:
+      - train.Policy (mlp_82, MSE or HL-Gauss)
+      - model_registry.WideMlpPolicy (wide_mlp_82, MSE or HL-Gauss)
+      - pro_model.ProPolicy (pro_137 / pro_137_xl, Twin-Gamma MSE or HL-Gauss)
+      - FoundationPolicy (MSE fallback)
+    """
+    import torch
+
+    out: dict[str, Any] = {
+        "pred_value": 0.0,
+        "pred_std": 0.0,
+        "pred_entropy": 0.0,
+        "probs": None,
+    }
+    try:
+        with torch.no_grad():
+            critic_loss = str(getattr(policy, "critic_loss", "mse") or "mse")
+            raw_critic = None
+            is_twin = False
+
+            if is_foundation and hasattr(policy, "actor") and hasattr(policy, "critic"):
+                tok, tok_valid, z, _ = policy.actor.encode_tokens(obs_t, policy.veh_normalizer)
+                val = policy.critic(tok, tok_valid, z)
+                out["pred_value"] = float(val.reshape(-1)[0].item())
+                return out
+
+            if win_t is not None and hasattr(policy, "norm_obs_and_win") and hasattr(policy, "critic_body"):
+                # ProPolicy (pro_137 / pro_137_xl): Twin-Gamma [V_short, V_long]
+                n_obs, n_win = policy.norm_obs_and_win(obs_t, win_t)
+                raw_critic = policy.critic_head(policy.critic_body(n_obs, n_win))
+                is_twin = True
+            elif hasattr(policy, "norm") and hasattr(policy, "critic"):
+                # train.Policy (mlp_82) or WideMlpPolicy
+                raw_critic = policy.critic(policy.norm(obs_t))
+            else:
+                return out
+
+            if critic_loss == "hl_gauss" and hasattr(policy, "critic_centers"):
+                centers = policy.critic_centers.detach().float()
+                bins = int(getattr(policy, "critic_bins", centers.numel()))
+                if is_twin:
+                    logits = raw_critic.reshape(-1, 2, bins).float()[0]  # [2, bins]
+                    probs = logits.softmax(-1)
+                    means = (probs * centers).sum(-1)  # [2]
+                    vars_ = (probs * (centers.unsqueeze(0) - means.unsqueeze(-1)).pow(2)).sum(-1).clamp_min(0.0)
+                    stds = vars_.sqrt()
+                    ents = -(probs * (probs.clamp_min(1e-12)).log()).sum(-1)
+                    # Primary display uses V_long (index 1, full-horizon return) while preserving both heads.
+                    out["pred_value"] = float(means[1].item())
+                    out["pred_std"] = float(stds[1].item())
+                    out["pred_entropy"] = float(ents[1].item())
+                    out["pred_value_short"] = float(means[0].item())
+                    out["pred_value_long"] = float(means[1].item())
+                    out["pred_std_short"] = float(stds[0].item())
+                    out["pred_std_long"] = float(stds[1].item())
+                    out["probs"] = _round_list(probs[1].cpu().tolist(), 4)
+                    out["probs_short"] = _round_list(probs[0].cpu().tolist(), 4)
+                else:
+                    logits = raw_critic.reshape(-1, bins).float()[0]
+                    probs = logits.softmax(-1)
+                    mean = (probs * centers).sum(-1)
+                    var = (probs * (centers - mean).pow(2)).sum(-1).clamp_min(0.0)
+                    std = var.sqrt()
+                    ent = -(probs * (probs.clamp_min(1e-12)).log()).sum(-1)
+                    out["pred_value"] = float(mean.item())
+                    out["pred_std"] = float(std.item())
+                    out["pred_entropy"] = float(ent.item())
+                    out["probs"] = _round_list(probs.cpu().tolist(), 4)
+            else:
+                if is_twin:
+                    vals = raw_critic.reshape(-1, 2).float()[0]
+                    out["pred_value"] = float(vals[1].item())
+                    out["pred_value_short"] = float(vals[0].item())
+                    out["pred_value_long"] = float(vals[1].item())
+                else:
+                    out["pred_value"] = float(raw_critic.reshape(-1)[0].item())
+    except Exception:
+        pass
+    return out
+
+
+def extract_policy_critic_meta(policy: Any) -> dict[str, Any]:
+    """Return critic head metadata (mode, bins, vmin, vmax, centers, sigma)."""
+    critic_loss = str(getattr(policy, "critic_loss", "mse") or "mse")
+    meta: dict[str, Any] = {
+        "critic_loss": critic_loss,
+        "critic_bins": int(getattr(policy, "critic_bins", 51)) if critic_loss == "hl_gauss" else 1,
+        "critic_vmin": None,
+        "critic_vmax": None,
+        "critic_sigma": float(getattr(policy, "critic_sigma", 0.0)),
+        "bin_centers": None,
+        "twin_critic": bool(getattr(policy, "critic_head", None) is not None and hasattr(policy, "norm_obs_and_win")),
+    }
+    if critic_loss == "hl_gauss" and hasattr(policy, "critic_edges") and hasattr(policy, "critic_centers"):
+        edges = policy.critic_edges.detach().float().cpu().tolist()
+        centers = policy.critic_centers.detach().float().cpu().tolist()
+        if edges:
+            meta["critic_vmin"] = round(float(edges[0]), 4)
+            meta["critic_vmax"] = round(float(edges[-1]), 4)
+        meta["bin_centers"] = _round_list(centers, 4)
+    return meta
+
+
+def build_critic_trace(
+    pose_path: Path | None,
+    step_records: list[dict[str, Any]],
+    meta: dict[str, Any],
+    *,
+    gamma: float = 0.99,
+    ret_std: float = 1.0,
+) -> dict[str, Any]:
+    """Merge node eval pose telemetry with per-step critic predictions and discounted returns."""
+    pose_ticks: list[dict[str, Any]] = []
+    pose_meta: dict[str, Any] = {}
+    if pose_path is not None and pose_path.is_file():
+        try:
+            pose_doc = json.loads(pose_path.read_text("utf-8"))
+            pose_ticks = list(pose_doc.get("ticks") or [])
+            pose_meta = {
+                "track_id": pose_doc.get("trackId"),
+                "lap_length_m": pose_doc.get("lapLength"),
+                "repeat": pose_doc.get("repeat"),
+            }
+        except Exception:
+            pose_ticks = []
+
+    n = len(step_records)
+    safe_ret_std = max(float(ret_std), 1e-8)
+    g = float(gamma)
+
+    # Backward discounted return accumulation (both raw and reward-normalized scale).
+    raw_returns = [0.0] * n
+    norm_returns = [0.0] * n
+    acc_raw = 0.0
+    acc_norm = 0.0
+    for i in range(n - 1, -1, -1):
+        r = float(step_records[i].get("reward", 0.0))
+        acc_raw = r + g * acc_raw
+        acc_norm = (r / safe_ret_std) + g * acc_norm
+        raw_returns[i] = acc_raw
+        norm_returns[i] = acc_norm
+
+    merged_steps: list[dict[str, Any]] = []
+    abs_errors: list[float] = []
+    stds: list[float] = []
+    for i, rec in enumerate(step_records):
+        pose = pose_ticks[i] if i < len(pose_ticks) else {}
+        pred_v = float(rec.get("pred_value", 0.0))
+        pred_s = float(rec.get("pred_std", 0.0))
+        norm_r = float(norm_returns[i])
+        abs_errors.append(abs(pred_v - norm_r))
+        stds.append(pred_s)
+
+        row: dict[str, Any] = {
+            "step": i + 1,
+            "time_ms": round(float(pose.get("timeMs", rec.get("time_ms", 0.0))), 1),
+            "progress_m": round(float(pose.get("progress", rec.get("progress_m", 0.0))), 2),
+            "x": round(float(pose["x"]), 3) if "x" in pose else None,
+            "y": round(float(pose["y"]), 3) if "y" in pose else None,
+            "z": round(float(pose["z"]), 3) if "z" in pose else None,
+            "speed_kmh": round(float(pose.get("speedKmh", rec.get("speed_kmh", 0.0))), 1),
+            "wall": int(pose.get("wall", rec.get("wall", 0))),
+            "section": int(pose.get("section", -1)),
+            "reward": round(float(rec.get("reward", 0.0)), 5),
+            "discounted_return": round(float(raw_returns[i]), 4),
+            "normalized_return": round(norm_r, 4),
+            "pred_value": round(pred_v, 4),
+            "pred_std": round(pred_s, 4),
+            "pred_entropy": round(float(rec.get("pred_entropy", 0.0)), 4),
+        }
+        if "pred_value_short" in rec:
+            row["pred_value_short"] = round(float(rec["pred_value_short"]), 4)
+            row["pred_value_long"] = round(float(rec["pred_value_long"]), 4)
+        if "pred_std_short" in rec:
+            row["pred_std_short"] = round(float(rec["pred_std_short"]), 4)
+            row["pred_std_long"] = round(float(rec["pred_std_long"]), 4)
+        if rec.get("probs") is not None:
+            row["probs"] = rec["probs"]
+        merged_steps.append(row)
+
+    summary = {
+        "steps": n,
+        "has_xy": any(s["x"] is not None and s["y"] is not None for s in merged_steps),
+        "mean_abs_error": round(sum(abs_errors) / max(len(abs_errors), 1), 4),
+        "mean_pred_std": round(sum(stds) / max(len(stds), 1), 4),
+        "max_pred_std": round(max(stds) if stds else 0.0, 4),
+        "min_norm_return": round(min(norm_returns) if norm_returns else 0.0, 4),
+        "max_norm_return": round(max(norm_returns) if norm_returns else 0.0, 4),
+    }
+
+    return {
+        "format": "kart-critic-trace-v1",
+        "meta": {**pose_meta, **meta, "gamma": g, "ret_std": round(safe_ret_std, 6)},
+        "summary": summary,
+        "steps": merged_steps,
+    }
+
+
+def save_critic_trace_and_report(
+    trace_path: Path,
+    pose_path: Path | None,
+    step_records: list[dict[str, Any]],
+    meta: dict[str, Any],
+    *,
+    gamma: float = 0.99,
+    ret_std: float = 1.0,
+) -> tuple[Path, Path]:
+    """Write trace JSON and companion interactive HTML report; returns (json_path, html_path)."""
+    trace = build_critic_trace(pose_path, step_records, meta, gamma=gamma, ret_std=ret_std)
+    trace_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_json = trace_path.with_suffix(trace_path.suffix + ".tmp")
+    tmp_json.write_text(json.dumps(trace, ensure_ascii=False, separators=(",", ":")), "utf-8")
+    tmp_json.replace(trace_path)
+
+    html_path = trace_path.with_suffix(".html")
+    render_critic_trace_html(trace, html_path)
+    return trace_path, html_path
+
+
+def render_critic_trace_html(trace: dict[str, Any], out_html: Path) -> Path:
+    """Render a self-contained interactive HTML report (heatmap + distance charts + HL-Gauss bins)."""
+    payload = json.dumps(trace, ensure_ascii=False, separators=(",", ":")).replace("</", "<\\/")
+    html = _HTML_TEMPLATE.replace("__TRACE_JSON__", payload)
+    out_html.parent.mkdir(parents=True, exist_ok=True)
+    tmp = out_html.with_suffix(".html.tmp")
+    tmp.write_text(html, "utf-8")
+    tmp.replace(out_html)
+    return out_html
+
+
+_HTML_TEMPLATE = """<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kart Critic &amp; HL-Gauss Visualizer</title>
+<style>
+  :root {
+    --bg: #0f1115; --card: #171a21; --border: #282d38;
+    --text: #e6e8ee; --muted: #8f96a6; --accent: #4d9cff;
+    --good: #34d399; --warn: #f59e0b; --bad: #f87171;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 18px; background: var(--bg); color: var(--text);
+         font: 13px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+  .wrap { max-width: 1420px; margin: 0 auto; display: grid; gap: 14px; }
+  .header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px;
+            background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 14px 18px; }
+  .title { font-size: 17px; font-weight: 600; }
+  .sub { color: var(--muted); font-size: 12px; margin-top: 2px; }
+  .kpis { display: flex; flex-wrap: wrap; gap: 10px; }
+  .kpi { background: #11141a; border: 1px solid var(--border); border-radius: 8px; padding: 6px 11px; min-width: 108px; }
+  .kpi .k { color: var(--muted); font-size: 11px; }
+  .kpi .v { font-size: 14px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .grid { display: grid; grid-template-columns: 1.05fr 1.25fr; gap: 14px; }
+  @media (max-width: 980px) { .grid { grid-template-columns: 1fr; } }
+  .card { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 14px; display: flex; flex-direction: column; gap: 10px; }
+  .card-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+  .card-title { font-weight: 600; font-size: 14px; }
+  select, input[type=range] { background: #11141a; color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 4px 8px; font-size: 12px; }
+  canvas { width: 100%; display: block; background: #101318; border: 1px solid var(--border); border-radius: 8px; cursor: crosshair; }
+  .scrubber { display: flex; align-items: center; gap: 10px; background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 10px 14px; }
+  .scrubber input[type=range] { flex: 1; padding: 0; }
+  .pill { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); }
+  .dot { width: 9px; height: 9px; border-radius: 50%; display: inline-block; }
+  .legend { display: flex; flex-wrap: wrap; gap: 14px; font-size: 12px; color: var(--muted); }
+  .tick-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 8px; }
+  .stat { background: #11141a; border: 1px solid var(--border); border-radius: 8px; padding: 7px 10px; }
+  .stat .k { color: var(--muted); font-size: 11px; }
+  .stat .v { font-size: 13px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .colorbar { display: flex; align-items: center; gap: 8px; font-size: 11px; color: var(--muted); }
+  .cb-bar { height: 8px; width: 140px; border-radius: 4px; background: linear-gradient(90deg, #3b82f6, #10b981, #f59e0b, #ef4444); }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="header">
+    <div>
+      <div class="title" id="hdrTitle">Kart Critic &amp; HL-Gauss 평가 분석</div>
+      <div class="sub" id="hdrSub"></div>
+    </div>
+    <div class="kpis" id="kpiStrip"></div>
+  </div>
+
+  <div class="scrubber">
+    <span style="font-weight:600;white-space:nowrap;">틱 탐색 (← / →)</span>
+    <input type="range" id="tickSlider" min="0" max="0" value="0">
+    <span id="tickCounter" style="font-variant-numeric:tabular-nums;min-width:96px;text-align:right;">0 / 0</span>
+  </div>
+
+  <div class="grid">
+    <div class="card">
+      <div class="card-head">
+        <span class="card-title">트랙 지도 위 히트맵</span>
+        <select id="metricSelect">
+          <option value="pred_value">크리틱 예상 점수 (V)</option>
+          <option value="pred_std">HL-Gauss 분포 표준편차 (불확실성)</option>
+          <option value="normalized_return">정규화 리턴값 (G)</option>
+          <option value="abs_error">예측 오차 |V - G|</option>
+          <option value="speed_kmh">속도 (km/h)</option>
+        </select>
+      </div>
+      <canvas id="mapCanvas" width="640" height="440"></canvas>
+      <div class="card-head">
+        <div class="colorbar">
+          <span id="cbMin">-</span>
+          <div class="cb-bar"></div>
+          <span id="cbMax">-</span>
+        </div>
+        <div class="legend">
+          <span class="pill"><span class="dot" style="background:#ffffff"></span>현재 틱</span>
+          <span class="pill"><span class="dot" style="background:#f87171"></span>벽 충돌</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <span class="card-title">진행 거리(m)별 리턴 · 크리틱 점수 · 속도</span>
+        <div class="legend">
+          <span class="pill"><span class="dot" style="background:#34d399"></span>정규화 리턴</span>
+          <span class="pill"><span class="dot" style="background:#4d9cff"></span>크리틱 예상 (±1σ)</span>
+          <span class="pill"><span class="dot" style="background:#f59e0b"></span>속도 (km/h)</span>
+        </div>
+      </div>
+      <canvas id="distCanvas" width="760" height="270"></canvas>
+      <div class="card-head" style="margin-top:4px;">
+        <span class="card-title">선택 틱의 HL-Gauss 분포 (칸별 확률)</span>
+        <span class="sub" id="distMeta"></span>
+      </div>
+      <canvas id="binCanvas" width="760" height="165"></canvas>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="card-title">선택 틱 상세 수치</div>
+    <div class="tick-stats" id="tickStats"></div>
+  </div>
+</div>
+
+<script>
+const TRACE = __TRACE_JSON__;
+const steps = TRACE.steps || [];
+const meta = TRACE.meta || {};
+const summary = TRACE.summary || {};
+let activeIdx = 0;
+let mapPts = [];
+
+function fmt(v, d = 3) {
+  return (v === null || v === undefined || Number.isNaN(v)) ? "-" : Number(v).toFixed(d);
+}
+
+function colorRamp(t) {
+  const c = Math.max(0, Math.min(1, t));
+  const stops = [
+    [59, 130, 246],
+    [16, 185, 129],
+    [245, 158, 11],
+    [239, 68, 68],
+  ];
+  const scaled = c * (stops.length - 1);
+  const i = Math.min(stops.length - 2, Math.floor(scaled));
+  const f = scaled - i;
+  const a = stops[i], b = stops[i + 1];
+  const r = Math.round(a[0] + (b[0] - a[0]) * f);
+  const g = Math.round(a[1] + (b[1] - a[1]) * f);
+  const bl = Math.round(a[2] + (b[2] - a[2]) * f);
+  return `rgb(${r},${g},${bl})`;
+}
+
+function metricValue(s, key) {
+  if (key === "abs_error") return Math.abs((s.pred_value || 0) - (s.normalized_return || 0));
+  return Number(s[key] || 0);
+}
+
+function initHeader() {
+  const track = meta.track || meta.track_id || "unknown";
+  const arch = meta.arch || "policy";
+  const loss = (meta.critic_loss || "mse").toUpperCase();
+  const rangeStr = meta.critic_vmin !== null && meta.critic_vmin !== undefined
+    ? ` [${meta.critic_vmin} .. ${meta.critic_vmax}], ${meta.critic_bins} bins` : "";
+  document.getElementById("hdrTitle").textContent = `${track} · ${arch} (${loss}${rangeStr})`;
+  document.getElementById("hdrSub").textContent =
+    `결과: ${meta.outcome || "-"} | 기록: ${fmt(meta.seconds, 3)}s | 진행: ${fmt(meta.progress_m, 1)}m | γ=${meta.gamma ?? "-"} | ret_std=${fmt(meta.ret_std, 4)}`;
+
+  const kpis = [
+    ["총 스텝", `${steps.length}`],
+    ["평균 오차 (MAE)", fmt(summary.mean_abs_error, 4)],
+    ["평균 분포 σ", fmt(summary.mean_pred_std, 4)],
+    ["최대 분포 σ", fmt(summary.max_pred_std, 4)],
+    ["정규화 리턴 범위", `${fmt(summary.min_norm_return, 2)} ~ ${fmt(summary.max_norm_return, 2)}`],
+  ];
+  document.getElementById("kpiStrip").innerHTML = kpis.map(([k, v]) =>
+    `<div class="kpi"><div class="k">${k}</div><div class="v">${v}</div></div>`
+  ).join("");
+
+  const slider = document.getElementById("tickSlider");
+  slider.max = Math.max(0, steps.length - 1);
+  slider.value = 0;
+}
+
+function drawMap() {
+  const cv = document.getElementById("mapCanvas");
+  const ctx = cv.getContext("2d");
+  const W = cv.width, H = cv.height;
+  ctx.clearRect(0, 0, W, H);
+  mapPts = [];
+  const valid = steps.filter(s => s.x !== null && s.y !== null);
+  if (!valid.length) {
+    ctx.fillStyle = "#8f96a6";
+    ctx.font = "14px sans-serif";
+    ctx.fillText("좌표 데이터(x, y)가 없습니다 (Node eval 모드에서 자동 기록됨).", 28, H / 2);
+    return;
+  }
+  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+  const key = document.getElementById("metricSelect").value;
+  let minV = Infinity, maxV = -Infinity;
+  for (const s of valid) {
+    if (s.x < minX) minX = s.x; if (s.x > maxX) maxX = s.x;
+    if (s.y < minY) minY = s.y; if (s.y > maxY) maxY = s.y;
+    const v = metricValue(s, key);
+    if (v < minV) minV = v; if (v > maxV) maxV = v;
+  }
+  document.getElementById("cbMin").textContent = fmt(minV, 2);
+  document.getElementById("cbMax").textContent = fmt(maxV, 2);
+  const pad = 34;
+  const spanX = Math.max(maxX - minX, 1e-3), spanY = Math.max(maxY - minY, 1e-3);
+  const scale = Math.min((W - pad * 2) / spanX, (H - pad * 2) / spanY);
+  const ox = (W - spanX * scale) / 2, oy = (H - spanY * scale) / 2;
+  const toPx = (s) => [ox + (s.x - minX) * scale, H - (oy + (s.y - minY) * scale)];
+
+  // Base faint track polyline
+  ctx.beginPath();
+  for (let i = 0; i < steps.length; i++) {
+    const s = steps[i];
+    if (s.x === null || s.y === null) continue;
+    const [px, py] = toPx(s);
+    mapPts.push({ idx: i, px, py });
+    if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+  }
+  ctx.strokeStyle = "rgba(255,255,255,0.12)";
+  ctx.lineWidth = 6;
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
+  ctx.stroke();
+
+  // Colored heatmap segments
+  const denom = Math.max(maxV - minV, 1e-6);
+  ctx.lineWidth = 4;
+  for (let i = 1; i < mapPts.length; i++) {
+    const a = mapPts[i - 1], b = mapPts[i];
+    const t = (metricValue(steps[b.idx], key) - minV) / denom;
+    ctx.beginPath();
+    ctx.moveTo(a.px, a.py);
+    ctx.lineTo(b.px, b.py);
+    ctx.strokeStyle = colorRamp(t);
+    ctx.stroke();
+  }
+
+  // Wall contact dots
+  for (const pt of mapPts) {
+    if (steps[pt.idx].wall) {
+      ctx.beginPath();
+      ctx.arc(pt.px, pt.py, 3.2, 0, Math.PI * 2);
+      ctx.fillStyle = "#f87171";
+      ctx.fill();
+    }
+  }
+
+  // Active tick marker
+  const cur = mapPts.find(p => p.idx === activeIdx);
+  if (cur) {
+    ctx.beginPath();
+    ctx.arc(cur.px, cur.py, 7, 0, Math.PI * 2);
+    ctx.fillStyle = "#ffffff";
+    ctx.fill();
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = "#0f1115";
+    ctx.stroke();
+  }
+}
+
+function drawDistanceChart() {
+  const cv = document.getElementById("distCanvas");
+  const ctx = cv.getContext("2d");
+  const W = cv.width, H = cv.height;
+  ctx.clearRect(0, 0, W, H);
+  if (!steps.length) return;
+
+  const padL = 52, padR = 48, padT = 18, padB = 30;
+  const plotW = W - padL - padR, plotH = H - padT - padB;
+  const maxD = Math.max(...steps.map(s => s.progress_m), 1);
+  let minY = Infinity, maxY = -Infinity, maxSpd = 1;
+  for (const s of steps) {
+    const lo = Math.min(s.normalized_return, s.pred_value - (s.pred_std || 0));
+    const hi = Math.max(s.normalized_return, s.pred_value + (s.pred_std || 0));
+    if (lo < minY) minY = lo; if (hi > maxY) maxY = hi;
+    if (s.speed_kmh > maxSpd) maxSpd = s.speed_kmh;
+  }
+  const yMargin = Math.max((maxY - minY) * 0.1, 0.5);
+  minY -= yMargin; maxY += yMargin;
+  const xOf = (d) => padL + (d / maxD) * plotW;
+  const yOf = (v) => padT + (1 - (v - minY) / Math.max(maxY - minY, 1e-6)) * plotH;
+  const ySpd = (v) => padT + (1 - v / Math.max(maxSpd * 1.1, 1)) * plotH;
+
+  // Grid lines
+  ctx.strokeStyle = "#222733";
+  ctx.lineWidth = 1;
+  ctx.fillStyle = "#8f96a6";
+  ctx.font = "11px sans-serif";
+  for (let i = 0; i <= 4; i++) {
+    const y = padT + (plotH * i) / 4;
+    ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(W - padR, y); ctx.stroke();
+    const val = maxY - ((maxY - minY) * i) / 4;
+    ctx.fillText(fmt(val, 1), 8, y + 4);
+    const spdVal = (maxSpd * 1.1) * (1 - i / 4);
+    ctx.fillText(Math.round(spdVal), W - padR + 6, y + 4);
+  }
+
+  // +-1 std band for HL-Gauss
+  ctx.beginPath();
+  for (let i = 0; i < steps.length; i++) {
+    const x = xOf(steps[i].progress_m);
+    const y = yOf(steps[i].pred_value + (steps[i].pred_std || 0));
+    if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+  }
+  for (let i = steps.length - 1; i >= 0; i--) {
+    const x = xOf(steps[i].progress_m);
+    const y = yOf(steps[i].pred_value - (steps[i].pred_std || 0));
+    ctx.lineTo(x, y);
+  }
+  ctx.closePath();
+  ctx.fillStyle = "rgba(77, 156, 255, 0.18)";
+  ctx.fill();
+
+  // Speed line (amber, subtle)
+  ctx.beginPath();
+  steps.forEach((s, i) => {
+    const x = xOf(s.progress_m), y = ySpd(s.speed_kmh);
+    if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+  });
+  ctx.strokeStyle = "rgba(245, 158, 11, 0.55)";
+  ctx.lineWidth = 1.4;
+  ctx.stroke();
+
+  // Normalized return line (green)
+  ctx.beginPath();
+  steps.forEach((s, i) => {
+    const x = xOf(s.progress_m), y = yOf(s.normalized_return);
+    if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+  });
+  ctx.strokeStyle = "#34d399";
+  ctx.lineWidth = 1.8;
+  ctx.stroke();
+
+  // Critic predicted value line (blue)
+  ctx.beginPath();
+  steps.forEach((s, i) => {
+    const x = xOf(s.progress_m), y = yOf(s.pred_value);
+    if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+  });
+  ctx.strokeStyle = "#4d9cff";
+  ctx.lineWidth = 2.0;
+  ctx.stroke();
+
+  // Active vertical cursor
+  const s = steps[activeIdx];
+  const cx = xOf(s.progress_m);
+  ctx.beginPath();
+  ctx.moveTo(cx, padT); ctx.lineTo(cx, H - padB);
+  ctx.strokeStyle = "rgba(255,255,255,0.65)";
+  ctx.lineWidth = 1.2;
+  ctx.stroke();
+
+  // X ticks
+  for (let i = 0; i <= 5; i++) {
+    const d = (maxD * i) / 5;
+    ctx.fillStyle = "#8f96a6";
+    ctx.fillText(`${Math.round(d)}m`, xOf(d) - 12, H - 10);
+  }
+}
+
+function drawBins() {
+  const cv = document.getElementById("binCanvas");
+  const ctx = cv.getContext("2d");
+  const W = cv.width, H = cv.height;
+  ctx.clearRect(0, 0, W, H);
+  const s = steps[activeIdx];
+  if (!s) return;
+  const probs = s.probs;
+  const centers = meta.bin_centers;
+  const metaEl = document.getElementById("distMeta");
+
+  if (!probs || !centers || !probs.length) {
+    metaEl.textContent = "MSE 단일 스칼라 모드 (분포 없음)";
+    ctx.fillStyle = "#8f96a6";
+    ctx.font = "13px sans-serif";
+    ctx.fillText(`MSE 예측값: ${fmt(s.pred_value, 4)} | 실제 정규화 리턴: ${fmt(s.normalized_return, 4)}`, 24, H / 2);
+    return;
+  }
+
+  metaEl.textContent = `예측=${fmt(s.pred_value, 3)} | σ=${fmt(s.pred_std, 3)} | 엔트로피=${fmt(s.pred_entropy, 3)}`;
+  const padL = 42, padR = 20, padT = 16, padB = 26;
+  const plotW = W - padL - padR, plotH = H - padT - padB;
+  const maxP = Math.max(...probs, 0.05);
+  const barW = plotW / probs.length;
+
+  for (let i = 0; i < probs.length; i++) {
+    const bh = (probs[i] / maxP) * plotH;
+    const x = padL + i * barW;
+    const y = padT + plotH - bh;
+    ctx.fillStyle = "#4d9cff";
+    ctx.fillRect(x + 1, y, Math.max(1, barW - 2), bh);
+  }
+
+  const vmin = meta.critic_vmin ?? centers[0];
+  const vmax = meta.critic_vmax ?? centers[centers.length - 1];
+  const xVal = (v) => padL + Math.max(0, Math.min(1, (v - vmin) / Math.max(vmax - vmin, 1e-6))) * plotW;
+
+  // Normalized return marker (green)
+  const gx = xVal(s.normalized_return);
+  ctx.beginPath(); ctx.moveTo(gx, padT); ctx.lineTo(gx, padT + plotH);
+  ctx.strokeStyle = "#34d399"; ctx.lineWidth = 2; ctx.stroke();
+
+  // Critic expected value marker (white dashed)
+  const vx = xVal(s.pred_value);
+  ctx.beginPath(); ctx.setLineDash([4, 3]);
+  ctx.moveTo(vx, padT); ctx.lineTo(vx, padT + plotH);
+  ctx.strokeStyle = "#ffffff"; ctx.lineWidth = 1.6; ctx.stroke();
+  ctx.setLineDash([]);
+
+  ctx.fillStyle = "#8f96a6";
+  ctx.font = "11px sans-serif";
+  for (let i = 0; i <= 4; i++) {
+    const v = vmin + ((vmax - vmin) * i) / 4;
+    ctx.fillText(fmt(v, 1), padL + (plotW * i) / 4 - 10, H - 8);
+  }
+}
+
+function renderTickStats() {
+  const s = steps[activeIdx];
+  document.getElementById("tickCounter").textContent = `${activeIdx + 1} / ${steps.length}`;
+  document.getElementById("tickSlider").value = activeIdx;
+  if (!s) return;
+  const items = [
+    ["시간", `${fmt(s.time_ms / 1000, 2)} s`],
+    ["진행 거리", `${fmt(s.progress_m, 1)} m`],
+    ["좌표 (x, y)", s.x !== null ? `${fmt(s.x, 1)}, ${fmt(s.y, 1)}` : "-"],
+    ["속도", `${fmt(s.speed_kmh, 1)} km/h`],
+    ["벽 충돌 / 구간", `${s.wall ? "충돌" : "정상"} / #${s.section}`],
+    ["정규화 리턴 (G)", fmt(s.normalized_return, 4)],
+    ["크리틱 예상 (V)", fmt(s.pred_value, 4)],
+    ["분포 표준편차 (σ)", fmt(s.pred_std, 4)],
+  ];
+  document.getElementById("tickStats").innerHTML = items.map(([k, v]) =>
+    `<div class="stat"><div class="k">${k}</div><div class="v">${v}</div></div>`
+  ).join("");
+}
+
+function setActive(idx) {
+  if (!steps.length) return;
+  activeIdx = Math.max(0, Math.min(steps.length - 1, idx));
+  drawMap();
+  drawDistanceChart();
+  drawBins();
+  renderTickStats();
+}
+
+document.getElementById("metricSelect").addEventListener("change", () => drawMap());
+document.getElementById("tickSlider").addEventListener("input", (e) => setActive(Number(e.target.value)));
+window.addEventListener("keydown", (e) => {
+  if (e.key === "ArrowLeft") setActive(activeIdx - 1);
+  else if (e.key === "ArrowRight") setActive(activeIdx + 1);
+});
+
+document.getElementById("mapCanvas").addEventListener("mousemove", (e) => {
+  if (!mapPts.length) return;
+  const rect = e.target.getBoundingClientRect();
+  const mx = (e.clientX - rect.left) * (e.target.width / rect.width);
+  const my = (e.clientY - rect.top) * (e.target.height / rect.height);
+  let best = -1, bestD = 900;
+  for (const pt of mapPts) {
+    const d = (pt.px - mx) ** 2 + (pt.py - my) ** 2;
+    if (d < bestD) { bestD = d; best = pt.idx; }
+  }
+  if (best >= 0 && best !== activeIdx) setActive(best);
+});
+
+document.getElementById("distCanvas").addEventListener("mousemove", (e) => {
+  if (!steps.length) return;
+  const rect = e.target.getBoundingClientRect();
+  const mx = (e.clientX - rect.left) * (e.target.width / rect.width);
+  const padL = 52, padR = 48;
+  const frac = Math.max(0, Math.min(1, (mx - padL) / (e.target.width - padL - padR)));
+  const maxD = Math.max(...steps.map(s => s.progress_m), 1);
+  const targetD = frac * maxD;
+  let best = 0, bestDiff = Infinity;
+  for (let i = 0; i < steps.length; i++) {
+    const diff = Math.abs(steps[i].progress_m - targetD);
+    if (diff < bestDiff) { bestDiff = diff; best = i; }
+  }
+  if (best !== activeIdx) setActive(best);
+});
+
+initHeader();
+setActive(0);
+</script>
+</body>
+</html>
+"""
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description="Render interactive HTML report from a kart critic trace JSON.")
+    ap.add_argument("trace_json", help="Path to *-critic-trace.json")
+    ap.add_argument("--out", default="", help="Output HTML path (default: same stem with .html)")
+    args = ap.parse_args()
+    src = Path(args.trace_json)
+    trace = json.loads(src.read_text("utf-8"))
+    out_html = Path(args.out) if args.out else src.with_suffix(".html")
+    render_critic_trace_html(trace, out_html)
+    print(f"Rendered critic report: {out_html}")
+
+
+if __name__ == "__main__":
+    main()

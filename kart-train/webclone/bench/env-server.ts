@@ -29,6 +29,8 @@ const finishAware = true, obsDim = foundationObs ? FOUNDATION_NATIVE_OBS_DIM : (
 const N = Number(nArg ?? 8), repeat = Number(repeatArg ?? 2), maxSteps = Number(maxArg ?? 1000);
 const evalMode = mode === "eval";
 let trajectoryFile = evalMode ? process.env.KART_TRAJECTORY : undefined;
+let evalPoseFile = evalMode ? process.env.KART_EVAL_POSE : undefined;
+let evalPoseRows: { step: number; timeMs: number; progress: number; x: number; y: number; z: number; speedKmh: number; reward: number; wall: number; section: number }[] = [];
 let seed = (Number(seedArg ?? 1) * 2654435761) >>> 0;
 const rng = () => { seed = (seed + 0x6D2B79F5) >>> 0; let t = seed; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
 
@@ -170,9 +172,29 @@ for (const [name, key] of [["KART_KSV_KART", "kart"], ["KART_KSV_CHARACTER", "ch
   if (raw && Number.isInteger(value) && value >= 0) ghostEquipment[key] = value;
 }
 function startGhost(): void {
+  if (evalPoseFile) evalPoseRows = [];
   if (!ghostFile) return;
   ghost = new GhostRecorder(track!.replace(/-track\.1s$/, ""));
   ghost.capture(envs[0]!.env.v, 0);
+}
+function recordEvalPose(e: RlEnv, reward: number, done: number): void {
+  if (!evalPoseFile) return;
+  const p = e.env.v.body.position;
+  evalPoseRows.push({
+    step: e.steps,
+    timeMs: Math.max(0, e.env.now - e.env.startAt),
+    progress: Number(e.progress.toFixed(3)),
+    x: Number(p.x.toFixed(3)),
+    y: Number(p.z.toFixed(3)),
+    z: Number(p.y.toFixed(3)),
+    speedKmh: Number(e.env.v.displaySpeedKmh().toFixed(2)),
+    reward: Number(reward.toFixed(5)),
+    wall: e.wall ? 1 : 0,
+    section: e.section,
+  });
+  if (!done) return;
+  writeFileSync(evalPoseFile, JSON.stringify({ trackId, lapLength: info.lapLength, repeat, ticks: evalPoseRows }));
+  evalPoseFile = undefined;
 }
 function saveTrajectory(e: RlEnv, done: number): void {
   if (!trajectoryFile || !done) return;
@@ -256,7 +278,7 @@ for (;;) {
     const tail = N * 2 * obsDim;
     envs.forEach((e, i) => {
       const [reward, done] = e.step(actions[i]!);
-      if (i === 0) { recordGhost(e, done); saveTrajectory(e, done); }
+      if (i === 0) { recordGhost(e, done); saveTrajectory(e, done); recordEvalPose(e, reward, done); }
       stepOut.set(e.obs, (N + i) * obsDim);
       const t = tail + i * 6;
       stepOut[t] = reward; stepOut[t + 1] = done; stepOut[t + 2] = e.outcome; stepOut[t + 3] = e.progress; stepOut[t + 4] = e.steps; stepOut[t + 5] = e.raceMs;
