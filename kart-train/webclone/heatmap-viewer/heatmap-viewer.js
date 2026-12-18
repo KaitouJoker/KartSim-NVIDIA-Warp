@@ -113,6 +113,12 @@ export function startHeatmapViewer({ root = document } = {}) {
   // UI toggles
   let heatmapAllOn = true;
   let popoversAllOn = true;
+  let popoverUserScale = (() => {
+    try {
+      const saved = Number(localStorage.getItem('hm_popover_scale'));
+      return Number.isFinite(saved) ? Math.max(0.5, Math.min(2.5, saved)) : 1.0;
+    } catch { return 1.0; }
+  })();
   let trajectoryOn = true;
   let kartGhostsOn = true;
   let kartIntervalMs = 1000;
@@ -1061,10 +1067,11 @@ export function startHeatmapViewer({ root = document } = {}) {
       const rawScale = Math.max(0.32, Math.min(1, 95 / Math.max(1, dist)));
       const isHovered = segId === hoveredSegmentId;
       const focused = segId === selectedSegmentId || isHovered;
-      const compact = !focused && rawScale < 0.48;
+      const compact = !focused && (rawScale * popoverUserScale) < 0.48;
       el.classList.toggle('is-compact', compact);
       el.classList.toggle('is-hovered', isHovered);
-      const scale = focused ? Math.max(rawScale, 0.88) : (compact ? Math.max(0.68, rawScale * 1.45) : rawScale);
+      const baseScale = focused ? Math.max(rawScale, 0.88) : (compact ? Math.max(0.68, rawScale * 1.45) : rawScale);
+      const scale = baseScale * popoverUserScale;
       el.style.display = '';
       el.style.left = `${x.toFixed(1)}px`;
       el.style.top = `${y.toFixed(1)}px`;
@@ -1224,6 +1231,22 @@ export function startHeatmapViewer({ root = document } = {}) {
     updateToggleButton($('btnPopoversAll'), '팝오버 전체', popoversAllOn);
     syncPopoverVisibility();
   });
+
+  const popScaleInput = $('popoverScale');
+  const popScaleVal = $('popoverScaleVal');
+  if (popScaleInput) {
+    popScaleInput.value = popoverUserScale.toFixed(1);
+    if (popScaleVal) popScaleVal.textContent = `${Math.round(popoverUserScale * 100)}%`;
+    const onPopScaleChange = () => {
+      const v = Math.max(0.5, Math.min(2.5, Number(popScaleInput.value) || 1.0));
+      popoverUserScale = v;
+      if (popScaleVal) popScaleVal.textContent = `${Math.round(v * 100)}%`;
+      try { localStorage.setItem('hm_popover_scale', v.toFixed(1)); } catch { /* ignore */ }
+      updatePopoverPositions();
+    };
+    popScaleInput.addEventListener('input', onPopScaleChange);
+    popScaleInput.addEventListener('change', onPopScaleChange);
+  }
 
   $('btnTrajectory').addEventListener('click', () => {
     trajectoryOn = !trajectoryOn;
