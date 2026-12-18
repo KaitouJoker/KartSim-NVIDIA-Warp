@@ -923,6 +923,8 @@ PACK_PYTHON = (
     "flying_pet.py",
     "frequency.py",
     "fingering.py",
+    "fingering_sim.py",
+    "critic_viz.py",
     "pro_model.py",
     "foundation_model.py",
     "lora.py",
