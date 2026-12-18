@@ -1,7 +1,7 @@
 import {
   Box3, BufferGeometry, Color, DoubleSide, Float32BufferAttribute,
   Group, Line, LineBasicMaterial, Mesh, MeshBasicMaterial,
-  PerspectiveCamera, Points, PointsMaterial, Raycaster, Scene,
+  PerspectiveCamera, Plane, Points, PointsMaterial, Raycaster, Scene,
   SRGBColorSpace, Vector2, Vector3, WebGLRenderer,
 } from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
@@ -167,7 +167,120 @@ export function startHeatmapViewer({ root = document } = {}) {
     controls.enableDamping = true;
     controls.dampingFactor = 0.12;
     controls.maxPolarAngle = Math.PI * 0.97;
+    controls.enablePan = false;
+    controls.enableZoom = false;
+    controls.minDistance = 3;
+    controls.maxDistance = 6000;
     controls.addEventListener('change', () => { renderNeeded = true; });
+
+    // 1:1 cursor-locked right-drag pan (world point under pointer stays pinned to cursor)
+    // and fixed-step wheel zoom (constant meters per notch regardless of camera distance),
+    // matching kart-train/webclone/map-viewer/viewer.js.
+    const ZOOM_STEP_METERS = 25;
+    const panRaycaster = new Raycaster();
+    const panPointer = new Vector2();
+    const panHitPoint = new Vector3();
+    const panDelta = new Vector3();
+    let panState = null;
+
+    function pointerToNdc(event, out) {
+      const rect = renderer.domElement.getBoundingClientRect();
+      out.set(
+        ((event.clientX - rect.left) / Math.max(1, rect.width)) * 2 - 1,
+        -((event.clientY - rect.top) / Math.max(1, rect.height)) * 2 + 1,
+      );
+      return out;
+    }
+
+    function flushControlsPose() {
+      const pos = camera.position.clone(), tgt = controls.target.clone();
+      controls.enableDamping = false;
+      controls.update();
+      camera.position.copy(pos);
+      controls.target.copy(tgt);
+      controls.update();
+      controls.enableDamping = true;
+      renderNeeded = true;
+    }
+
+    renderer.domElement.addEventListener('contextmenu', event => { event.preventDefault(); });
+
+    renderer.domElement.addEventListener('pointerdown', event => {
+      if (event.button !== 2 || !controls.enabled) return;
+      camera.updateMatrixWorld();
+      pointerToNdc(event, panPointer);
+      panRaycaster.setFromCamera(panPointer, camera);
+      let anchor = null;
+      const roadHits = panRaycaster.intersectObjects([...segmentMeshes.values()], false);
+      if (roadHits.length) {
+        anchor = roadHits[0].point.clone();
+      } else {
+        const fallbackPlane = new Plane(new Vector3(0, 1, 0), -controls.target.y);
+        const hit = new Vector3();
+        if (panRaycaster.ray.intersectPlane(fallbackPlane, hit) && hit.distanceTo(camera.position) < 6000) {
+          anchor = hit;
+        }
+      }
+      const camForward = new Vector3();
+      camera.getWorldDirection(camForward);
+      let plane;
+      if (anchor && Math.abs(camForward.y) >= 0.12) {
+        plane = new Plane(new Vector3(0, 1, 0), -anchor.y);
+      } else {
+        const planeAnchor = anchor ?? controls.target.clone();
+        plane = new Plane().setFromNormalAndCoplanarPoint(camForward.clone().negate(), planeAnchor);
+        if (!anchor) {
+          const hit = new Vector3();
+          anchor = panRaycaster.ray.intersectPlane(plane, hit) ? hit : planeAnchor;
+        }
+      }
+      const startCamera = camera.clone();
+      startCamera.updateMatrixWorld();
+      panState = {
+        pointerId: event.pointerId,
+        plane,
+        anchor,
+        startCamPos: camera.position.clone(),
+        startTarget: controls.target.clone(),
+        startCamera,
+      };
+      try { renderer.domElement.setPointerCapture(event.pointerId); } catch { /* ignore */ }
+    });
+
+    renderer.domElement.addEventListener('pointermove', event => {
+      if (!panState || event.pointerId !== panState.pointerId) return;
+      pointerToNdc(event, panPointer);
+      panRaycaster.setFromCamera(panPointer, panState.startCamera);
+      if (!panRaycaster.ray.intersectPlane(panState.plane, panHitPoint)) return;
+      panDelta.copy(panState.anchor).sub(panHitPoint);
+      if (panDelta.length() > 4000) panDelta.setLength(4000);
+      camera.position.copy(panState.startCamPos).add(panDelta);
+      controls.target.copy(panState.startTarget).add(panDelta);
+      flushControlsPose();
+    });
+
+    const endPan = event => {
+      if (!panState || event.pointerId !== panState.pointerId) return;
+      try { renderer.domElement.releasePointerCapture(event.pointerId); } catch { /* ignore */ }
+      panState = null;
+    };
+    renderer.domElement.addEventListener('pointerup', endPan);
+    renderer.domElement.addEventListener('pointercancel', endPan);
+
+    renderer.domElement.addEventListener('wheel', event => {
+      if (!controls.enabled || !event.deltaY) return;
+      event.preventDefault();
+      const dir = Math.sign(event.deltaY);
+      const offset = camera.position.clone().sub(controls.target);
+      const currentDist = offset.length();
+      if (currentDist < 1e-6) return;
+      const minDist = controls.minDistance ?? 3;
+      const maxDist = controls.maxDistance ?? 6000;
+      const nextDist = Math.max(minDist, Math.min(maxDist, currentDist + dir * ZOOM_STEP_METERS));
+      offset.multiplyScalar(nextDist / currentDist);
+      camera.position.copy(controls.target).add(offset);
+      flushControlsPose();
+    }, { passive: false });
 
     const resize = () => {
       const w = Math.max(1, viewport.clientWidth);
@@ -248,10 +361,16 @@ export function startHeatmapViewer({ root = document } = {}) {
     mapBounds.getCenter(center);
     mapBounds.getSize(size);
     const radius = Math.max(size.length() * 0.55, 60);
+    const offset = new Vector3(radius * 0.45, radius * 0.85, radius * 0.55);
+    const distance = offset.length();
+    controls.enableDamping = false;
+    controls.minDistance = 3;
+    controls.maxDistance = Math.max(6000, distance * 3);
     controls.target.copy(center);
-    camera.position.set(center.x + radius * 0.45, center.y + radius * 0.85, center.z + radius * 0.55);
+    camera.position.copy(center).add(offset);
     camera.lookAt(center);
     controls.update();
+    controls.enableDamping = true;
     renderNeeded = true;
   }
 
