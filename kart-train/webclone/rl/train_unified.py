@@ -1382,6 +1382,25 @@ def main(args=None) -> None:
             val_buf = torch.zeros((T, B, 2) if spec.twin_critic else (T, B), dtype=torch.float32, device=device)
             trunc_buf = torch.zeros_like(val_buf)
 
+            use_bf16 = bool(getattr(args, "bf16", False)) and device.type == "cuda"
+            max_infer_chunk = 8192 if spec.is_foundation else (32768 if spec.uses_window else 262144)
+            max_train_micro = 4096 if spec.is_foundation else (16384 if spec.uses_window else 262144)
+
+            def _act_pro_chunked(obs_in: torch.Tensor, win_in: torch.Tensor):
+                n_in = obs_in.shape[0]
+                if n_in <= max_infer_chunk:
+                    with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
+                        return policy.act(obs_in, win_in, deterministic=False)
+                acts, logps, vals = [], [], []
+                for s0 in range(0, n_in, max_infer_chunk):
+                    s1 = min(n_in, s0 + max_infer_chunk)
+                    with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
+                        a_c, lp_c, v_c = policy.act(obs_in[s0:s1], win_in[s0:s1], deterministic=False)
+                    acts.append(a_c)
+                    logps.append(lp_c)
+                    vals.append(v_c)
+                return torch.cat(acts, dim=0), torch.cat(logps, dim=0), torch.cat(vals, dim=0)
+
             ep_m, ep_s, outcomes = [], [], [0] * 6
             policy.eval()
             live_progress.update(
@@ -1406,7 +1425,7 @@ def main(args=None) -> None:
                             history_valid_frame=hvalid,
                         )
                     elif spec.uses_window:
-                        act, logp, val = policy.act(obs, win, deterministic=False)
+                        act, logp, val = _act_pro_chunked(obs, win)
                     else:
                         act, logp, val = policy.act(obs, deterministic=False)
                 act_buf[t] = act
@@ -1478,7 +1497,7 @@ def main(args=None) -> None:
                         history_valid_frame=hvalid,
                     )
                 elif spec.uses_window:
-                    _, _, last_val = policy.act(obs, win, deterministic=False)
+                    _, _, last_val = _act_pro_chunked(obs, win)
                 else:
                     _, _, last_val = policy.act(obs, deterministic=False)
 
@@ -1546,12 +1565,17 @@ def main(args=None) -> None:
                 perm = torch.randperm(N, device=device)
                 for start in range(0, N, minibatch):
                     idx = perm[start : start + minibatch]
-                    if spec.is_foundation and f_hist is not None:
-                        env_idx = idx % B
-                        mb_win, mb_hvalid = f_hist.gather_windows(idx)
-                        if is_foundation_warmup:
+                    mb_len = int(idx.numel())
+                    if spec.is_foundation and f_hist is not None and is_foundation_warmup:
+                        optim.zero_grad(set_to_none=True)
+                        vloss_acc = 0.0
+                        for c_start in range(0, mb_len, max_train_micro):
+                            c_idx = idx[c_start : c_start + max_train_micro]
+                            c_w = float(c_idx.numel()) / float(mb_len)
+                            env_idx = c_idx % B
+                            mb_win, mb_hvalid = f_hist.gather_windows(c_idx)
                             fobs_mb = policy._coerce_obs(
-                                flat_obs[idx],
+                                flat_obs[c_idx],
                                 mb_win,
                                 veh_phys=pool.veh_phys[env_idx],
                                 veh_present=pool.veh_present[env_idx],
@@ -1560,59 +1584,84 @@ def main(args=None) -> None:
                             with torch.no_grad():
                                 tok_mb, tok_valid_mb, z_mb, _ = policy.actor.encode_tokens(fobs_mb, policy.veh_normalizer)
                             val_norm = policy.critic.forward_normalized(tok_mb.detach(), tok_valid_mb, z_mb.detach())
-                            v_loss = (val_norm - flat_ret_target[idx]).pow(2).mean()
-                            loss = 0.5 * v_loss
-                            optim.zero_grad(set_to_none=True)
-                            loss.backward()
-                            nn.utils.clip_grad_norm_(lora_mod.trainable_parameters(policy), 0.5)
-                            optim.step()
-                            kls.append(0.0)
-                            v_losses.append(float(v_loss.item()))
-                            entropies.append(0.0)
-                            mb_done += 1
-                            live_progress.update(
-                                phase="update", phase_label=update_label, batch_size=N, minibatch=minibatch,
-                                envs=B, rollout_steps=T, epochs=epochs, round_num=state["rounds"] + 1,
-                                done_ops=mb_done, total_ops=mb_total, unit="minibatch", force=(mb_done >= mb_total),
-                            )
-                            continue
-                        new_logp, ent, val = policy.evaluate(
-                            flat_obs[idx],
-                            mb_win,
-                            flat_act[idx],
-                            veh_phys=pool.veh_phys[env_idx],
-                            veh_present=pool.veh_present[env_idx],
-                            history_valid_frame=mb_hvalid,
-                            return_normalized_value=True,
+                            v_loss = (val_norm - flat_ret_target[c_idx]).pow(2).mean()
+                            (0.5 * v_loss * c_w).backward()
+                            vloss_acc += float(v_loss.item()) * c_w
+                        nn.utils.clip_grad_norm_(lora_mod.trainable_parameters(policy), 0.5)
+                        optim.step()
+                        kls.append(0.0)
+                        v_losses.append(vloss_acc)
+                        entropies.append(0.0)
+                        mb_done += 1
+                        live_progress.update(
+                            phase="update", phase_label=update_label, batch_size=N, minibatch=minibatch,
+                            envs=B, rollout_steps=T, epochs=epochs, round_num=state["rounds"] + 1,
+                            done_ops=mb_done, total_ops=mb_total, unit="minibatch", force=(mb_done >= mb_total),
                         )
-                    elif spec.uses_window and use_pro_win_gather:
-                        mb_win = _gather_pro_windows(idx)
-                        if hasattr(policy, "evaluate_with_critic_logits"):
-                            new_logp, ent, val = policy.evaluate_with_critic_logits(flat_obs[idx], mb_win, flat_act[idx])
+                        continue
+
+                    # Automatic microbatch gradient accumulation: mathematically identical to full
+                    # minibatch update while capping GPU activation VRAM on large minibatches.
+                    optim.zero_grad(set_to_none=True)
+                    kl_acc = 0.0
+                    vloss_acc = 0.0
+                    ent_acc = 0.0
+                    max_kl_limit = float(getattr(args, "max_kl", 0.03))
+                    aborted_kl = False
+                    for c_start in range(0, mb_len, max_train_micro):
+                        c_idx = idx[c_start : c_start + max_train_micro]
+                        c_w = float(c_idx.numel()) / float(mb_len)
+                        with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
+                            if spec.is_foundation and f_hist is not None:
+                                env_idx = c_idx % B
+                                mb_win, mb_hvalid = f_hist.gather_windows(c_idx)
+                                new_logp, ent, val = policy.evaluate(
+                                    flat_obs[c_idx],
+                                    mb_win,
+                                    flat_act[c_idx],
+                                    veh_phys=pool.veh_phys[env_idx],
+                                    veh_present=pool.veh_present[env_idx],
+                                    history_valid_frame=mb_hvalid,
+                                    return_normalized_value=True,
+                                )
+                            elif spec.uses_window and use_pro_win_gather:
+                                mb_win = _gather_pro_windows(c_idx)
+                                if hasattr(policy, "evaluate_with_critic_logits"):
+                                    new_logp, ent, val = policy.evaluate_with_critic_logits(flat_obs[c_idx], mb_win, flat_act[c_idx])
+                                else:
+                                    new_logp, ent, val = policy.evaluate(flat_obs[c_idx], mb_win, flat_act[c_idx])
+                            else:
+                                if hasattr(policy, "evaluate_with_critic_logits"):
+                                    new_logp, ent, val = policy.evaluate_with_critic_logits(flat_obs[c_idx], flat_act[c_idx])
+                                else:
+                                    new_logp, ent, val = policy.evaluate(flat_obs[c_idx], flat_act[c_idx])
+                        new_logp = new_logp.float()
+                        ent = ent.float()
+                        val = val.float()
+                        log_ratio = (new_logp - flat_logp[c_idx]).clamp(-20.0, 20.0)
+                        ratio = log_ratio.exp()
+                        kl = ((ratio - 1.0) - log_ratio).mean()
+                        kl_val = float(kl.item())
+                        if max_kl_limit > 0 and mb_len <= max_train_micro and kl_val > max_kl_limit * 1.5:
+                            aborted_kl = True
+                            break
+                        mb_adv = flat_adv[c_idx]
+                        pg_loss = -torch.min(ratio * mb_adv, ratio.clamp(1.0 - clip, 1.0 + clip) * mb_adv).mean()
+                        if spec.is_foundation:
+                            v_loss = (val - flat_ret_target[c_idx]).pow(2).mean()
+                        elif hasattr(policy, "critic_loss_from_logits"):
+                            v_loss = policy.critic_loss_from_logits(val, flat_ret_target[c_idx])
                         else:
-                            new_logp, ent, val = policy.evaluate(flat_obs[idx], mb_win, flat_act[idx])
-                    else:
-                        if hasattr(policy, "evaluate_with_critic_logits"):
-                            new_logp, ent, val = policy.evaluate_with_critic_logits(flat_obs[idx], flat_act[idx])
-                        else:
-                            new_logp, ent, val = policy.evaluate(flat_obs[idx], flat_act[idx])
-                    log_ratio = (new_logp - flat_logp[idx]).clamp(-20.0, 20.0)
-                    ratio = log_ratio.exp()
-                    kl = ((ratio - 1.0) - log_ratio).mean()
-                    if float(getattr(args, "max_kl", 0.03)) > 0 and float(kl.item()) > float(getattr(args, "max_kl", 0.03)) * 1.5:
+                            v_loss = 0.5 * (val - flat_ret_target[c_idx]).pow(2).mean()
+                        loss = pg_loss + vf_coef * v_loss - entropy_coef * ent.mean()
+                        (loss * c_w).backward()
+                        kl_acc += kl_val * c_w
+                        vloss_acc += float(v_loss.item()) * c_w
+                        ent_acc += float(ent.mean().item()) * c_w
+                    if aborted_kl or (max_kl_limit > 0 and kl_acc > max_kl_limit * 1.5):
+                        optim.zero_grad(set_to_none=True)
                         stop_early = True
                         break
-                    mb_adv = flat_adv[idx]
-                    pg_loss = -torch.min(ratio * mb_adv, ratio.clamp(1.0 - clip, 1.0 + clip) * mb_adv).mean()
-                    if spec.is_foundation:
-                        v_loss = (val - flat_ret_target[idx]).pow(2).mean()
-                    elif hasattr(policy, "critic_loss_from_logits"):
-                        v_loss = policy.critic_loss_from_logits(val, flat_ret_target[idx])
-                    else:
-                        v_loss = 0.5 * (val - flat_ret_target[idx]).pow(2).mean()
-                    loss = pg_loss + vf_coef * v_loss - entropy_coef * ent.mean()
-                    optim.zero_grad(set_to_none=True)
-                    loss.backward()
                     if split_grad_clip and train_mode != "lora" and not spec.is_foundation:
                         actor_params, critic_params = _split_actor_critic_params(policy)
                         if actor_params:
@@ -1624,9 +1673,9 @@ def main(args=None) -> None:
                             lora_mod.trainable_parameters(policy) if train_mode == "lora" else policy.parameters(), 0.5
                         )
                     optim.step()
-                    kls.append(float(kl.item()))
-                    v_losses.append(float(v_loss.item()))
-                    entropies.append(float(ent.mean().item()))
+                    kls.append(kl_acc)
+                    v_losses.append(vloss_acc)
+                    entropies.append(ent_acc)
                     mb_done += 1
                     live_progress.update(
                         phase="update", phase_label=update_label, batch_size=N, minibatch=minibatch,
