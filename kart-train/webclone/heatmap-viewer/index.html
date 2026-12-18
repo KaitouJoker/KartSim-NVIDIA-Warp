@@ -69,6 +69,12 @@
             <button type="button" id="btnHeatmapAll" class="hm-toggle is-on" aria-pressed="true">히트맵 전체: ON</button>
             <button type="button" id="btnPopoversAll" class="hm-toggle is-on" aria-pressed="true">팝오버 전체: ON</button>
             <button type="button" id="btnTrajectory" class="hm-toggle is-on" aria-pressed="true">주행 궤적: ON</button>
+            <button type="button" id="btnKartGhosts" class="hm-toggle is-on" aria-pressed="true">카트 배치: ON</button>
+            <label class="hm-field hm-field-inline" title="주행 궤적에 실제 평가 카트 모델을 배치할 간격 (5~5000ms, 5ms 단위)">
+              <span>간격</span>
+              <input id="kartIntervalMs" class="hm-num-input" type="number" min="5" max="5000" step="5" value="1000" aria-label="카트 배치 간격 (ms)">
+              <span class="hm-unit">ms</span>
+            </label>
             <button type="button" id="btnScenery" class="hm-toggle is-on" aria-pressed="true">게임 배경: ON</button>
             <button type="button" id="btnOverview" class="hm-btn">전체 보기</button>
           </div>

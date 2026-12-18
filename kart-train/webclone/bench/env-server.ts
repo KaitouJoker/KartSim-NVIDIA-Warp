@@ -207,7 +207,7 @@ function recordEvalPose(e: RlEnv, reward: number, done: number): void {
     halfH: q4((Number(sh.rawHeight) || 1.0) * 0.5),
     halfL: q4((Number(sh.rawHalfLength) || 1.55) * sy),
   };
-  writeFileSync(evalPoseFile, JSON.stringify({ trackId, lapLength: info.lapLength, repeat, hitbox, ticks: evalPoseRows }));
+  writeFileSync(evalPoseFile, JSON.stringify({ trackId, kart: Number(kartArg ?? 0), lapLength: info.lapLength, repeat, hitbox, ticks: evalPoseRows }));
   evalPoseFile = undefined;
 }
 function saveTrajectory(e: RlEnv, done: number): void {

@@ -1,14 +1,15 @@
 import {
-  Box3, BufferGeometry, Color, DoubleSide, Float32BufferAttribute,
-  Group, Line, LineBasicMaterial, Mesh, MeshBasicMaterial,
+  Box3, BoxGeometry, BufferGeometry, Color, DoubleSide, Float32BufferAttribute,
+  Group, Line, LineBasicMaterial, Matrix4, Mesh, MeshBasicMaterial,
   PerspectiveCamera, Plane, Points, PointsMaterial, Raycaster, Scene,
   SRGBColorSpace, Vector2, Vector3, WebGLRenderer,
 } from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { clone as cloneSkinned } from 'three/addons/utils/SkeletonUtils.js';
 import { Tr } from '@game/generated/library.js';
 import { ha, e4, yo, jm } from '@game/generated/formats.js';
 import { ul } from '@game/generated/vehicle.js';
-import { _L, kv } from '@game/generated/world.js';
+import { _L, kv, Vg } from '@game/generated/world.js';
 import { installWorldOverrides } from '@game/world/install.ts';
 import { disposeTrackWorld } from '@game/world/dispose.ts';
 import { validateReference } from '../map-viewer/section-data.mjs';
@@ -19,6 +20,7 @@ import { resolveViewerTrack } from '../map-viewer/section-catalog.mjs';
 import { processSections } from '../map-viewer/section-work.mjs';
 import { prepareViewerResources } from '../map-viewer/viewer-resources.mjs';
 import { replayTrackBase, conventionalTrackAsset } from '../race-viewer/track-asset.mjs';
+import { raceKartIdentity } from '../race-viewer/native-kart.js';
 
 const TICK = 10000;
 const METRIC_LABELS = {
@@ -86,6 +88,13 @@ export function startHeatmapViewer({ root = document } = {}) {
   let overlay = null;
   let heatmapGroup = null;
   let trajectoryGroup = null;
+  let kartGhostScene = null;
+  let kartGhostGroup = null;
+  let currentMapEnv = null;
+  let currentSource = null;
+  let kartTemplateCache = new Map();    // kartId -> { root, isNative }
+  let kartGhostCount = 0;
+  let kartGhostCapped = false;
   let renderer = null;
   let camera = null;
   let controls = null;
@@ -105,6 +114,8 @@ export function startHeatmapViewer({ root = document } = {}) {
   let heatmapAllOn = true;
   let popoversAllOn = true;
   let trajectoryOn = true;
+  let kartGhostsOn = true;
+  let kartIntervalMs = 1000;
   let sceneryOn = true;
   let selectedSegmentId = null;
   const hiddenPopovers = new Set();     // individually turned OFF when popoversAllOn = true
@@ -149,8 +160,18 @@ export function startHeatmapViewer({ root = document } = {}) {
     }
     scene = null;
     overlay = null;
+    if (kartGhostGroup) {
+      kartGhostGroup.clear();
+    }
     heatmapGroup = null;
     trajectoryGroup = null;
+    kartGhostScene = null;
+    kartGhostGroup = null;
+    currentMapEnv = null;
+    currentSource = null;
+    kartTemplateCache.clear();
+    kartGhostCount = 0;
+    kartGhostCapped = false;
   }
 
   function ensureRenderer() {
@@ -345,6 +366,10 @@ export function startHeatmapViewer({ root = document } = {}) {
           e4(scene, camera, false);
           yo(renderer, () => renderer.render(scene, camera));
         }
+        if (kartGhostsOn && kartGhostScene && kartGhostGroup?.children.length) {
+          e4(kartGhostScene, camera, false);
+          yo(renderer, () => renderer.render(kartGhostScene, camera));
+        }
         renderer.setTransparentSort(null);
         renderer.render(overlay, camera);
         renderer.autoClear = true;
@@ -440,7 +465,9 @@ export function startHeatmapViewer({ root = document } = {}) {
         return file;
       },
     };
+    currentSource = source;
     const map = await new ul(source).loadAssetMap(choice.path, choice.id);
+    currentMapEnv = { environment: map.environment, stageBinding: map.stageBinding };
     if (reference.source === 'runtime') {
       const digest = await crypto.subtle.digest('SHA-256', await source.requireAsset(map.path).bytes());
       reference = createRuntimeReference(map.data, {
@@ -461,6 +488,11 @@ export function startHeatmapViewer({ root = document } = {}) {
     trajectoryGroup = new Group();
     overlay.add(heatmapGroup);
     overlay.add(trajectoryGroup);
+
+    kartGhostScene = new Scene();
+    kartGhostGroup = new Group();
+    kartGhostScene.add(kartGhostGroup);
+    kv(kartGhostScene, { fog: world.fog, cameraFar: 12000 });
 
     mapBounds = new Box3();
     await processSections(reference.segments, segment => {
@@ -586,16 +618,12 @@ export function startHeatmapViewer({ root = document } = {}) {
     const lift = 0.05;
     const hTop = halfH * 2 + lift;
 
-    // 8 corners of the tilted 3D kart hitbox, each tracked as an individual continuous Line
+    // 4 bottom corners of the tilted 3D kart hitbox (top 4 corners omitted)
     const cornerSpecs = [
-      { key: 'FBL', sr: -1, su: lift, sf:  1, color: '#38bdf8', opacity: 0.80 }, // Front-Bottom-Left
-      { key: 'FBR', sr:  1, su: lift, sf:  1, color: '#38bdf8', opacity: 0.80 }, // Front-Bottom-Right
-      { key: 'FTL', sr: -1, su: hTop, sf:  1, color: '#ffffff', opacity: 0.90 }, // Front-Top-Left
-      { key: 'FTR', sr:  1, su: hTop, sf:  1, color: '#ffffff', opacity: 0.90 }, // Front-Top-Right
-      { key: 'RBL', sr: -1, su: lift, sf: -1, color: '#a78bfa', opacity: 0.65 }, // Rear-Bottom-Left
-      { key: 'RBR', sr:  1, su: lift, sf: -1, color: '#a78bfa', opacity: 0.65 }, // Rear-Bottom-Right
-      { key: 'RTL', sr: -1, su: hTop, sf: -1, color: '#fbbf24', opacity: 0.72 }, // Rear-Top-Left
-      { key: 'RTR', sr:  1, su: hTop, sf: -1, color: '#fbbf24', opacity: 0.72 }, // Rear-Top-Right
+      { key: 'FBL', sr: -1, su: lift, sf:  1, color: '#38bdf8', opacity: 0.85 }, // Front-Bottom-Left
+      { key: 'FBR', sr:  1, su: lift, sf:  1, color: '#38bdf8', opacity: 0.85 }, // Front-Bottom-Right
+      { key: 'RBL', sr: -1, su: lift, sf: -1, color: '#fbbf24', opacity: 0.72 }, // Rear-Bottom-Left
+      { key: 'RBR', sr:  1, su: lift, sf: -1, color: '#fbbf24', opacity: 0.72 }, // Rear-Bottom-Right
     ];
     const cornerTrails = cornerSpecs.map(() => []);
     const wallPts = [];
@@ -655,6 +683,164 @@ export function startHeatmapViewer({ root = document } = {}) {
     trajectoryGroup.visible = trajectoryOn;
   }
 
+  function resolveTraceKartId(trace) {
+    const meta = trace?.meta || {};
+    if (meta.kart !== undefined && meta.kart !== null && Number.isFinite(Number(meta.kart))) {
+      return Math.max(0, Math.trunc(Number(meta.kart)));
+    }
+    const selVal = $('traceSelect')?.value || '';
+    const m = selVal.match(/(?:^|[-_/])k(\d+)(?:[-_/]|$)/i);
+    if (m) return Math.max(0, Math.trunc(Number(m[1])));
+    return 0;
+  }
+
+  async function ensureKartTemplate(kartId, hitbox) {
+    const key = Number(kartId) || 0;
+    if (kartTemplateCache.has(key)) return kartTemplateCache.get(key);
+    try {
+      if (library && currentSource && currentMapEnv) {
+        const builder = new ul(currentSource);
+        const garage = await library.timeAttackGarageCatalog();
+        const identity = raceKartIdentity(garage, key, 0);
+        if (identity) {
+          const itemIds = Object.fromEntries(Array.from({ length: 80 }, (_, idx) => [idx, 0]));
+          itemIds[3] = identity.itemId;
+          const profile = { initial: '', equipment: { kartSerial: 0, itemIds } };
+          const asset = await builder.loadVehicleRuntime(
+            identity.path, identity.textureKey, identity.fixedPlateId,
+            library, currentMapEnv.environment, currentMapEnv.stageBinding,
+            profile, undefined, undefined, undefined, identity.systemKey, false, true,
+          );
+          const tempScene = new Scene();
+          const view = new Vg(tempScene);
+          view.setModel(
+            asset.imported.object, asset.visual, asset.imported.animation,
+            asset.imported.model, asset.imported.scene,
+          );
+          view.update({
+            x: 0, y: 0, z: 0,
+            right: { x: 1, y: 0, z: 0 }, up: { x: 0, y: 1, z: 0 }, forward: { x: 0, y: 0, z: 1 },
+            vx: 0, vy: 0, vz: 0, steering: 0, motorcyclePresentation: 0,
+            wheelCompression: [0, 0, 0, 0], visualScale: { x: 1, y: 1, z: 1 },
+          }, 0, { displaySpeedKmh: 0, physicsState: 0, dualMode: 0 });
+          if (camera) {
+            asset.imported.renderScene.update(camera, Math.max(1, viewport.clientWidth), Math.max(1, viewport.clientHeight));
+          }
+          view.root.updateMatrixWorld(true);
+          const entry = { root: view.root, isNative: true };
+          kartTemplateCache.set(key, entry);
+          return entry;
+        }
+      }
+    } catch (err) {
+      console.warn('실제 카트 모델 로드 실패, 기본 3D 박스로 대체합니다:', err);
+    }
+    // Fallback tilted 3D kart box if native model asset is unavailable
+    const halfW = Math.max(0.2, Number(hitbox?.halfW) || 0.95);
+    const halfH = Math.max(0.2, Number(hitbox?.halfH) || 0.5);
+    const halfL = Math.max(0.3, Number(hitbox?.halfL) || 1.55);
+    const fallbackRoot = new Group();
+    const mesh = new Mesh(
+      new BoxGeometry(halfW * 2, halfH * 2, halfL * 2),
+      new MeshBasicMaterial({ color: '#38bdf8', transparent: true, opacity: 0.72 }),
+    );
+    mesh.position.y = halfH;
+    fallbackRoot.add(mesh);
+    const entry = { root: fallbackRoot, isNative: false };
+    kartTemplateCache.set(key, entry);
+    return entry;
+  }
+
+  let kartGhostBuildToken = 0;
+  async function rebuildKartGhosts(trace) {
+    if (!kartGhostGroup) return;
+    const token = ++kartGhostBuildToken;
+    kartGhostGroup.clear();
+    kartGhostCount = 0;
+    kartGhostCapped = false;
+    if (!kartGhostsOn || !trace) {
+      renderNeeded = true;
+      syncPopoverVisibility();
+      return;
+    }
+    const rawSteps = (trace.steps || []).filter(s => s.x !== null && s.y !== null && s.z !== null);
+    if (!rawSteps.length) {
+      renderNeeded = true;
+      syncPopoverVisibility();
+      return;
+    }
+
+    const kartId = resolveTraceKartId(trace);
+    const tpl = await ensureKartTemplate(kartId, trace?.meta?.hitbox);
+    if (token !== kartGhostBuildToken || !kartGhostGroup) return;
+
+    const worldUp = new Vector3(0, 1, 0);
+    const prevPos = new Vector3(), nextPos = new Vector3();
+    const basisForIndex = idx => {
+      const s = rawSteps[idx];
+      const p = new Vector3(s.x, s.z, s.y);
+      const r = new Vector3(), u = new Vector3(), f = new Vector3();
+      if (Array.isArray(s.r) && Array.isArray(s.u) && Array.isArray(s.f)) {
+        r.set(s.r[0], s.r[1], s.r[2]).normalize();
+        u.set(s.u[0], s.u[1], s.u[2]).normalize();
+        f.set(s.f[0], s.f[1], s.f[2]).normalize();
+      } else {
+        const i0 = Math.max(0, idx - 1), i1 = Math.min(rawSteps.length - 1, idx + 1);
+        prevPos.set(rawSteps[i0].x, rawSteps[i0].z, rawSteps[i0].y);
+        nextPos.set(rawSteps[i1].x, rawSteps[i1].z, rawSteps[i1].y);
+        f.subVectors(nextPos, prevPos);
+        if (f.lengthSq() < 1e-6) f.set(0, 0, 1); else f.normalize();
+        r.crossVectors(worldUp, f);
+        if (r.lengthSq() < 1e-6) r.set(1, 0, 0); else r.normalize();
+        u.crossVectors(f, r).normalize();
+      }
+      return { t: Number(s.time_ms ?? idx * 32), p, r, u, f };
+    };
+
+    const frames = rawSteps.map((_, idx) => basisForIndex(idx));
+    const tStart = frames[0].t;
+    const tEnd = frames[frames.length - 1].t;
+    const stepMs = Math.max(5, Math.min(5000, Math.round(kartIntervalMs / 5) * 5));
+    const MAX_KART_GHOSTS = 500;
+
+    const samples = [];
+    let cursor = 0;
+    for (let t = tStart; t <= tEnd + 1e-3; t += stepMs) {
+      if (samples.length >= MAX_KART_GHOSTS) {
+        kartGhostCapped = true;
+        break;
+      }
+      while (cursor + 1 < frames.length && frames[cursor + 1].t < t) cursor++;
+      const a = frames[cursor];
+      const b = frames[Math.min(frames.length - 1, cursor + 1)];
+      const dt = b.t - a.t;
+      const alpha = dt > 1e-3 ? Math.max(0, Math.min(1, (t - a.t) / dt)) : 0;
+      const p = new Vector3().lerpVectors(a.p, b.p, alpha);
+      const u = new Vector3().lerpVectors(a.u, b.u, alpha).normalize();
+      const f = new Vector3().lerpVectors(a.f, b.f, alpha).normalize();
+      const r = new Vector3().crossVectors(u, f);
+      if (r.lengthSq() < 1e-6) r.copy(a.r); else r.normalize();
+      u.crossVectors(f, r).normalize();
+      samples.push({ p, r, u, f });
+      if (tEnd <= tStart) break;
+    }
+
+    const rotMat = new Matrix4();
+    for (const sample of samples) {
+      const wrapper = new Group();
+      const instance = cloneSkinned(tpl.root);
+      instance.visible = true;
+      wrapper.add(instance);
+      rotMat.makeBasis(sample.r, sample.u, sample.f);
+      wrapper.setRotationFromMatrix(rotMat);
+      wrapper.position.copy(sample.p);
+      kartGhostGroup.add(wrapper);
+    }
+    kartGhostCount = samples.length;
+    renderNeeded = true;
+    syncPopoverVisibility();
+  }
+
   function drawMiniHistogram(canvas, stats) {
     const ctx = canvas.getContext('2d');
     const W = canvas.width, H = canvas.height;
@@ -678,7 +864,6 @@ export function startHeatmapViewer({ root = document } = {}) {
     }
     const vmin = meta.critic_vmin ?? -10;
     const vmax = meta.critic_vmax ?? 10;
-    const vmid = (vmin + vmax) * 0.5;
     const xOf = v => padX + Math.max(0, Math.min(1, (v - vmin) / Math.max(vmax - vmin, 1e-6))) * plotW;
 
     // Baseline
@@ -696,16 +881,25 @@ export function startHeatmapViewer({ root = document } = {}) {
     ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 1.3; ctx.stroke();
     ctx.setLineDash([]);
 
-    // vmin / mid / vmax axis labels
+    // 5 numeric x-axis ticks: vmin, vmin/2, 0.0, vmax/2, vmax (numbers only)
+    const ticks = [
+      { val: vmin, align: 'left' },
+      { val: vmin * 0.5, align: 'center' },
+      { val: 0.0, align: 'center' },
+      { val: vmax * 0.5, align: 'center' },
+      { val: vmax, align: 'right' },
+    ];
     ctx.fillStyle = '#94a3b8';
-    ctx.font = '9.5px sans-serif';
+    ctx.strokeStyle = 'rgba(148,163,184,0.45)';
+    ctx.lineWidth = 1;
+    ctx.font = '9px sans-serif';
     ctx.textBaseline = 'bottom';
-    ctx.textAlign = 'left';
-    ctx.fillText(`vmin ${fmt(vmin, 1)}`, padX, H - 1);
-    ctx.textAlign = 'center';
-    ctx.fillText(fmt(vmid, 1), W * 0.5, H - 1);
-    ctx.textAlign = 'right';
-    ctx.fillText(`vmax ${fmt(vmax, 1)}`, W - padX, H - 1);
+    for (const tk of ticks) {
+      const tx = xOf(tk.val);
+      ctx.beginPath(); ctx.moveTo(tx, padT + plotH); ctx.lineTo(tx, padT + plotH + 2.5); ctx.stroke();
+      ctx.textAlign = tk.align;
+      ctx.fillText(fmt(tk.val, 1), tx, H - 0.5);
+    }
   }
 
   function applyHeatmapMetric() {
@@ -796,7 +990,10 @@ export function startHeatmapViewer({ root = document } = {}) {
     if (currentTrace?.steps?.length && segmentStats.size === 0) {
       $('hudStatus').textContent = '좌표/구간 데이터 없음 (구버전 트레이스 · 모델 재평가 필요)';
     } else {
-      $('hudStatus').textContent = `구간 ${segmentStats.size}개 · 표시 팝오버 ${visibleCount}개`;
+      const kartTxt = kartGhostsOn && kartGhostCount > 0
+        ? ` · 카트 ${kartGhostCount}대${kartGhostCapped ? '(상한)' : ''}`
+        : '';
+      $('hudStatus').textContent = `구간 ${segmentStats.size}개 · 팝오버 ${visibleCount}개${kartTxt}`;
     }
   }
 
@@ -819,9 +1016,16 @@ export function startHeatmapViewer({ root = document } = {}) {
         el.style.display = 'none';
         continue;
       }
+      const dist = camera.position.distanceTo(anchor);
+      const rawScale = Math.max(0.32, Math.min(1, 95 / Math.max(1, dist)));
+      const focused = segId === selectedSegmentId || el.matches(':hover');
+      const compact = !focused && rawScale < 0.48;
+      el.classList.toggle('is-compact', compact);
+      const scale = focused ? Math.max(rawScale, 0.88) : (compact ? Math.max(0.68, rawScale * 1.45) : rawScale);
       el.style.display = '';
       el.style.left = `${x.toFixed(1)}px`;
       el.style.top = `${y.toFixed(1)}px`;
+      el.style.transform = `translate(-50%, -108%) scale(${scale.toFixed(3)})`;
     }
   }
 
@@ -842,6 +1046,7 @@ export function startHeatmapViewer({ root = document } = {}) {
     aggregateTraceBySegment(trace);
     rebuildTrajectory3D(trace);
     applyHeatmapMetric();
+    void rebuildKartGhosts(trace);
     setLoading(false);
   }
 
@@ -983,6 +1188,27 @@ export function startHeatmapViewer({ root = document } = {}) {
     if (trajectoryGroup) trajectoryGroup.visible = trajectoryOn;
     renderNeeded = true;
   });
+
+  $('btnKartGhosts')?.addEventListener('click', () => {
+    kartGhostsOn = !kartGhostsOn;
+    updateToggleButton($('btnKartGhosts'), '카트 배치', kartGhostsOn);
+    void rebuildKartGhosts(currentTrace);
+  });
+
+  const applyKartInterval = () => {
+    const input = $('kartIntervalMs');
+    if (!input) return;
+    let val = Number(input.value);
+    if (!Number.isFinite(val)) val = 1000;
+    val = Math.max(5, Math.min(5000, Math.round(val / 5) * 5));
+    input.value = String(val);
+    if (val !== kartIntervalMs) {
+      kartIntervalMs = val;
+      void rebuildKartGhosts(currentTrace);
+    }
+  };
+  $('kartIntervalMs')?.addEventListener('change', applyKartInterval);
+  $('kartIntervalMs')?.addEventListener('keydown', e => { if (e.key === 'Enter') applyKartInterval(); });
 
   $('btnScenery').addEventListener('click', () => {
     sceneryOn = !sceneryOn;

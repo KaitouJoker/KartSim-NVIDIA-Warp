@@ -1386,7 +1386,7 @@ def main():
             print(f"RESULT map={args.map} laps={args.laps} {label}: outcome={outcome} time={seconds:.2f} s progress={progress:.0f} m {did}", flush=True)
             if trace_steps is not None and trace_out is not None:
                 try:
-                    trace_meta = {"track": args.map, "arch": "mlp_82", "outcome": outcome, "seconds": seconds, "progress_m": progress, **critic_viz.extract_policy_critic_meta(policy)}
+                    trace_meta = {"track": args.map, "kart": int(args.kart), "arch": "mlp_82", "outcome": outcome, "seconds": seconds, "progress_m": progress, **critic_viz.extract_policy_critic_meta(policy)}
                     j_path, h_path = critic_viz.save_critic_trace_and_report(trace_out, pose_tmp, trace_steps, trace_meta, gamma=args.gamma, ret_std=math.sqrt(max(float(state.get("ret_var", 1.0)), 1e-8)))
                     print(f"RESULT critic_trace={j_path} critic_report={h_path}", flush=True)
                 finally:
@@ -1940,7 +1940,7 @@ def main():
             if trace_steps:
                 try:
                     eval_pol = actor if split else policy
-                    trace_meta = {"track": args.map, "arch": "mlp_82", "round": state["rounds"], "outcome": det[0], "seconds": det[1], "progress_m": det[2], **critic_viz.extract_policy_critic_meta(eval_pol)}
+                    trace_meta = {"track": args.map, "kart": int(args.kart), "arch": "mlp_82", "round": state["rounds"], "outcome": det[0], "seconds": det[1], "progress_m": det[2], **critic_viz.extract_policy_critic_meta(eval_pol)}
                     latest_json = out / "records" / "latest-critic-trace.json"
                     j_path, h_path = critic_viz.save_critic_trace_and_report(latest_json, pose_tmp if pose_tmp.is_file() else None, trace_steps, trace_meta, gamma=args.gamma, ret_std=math.sqrt(max(float(state.get("ret_var", 1.0)), 1e-8)))
                     if improved:

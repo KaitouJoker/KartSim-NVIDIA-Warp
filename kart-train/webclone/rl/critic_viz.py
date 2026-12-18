@@ -153,6 +153,7 @@ def build_critic_trace(
             pose_ticks = list(pose_doc.get("ticks") or [])
             pose_meta = {
                 "track_id": pose_doc.get("trackId"),
+                **({"kart": int(pose_doc["kart"])} if pose_doc.get("kart") is not None else {}),
                 "lap_length_m": pose_doc.get("lapLength"),
                 "repeat": pose_doc.get("repeat"),
                 **({"hitbox": pose_doc["hitbox"]} if isinstance(pose_doc.get("hitbox"), dict) else {}),
