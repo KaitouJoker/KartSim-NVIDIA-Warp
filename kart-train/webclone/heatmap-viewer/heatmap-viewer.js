@@ -118,6 +118,8 @@ export function startHeatmapViewer({ root = document } = {}) {
   let kartIntervalMs = 1000;
   let sceneryOn = true;
   let selectedSegmentId = null;
+  let hoveredSegmentId = null;
+  let hoverLeaveTimer = null;
   const hiddenPopovers = new Set();     // individually turned OFF when popoversAllOn = true
   const pinnedPopovers = new Set();     // individually turned ON when popoversAllOn = false
 
@@ -137,6 +139,8 @@ export function startHeatmapViewer({ root = document } = {}) {
   }
 
   function clearPopovers() {
+    if (hoverLeaveTimer) { clearTimeout(hoverLeaveTimer); hoverLeaveTimer = null; }
+    hoveredSegmentId = null;
     for (const { el } of popoverNodes.values()) el.remove();
     popoverNodes.clear();
   }
@@ -963,6 +967,17 @@ export function startHeatmapViewer({ root = document } = {}) {
         else pinnedPopovers.delete(segId);
         syncPopoverVisibility();
       });
+      el.addEventListener('pointerenter', () => {
+        if (hoverLeaveTimer) { clearTimeout(hoverLeaveTimer); hoverLeaveTimer = null; }
+        hoveredSegmentId = segId;
+      });
+      el.addEventListener('pointerleave', () => {
+        if (hoverLeaveTimer) clearTimeout(hoverLeaveTimer);
+        hoverLeaveTimer = setTimeout(() => {
+          if (hoveredSegmentId === segId) hoveredSegmentId = null;
+          hoverLeaveTimer = null;
+        }, 120);
+      });
       el.addEventListener('click', () => {
         selectedSegmentId = segId;
         syncPopoverVisibility();
@@ -1018,14 +1033,16 @@ export function startHeatmapViewer({ root = document } = {}) {
       }
       const dist = camera.position.distanceTo(anchor);
       const rawScale = Math.max(0.32, Math.min(1, 95 / Math.max(1, dist)));
-      const focused = segId === selectedSegmentId || el.matches(':hover');
+      const isHovered = segId === hoveredSegmentId;
+      const focused = segId === selectedSegmentId || isHovered;
       const compact = !focused && rawScale < 0.48;
       el.classList.toggle('is-compact', compact);
+      el.classList.toggle('is-hovered', isHovered);
       const scale = focused ? Math.max(rawScale, 0.88) : (compact ? Math.max(0.68, rawScale * 1.45) : rawScale);
       el.style.display = '';
       el.style.left = `${x.toFixed(1)}px`;
       el.style.top = `${y.toFixed(1)}px`;
-      el.style.transform = `translate(-50%, -108%) scale(${scale.toFixed(3)})`;
+      el.style.transform = `translate(-50%, calc(-100% - 6px)) scale(${scale.toFixed(3)})`;
     }
   }
 
