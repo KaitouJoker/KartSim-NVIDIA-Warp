@@ -264,10 +264,11 @@ def ensure_heatmap_bundle():
 def _critic_trace_roots():
     roots = []
     candidates = (
+        getattr(config, "MODELS", None),
+        getattr(model_store, "DEFAULT_MODELS", None),
         getattr(farm, "RUNS", None),
         getattr(config, "FARM_RUNS", None),
         getattr(model_store, "DEFAULT_FARM_RUNS", None),
-        getattr(model_store, "DEFAULT_MODELS_DIR", None),
         getattr(newmap, "RUNS", None),
         config.LOCAL / "runs",
         HERE / "runs",
