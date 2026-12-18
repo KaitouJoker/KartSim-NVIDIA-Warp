@@ -59,7 +59,7 @@ html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden;
 .hm-pop-cell { background: rgba(255, 255, 255, 0.04); border-radius: 6px; padding: 3px 5px; }
 .hm-pop-cell .k { display: block; font-size: 10px; color: var(--hm-muted); }
 .hm-pop-cell .v { font-size: 11.5px; font-weight: 600; font-variant-numeric: tabular-nums; }
-.hm-pop-hist { width: 100%; height: 48px; display: block; background: rgba(10, 14, 21, 0.72); border-radius: 6px; border: 1px solid rgba(148, 163, 184, 0.14); }
+.hm-pop-hist { width: 100%; height: 58px; display: block; background: rgba(10, 14, 21, 0.72); border-radius: 6px; border: 1px solid rgba(148, 163, 184, 0.14); }
 .hm-pop-foot { display: flex; justify-content: space-between; font-size: 10.5px; color: var(--hm-muted); margin-top: 4px; }
 
 .hm-hud {

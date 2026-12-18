@@ -457,28 +457,44 @@ export function startHeatmapViewer({ root = document } = {}) {
       return;
     }
     const maxP = Math.max(...probs, 0.04);
-    const pad = 4;
-    const plotW = W - pad * 2, plotH = H - pad * 2;
+    const padX = 5, padT = 4, padB = 14;
+    const plotW = W - padX * 2, plotH = H - padT - padB;
     const bw = plotW / probs.length;
     for (let i = 0; i < probs.length; i++) {
       const bh = (probs[i] / maxP) * plotH;
       ctx.fillStyle = '#4d9cff';
-      ctx.fillRect(pad + i * bw, pad + plotH - bh, Math.max(1, bw - 1), bh);
+      ctx.fillRect(padX + i * bw, padT + plotH - bh, Math.max(1, bw - 1), bh);
     }
     const vmin = meta.critic_vmin ?? -10;
     const vmax = meta.critic_vmax ?? 10;
-    const xOf = v => pad + Math.max(0, Math.min(1, (v - vmin) / Math.max(vmax - vmin, 1e-6))) * plotW;
+    const vmid = (vmin + vmax) * 0.5;
+    const xOf = v => padX + Math.max(0, Math.min(1, (v - vmin) / Math.max(vmax - vmin, 1e-6))) * plotW;
+
+    // Baseline
+    ctx.beginPath(); ctx.moveTo(padX, padT + plotH); ctx.lineTo(W - padX, padT + plotH);
+    ctx.strokeStyle = 'rgba(148,163,184,0.35)'; ctx.lineWidth = 1; ctx.stroke();
 
     // Mean G (green)
     const gx = xOf(stats.normalized_return);
-    ctx.beginPath(); ctx.moveTo(gx, pad); ctx.lineTo(gx, H - pad);
+    ctx.beginPath(); ctx.moveTo(gx, padT); ctx.lineTo(gx, padT + plotH);
     ctx.strokeStyle = '#34d399'; ctx.lineWidth = 1.5; ctx.stroke();
 
     // Mean V (white dashed)
     const vx = xOf(stats.pred_value);
-    ctx.beginPath(); ctx.setLineDash([3, 2]); ctx.moveTo(vx, pad); ctx.lineTo(vx, H - pad);
+    ctx.beginPath(); ctx.setLineDash([3, 2]); ctx.moveTo(vx, padT); ctx.lineTo(vx, padT + plotH);
     ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 1.3; ctx.stroke();
     ctx.setLineDash([]);
+
+    // vmin / mid / vmax axis labels
+    ctx.fillStyle = '#94a3b8';
+    ctx.font = '9.5px sans-serif';
+    ctx.textBaseline = 'bottom';
+    ctx.textAlign = 'left';
+    ctx.fillText(`vmin ${fmt(vmin, 1)}`, padX, H - 1);
+    ctx.textAlign = 'center';
+    ctx.fillText(fmt(vmid, 1), W * 0.5, H - 1);
+    ctx.textAlign = 'right';
+    ctx.fillText(`vmax ${fmt(vmax, 1)}`, W - padX, H - 1);
   }
 
   function applyHeatmapMetric() {
@@ -533,7 +549,7 @@ export function startHeatmapViewer({ root = document } = {}) {
           <div class="hm-pop-cell"><span class="k">속도</span><span class="v">${fmt(st.speed_kmh, 0)}</span></div>
           <div class="hm-pop-cell"><span class="k">벽 충돌</span><span class="v">${st.walls}</span></div>
         </div>
-        <canvas class="hm-pop-hist" width="204" height="48"></canvas>
+        <canvas class="hm-pop-hist" width="204" height="58"></canvas>
         <div class="hm-pop-foot"><span>${METRIC_LABELS[metric] || metric}: ${fmt(st[metric], 2)}</span><span>${st.count} ticks</span></div>
       `;
       el.querySelector('.hm-pop-close').addEventListener('click', e => {
@@ -602,7 +618,9 @@ export function startHeatmapViewer({ root = document } = {}) {
     const meta = trace.meta || {};
     const trackId = meta.track || meta.track_id;
     const loss = (meta.critic_loss || 'mse').toUpperCase();
-    $('traceSummary').textContent = `${meta.arch || 'model'} · ${loss} · ${fmt(meta.seconds, 2)}s · ${trace.steps?.length || 0} ticks`;
+    const rangeTxt = (meta.critic_vmin !== null && meta.critic_vmin !== undefined)
+      ? ` [${fmt(meta.critic_vmin, 1)}..${fmt(meta.critic_vmax, 1)}]` : '';
+    $('traceSummary').textContent = `${meta.arch || 'model'} · ${loss}${rangeTxt} · ${fmt(meta.seconds, 2)}s · ${trace.steps?.length || 0} ticks`;
     if (trackId) {
       await loadTrack3D(trackId);
     }
