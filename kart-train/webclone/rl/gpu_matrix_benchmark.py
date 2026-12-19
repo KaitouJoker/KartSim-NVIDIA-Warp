@@ -69,8 +69,8 @@ BENCHMARK_ARCHS: tuple[dict[str, Any], ...] = (
         "probe_hard_max_envs": 16384,
         "min_envs": 64,
         "max_probe_minibatch": 524288,
-        "probe_timeout_s": 240.0,
-        "trial_timeout_s": 480.0,
+        "probe_timeout_s": 300.0,
+        "trial_timeout_s": 600.0,
     },
     {
         "id": "foundation_base",
@@ -81,8 +81,8 @@ BENCHMARK_ARCHS: tuple[dict[str, Any], ...] = (
         "probe_hard_max_envs": 16384,
         "min_envs": 64,
         "max_probe_minibatch": 524288,
-        "probe_timeout_s": 240.0,
-        "trial_timeout_s": 480.0,
+        "probe_timeout_s": 300.0,
+        "trial_timeout_s": 600.0,
     },
     {
         "id": "pro_137_xl",
@@ -90,11 +90,11 @@ BENCHMARK_ARCHS: tuple[dict[str, Any], ...] = (
         "aliases": ("pro_xl", "pro-xl", "pro xl", "pro_137_xl", "pro137xl"),
         "uses_graph_steps": False,
         "probe_seed_envs": ((10.5, 2048), (18.5, 4096), (28.5, 8192), (9999.0, 16384)),
-        "probe_hard_max_envs": 32768,
+        "probe_hard_max_envs": 65536,
         "min_envs": 128,
-        "max_probe_minibatch": 1048576,
-        "probe_timeout_s": 180.0,
-        "trial_timeout_s": 360.0,
+        "max_probe_minibatch": 2097152,
+        "probe_timeout_s": 300.0,
+        "trial_timeout_s": 600.0,
     },
     {
         "id": "pro_137",
@@ -102,11 +102,11 @@ BENCHMARK_ARCHS: tuple[dict[str, Any], ...] = (
         "aliases": ("pro", "pro_137", "pro137"),
         "uses_graph_steps": False,
         "probe_seed_envs": ((10.5, 2048), (18.5, 4096), (28.5, 8192), (9999.0, 16384)),
-        "probe_hard_max_envs": 32768,
+        "probe_hard_max_envs": 65536,
         "min_envs": 128,
-        "max_probe_minibatch": 1048576,
-        "probe_timeout_s": 180.0,
-        "trial_timeout_s": 360.0,
+        "max_probe_minibatch": 2097152,
+        "probe_timeout_s": 300.0,
+        "trial_timeout_s": 600.0,
     },
     {
         "id": "mlp_82_wide",
@@ -114,11 +114,11 @@ BENCHMARK_ARCHS: tuple[dict[str, Any], ...] = (
         "aliases": ("mlp_xl", "mlp-xl", "mlp xl", "mlp_82_wide", "mlp_wide", "mlpxl"),
         "uses_graph_steps": False,
         "probe_seed_envs": ((10.5, 16384), (18.5, 32768), (28.5, 65536), (9999.0, 131072)),
-        "probe_hard_max_envs": 131072,
+        "probe_hard_max_envs": 262144,
         "min_envs": 256,
-        "max_probe_minibatch": 2097152,
-        "probe_timeout_s": 120.0,
-        "trial_timeout_s": 240.0,
+        "max_probe_minibatch": 4194304,
+        "probe_timeout_s": 300.0,
+        "trial_timeout_s": 600.0,
     },
     {
         "id": "mlp_82",
@@ -126,11 +126,11 @@ BENCHMARK_ARCHS: tuple[dict[str, Any], ...] = (
         "aliases": ("mlp", "mlp_82", "mlp82"),
         "uses_graph_steps": True,
         "probe_seed_envs": ((10.5, 32768), (18.5, 65536), (28.5, 98304), (9999.0, 131072)),
-        "probe_hard_max_envs": 131072,
+        "probe_hard_max_envs": 262144,
         "min_envs": 256,
         "max_probe_minibatch": 4194304,
-        "probe_timeout_s": 90.0,
-        "trial_timeout_s": 180.0,
+        "probe_timeout_s": 300.0,
+        "trial_timeout_s": 600.0,
     },
 )
 
@@ -157,11 +157,11 @@ def resolve_timeouts_for_arch(
 ) -> tuple[float, float]:
     """Return (probe_timeout_s, trial_timeout_s) for an architecture, honoring explicit CLI overrides."""
     meta = ARCH_BY_ID.get(arch_id) or BENCHMARK_ARCHS[0]
-    trial_t = float(timeout_override) if float(timeout_override) > 0 else float(meta.get("trial_timeout_s", 180.0))
+    trial_t = float(timeout_override) if float(timeout_override) > 0 else float(meta.get("trial_timeout_s", 600.0))
     probe_t = (
         float(probe_timeout_override)
         if float(probe_timeout_override) > 0
-        else float(meta.get("probe_timeout_s", 90.0))
+        else float(meta.get("probe_timeout_s", 300.0))
     )
     return min(trial_t, probe_t), trial_t
 
@@ -1443,7 +1443,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--minibatch-list", default="", help="테스트할 --minibatch 쉼표 구분 목록 (선 측정 활성화 시 측정 상한으로 자동 보정)")
     ap.add_argument("--graph-steps-list", default="", help="테스트할 --graph-steps 쉼표 구분 목록 (비우면 아키텍처별 자동 선택)")
     ap.add_argument("--rounds", type=int, default=6, help="본 매트릭스 조합당 PPO 라운드 수 (1라운드는 워밍업 제외, 기본: 6)")
-    ap.add_argument("--timeout", type=float, default=0.0, help="조합당 최대 제한 시간(초, 0=모델별 자동: MLP 180s / MLP XL 240s / Pro 360s / Foundation 480s)")
+    ap.add_argument("--timeout", type=float, default=0.0, help="본 측정 조합당 최대 제한 시간(초, 0=기본 600s)")
     ap.add_argument(
         "--max-vram-pct",
         type=float,
@@ -1469,7 +1469,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="본 매트릭스 전에 모델·정밀도별 VRAM 최대 수용치를 선 측정하고 상한을 자동 보정 (기본: 켜짐)",
     )
     ap.add_argument("--probe-rounds", type=int, default=2, help="선 측정(VRAM 상한 탐색) 트라이얼당 라운드 수 (기본: 2)")
-    ap.add_argument("--probe-timeout", type=float, default=0.0, help="선 측정 트라이얼당 제한 시간(초, 0=모델별 자동: MLP 90s / MLP XL 120s / Pro 180s / Foundation 240s)")
+    ap.add_argument("--probe-timeout", type=float, default=0.0, help="선 측정 트라이얼당 제한 시간(초, 0=기본 300s)")
     ap.add_argument(
         "--vram-headroom-scale",
         type=float,
