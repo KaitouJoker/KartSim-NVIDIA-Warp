@@ -974,6 +974,8 @@ PACK_PYTHON = (
     "fingering_sim.py",
     "critic_viz.py",
     "pro_model.py",
+    "resmlp_model.py",
+    "pro_gru_model.py",
     "foundation_model.py",
     "lora.py",
     "model_registry.py",
