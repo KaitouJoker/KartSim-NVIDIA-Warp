@@ -69,7 +69,7 @@ BENCHMARK_ARCHS: tuple[dict[str, Any], ...] = (
         "probe_hard_max_envs": 16384,
         "min_envs": 64,
         "max_probe_minibatch": 524288,
-        "probe_timeout_s": 150.0,
+        "probe_timeout_s": 300.0,
         "trial_timeout_s": 300.0,
     },
     {
@@ -81,7 +81,7 @@ BENCHMARK_ARCHS: tuple[dict[str, Any], ...] = (
         "probe_hard_max_envs": 16384,
         "min_envs": 64,
         "max_probe_minibatch": 524288,
-        "probe_timeout_s": 150.0,
+        "probe_timeout_s": 300.0,
         "trial_timeout_s": 300.0,
     },
     {
@@ -93,7 +93,7 @@ BENCHMARK_ARCHS: tuple[dict[str, Any], ...] = (
         "probe_hard_max_envs": 65536,
         "min_envs": 128,
         "max_probe_minibatch": 2097152,
-        "probe_timeout_s": 150.0,
+        "probe_timeout_s": 300.0,
         "trial_timeout_s": 300.0,
     },
     {
@@ -105,7 +105,7 @@ BENCHMARK_ARCHS: tuple[dict[str, Any], ...] = (
         "probe_hard_max_envs": 65536,
         "min_envs": 128,
         "max_probe_minibatch": 2097152,
-        "probe_timeout_s": 150.0,
+        "probe_timeout_s": 300.0,
         "trial_timeout_s": 300.0,
     },
     {
@@ -117,7 +117,7 @@ BENCHMARK_ARCHS: tuple[dict[str, Any], ...] = (
         "probe_hard_max_envs": 262144,
         "min_envs": 256,
         "max_probe_minibatch": 4194304,
-        "probe_timeout_s": 150.0,
+        "probe_timeout_s": 300.0,
         "trial_timeout_s": 300.0,
     },
     {
@@ -129,7 +129,7 @@ BENCHMARK_ARCHS: tuple[dict[str, Any], ...] = (
         "probe_hard_max_envs": 262144,
         "min_envs": 256,
         "max_probe_minibatch": 4194304,
-        "probe_timeout_s": 150.0,
+        "probe_timeout_s": 300.0,
         "trial_timeout_s": 300.0,
     },
 )
@@ -161,7 +161,7 @@ def resolve_timeouts_for_arch(
     probe_t = (
         float(probe_timeout_override)
         if float(probe_timeout_override) > 0
-        else float(meta.get("probe_timeout_s", 150.0))
+        else float(meta.get("probe_timeout_s", 300.0))
     )
     return min(trial_t, probe_t), trial_t
 
@@ -1469,7 +1469,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="본 매트릭스 전에 모델·정밀도별 VRAM 최대 수용치를 선 측정하고 상한을 자동 보정 (기본: 켜짐)",
     )
     ap.add_argument("--probe-rounds", type=int, default=2, help="선 측정(VRAM 상한 탐색) 트라이얼당 라운드 수 (기본: 2)")
-    ap.add_argument("--probe-timeout", type=float, default=0.0, help="선 측정 트라이얼당 제한 시간(초, 0=기본 150s)")
+    ap.add_argument("--probe-timeout", type=float, default=0.0, help="선 측정 트라이얼당 제한 시간(초, 0=기본 300s)")
     ap.add_argument(
         "--vram-headroom-scale",
         type=float,
