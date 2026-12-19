@@ -177,17 +177,37 @@ def resolve_arch_id(raw: str) -> str:
 
 def parse_arch_list(raw: str) -> list[str]:
     text = str(raw or "").strip()
-    if not text or text.lower() == "all":
+    if not text or text.lower() in ("all", "a", "*"):
         return list(DEFAULT_ARCH_IDS)
     out: list[str] = []
-    for tok in text.split(","):
-        tok = tok.strip()
-        if not tok:
-            continue
-        if tok.lower() == "all":
+    n_archs = len(DEFAULT_ARCH_IDS)
+    tokens = [t for t in re.split(r"[\s,]+", text) if t]
+    for tok in tokens:
+        low = tok.lower()
+        if low in ("all", "a", "*"):
             for arch_id in DEFAULT_ARCH_IDS:
                 if arch_id not in out:
                     out.append(arch_id)
+            continue
+        m_range = re.fullmatch(r"(\d+)-(\d+)", tok)
+        if m_range:
+            lo, hi = int(m_range.group(1)), int(m_range.group(2))
+            if lo > hi:
+                lo, hi = hi, lo
+            if lo < 1 or hi > n_archs:
+                raise ValueError(f"모델 번호 범위가 올바르지 않습니다: {tok!r} (유효 범위: 1~{n_archs})")
+            for idx in range(lo, hi + 1):
+                aid = DEFAULT_ARCH_IDS[idx - 1]
+                if aid not in out:
+                    out.append(aid)
+            continue
+        if tok.isdigit():
+            idx = int(tok)
+            if idx < 1 or idx > n_archs:
+                raise ValueError(f"모델 번호가 올바르지 않습니다: {tok!r} (유효 범위: 1~{n_archs})")
+            aid = DEFAULT_ARCH_IDS[idx - 1]
+            if aid not in out:
+                out.append(aid)
             continue
         arch_id = resolve_arch_id(tok)
         if arch_id not in out:
@@ -195,6 +215,75 @@ def parse_arch_list(raw: str) -> list[str]:
     if not out:
         return list(DEFAULT_ARCH_IDS)
     return out
+
+
+def _load_existing_report_archs(gpu_name: str = "") -> dict[str, dict[str, Any]]:
+    """Load previously benchmarked arch reports from gpu-benchmark-report.json if compatible."""
+    if not REPORT_JSON_PATH.is_file():
+        return {}
+    try:
+        data = json.loads(REPORT_JSON_PATH.read_text("utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    prev_gpu = str((data.get("gpu") or {}).get("name") or "")
+    if gpu_name and prev_gpu and prev_gpu != gpu_name and prev_gpu != "Unknown GPU":
+        return {}
+    archs = data.get("archs")
+    return dict(archs) if isinstance(archs, dict) else {}
+
+
+def _format_saved_status_badge(arch_id: str, existing_archs: dict[str, dict[str, Any]], gpu_name: str = "") -> str:
+    parts: list[str] = []
+    rep = existing_archs.get(arch_id)
+    if isinstance(rep, dict):
+        prec_map = rep.get("precisions") if isinstance(rep.get("precisions"), dict) else {}
+        for prec in ("fp32", "bf16"):
+            p_rep = prec_map.get(prec)
+            win = p_rep.get("winner") if isinstance(p_rep, dict) else None
+            if isinstance(win, dict) and float(win.get("steadyFps") or 0) > 0:
+                fps_k = float(win["steadyFps"]) / 1000.0
+                parts.append(f"{prec.upper()} {fps_k:.1f}k")
+    if not parts and GPU_PROFILE_PATH.is_file():
+        try:
+            prof = json.loads(GPU_PROFILE_PATH.read_text("utf-8"))
+            g_ent = (prof.get("profiles") or {}).get(gpu_name or prof.get("activeGpu") or "") or {}
+            a_ent = (g_ent.get("archs") or {}).get(arch_id) or {}
+            if isinstance(a_ent, dict):
+                if float(a_ent.get("steadyFps") or 0) > 0:
+                    parts.append(f"FP32 {float(a_ent['steadyFps']) / 1000.0:.1f}k")
+                bf = a_ent.get("bf16")
+                if isinstance(bf, dict) and float(bf.get("steadyFps") or 0) > 0:
+                    parts.append(f"BF16 {float(bf['steadyFps']) / 1000.0:.1f}k")
+        except (OSError, ValueError):
+            pass
+    if parts:
+        return f"[저장됨: {' / '.join(parts)}]"
+    return "[미측정]"
+
+
+def prompt_arch_selection(gpu: dict[str, Any]) -> list[str] | None:
+    """Interactive 1~6 model selection menu showing already saved benchmark status."""
+    gpu_name = str(gpu.get("name") or "")
+    existing_archs = _load_existing_report_archs(gpu_name)
+    print("\n=== 벤치마크 대상 모델 선택 (기존 미선택 모델 데이터는 자동 유지) ===", flush=True)
+    for idx, spec in enumerate(BENCHMARK_ARCHS, 1):
+        badge = _format_saved_status_badge(spec["id"], existing_archs, gpu_name)
+        print(f"  {idx}. {spec['id']:<15} — {spec['label']:<30} {badge}", flush=True)
+    print("  a. 전체 모델 (1~6 모두 실행)", flush=True)
+    print("  0. 취소 (종료)", flush=True)
+    while True:
+        try:
+            raw = input("실행할 모델 번호 입력 (예: 1 / 1,2 / 1-3 / a, Enter=전체): ").strip()
+        except EOFError:
+            return list(DEFAULT_ARCH_IDS)
+        if raw.lower() in ("0", "q", "quit", "exit"):
+            return None
+        try:
+            return parse_arch_list(raw)
+        except ValueError as exc:
+            print(f"  입력 오류: {exc}", flush=True)
 
 
 def parse_precision_list(raw: str, *, bf16_flag: bool = False) -> list[str]:
@@ -1204,13 +1293,64 @@ def format_arch_summary_table(arch_reports: dict[str, dict[str, Any]]) -> str:
     return "\n".join(lines)
 
 
+def _merge_arch_reports(
+    existing_archs: dict[str, dict[str, Any]],
+    new_archs: dict[str, dict[str, Any]],
+) -> tuple[dict[str, dict[str, Any]], int]:
+    """Merge newly benchmarked (arch, precision) sets into existing saved reports without wiping untouched models."""
+    merged_raw: dict[str, dict[str, Any]] = {}
+    reused_count = 0
+    for aid, prev_rep in existing_archs.items():
+        if isinstance(prev_rep, dict):
+            merged_raw[aid] = dict(prev_rep)
+            if aid not in new_archs:
+                reused_count += 1
+    for aid, new_rep in new_archs.items():
+        prev_rep = merged_raw.get(aid)
+        if isinstance(prev_rep, dict) and isinstance(prev_rep.get("precisions"), dict) and isinstance(new_rep.get("precisions"), dict):
+            comb_prec = dict(prev_rep["precisions"])
+            comb_prec.update(new_rep["precisions"])
+            primary_prec = "fp32" if "fp32" in comb_prec else next(iter(comb_prec))
+            primary_rep = comb_prec[primary_prec]
+            merged_raw[aid] = {
+                **new_rep,
+                "precisions": comb_prec,
+                "probe": primary_rep.get("probe"),
+                "calibratedMatrix": primary_rep.get("calibratedMatrix"),
+                "winner": primary_rep.get("winner"),
+                "results": primary_rep.get("results"),
+            }
+        else:
+            merged_raw[aid] = dict(new_rep)
+
+    ordered: dict[str, dict[str, Any]] = {}
+    for aid in DEFAULT_ARCH_IDS:
+        if aid in merged_raw:
+            ordered[aid] = merged_raw[aid]
+    for aid, rep in merged_raw.items():
+        if aid not in ordered:
+            ordered[aid] = rep
+    return ordered, reused_count
+
+
 def write_reports(
     gpu: dict[str, Any],
     args: argparse.Namespace,
     precisions: list[str],
     arch_reports: dict[str, dict[str, Any]],
-) -> None:
+) -> dict[str, dict[str, Any]]:
     FARM_STATE.mkdir(parents=True, exist_ok=True)
+    reused_count = 0
+    if not bool(getattr(args, "fresh_report", False)):
+        existing_archs = _load_existing_report_archs(str(gpu.get("name") or ""))
+        if existing_archs:
+            arch_reports, reused_count = _merge_arch_reports(existing_archs, arch_reports)
+            if reused_count > 0:
+                print(
+                    f"[기존 데이터 병합] 미실행 모델 {reused_count}종의 기존 벤치마크 리포트를 유지했습니다.",
+                    flush=True,
+                )
+
     all_results: list[dict[str, Any]] = []
     for _aid, _lbl, _prec, p_rep in _iter_arch_precision_reports(arch_reports):
         all_results.extend(p_rep.get("results") or [])
@@ -1287,6 +1427,7 @@ def write_reports(
                 f"{r['steadyFps']:.1f} | {vram_s} | {r['wallSec']:.1f} | {r['score']:.1f} | {r['note']} |"
             )
     REPORT_MD_PATH.write_text("\n".join(md) + "\n", encoding="utf-8")
+    return arch_reports
 
 
 def _build_profile_entry(
@@ -1535,12 +1676,16 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     ap.add_argument(
         "--archs",
-        default="all",
+        default="",
         help=(
-            "벤치마크할 모델 목록(쉼표 구분, 기본: all = "
-            "mlp_82,mlp_82_wide,pro_137,pro_137_xl,foundation_base,foundation_xl; "
-            "별칭 mlp, mlp_xl, pro_137, pro_137_xl, foundation, foundation_xl 지원)"
+            "벤치마크할 모델 목록(번호 1~6, 범위 1-3, 쉼표 구분 또는 all; 미지정+대화형 실행 시 1~6 선택 메뉴 표시. "
+            "1:foundation_xl, 2:foundation_base, 3:pro_137_xl, 4:pro_137, 5:mlp_82_wide, 6:mlp_82)"
         ),
+    )
+    ap.add_argument(
+        "--fresh-report",
+        action="store_true",
+        help="기존 gpu-benchmark-report.json을 병합하지 않고 이번 실행 결과만으로 새로 덮어쓰기",
     )
     ap.add_argument(
         "--precisions",
@@ -1622,17 +1767,26 @@ def main(argv: list[str] | None = None) -> int:
     if args.select_from_report:
         return apply_from_saved_report(select_rank=args.select_rank, auto_apply=args.auto_apply)
 
-    try:
-        arch_ids = parse_arch_list(args.archs)
-        precisions = parse_precision_list(args.precisions, bf16_flag=bool(args.bf16))
-    except ValueError as exc:
-        print(f"오류: {exc}", file=sys.stderr)
-        return 2
-
     gpu = detect_gpu()
     if not gpu["cuda"] and not args.dry_run:
         print("오류: CUDA GPU를 감지하지 못했습니다. NVIDIA GPU 환경(.venv)에서 실행해 주세요.", file=sys.stderr)
         return 1
+
+    try:
+        precisions = parse_precision_list(args.precisions, bf16_flag=bool(args.bf16))
+        if str(args.archs or "").strip():
+            arch_ids = parse_arch_list(args.archs)
+        elif (not args.dry_run) and sys.stdin.isatty():
+            chosen_archs = prompt_arch_selection(gpu)
+            if chosen_archs is None:
+                print("벤치마크를 취소했습니다.")
+                return 0
+            arch_ids = chosen_archs
+        else:
+            arch_ids = list(DEFAULT_ARCH_IDS)
+    except ValueError as exc:
+        print(f"오류: {exc}", file=sys.stderr)
+        return 2
 
     user_envs = parse_int_list(args.envs_list) if args.envs_list else None
     user_mb = parse_int_list(args.minibatch_list) if args.minibatch_list else None
@@ -1914,10 +2068,10 @@ def main(argv: list[str] | None = None) -> int:
                 "results": primary_rep["results"],
             }
 
-    write_reports(gpu, args, precisions, arch_reports)
+    merged_reports = write_reports(gpu, args, precisions, arch_reports)
 
     print("\n================ 모델·정밀도별 GPU 벤치마크 최종 요약 ================")
-    print(format_arch_summary_table(arch_reports))
+    print(format_arch_summary_table(merged_reports))
     print(f"\n리포트 저장 완료: {REPORT_MD_PATH}")
 
     has_any_winner = any(
