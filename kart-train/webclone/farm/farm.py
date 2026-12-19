@@ -232,6 +232,7 @@ def _extract_profile_meta(entry, parent_total_vram=0):
         "rollout": rollout,
         "minibatch": minibatch,
         "graph_steps": graph_steps,
+        "steadyFps": float(entry.get("steadyFps") or 0.0),
         "totalVramMib": total_vram,
         "peakVramMib": peak_vram,
         "peakVramPct": peak_pct,
@@ -306,6 +307,40 @@ def read_gpu_profiles(record=None):
         except (OSError, ValueError, TypeError):
             pass
     return {"gpu": gpu_name, "fp32": fp32, "bf16": bf16, "archs": archs_out, "oom": _read_oom_limits()}
+
+
+def recommended_eval_every(record=None, arch="mlp_82", bf16=False, target_seconds=240.0, min_rounds=4, max_rounds=20):
+    """Compute eval-every rounds targeting ~4 minutes per eval based on GPU benchmark steadyFps."""
+    arch_key = str(arch or "mlp_82").strip() or "mlp_82"
+    gp = read_gpu_profiles(record)
+    archs_map = gp.get("archs") if isinstance(gp.get("archs"), dict) else {}
+    prec_key = "bf16" if bf16 else "fp32"
+    alt_key = "fp32" if bf16 else "bf16"
+    prof = None
+    if arch_key in archs_map and isinstance(archs_map[arch_key], dict):
+        prof = archs_map[arch_key].get(prec_key) or archs_map[arch_key].get(alt_key)
+    elif arch_key == "mlp_82":
+        prof = gp.get(prec_key) or gp.get(alt_key)
+    if isinstance(prof, dict):
+        envs = int(prof.get("envs") or 0)
+        rollout = int(prof.get("rollout") or 0)
+        fps = float(prof.get("steadyFps") or 0.0)
+        if envs > 0 and rollout > 0 and fps > 0.0:
+            round_s = (envs * rollout) / fps
+            if round_s > 0.0:
+                rounds = int(round(float(target_seconds) / round_s))
+                return max(int(min_rounds), min(int(max_rounds), rounds))
+    if arch_key == "mlp_82":
+        return int(max_rounds)
+    if arch_key == "mlp_82_wide":
+        return 12
+    if arch_key.startswith("resmlp_"):
+        return 8
+    if arch_key.startswith("pro_137"):
+        return 6
+    if arch_key.startswith("foundation_"):
+        return 5
+    return 10
 
 
 def training_profile(record):

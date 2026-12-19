@@ -651,6 +651,12 @@ def cmd_custom(key, machine, hours, local, kart=0, start=None, settings=None, sw
         if name in settings and (name == "--gauge-reward" or settings[name] != default):
             args += [name, str(settings[name]) if kind is int else f"{settings[name]:g}"]
     args += [name for name, *_ in SWITCHES if name in switches]
+    if "--eval-every" not in args:
+        auto_eval = farm.recommended_eval_every(
+            data["workers"].get(machine), arch=arch or "mlp_82", bf16=("--bf16" in switches)
+        )
+        if auto_eval != 20:
+            args += ["--eval-every", str(auto_eval)]
     changed = ([f"{labels[name]} {value:g}" for name, value in settings_of({"args": args}).items()]
                + [label for name, label, *_ in SWITCHES if name in switches]
                + ([f"아키텍처 {arch}"] if arch and arch != "mlp_82" else [])
