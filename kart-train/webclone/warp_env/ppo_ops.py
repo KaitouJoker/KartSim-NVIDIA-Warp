@@ -279,6 +279,7 @@ class ZeroSyncPpoLearner:
         max_grad_norm: float = 0.5,
         vf_coef: float = 0.5,
         split_grad_clip: bool = False,
+        max_microbatch: int = 524288,
     ) -> None:
         """Queue GAE + all PPO epochs + obs_norm update on current CUDA stream with ZERO host syncs.
 
@@ -321,36 +322,78 @@ class ZeroSyncPpoLearner:
         n_samples = T * B
 
         # 3. Fixed-iteration GPU-latched PPO epochs (ZERO .item() / ZERO D2H)
+        use_critic_logits = hasattr(self.policy, "evaluate_with_critic_logits") and hasattr(self.policy, "critic_loss_from_logits")
+        micro_cap = int(max_microbatch) if (max_microbatch and int(max_microbatch) > 0) else 0
         for _ in range(epochs):
             perm = torch.randperm(n_samples, device=self.device)
             for idx in perm.split(minibatch):
-                mb_obs = flat_obs[idx]
-                mb_act = flat_act[idx]
-                mb_old_logp = flat_logp[idx]
-                mb_adv = flat_adv[idx]
-                mb_ret = flat_ret[idx]
+                mb_len = int(idx.numel())
+                use_micro = micro_cap > 0 and mb_len > micro_cap
+                if not use_micro:
+                    mb_obs = flat_obs[idx]
+                    mb_act = flat_act[idx]
+                    mb_old_logp = flat_logp[idx]
+                    mb_adv = flat_adv[idx]
+                    mb_ret = flat_ret[idx]
 
-                use_critic_logits = hasattr(self.policy, "evaluate_with_critic_logits") and hasattr(self.policy, "critic_loss_from_logits")
-                with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=self.use_bf16):
+                    with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=self.use_bf16):
+                        if use_critic_logits:
+                            logp, entropy, critic_out = self.policy.evaluate_with_critic_logits(mb_obs, mb_act)
+                        else:
+                            logp, entropy, critic_out = self.policy.evaluate(mb_obs, mb_act)
+                    logp = logp.float()
+                    entropy = entropy.float()
+                    critic_out = critic_out.float()
+                    a = (mb_adv - mb_adv.mean()) / (mb_adv.std() + 1e-8)
+                    ratio = (logp - mb_old_logp).exp()
+                    pi_loss = -torch.min(ratio * a, ratio.clamp(1.0 - clip, 1.0 + clip) * a).mean()
                     if use_critic_logits:
-                        logp, entropy, critic_out = self.policy.evaluate_with_critic_logits(mb_obs, mb_act)
+                        v_loss = self.policy.critic_loss_from_logits(critic_out, mb_ret)
                     else:
-                        logp, entropy, critic_out = self.policy.evaluate(mb_obs, mb_act)
-                logp = logp.float()
-                entropy = entropy.float()
-                critic_out = critic_out.float()
-                a = (mb_adv - mb_adv.mean()) / (mb_adv.std() + 1e-8)
-                ratio = (logp - mb_old_logp).exp()
-                pi_loss = -torch.min(ratio * a, ratio.clamp(1.0 - clip, 1.0 + clip) * a).mean()
-                if use_critic_logits:
-                    v_loss = self.policy.critic_loss_from_logits(critic_out, mb_ret)
-                else:
-                    v_loss = 0.5 * (critic_out - mb_ret).pow(2).mean()
-                ent_mean = entropy.mean()
-                loss = pi_loss + float(vf_coef) * v_loss - entropy_coef * ent_mean
+                        v_loss = 0.5 * (critic_out - mb_ret).pow(2).mean()
+                    ent_mean = entropy.mean()
+                    loss = pi_loss + float(vf_coef) * v_loss - entropy_coef * ent_mean
 
-                self.optim.zero_grad(set_to_none=False)
-                loss.backward()
+                    self.optim.zero_grad(set_to_none=False)
+                    loss.backward()
+                else:
+                    # Automatic microbatch gradient accumulation (caps activation VRAM at max_microbatch)
+                    mb_adv = flat_adv[idx]
+                    adv_mean = mb_adv.mean()
+                    adv_inv_std = 1.0 / (mb_adv.std() + 1e-8)
+                    del mb_adv
+                    inv_mb = 1.0 / float(mb_len)
+                    self.optim.zero_grad(set_to_none=False)
+                    v_loss = torch.zeros((), device=self.device, dtype=torch.float32)
+                    ent_mean = torch.zeros((), device=self.device, dtype=torch.float32)
+                    for c_start in range(0, mb_len, micro_cap):
+                        c_idx = idx[c_start : c_start + micro_cap]
+                        c_weight = float(int(c_idx.numel())) * inv_mb
+                        c_obs = flat_obs[c_idx]
+                        c_act = flat_act[c_idx]
+                        c_old_logp = flat_logp[c_idx]
+                        c_ret = flat_ret[c_idx]
+                        c_a = (flat_adv[c_idx] - adv_mean) * adv_inv_std
+                        with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=self.use_bf16):
+                            if use_critic_logits:
+                                logp, entropy, critic_out = self.policy.evaluate_with_critic_logits(c_obs, c_act)
+                            else:
+                                logp, entropy, critic_out = self.policy.evaluate(c_obs, c_act)
+                        logp = logp.float()
+                        entropy = entropy.float()
+                        critic_out = critic_out.float()
+                        ratio = (logp - c_old_logp).exp()
+                        pi_loss_c = -torch.min(ratio * c_a, ratio.clamp(1.0 - clip, 1.0 + clip) * c_a).mean()
+                        if use_critic_logits:
+                            v_loss_c = self.policy.critic_loss_from_logits(critic_out, c_ret)
+                        else:
+                            v_loss_c = 0.5 * (critic_out - c_ret).pow(2).mean()
+                        ent_mean_c = entropy.mean()
+                        loss_c = (pi_loss_c + float(vf_coef) * v_loss_c - entropy_coef * ent_mean_c) * c_weight
+                        loss_c.backward()
+                        v_loss = v_loss + v_loss_c.detach() * c_weight
+                        ent_mean = ent_mean + ent_mean_c.detach() * c_weight
+
                 if split_grad_clip and hasattr(self.policy, "actor") and hasattr(self.policy, "critic"):
                     actor_norm = nn.utils.clip_grad_norm_(self.policy.actor.parameters(), max_grad_norm)
                     critic_norm = nn.utils.clip_grad_norm_(self.policy.critic.parameters(), max_grad_norm)
@@ -393,14 +436,33 @@ class ZeroSyncPpoLearner:
 
                 # Post-step KL latch & metric accumulation on GPU
                 with torch.no_grad():
-                    with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=self.use_bf16):
-                        if hasattr(self.policy, "log_prob"):
-                            updated_logp = self.policy.log_prob(mb_obs, mb_act)
-                        else:
-                            updated_logp = self.policy.evaluate(mb_obs, mb_act)[0]
-                    updated_logp = updated_logp.float()
-                    log_ratio = updated_logp - mb_old_logp
-                    approx_kl_1d = (log_ratio.exp() - 1.0 - log_ratio).mean().reshape(1)
+                    if not use_micro:
+                        with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=self.use_bf16):
+                            if hasattr(self.policy, "log_prob"):
+                                updated_logp = self.policy.log_prob(mb_obs, mb_act)
+                            else:
+                                updated_logp = self.policy.evaluate(mb_obs, mb_act)[0]
+                        updated_logp = updated_logp.float()
+                        log_ratio = updated_logp - mb_old_logp
+                        approx_kl_1d = (log_ratio.exp() - 1.0 - log_ratio).mean().reshape(1)
+                    else:
+                        kl_accum = torch.zeros((), device=self.device, dtype=torch.float32)
+                        inv_mb = 1.0 / float(mb_len)
+                        for c_start in range(0, mb_len, micro_cap):
+                            c_idx = idx[c_start : c_start + micro_cap]
+                            c_weight = float(int(c_idx.numel())) * inv_mb
+                            c_obs = flat_obs[c_idx]
+                            c_act = flat_act[c_idx]
+                            c_old_logp = flat_logp[c_idx]
+                            with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=self.use_bf16):
+                                if hasattr(self.policy, "log_prob"):
+                                    updated_logp = self.policy.log_prob(c_obs, c_act)
+                                else:
+                                    updated_logp = self.policy.evaluate(c_obs, c_act)[0]
+                            updated_logp = updated_logp.float()
+                            log_ratio = updated_logp - c_old_logp
+                            kl_accum = kl_accum + (log_ratio.exp() - 1.0 - log_ratio).mean() * c_weight
+                        approx_kl_1d = kl_accum.reshape(1)
                     v_loss_1d = v_loss.detach().reshape(1)
                     ent_1d = ent_mean.detach().reshape(1)
                     wp.launch(

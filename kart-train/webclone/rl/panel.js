@@ -681,30 +681,41 @@ const TRAIN_PHASES = [
   { id: "stage4", label: "4단계 · 최종 미세 조정 (1/32 · FP32 · LR 5e-5)", shortLabel: "4단계(1/32·FP32)", divisor: 32, defaultPrecision: "fp32", lr: 5e-5, lrLabel: "5e-5" },
 ];
 const PHASE_BATCH_RATIOS = [4, 8, 16, 32, 64];
-const PHASE_VRAM_SAFE_PCT = 85.0;
-const PHASE_TRAIN_VRAM_MULT = 1.15; // 실 학습 시 allocator 단편화·체크포인트·eval 오버헤드(+15%)
-function estimatePhaseVram(profile, targetMb, bf16, oomPairs) {
+const PHASE_VRAM_SAFE_PCT = 92.0; // 벤치마크가 이미 80% VRAM 상한을 강제하므로 실 학습 안전 상한 92% 적용
+const PHASE_TRAIN_VRAM_MULT = 1.06; // 실 학습 시 allocator 단편화·체크포인트·eval 오버헤드(+6%)
+function getArchMaxMicrobatch(archId) {
+  const key = String(archId || "mlp_82").trim();
+  if (key === "foundation_v1_xl") return 256;
+  if (key === "foundation_v1") return 512;
+  if (key.startsWith("pro_137")) return 16384;
+  if (key === "mlp_82") return 524288;
+  return 262144;
+}
+function estimatePhaseVram(profile, targetMb, bf16, oomPairs, archId = "mlp_82") {
   if (!profile || !targetMb) return { insufficient: false, estMib: 0, totalMib: 0, estPct: 0, reason: "" };
   const totalMib = Number(profile.totalVramMib) || 0;
   const peakMib = Number(profile.peakVramMib) || 0;
   const benchMb = Number(profile.minibatch) || 0;
   const envs = Number(profile.envs) || 0;
-  // 1) Explicit OOM recorded in benchmark report for same/smaller (envs, minibatch)
-  if (Array.isArray(oomPairs) && oomPairs.some(([e, m]) => e <= envs && m <= targetMb)) {
+  const maxMicro = getArchMaxMicrobatch(archId);
+  const effectiveTargetMb = Math.min(targetMb, maxMicro);
+  // 1) Explicit OOM recorded in benchmark report for same/smaller (envs, effective microbatch)
+  if (Array.isArray(oomPairs) && oomPairs.some(([e, m]) => e <= envs && m <= effectiveTargetMb)) {
     return { insufficient: true, estMib: totalMib, totalMib, estPct: 100, reason: "벤치마크 OOM 이력" };
   }
   if (totalMib <= 0 || peakMib <= 0 || benchMb <= 0) {
     return { insufficient: false, estMib: peakMib, totalMib, estPct: totalMib > 0 ? (100 * peakMib / totalMib) : 0, reason: "" };
   }
-  // 2) Estimate benchmark-equivalent VRAM, then add real-training overhead (+15% + up to 1.5 GiB)
+  // 2) Activation VRAM caps at maxMicro via automatic microbatch gradient accumulation
+  const effectiveBenchMb = Math.min(benchMb, maxMicro);
   const mibPerSample = bf16 ? (4864 / 1048576) : (6963 / 1048576);
   let benchEstMib;
-  if (targetMb <= benchMb) {
-    benchEstMib = Math.max(2048, peakMib - (benchMb - targetMb) * mibPerSample * 0.85);
+  if (effectiveTargetMb <= effectiveBenchMb) {
+    benchEstMib = Math.max(2048, peakMib - (effectiveBenchMb - effectiveTargetMb) * mibPerSample * 0.85);
   } else {
-    benchEstMib = peakMib + (targetMb - benchMb) * mibPerSample;
+    benchEstMib = peakMib + (effectiveTargetMb - effectiveBenchMb) * mibPerSample;
   }
-  const runtimeMarginMib = Math.min(1536, totalMib * 0.06);
+  const runtimeMarginMib = Math.min(1024, totalMib * 0.03);
   const estMib = benchEstMib * PHASE_TRAIN_VRAM_MULT + runtimeMarginMib;
   const estPct = (100 * estMib) / totalMib;
   const insufficient = estPct > PHASE_VRAM_SAFE_PCT;
@@ -752,8 +763,9 @@ function resolveTrainPhase(phaseId, precisionPref = "auto", ratioOverride = null
   const updatesPerEpoch = (totalSamples > 0 && minibatch > 0) ? Math.max(1, Math.round(totalSamples / minibatch)) : divisor;
   const updatesPerRound = updatesPerEpoch * 4;
   const bf16 = precision === "bf16" && (hasBf16 || precisionPref === "bf16");
-  const oomPairs = (gp.oom && gp.oom[bf16 ? "bf16" : "fp32"]) || [];
-  const vram = estimatePhaseVram(profile, minibatch, bf16, oomPairs);
+  const oomSource = (archProf.fromArch && gp.archs?.[archProf.arch]?.oom) || (archProf.arch === "mlp_82" ? gp.oom : null);
+  const oomPairs = (oomSource && oomSource[bf16 ? "bf16" : "fp32"]) || [];
+  const vram = estimatePhaseVram(profile, minibatch, bf16, oomPairs, archProf.arch);
   return {
     phase, phaseId: phase.id, arch: archProf.arch, fromArch: archProf.fromArch,
     divisor, ratioOverridden: PHASE_BATCH_RATIOS.includes(Number(ratioOverride)),
