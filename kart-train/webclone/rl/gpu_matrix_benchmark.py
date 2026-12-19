@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import ctypes
 import datetime as dt
 import itertools
 import json
@@ -480,24 +481,106 @@ def build_candidates(
     return candidates
 
 
+class _NvmlMemoryInfo(ctypes.Structure):
+    _fields_ = [
+        ("total", ctypes.c_ulonglong),
+        ("free", ctypes.c_ulonglong),
+        ("used", ctypes.c_ulonglong),
+    ]
+
+
+class _NvmlVramReader:
+    """Fast, zero-subprocess NVML VRAM reader via nvml.dll / libnvidia-ml.so.1."""
+
+    def __init__(self, device_index: int = 0) -> None:
+        self._lib = None
+        self._handle = ctypes.c_void_p()
+        self._initialized = False
+        lib_names = ("nvml.dll",) if os.name == "nt" else ("libnvidia-ml.so.1", "libnvidia-ml.so")
+        for name in lib_names:
+            try:
+                lib = ctypes.WinDLL(name) if os.name == "nt" else ctypes.CDLL(name)
+                if lib.nvmlInit_v2() == 0:
+                    if lib.nvmlDeviceGetHandleByIndex_v2(ctypes.c_uint(device_index), ctypes.byref(self._handle)) == 0:
+                        self._lib = lib
+                        self._initialized = True
+                        break
+                    lib.nvmlShutdown()
+            except Exception:
+                continue
+
+    @property
+    def available(self) -> bool:
+        return self._initialized and self._lib is not None
+
+    def read_used_mib(self) -> int | None:
+        if not self.available:
+            return None
+        info = _NvmlMemoryInfo()
+        try:
+            rc = self._lib.nvmlDeviceGetMemoryInfo(self._handle, ctypes.byref(info))
+            if rc == 0:
+                return int(info.used // (1024 * 1024))
+        except Exception:
+            return None
+        return None
+
+    def close(self) -> None:
+        if self._initialized and self._lib is not None:
+            try:
+                self._lib.nvmlShutdown()
+            except Exception:
+                pass
+        self._initialized = False
+        self._lib = None
+
+
+def _kill_proc_tree(proc: subprocess.Popen[str] | None) -> None:
+    if proc is None or proc.poll() is not None:
+        return
+    if os.name == "nt":
+        try:
+            subprocess.run(
+                ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=5,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+        except Exception:
+            pass
+    try:
+        if proc.poll() is None:
+            proc.kill()
+    except Exception:
+        pass
+
+
 class VramMonitor:
-    """Polls `nvidia-smi` in the background to capture peak GPU memory and optionally abort runaway VRAM."""
+    """Polls GPU VRAM (NVML direct first, nvidia-smi fallback) and aborts trials exceeding abort_mib."""
 
     def __init__(
         self,
-        interval_s: float = 0.4,
+        interval_s: float = 0.3,
         *,
         abort_mib: int = 0,
-        abort_streak: int = 3,
+        total_mib: int = 0,
+        abort_pct: float = 0.0,
+        abort_streak: int = 2,
         on_abort=None,
+        reader_fn=None,
     ) -> None:
         self.interval_s = interval_s
         self.peak_mib = 0
         self.abort_mib = int(abort_mib or 0)
+        self.total_mib = int(total_mib or 0)
+        self.abort_pct = float(abort_pct or 0.0)
         self.abort_streak = max(1, int(abort_streak))
         self.on_abort = on_abort
         self.aborted = False
         self._over_count = 0
+        self._reader_fn = reader_fn
+        self._nvml: _NvmlVramReader | None = None
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._run, daemon=True)
 
@@ -506,19 +589,39 @@ class VramMonitor:
 
     def stop(self) -> int:
         self._stop.set()
-        self._thread.join(timeout=2.0)
+        self._thread.join(timeout=3.0)
+        if self._nvml is not None:
+            self._nvml.close()
+            self._nvml = None
         return self.peak_mib
+
+    def _read_used_mib(self) -> int | None:
+        if self._reader_fn is not None:
+            return self._reader_fn()
+        if self._nvml is None:
+            self._nvml = _NvmlVramReader(0)
+        if self._nvml.available:
+            val = self._nvml.read_used_mib()
+            if val is not None:
+                return val
+        try:
+            out = subprocess.check_output(
+                ["nvidia-smi", "--query-gpu=memory.used", "--format=csv,noheader,nounits"],
+                text=True,
+                timeout=10,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            ).strip()
+            if out:
+                return int(float(out.splitlines()[0].strip()))
+        except Exception:
+            return None
+        return None
 
     def _run(self) -> None:
         while not self._stop.is_set():
             try:
-                out = subprocess.check_output(
-                    ["nvidia-smi", "--query-gpu=memory.used", "--format=csv,noheader,nounits"],
-                    text=True,
-                    timeout=3,
-                ).strip()
-                if out:
-                    used = int(float(out.splitlines()[0].strip()))
+                used = self._read_used_mib()
+                if used is not None and used > 0:
                     if used > self.peak_mib:
                         self.peak_mib = used
                     if self.abort_mib > 0 and not self.aborted:
@@ -526,6 +629,12 @@ class VramMonitor:
                             self._over_count += 1
                             if self._over_count >= self.abort_streak:
                                 self.aborted = True
+                                pct_now = (used / self.total_mib * 100.0) if self.total_mib > 0 else 0.0
+                                lim_str = f"{self.abort_pct:.1f}%" if self.abort_pct > 0 else f"{self.abort_mib} MiB"
+                                print(
+                                    f"    [VRAM 감시] {used} MiB ({pct_now:.1f}% > {lim_str}) 초과 감지 -> 프로세스 즉시 종료",
+                                    flush=True,
+                                )
                                 if self.on_abort is not None:
                                     try:
                                         self.on_abort()
@@ -535,9 +644,9 @@ class VramMonitor:
                         else:
                             self._over_count = 0
             except Exception:
-                return
+                # Never terminate the monitor thread on transient polling failures
+                pass
             self._stop.wait(self.interval_s)
-
 
 def parse_progress_csv(csv_path: Path) -> list[dict[str, float]]:
     rows: list[dict[str, float]] = []
@@ -658,14 +767,16 @@ def run_single_trial(
     proc_holder: list[subprocess.Popen[str] | None] = [None]
 
     def _kill_proc() -> None:
-        p = proc_holder[0]
-        if p is not None and p.poll() is None:
-            try:
-                p.kill()
-            except Exception:
-                pass
+        _kill_proc_tree(proc_holder[0])
 
-    monitor = VramMonitor(abort_mib=abort_mib, abort_streak=3, on_abort=_kill_proc)
+    monitor = VramMonitor(
+        interval_s=0.3,
+        abort_mib=abort_mib,
+        total_mib=total_vram_mib,
+        abort_pct=float(vram_abort_pct),
+        abort_streak=2,
+        on_abort=_kill_proc,
+    )
     t0 = time.perf_counter()
     status = "ok"
     error_msg = ""
@@ -822,7 +933,7 @@ def probe_vram_ceiling(
             f"  [선측정/{phase_tag}] arch={arch_id} ({prec_u}) envs={envs} minibatch={minibatch} gsteps={gsteps} ...",
             flush=True,
         )
-        abort_pct = min(96.0, float(vram_limit_pct) + 4.0) if float(vram_limit_pct) > 0 else 0.0
+        abort_pct = float(vram_limit_pct) if float(vram_limit_pct) > 0 else 0.0
         if trial_runner is run_single_trial:
             res = trial_runner(
                 python_exe,
@@ -1661,7 +1772,7 @@ def main(argv: list[str] | None = None) -> int:
                 oom_pairs: set[tuple[int, int]] = set()
                 consecutive_errors = 0
                 printed_detail_errors: set[str] = set()
-                abort_pct = min(96.0, float(args.max_vram_pct) + 4.0) if float(args.max_vram_pct) > 0 else 0.0
+                abort_pct = float(args.max_vram_pct) if float(args.max_vram_pct) > 0 else 0.0
                 best_overall_fps = 0.0
                 current_tier_envs: int | None = None
                 current_tier_best_fps = 0.0
