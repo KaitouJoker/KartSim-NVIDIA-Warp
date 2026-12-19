@@ -236,24 +236,66 @@ class ProGruLitePolicy(nn.Module):
         h_a = h0[0:1].to(dtype=a_feat.dtype).contiguous()
         h_c = h0[1:2].to(dtype=c_feat.dtype).contiguous()
 
-        has_mid_reset = seq_len > 1 and bool((done_seq[:, :-1] > 0.5).any().item())
-        if not has_mid_reset:
+        if seq_len <= 1:
             a_out, _ = self.actor_gru(a_feat, h_a)
             c_out, _ = self.critic_gru(c_feat, h_c)
         else:
-            a_steps = []
-            c_steps = []
-            for t in range(seq_len):
-                ao, h_a = self.actor_gru(a_feat[:, t : t + 1, :], h_a)
-                co, h_c = self.critic_gru(c_feat[:, t : t + 1, :], h_c)
-                a_steps.append(ao)
-                c_steps.append(co)
-                if t + 1 < seq_len:
-                    keep = (done_seq[:, t] <= 0.5).to(dtype=h_a.dtype).view(1, bsz, 1)
-                    h_a = h_a * keep
-                    h_c = h_c * keep
-            a_out = torch.cat(a_steps, dim=1)
-            c_out = torch.cat(c_steps, dim=1)
+            mid_done = done_seq[:, :-1] > 0.5
+            dirty_mask = mid_done.any(dim=1)
+            dirty_idx = torch.nonzero(dirty_mask, as_tuple=False).reshape(-1)
+            n_dirty = int(dirty_idx.numel())
+            if n_dirty == 0:
+                a_out, _ = self.actor_gru(a_feat, h_a)
+                c_out, _ = self.critic_gru(c_feat, h_c)
+            else:
+                d_done = done_seq.index_select(0, dirty_idx)
+                reset_ts = torch.nonzero((d_done[:, :-1] > 0.5).any(dim=0), as_tuple=False).reshape(-1).tolist()
+
+                def _run_dirty_segments(gru: nn.GRU, d_feat: torch.Tensor, d_h: torch.Tensor) -> torch.Tensor:
+                    segs: list[torch.Tensor] = []
+                    seg_start = 0
+                    for t_r in reset_ts:
+                        seg_end = int(t_r) + 1
+                        seg_out, d_h = gru(d_feat[:, seg_start:seg_end, :], d_h)
+                        segs.append(seg_out)
+                        keep = (d_done[:, int(t_r)] <= 0.5).to(dtype=d_h.dtype).view(1, n_dirty, 1)
+                        d_h = d_h * keep
+                        seg_start = seg_end
+                    if seg_start < seq_len:
+                        seg_out, _ = gru(d_feat[:, seg_start:, :], d_h)
+                        segs.append(seg_out)
+                    return torch.cat(segs, dim=1)
+
+                if n_dirty == bsz:
+                    a_out = _run_dirty_segments(self.actor_gru, a_feat, h_a)
+                    c_out = _run_dirty_segments(self.critic_gru, c_feat, h_c)
+                else:
+                    clean_idx = torch.nonzero(~dirty_mask, as_tuple=False).reshape(-1)
+                    order = torch.cat([clean_idx, dirty_idx], dim=0)
+                    inv_order = torch.empty_like(order)
+                    inv_order[order] = torch.arange(bsz, device=order.device)
+
+                    a_clean, _ = self.actor_gru(
+                        a_feat.index_select(0, clean_idx),
+                        h_a.index_select(1, clean_idx).contiguous(),
+                    )
+                    a_dirty = _run_dirty_segments(
+                        self.actor_gru,
+                        a_feat.index_select(0, dirty_idx),
+                        h_a.index_select(1, dirty_idx).contiguous(),
+                    )
+                    a_out = torch.cat([a_clean, a_dirty], dim=0).index_select(0, inv_order)
+
+                    c_clean, _ = self.critic_gru(
+                        c_feat.index_select(0, clean_idx),
+                        h_c.index_select(1, clean_idx).contiguous(),
+                    )
+                    c_dirty = _run_dirty_segments(
+                        self.critic_gru,
+                        c_feat.index_select(0, dirty_idx),
+                        h_c.index_select(1, dirty_idx).contiguous(),
+                    )
+                    c_out = torch.cat([c_clean, c_dirty], dim=0).index_select(0, inv_order)
 
         logits = self.actor_head(self.actor_norm(self.actor_post(a_out)))
         logps = self._masked_log_probs(logits, obs_seq)
