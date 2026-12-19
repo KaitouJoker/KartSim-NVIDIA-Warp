@@ -959,11 +959,18 @@ def run_single_trial(
     }
 
 
-def _probe_fits_vram(res: dict[str, Any], vram_limit_pct: float) -> bool:
+def _probe_fits_vram(
+    res: dict[str, Any],
+    vram_limit_pct: float,
+    max_wall_s: float = 0.0,
+) -> bool:
     if res.get("status") != "ok":
         return False
     pct = float(res.get("peakVramPct") or 0.0)
     if pct > 0.0 and pct > vram_limit_pct:
+        return False
+    wall_s = float(res.get("wallSec") or 0.0)
+    if max_wall_s > 0.0 and wall_s > max_wall_s:
         return False
     return True
 
@@ -981,9 +988,11 @@ def probe_vram_ceiling(
     vram_limit_pct: float,
     tmp_root: Path,
     max_probe_envs: int | None = None,
+    trial_rounds: int = 6,
+    trial_timeout_s: float = 0.0,
     trial_runner=run_single_trial,
 ) -> dict[str, Any]:
-    """Phase 1: Pre-measure the maximum (envs, minibatch) that VRAM can accommodate for `(arch_id, bf16)`."""
+    """Phase 1: Pre-measure the maximum (envs, minibatch) that VRAM and Phase 2 time budget can accommodate for `(arch_id, bf16)`."""
     meta = get_arch_meta(arch_id)
     prec = "bf16" if bf16 else "fp32"
     prec_u = prec.upper()
@@ -995,6 +1004,18 @@ def probe_vram_ceiling(
     min_e = min(int(meta["min_envs"]), hard_max)
     gsteps = choose_probe_graph_steps(arch_id, rollout)
     mb_cap = int(meta["max_probe_minibatch"])
+
+    max_probe_wall_s = 0.0
+    effective_probe_timeout_s = float(probe_timeout_s)
+    if trial_timeout_s > 0.0 and trial_rounds > 0 and probe_rounds > 0:
+        projected_cap = (
+            float(trial_timeout_s) * 0.90 * (float(probe_rounds) / float(max(1, trial_rounds))) + 15.0
+        )
+        max_probe_wall_s = min(float(probe_timeout_s), max(35.0, projected_cap))
+        effective_probe_timeout_s = min(float(probe_timeout_s), max_probe_wall_s + 10.0)
+
+    def _fits(r: dict[str, Any]) -> bool:
+        return _probe_fits_vram(r, vram_limit_pct, max_wall_s=max_probe_wall_s)
 
     history: list[dict[str, Any]] = []
     tested: dict[tuple[int, int], dict[str, Any]] = {}
@@ -1029,7 +1050,7 @@ def probe_vram_ceiling(
                 track,
                 cand,
                 probe_rounds,
-                probe_timeout_s,
+                effective_probe_timeout_s,
                 total_mib,
                 tmp_root,
                 9000 + probe_idx,
@@ -1041,12 +1062,12 @@ def probe_vram_ceiling(
                 track,
                 cand,
                 probe_rounds,
-                probe_timeout_s,
+                effective_probe_timeout_s,
                 total_mib,
                 tmp_root,
                 9000 + probe_idx,
             )
-        fits = _probe_fits_vram(res, vram_limit_pct)
+        fits = _fits(res)
         res_summary = {
             "phase": phase_tag,
             "precision": prec,
@@ -1066,15 +1087,21 @@ def probe_vram_ceiling(
         if fits:
             consecutive_non_oom = 0
             print(
-                f"    -> 수용 가능 (FPS={res['steadyFps']:.1f}, VRAM={res['peakVramMib']} MiB / {res['peakVramPct']:.1f}%)",
+                f"    -> 수용 가능 (FPS={res['steadyFps']:.1f}, VRAM={res['peakVramMib']} MiB / {res['peakVramPct']:.1f}%, 소요={res['wallSec']:.1f}s)",
                 flush=True,
             )
         else:
-            reason = (
-                f"VRAM 상한 초과 ({res['peakVramPct']:.1f}% > {vram_limit_pct:.1f}%)"
-                if res["status"] == "ok"
-                else f"{res['status']}: {res.get('error', '')}"
-            )
+            if res["status"] == "ok":
+                pct = float(res.get("peakVramPct") or 0.0)
+                if pct > vram_limit_pct:
+                    reason = f"VRAM 상한 초과 ({pct:.1f}% > {vram_limit_pct:.1f}%)"
+                else:
+                    reason = (
+                        f"본측정 시간 초과 예상 ({res['wallSec']:.1f}s > {max_probe_wall_s:.1f}s, "
+                        f"{probe_rounds}r->{trial_rounds}r/{trial_timeout_s:.0f}s)"
+                    )
+            else:
+                reason = f"{res['status']}: {res.get('error', '')}"
             print(f"    -> 상한 도달/실패 ({reason})", flush=True)
             if res["status"] not in ("ok", "oom", "timeout", "vram_exceeded"):
                 consecutive_non_oom += 1
@@ -1090,7 +1117,7 @@ def probe_vram_ceiling(
 
     first_mb = choose_probe_minibatch(cur, rollout, max_mb=mb_cap)
     res = _run_probe(cur, first_mb, "envs-seed")
-    if _probe_fits_vram(res, vram_limit_pct):
+    if _fits(res):
         low_ok = cur
         best_ok_res = res
         while low_ok < hard_max and consecutive_non_oom < 2:
@@ -1099,7 +1126,7 @@ def probe_vram_ceiling(
                 break
             mb = choose_probe_minibatch(nxt, rollout, max_mb=mb_cap)
             r = _run_probe(nxt, mb, "envs-up")
-            if _probe_fits_vram(r, vram_limit_pct):
+            if _fits(r):
                 low_ok = nxt
                 best_ok_res = r
             else:
@@ -1114,7 +1141,7 @@ def probe_vram_ceiling(
             cur = nxt
             mb = choose_probe_minibatch(cur, rollout, max_mb=mb_cap)
             r = _run_probe(cur, mb, "envs-down")
-            if _probe_fits_vram(r, vram_limit_pct):
+            if _fits(r):
                 low_ok = cur
                 best_ok_res = r
                 break
@@ -1128,7 +1155,7 @@ def probe_vram_ceiling(
                 break
             mb = choose_probe_minibatch(mid, rollout, max_mb=mb_cap)
             r = _run_probe(mid, mb, "envs-refine")
-            if _probe_fits_vram(r, vram_limit_pct):
+            if _fits(r):
                 low_ok = mid
                 best_ok_res = r
             else:
@@ -1144,6 +1171,7 @@ def probe_vram_ceiling(
             "enabled": True,
             "ok": False,
             "vramLimitPct": vram_limit_pct,
+            "maxProbeWallSec": round(max_probe_wall_s, 1),
             "maxVramEnvs": 0,
             "maxVramMinibatch": 0,
             "peakVramMib": 0,
@@ -1167,7 +1195,7 @@ def probe_vram_ceiling(
         if consecutive_non_oom >= 2:
             break
         r = _run_probe(max_vram_envs, test_mb, "mb-down")
-        if _probe_fits_vram(r, vram_limit_pct):
+        if _fits(r):
             max_vram_mb = test_mb
             best_ok_res = r
             break
@@ -1179,6 +1207,7 @@ def probe_vram_ceiling(
         "enabled": True,
         "ok": True,
         "vramLimitPct": vram_limit_pct,
+        "maxProbeWallSec": round(max_probe_wall_s, 1),
         "maxVramEnvs": max_vram_envs,
         "maxVramMinibatch": max_vram_mb,
         "peakVramMib": int(best_ok_res.get("peakVramMib") or 0),
@@ -1871,6 +1900,8 @@ def main(argv: list[str] | None = None) -> int:
                         vram_limit_pct=float(args.max_vram_pct),
                         tmp_root=tmp_root,
                         max_probe_envs=int(args.max_probe_envs) if args.max_probe_envs > 0 else None,
+                        trial_rounds=max(1, int(args.rounds)),
+                        trial_timeout_s=arch_trial_timeout_s,
                     )
                     if not probe_info.get("ok"):
                         print(
@@ -1924,6 +1955,7 @@ def main(argv: list[str] | None = None) -> int:
 
                 results: list[dict[str, Any]] = []
                 oom_pairs: set[tuple[int, int]] = set()
+                timeout_envs: set[int] = set()
                 consecutive_errors = 0
                 printed_detail_errors: set[str] = set()
                 abort_pct = float(args.max_vram_pct) if float(args.max_vram_pct) > 0 else 0.0
@@ -1986,6 +2018,21 @@ def main(argv: list[str] | None = None) -> int:
                         })
                         continue
 
+                    if cand_envs in timeout_envs:
+                        results.append({
+                            **cand,
+                            "status": "skipped_timeout",
+                            "error": f"envs={cand_envs} 시간 초과({arch_trial_timeout_s:.0f}s)로 동일 envs 조합 자동 건너뜀",
+                            "roundsCompleted": 0,
+                            "steadyFps": 0.0,
+                            "warmupFps": 0.0,
+                            "fpsCv": 0.0,
+                            "peakVramMib": 0,
+                            "peakVramPct": 0.0,
+                            "wallSec": 0.0,
+                        })
+                        continue
+
                     print(
                         f"  [{tag} {idx}/{len(candidates)}] 측정 중: envs={cand_envs} minibatch={cand_mb} "
                         f"graph-steps={cand['graph_steps']} ...",
@@ -2019,6 +2066,13 @@ def main(argv: list[str] | None = None) -> int:
                         if res["status"] in ("oom", "vram_exceeded"):
                             consecutive_errors = 0
                             oom_pairs.add((cand_envs, cand_mb))
+                        elif res["status"] == "timeout":
+                            consecutive_errors = 0
+                            timeout_envs.add(cand_envs)
+                            print(
+                                f"    -> envs={cand_envs} 본측정 시간 초과로 동일 envs 남은 조합을 건너뛰고 하위 envs로 내려갑니다.",
+                                flush=True,
+                            )
                         else:
                             tail_lines = res.get("errorTail") or []
                             err_key = res["error"]
