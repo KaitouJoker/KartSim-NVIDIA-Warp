@@ -711,14 +711,38 @@ function estimatePhaseVram(profile, targetMb, bf16, oomPairs) {
   const reason = insufficient ? `실 학습 VRAM 여유 부족 (${(estMib / 1024).toFixed(1)}/${(totalMib / 1024).toFixed(1)} GiB)` : "";
   return { insufficient, estMib: Math.round(estMib), totalMib, estPct: Math.round(estPct * 10) / 10, reason };
 }
-function resolveTrainPhase(phaseId, precisionPref = "auto", ratioOverride = null) {
+function resolveArchGpuProfiles(gp, archId = null) {
+  const archKey = String(archId || S.singleArch || "mlp_82").trim() || "mlp_82";
+  const archsMap = gp && gp.archs && typeof gp.archs === "object" ? gp.archs : null;
+  const hasAnyArchs = Boolean(archsMap && Object.keys(archsMap).length > 0);
+  if (archsMap && archsMap[archKey] && typeof archsMap[archKey] === "object") {
+    return {
+      arch: archKey,
+      fp32: archsMap[archKey].fp32 || null,
+      bf16: archsMap[archKey].bf16 || null,
+      fromArch: true,
+    };
+  }
+  if (archKey === "mlp_82" || !hasAnyArchs) {
+    return {
+      arch: archKey,
+      fp32: (gp && gp.fp32) || null,
+      bf16: (gp && gp.bf16) || null,
+      fromArch: false,
+    };
+  }
+  return { arch: archKey, fp32: null, bf16: null, fromArch: false };
+}
+function resolveTrainPhase(phaseId, precisionPref = "auto", ratioOverride = null, archId = null) {
   const phase = TRAIN_PHASES.find(p => p.id === phaseId) || TRAIN_PHASES[0];
   const gp = S.o?.gpuProfiles || {};
-  const hasBf16 = Boolean(gp.bf16 && Number(gp.bf16.envs) > 0);
-  const hasFp32 = Boolean(gp.fp32 && Number(gp.fp32.envs) > 0);
+  const archProf = resolveArchGpuProfiles(gp, archId);
+  const hasBf16 = Boolean(archProf.bf16 && Number(archProf.bf16.envs) > 0);
+  const hasFp32 = Boolean(archProf.fp32 && Number(archProf.fp32.envs) > 0);
   let precision = precisionPref === "auto" ? phase.defaultPrecision : precisionPref;
   if (precision === "bf16" && !hasBf16 && hasFp32) precision = "fp32";
-  const profile = precision === "bf16" ? (gp.bf16 || gp.fp32 || null) : (gp.fp32 || gp.bf16 || null);
+  if (precision === "fp32" && !hasFp32 && hasBf16) precision = "bf16";
+  const profile = precision === "bf16" ? (archProf.bf16 || archProf.fp32 || null) : (archProf.fp32 || archProf.bf16 || null);
   const envs = profile ? Number(profile.envs) : 0;
   const rollout = profile ? (Number(profile.rollout) || 256) : 256;
   const graphSteps = profile ? Number(profile.graph_steps ?? 64) : 64;
@@ -731,7 +755,8 @@ function resolveTrainPhase(phaseId, precisionPref = "auto", ratioOverride = null
   const oomPairs = (gp.oom && gp.oom[bf16 ? "bf16" : "fp32"]) || [];
   const vram = estimatePhaseVram(profile, minibatch, bf16, oomPairs);
   return {
-    phase, phaseId: phase.id, divisor, ratioOverridden: PHASE_BATCH_RATIOS.includes(Number(ratioOverride)),
+    phase, phaseId: phase.id, arch: archProf.arch, fromArch: archProf.fromArch,
+    divisor, ratioOverridden: PHASE_BATCH_RATIOS.includes(Number(ratioOverride)),
     precision: bf16 ? "bf16" : "fp32",
     bf16, profile, hasProfile: Boolean(profile), hasBf16, hasFp32,
     gpu: gp.gpu || "", envs, rollout, graphSteps, totalSamples, minibatch,
@@ -802,10 +827,11 @@ function phaseMetricsHtml(resolved) {
   </div>`;
 }
 function phaseSummaryText(resolved) {
+  const archTag = resolved.arch ? `[${resolved.arch}] ` : "";
   if (!resolved.hasProfile) {
-    return `${resolved.bf16 ? "BF16" : "FP32"} · GPU 벤치마크 프로파일(gpu-profile.json) 없음 (기본 설정 사용${resolved.lrLabel ? ` · LR ${resolved.lrLabel}` : ""})`;
+    return `${archTag}${resolved.bf16 ? "BF16" : "FP32"} · GPU 벤치마크 프로파일(gpu-profile.json) 없음 (기본 설정 사용${resolved.lrLabel ? ` · LR ${resolved.lrLabel}` : ""})`;
   }
-  return `적용값: ${resolved.bf16 ? "BF16" : "FP32"} · envs=${resolved.envs.toLocaleString()} · minibatch=${resolved.minibatch.toLocaleString()} (1/${resolved.divisor}) · graph=${resolved.graphSteps} · LR ${resolved.lrLabel}`;
+  return `${archTag}적용값: ${resolved.bf16 ? "BF16" : "FP32"} · envs=${resolved.envs.toLocaleString()} · minibatch=${resolved.minibatch.toLocaleString()} (1/${resolved.divisor}) · graph=${resolved.graphSteps} · LR ${resolved.lrLabel}`;
 }
 function applyCustomPhase(phaseId, overrideBf16 = null, overrideDivisor = null) {
   const c = S.custom;
@@ -890,7 +916,7 @@ function renderTrain() {
         return `<option value="${div}" ${resolved.divisor === div ? "selected" : ""}${r.disabled ? " disabled" : ""}>배치 비율 1/${div}${esc(tag)}</option>`;
       }).join("");
       return `<div class="phaseCard">
-        <div class="phaseCardHead"><b>훈련 단계 프리셋 (배치 비율 · 정밀도)</b><span>${esc(resolved.gpu ? `${resolved.gpu} 프로파일 연동` : "gpu-profile.json 동적 연동")}</span></div>
+        <div class="phaseCardHead"><b>훈련 단계 프리셋 (배치 비율 · 정밀도)</b><span>${esc(resolved.gpu ? `${resolved.gpu} · ${resolved.arch} 프로파일 연동` : `${resolved.arch} · gpu-profile.json 동적 연동`)}</span></div>
         <div class="phaseControls">
           <select id="trainPhaseSelect" aria-label="훈련 배치·정밀도 단계">${phaseOpts}</select>
           <select id="trainRatioSelect" aria-label="미니배치 비율">${ratioOpts}</select>
@@ -1139,8 +1165,9 @@ function renderCustom() {
           : resolveTrainPhase(curPhase, curPref, c.ratioDivisor);
         const activeDiv = resolved ? resolved.divisor : null;
         const gp = S.o?.gpuProfiles || {};
-        const hasBf16 = Boolean(gp.bf16 && Number(gp.bf16.envs) > 0);
-        const hasFp32 = Boolean(gp.fp32 && Number(gp.fp32.envs) > 0);
+        const archProf = resolveArchGpuProfiles(gp);
+        const hasBf16 = Boolean(archProf.bf16 && Number(archProf.bf16.envs) > 0);
+        const hasFp32 = Boolean(archProf.fp32 && Number(archProf.fp32.envs) > 0);
         const opts = TRAIN_PHASES.map(p => {
           const r = resolveTrainPhase(p.id, "auto");
           const detail = r.disabled ? ` (${r.vram.reason || "VRAM 부족"})`

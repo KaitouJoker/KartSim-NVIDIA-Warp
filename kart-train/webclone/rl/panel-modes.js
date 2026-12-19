@@ -1041,6 +1041,11 @@ function handleModeChange(event) {
   if (el.id === "customArchSelect") {
     S.singleArch = el.value || "mlp_82";
     localStorage.setItem("panel.singleArch", S.singleArch);
+    if (S.custom && S.custom.phase && S.custom.phase !== "manual" && typeof applyCustomPhase === "function") {
+      applyCustomPhase(S.custom.phase);
+    }
+    if (typeof renderCustom === "function") renderCustom();
+    if (typeof renderTrain === "function") renderTrain();
     renderStorageHint();
     return true;
   }
