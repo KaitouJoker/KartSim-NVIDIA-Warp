@@ -57,25 +57,63 @@ OOM_PATTERNS = (
 
 DEFAULT_PRECISIONS: tuple[str, ...] = ("fp32", "bf16")
 
+DEFAULT_MAX_VRAM_PCT: float = 80.0
+
 BENCHMARK_ARCHS: tuple[dict[str, Any], ...] = (
     {
-        "id": "mlp_82",
-        "label": "MLP (82차원)",
-        "aliases": ("mlp", "mlp_82", "mlp82"),
-        "uses_graph_steps": True,
-        "probe_seed_envs": ((10.5, 1024), (18.5, 2048), (28.5, 4096), (9999.0, 8192)),
-        "probe_hard_max_envs": 131072,
-        "min_envs": 256,
-        "max_probe_minibatch": 4194304,
-        "probe_timeout_s": 90.0,
-        "trial_timeout_s": 180.0,
+        "id": "foundation_xl",
+        "label": "Foundation XL (56.6M)",
+        "aliases": ("foundation_xl", "foundation-xl", "foundation xl", "foundationxl"),
+        "uses_graph_steps": False,
+        "probe_seed_envs": ((10.5, 256), (18.5, 512), (28.5, 1024), (9999.0, 2048)),
+        "probe_hard_max_envs": 16384,
+        "min_envs": 64,
+        "max_probe_minibatch": 524288,
+        "probe_timeout_s": 240.0,
+        "trial_timeout_s": 480.0,
+    },
+    {
+        "id": "foundation_base",
+        "label": "Foundation (18.1M)",
+        "aliases": ("foundation", "foundation_base", "foundation-base", "foundation base"),
+        "uses_graph_steps": False,
+        "probe_seed_envs": ((10.5, 512), (18.5, 1024), (28.5, 2048), (9999.0, 4096)),
+        "probe_hard_max_envs": 16384,
+        "min_envs": 64,
+        "max_probe_minibatch": 524288,
+        "probe_timeout_s": 240.0,
+        "trial_timeout_s": 480.0,
+    },
+    {
+        "id": "pro_137_xl",
+        "label": "Pro 137 XL (137차원 · 768/1024)",
+        "aliases": ("pro_xl", "pro-xl", "pro xl", "pro_137_xl", "pro137xl"),
+        "uses_graph_steps": False,
+        "probe_seed_envs": ((10.5, 2048), (18.5, 4096), (28.5, 8192), (9999.0, 16384)),
+        "probe_hard_max_envs": 32768,
+        "min_envs": 128,
+        "max_probe_minibatch": 1048576,
+        "probe_timeout_s": 180.0,
+        "trial_timeout_s": 360.0,
+    },
+    {
+        "id": "pro_137",
+        "label": "Pro 137 (137차원)",
+        "aliases": ("pro", "pro_137", "pro137"),
+        "uses_graph_steps": False,
+        "probe_seed_envs": ((10.5, 2048), (18.5, 4096), (28.5, 8192), (9999.0, 16384)),
+        "probe_hard_max_envs": 32768,
+        "min_envs": 128,
+        "max_probe_minibatch": 1048576,
+        "probe_timeout_s": 180.0,
+        "trial_timeout_s": 360.0,
     },
     {
         "id": "mlp_82_wide",
         "label": "MLP XL (82차원 · 512×3)",
         "aliases": ("mlp_xl", "mlp-xl", "mlp xl", "mlp_82_wide", "mlp_wide", "mlpxl"),
         "uses_graph_steps": False,
-        "probe_seed_envs": ((10.5, 1024), (18.5, 2048), (28.5, 4096), (9999.0, 8192)),
+        "probe_seed_envs": ((10.5, 16384), (18.5, 32768), (28.5, 65536), (9999.0, 131072)),
         "probe_hard_max_envs": 131072,
         "min_envs": 256,
         "max_probe_minibatch": 2097152,
@@ -83,52 +121,16 @@ BENCHMARK_ARCHS: tuple[dict[str, Any], ...] = (
         "trial_timeout_s": 240.0,
     },
     {
-        "id": "pro_137",
-        "label": "Pro 137 (137차원)",
-        "aliases": ("pro", "pro_137", "pro137"),
-        "uses_graph_steps": False,
-        "probe_seed_envs": ((10.5, 512), (18.5, 1024), (28.5, 2048), (9999.0, 4096)),
-        "probe_hard_max_envs": 32768,
-        "min_envs": 128,
-        "max_probe_minibatch": 1048576,
-        "probe_timeout_s": 180.0,
-        "trial_timeout_s": 360.0,
-    },
-    {
-        "id": "pro_137_xl",
-        "label": "Pro 137 XL (137차원 · 768/1024)",
-        "aliases": ("pro_xl", "pro-xl", "pro xl", "pro_137_xl", "pro137xl"),
-        "uses_graph_steps": False,
-        "probe_seed_envs": ((10.5, 256), (18.5, 512), (28.5, 1024), (9999.0, 2048)),
-        "probe_hard_max_envs": 32768,
-        "min_envs": 128,
-        "max_probe_minibatch": 1048576,
-        "probe_timeout_s": 180.0,
-        "trial_timeout_s": 360.0,
-    },
-    {
-        "id": "foundation_base",
-        "label": "Foundation (18.1M)",
-        "aliases": ("foundation", "foundation_base", "foundation-base", "foundation base"),
-        "uses_graph_steps": False,
-        "probe_seed_envs": ((10.5, 128), (18.5, 256), (28.5, 512), (9999.0, 1024)),
-        "probe_hard_max_envs": 16384,
-        "min_envs": 64,
-        "max_probe_minibatch": 524288,
-        "probe_timeout_s": 240.0,
-        "trial_timeout_s": 480.0,
-    },
-    {
-        "id": "foundation_xl",
-        "label": "Foundation XL (56.6M)",
-        "aliases": ("foundation_xl", "foundation-xl", "foundation xl", "foundationxl"),
-        "uses_graph_steps": False,
-        "probe_seed_envs": ((10.5, 64), (18.5, 128), (28.5, 256), (9999.0, 512)),
-        "probe_hard_max_envs": 16384,
-        "min_envs": 64,
-        "max_probe_minibatch": 524288,
-        "probe_timeout_s": 240.0,
-        "trial_timeout_s": 480.0,
+        "id": "mlp_82",
+        "label": "MLP (82차원)",
+        "aliases": ("mlp", "mlp_82", "mlp82"),
+        "uses_graph_steps": True,
+        "probe_seed_envs": ((10.5, 32768), (18.5, 65536), (28.5, 98304), (9999.0, 131072)),
+        "probe_hard_max_envs": 131072,
+        "min_envs": 256,
+        "max_probe_minibatch": 4194304,
+        "probe_timeout_s": 90.0,
+        "trial_timeout_s": 180.0,
     },
 )
 
@@ -318,9 +320,9 @@ def default_graph_steps_for_arch(arch_id: str, total_gib: float, rollout: int) -
     if not meta["uses_graph_steps"]:
         return [choose_probe_graph_steps(arch_id, rollout)]
     if total_gib <= 18.5:
-        raw = [16, 32, 64]
+        raw = [64, 32, 16]
     else:
-        raw = [32, 64, 128]
+        raw = [128, 64, 32]
     valid = [g for g in raw if g == 0 or (g <= rollout and rollout % g == 0)]
     return valid or [choose_probe_graph_steps(arch_id, rollout)]
 
@@ -336,9 +338,9 @@ def default_matrix_for_vram(
     min_e = int(meta["min_envs"])
     envs = sorted({
         max(min_e, snap_envs(seed // 2, floor=min_e)),
-        max(min_e, snap_envs(seed, floor=min_e)),
-        min(int(meta["probe_hard_max_envs"]), snap_envs(seed * 2, floor=min_e)),
-    })
+        max(min_e, snap_envs(int(seed * 0.75), floor=min_e)),
+        min(int(meta["probe_hard_max_envs"]), snap_envs(seed, floor=min_e)),
+    }, reverse=True)
     max_batch = max(envs) * rollout
     min_batch = min(envs) * rollout
     mb_cap = min(int(meta["max_probe_minibatch"]), max_batch // 4 if max_batch >= 16384 else max_batch)
@@ -373,7 +375,7 @@ def build_calibrated_minibatches(
         pows = [p]
     if len(pows) > max_count:
         pows = pows[-max_count:]
-    return sorted(set(pows))
+    return sorted(set(pows), reverse=True)
 
 
 def calibrate_matrix_from_ceiling(
@@ -395,23 +397,23 @@ def calibrate_matrix_from_ceiling(
     calibrated_max_envs = snap_envs(int(max_vram_envs * scale), floor=min_e, ceiling=max_vram_envs)
 
     if user_envs_list:
-        envs_list = sorted({e for e in user_envs_list if e <= calibrated_max_envs})
+        envs_list = sorted({e for e in user_envs_list if e <= calibrated_max_envs}, reverse=True)
         if not envs_list:
             envs_list = [calibrated_max_envs]
     else:
+        # High-to-low tiers: 100%, 75%, 50% (skipping 25% low-load tier to cut benchmark time)
         raw_levels = (
-            snap_envs(int(calibrated_max_envs * 0.25), floor=min_e, ceiling=calibrated_max_envs),
-            snap_envs(int(calibrated_max_envs * 0.50), floor=min_e, ceiling=calibrated_max_envs),
-            snap_envs(int(calibrated_max_envs * 0.75), floor=min_e, ceiling=calibrated_max_envs),
             calibrated_max_envs,
+            snap_envs(int(calibrated_max_envs * 0.75), floor=min_e, ceiling=calibrated_max_envs),
+            snap_envs(int(calibrated_max_envs * 0.50), floor=min_e, ceiling=calibrated_max_envs),
         )
-        envs_list = sorted({e for e in raw_levels if min_e <= e <= calibrated_max_envs})
+        envs_list = sorted({e for e in raw_levels if min_e <= e <= calibrated_max_envs}, reverse=True)
         if not envs_list:
             envs_list = [calibrated_max_envs]
 
     max_mb_cap = min(int(max_vram_minibatch), max(envs_list) * rollout)
     if user_mb_list:
-        mb_list = sorted({m for m in user_mb_list if m <= max_mb_cap})
+        mb_list = sorted({m for m in user_mb_list if m <= max_mb_cap}, reverse=True)
         if not mb_list:
             mb_list = [choose_probe_minibatch(max(envs_list), rollout, max_mb=max_mb_cap)]
     else:
@@ -420,7 +422,10 @@ def calibrate_matrix_from_ceiling(
         mb_list = build_calibrated_minibatches(envs_list, rollout, max_mb_cap, min_mb=mb_floor, max_count=4)
 
     if user_gs_list:
-        gs_list = [g for g in user_gs_list if g == 0 or (g <= rollout and rollout % g == 0)]
+        gs_list = sorted(
+            {g for g in user_gs_list if g == 0 or (g <= rollout and rollout % g == 0)},
+            reverse=True,
+        )
         if not gs_list:
             gs_list = [choose_probe_graph_steps(arch_id, rollout)]
     else:
@@ -476,11 +481,23 @@ def build_candidates(
 
 
 class VramMonitor:
-    """Polls `nvidia-smi` in the background to capture peak GPU memory usage during a trial."""
+    """Polls `nvidia-smi` in the background to capture peak GPU memory and optionally abort runaway VRAM."""
 
-    def __init__(self, interval_s: float = 0.4) -> None:
+    def __init__(
+        self,
+        interval_s: float = 0.4,
+        *,
+        abort_mib: int = 0,
+        abort_streak: int = 3,
+        on_abort=None,
+    ) -> None:
         self.interval_s = interval_s
         self.peak_mib = 0
+        self.abort_mib = int(abort_mib or 0)
+        self.abort_streak = max(1, int(abort_streak))
+        self.on_abort = on_abort
+        self.aborted = False
+        self._over_count = 0
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._run, daemon=True)
 
@@ -504,6 +521,19 @@ class VramMonitor:
                     used = int(float(out.splitlines()[0].strip()))
                     if used > self.peak_mib:
                         self.peak_mib = used
+                    if self.abort_mib > 0 and not self.aborted:
+                        if used > self.abort_mib:
+                            self._over_count += 1
+                            if self._over_count >= self.abort_streak:
+                                self.aborted = True
+                                if self.on_abort is not None:
+                                    try:
+                                        self.on_abort()
+                                    except Exception:
+                                        pass
+                                return
+                        else:
+                            self._over_count = 0
             except Exception:
                 return
             self._stop.wait(self.interval_s)
@@ -588,6 +618,8 @@ def run_single_trial(
     total_vram_mib: int,
     tmp_root: Path,
     trial_idx: int,
+    *,
+    vram_abort_pct: float = 0.0,
 ) -> dict[str, Any]:
     arch = str(candidate.get("arch") or "mlp_82")
     bf16 = bool(candidate.get("bf16", False))
@@ -618,8 +650,22 @@ def run_single_trial(
     if bf16:
         cmd.append("--bf16")
 
-    monitor = VramMonitor()
-    monitor.start()
+    abort_mib = (
+        int(round(total_vram_mib * (float(vram_abort_pct) / 100.0)))
+        if (total_vram_mib > 0 and float(vram_abort_pct) > 0.0)
+        else 0
+    )
+    proc_holder: list[subprocess.Popen[str] | None] = [None]
+
+    def _kill_proc() -> None:
+        p = proc_holder[0]
+        if p is not None and p.poll() is None:
+            try:
+                p.kill()
+            except Exception:
+                pass
+
+    monitor = VramMonitor(abort_mib=abort_mib, abort_streak=3, on_abort=_kill_proc)
     t0 = time.perf_counter()
     status = "ok"
     error_msg = ""
@@ -627,32 +673,41 @@ def run_single_trial(
     stderr = ""
     rc = 0
     try:
-        proc = subprocess.run(
+        proc = subprocess.Popen(
             cmd,
             cwd=str(HERE),
             env=build_trial_env(),
-            capture_output=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
             text=True,
             encoding="utf-8",
             errors="replace",
-            timeout=timeout_s,
         )
-        rc = proc.returncode
-        stdout = proc.stdout or ""
-        stderr = proc.stderr or ""
-    except subprocess.TimeoutExpired as exc:
-        status = "timeout"
-        error_msg = f"timeout after {timeout_s:.0f}s"
-        stdout = (exc.stdout or "") if isinstance(exc.stdout, str) else ""
-        stderr = (exc.stderr or "") if isinstance(exc.stderr, str) else ""
-        rc = -1
+        proc_holder[0] = proc
+        monitor.start()
+        try:
+            stdout, stderr = proc.communicate(timeout=timeout_s)
+            rc = proc.returncode
+        except subprocess.TimeoutExpired:
+            _kill_proc()
+            try:
+                stdout, stderr = proc.communicate(timeout=5)
+            except Exception:
+                stdout, stderr = "", ""
+            status = "timeout"
+            error_msg = f"timeout after {timeout_s:.0f}s"
+            rc = -1
     finally:
         wall_s = round(time.perf_counter() - t0, 2)
         peak_mib = monitor.stop()
 
     error_tail: list[str] = []
     combined_low = (stdout + "\n" + stderr).lower()
-    if status == "ok" and rc != 0:
+    if monitor.aborted:
+        status = "vram_exceeded"
+        pct_now = round((peak_mib / total_vram_mib) * 100.0, 1) if total_vram_mib > 0 else 0.0
+        error_msg = f"VRAM 상한 초과 조기 중단 ({peak_mib} MiB / {pct_now:.1f}% > {vram_abort_pct:.1f}%)"
+    elif status == "ok" and rc != 0:
         if any(pat in combined_low for pat in OOM_PATTERNS):
             status = "oom"
             error_msg = "CUDA/Warp Out of Memory"
@@ -767,16 +822,30 @@ def probe_vram_ceiling(
             f"  [선측정/{phase_tag}] arch={arch_id} ({prec_u}) envs={envs} minibatch={minibatch} gsteps={gsteps} ...",
             flush=True,
         )
-        res = trial_runner(
-            python_exe,
-            track,
-            cand,
-            probe_rounds,
-            probe_timeout_s,
-            total_mib,
-            tmp_root,
-            9000 + probe_idx,
-        )
+        abort_pct = min(96.0, float(vram_limit_pct) + 4.0) if float(vram_limit_pct) > 0 else 0.0
+        if trial_runner is run_single_trial:
+            res = trial_runner(
+                python_exe,
+                track,
+                cand,
+                probe_rounds,
+                probe_timeout_s,
+                total_mib,
+                tmp_root,
+                9000 + probe_idx,
+                vram_abort_pct=abort_pct,
+            )
+        else:
+            res = trial_runner(
+                python_exe,
+                track,
+                cand,
+                probe_rounds,
+                probe_timeout_s,
+                total_mib,
+                tmp_root,
+                9000 + probe_idx,
+            )
         fits = _probe_fits_vram(res, vram_limit_pct)
         res_summary = {
             "phase": phase_tag,
@@ -807,7 +876,7 @@ def probe_vram_ceiling(
                 else f"{res['status']}: {res.get('error', '')}"
             )
             print(f"    -> 상한 도달/실패 ({reason})", flush=True)
-            if res["status"] not in ("ok", "oom", "timeout"):
+            if res["status"] not in ("ok", "oom", "timeout", "vram_exceeded"):
                 consecutive_non_oom += 1
             else:
                 consecutive_non_oom = 0
@@ -883,21 +952,25 @@ def probe_vram_ceiling(
             "trials": history,
         }
 
-    # Step 1C: Probe maximum VRAM-fitting minibatch at low_ok
+    # Step 1C: Top-down probe for maximum VRAM-fitting minibatch at low_ok (largest -> smallest)
     max_vram_envs = int(low_ok)
     batch = max_vram_envs * rollout
     max_vram_mb = int(best_ok_res["minibatch"])
     mb_upper = min(mb_cap, batch // 2 if batch >= 8192 else batch)
+    cand_mbs: list[int] = []
     cur_mb = max_vram_mb * 2
-    while cur_mb <= mb_upper and consecutive_non_oom < 2:
+    while cur_mb <= mb_upper:
         if batch % cur_mb == 0:
-            r = _run_probe(max_vram_envs, cur_mb, "mb-up")
-            if _probe_fits_vram(r, vram_limit_pct):
-                max_vram_mb = cur_mb
-                best_ok_res = r
-            else:
-                break
+            cand_mbs.append(cur_mb)
         cur_mb *= 2
+    for test_mb in reversed(cand_mbs):
+        if consecutive_non_oom >= 2:
+            break
+        r = _run_probe(max_vram_envs, test_mb, "mb-down")
+        if _probe_fits_vram(r, vram_limit_pct):
+            max_vram_mb = test_mb
+            best_ok_res = r
+            break
 
     return {
         "arch": arch_id,
@@ -915,8 +988,8 @@ def probe_vram_ceiling(
     }
 
 
-def evaluate_results(results: list[dict[str, Any]], max_vram_pct: float = 92.0) -> list[dict[str, Any]]:
-    """Score and rank trials. Higher composite score is better."""
+def evaluate_results(results: list[dict[str, Any]], max_vram_pct: float = DEFAULT_MAX_VRAM_PCT) -> list[dict[str, Any]]:
+    """Score and rank trials. Strictly disqualifies trials exceeding max_vram_pct."""
     evaluated: list[dict[str, Any]] = []
     for item in results:
         row = dict(item)
@@ -928,18 +1001,17 @@ def evaluate_results(results: list[dict[str, Any]], max_vram_pct: float = 92.0) 
             continue
 
         vram_pct = float(row.get("peakVramPct") or 0.0)
-        if vram_pct > 95.0:
+        if vram_pct > max_vram_pct:
             row["eligible"] = False
             row["score"] = 0.0
-            row["note"] = f"VRAM 과다 ({vram_pct:.1f}% > 95%)"
+            row["note"] = f"VRAM 상한 초과 ({vram_pct:.1f}% > {max_vram_pct:.1f}%)"
             evaluated.append(row)
             continue
 
-        vram_factor = 1.0 if vram_pct <= max_vram_pct else max(0.85, 1.0 - (vram_pct - max_vram_pct) * 0.03)
         stability_factor = max(0.92, 1.0 - min(0.25, float(row.get("fpsCv") or 0.0)) * 0.25)
         row["eligible"] = True
-        row["score"] = round(row["steadyFps"] * vram_factor * stability_factor, 1)
-        row["note"] = "안전" if vram_pct <= max_vram_pct else f"VRAM 주의 ({vram_pct:.1f}%)"
+        row["score"] = round(row["steadyFps"] * stability_factor, 1)
+        row["note"] = "안전"
         evaluated.append(row)
 
     evaluated.sort(key=lambda r: (r["eligible"], r["score"], r["steadyFps"]), reverse=True)
@@ -1372,7 +1444,24 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--graph-steps-list", default="", help="테스트할 --graph-steps 쉼표 구분 목록 (비우면 아키텍처별 자동 선택)")
     ap.add_argument("--rounds", type=int, default=6, help="본 매트릭스 조합당 PPO 라운드 수 (1라운드는 워밍업 제외, 기본: 6)")
     ap.add_argument("--timeout", type=float, default=0.0, help="조합당 최대 제한 시간(초, 0=모델별 자동: MLP 180s / MLP XL 240s / Pro 360s / Foundation 480s)")
-    ap.add_argument("--max-vram-pct", type=float, default=92.0, help="안전 VRAM 상한 백분율 (선 측정 및 평가 기준, 기본: 92.0)")
+    ap.add_argument(
+        "--max-vram-pct",
+        type=float,
+        default=DEFAULT_MAX_VRAM_PCT,
+        help="안전 VRAM 상한 백분율 (실학습 시 15~20%% 추가 VRAM 여유 확보, 기본: 80.0)",
+    )
+    ap.add_argument(
+        "--early-stop",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="본 측정(고부하->저부하 역순)에서 하위 envs 최고 FPS가 상위 대비 하락 시 더 낮은 envs 자동 건너뛰기 (기본: 켜짐)",
+    )
+    ap.add_argument(
+        "--early-stop-ratio",
+        type=float,
+        default=0.97,
+        help="조기 중단 기준 비율 (하위 envs 최고 FPS < 전체 최고 FPS * 비율이면 중단, 기본: 0.97)",
+    )
     ap.add_argument(
         "--vram-probe",
         action=argparse.BooleanOptionalAction,
@@ -1569,16 +1658,44 @@ def main(argv: list[str] | None = None) -> int:
                 )
 
                 results: list[dict[str, Any]] = []
-                oom_envs_ceiling: int | None = None
+                oom_pairs: set[tuple[int, int]] = set()
                 consecutive_errors = 0
                 printed_detail_errors: set[str] = set()
+                abort_pct = min(96.0, float(args.max_vram_pct) + 4.0) if float(args.max_vram_pct) > 0 else 0.0
+                best_overall_fps = 0.0
+                current_tier_envs: int | None = None
+                current_tier_best_fps = 0.0
+                early_stop_triggered = False
+                early_stop_msg = ""
 
                 for idx, cand in enumerate(candidates, 1):
-                    if args.prune_oom and oom_envs_ceiling is not None and cand["envs"] >= oom_envs_ceiling:
+                    cand_envs = int(cand["envs"])
+                    cand_mb = int(cand["minibatch"])
+                    if current_tier_envs is not None and cand_envs < current_tier_envs:
+                        if (
+                            args.early_stop
+                            and best_overall_fps > 0.0
+                            and current_tier_best_fps < best_overall_fps * float(args.early_stop_ratio)
+                        ):
+                            early_stop_triggered = True
+                            early_stop_msg = (
+                                f"envs={current_tier_envs} 최고 FPS({current_tier_best_fps:.1f}) < "
+                                f"상위 최고 FPS({best_overall_fps:.1f})×{float(args.early_stop_ratio):.2f}로 "
+                                f"하위 envs 자동 건너뜀"
+                            )
+                            print(f"  [조기 중단] {tag}: {early_stop_msg}", flush=True)
+                        if current_tier_best_fps > best_overall_fps:
+                            best_overall_fps = current_tier_best_fps
+                        current_tier_envs = cand_envs
+                        current_tier_best_fps = 0.0
+                    elif current_tier_envs is None:
+                        current_tier_envs = cand_envs
+
+                    if early_stop_triggered:
                         results.append({
                             **cand,
-                            "status": "skipped_oom",
-                            "error": f"envs>={oom_envs_ceiling} OOM으로 자동 건너뜀",
+                            "status": "skipped_early_stop",
+                            "error": early_stop_msg,
                             "roundsCompleted": 0,
                             "steadyFps": 0.0,
                             "warmupFps": 0.0,
@@ -1588,8 +1705,24 @@ def main(argv: list[str] | None = None) -> int:
                             "wallSec": 0.0,
                         })
                         continue
+
+                    if args.prune_oom and (cand_envs, cand_mb) in oom_pairs:
+                        results.append({
+                            **cand,
+                            "status": "skipped_oom",
+                            "error": f"envs={cand_envs}, mb={cand_mb} OOM/VRAM 초과로 자동 건너뜀",
+                            "roundsCompleted": 0,
+                            "steadyFps": 0.0,
+                            "warmupFps": 0.0,
+                            "fpsCv": 0.0,
+                            "peakVramMib": 0,
+                            "peakVramPct": 0.0,
+                            "wallSec": 0.0,
+                        })
+                        continue
+
                     print(
-                        f"  [{tag} {idx}/{len(candidates)}] 측정 중: envs={cand['envs']} minibatch={cand['minibatch']} "
+                        f"  [{tag} {idx}/{len(candidates)}] 측정 중: envs={cand_envs} minibatch={cand_mb} "
                         f"graph-steps={cand['graph_steps']} ...",
                         flush=True,
                     )
@@ -1602,21 +1735,25 @@ def main(argv: list[str] | None = None) -> int:
                         gpu["totalMib"],
                         tmp_root,
                         set_num * 1000 + idx,
+                        vram_abort_pct=abort_pct,
                     )
                     results.append(res)
                     if res["status"] == "ok":
                         consecutive_errors = 0
+                        vram_ok = float(res.get("peakVramPct") or 0.0) <= float(args.max_vram_pct)
+                        if vram_ok and float(res["steadyFps"]) > current_tier_best_fps:
+                            current_tier_best_fps = float(res["steadyFps"])
+                        vram_tag = "" if vram_ok else f" [VRAM>{args.max_vram_pct:.0f}% 탈락]"
                         print(
                             f"    -> 안정 FPS={res['steadyFps']:.1f} | 피크 VRAM={res['peakVramMib']} MiB ({res['peakVramPct']:.1f}%) "
-                            f"| 소요={res['wallSec']:.1f}s",
+                            f"| 소요={res['wallSec']:.1f}s{vram_tag}",
                             flush=True,
                         )
                     else:
                         print(f"    -> 실패 ({res['status']}): {res['error']}", flush=True)
-                        if res["status"] == "oom":
+                        if res["status"] in ("oom", "vram_exceeded"):
                             consecutive_errors = 0
-                            if oom_envs_ceiling is None or cand["envs"] < oom_envs_ceiling:
-                                oom_envs_ceiling = cand["envs"]
+                            oom_pairs.add((cand_envs, cand_mb))
                         else:
                             tail_lines = res.get("errorTail") or []
                             err_key = res["error"]
