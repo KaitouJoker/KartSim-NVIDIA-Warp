@@ -800,7 +800,7 @@ def keys_export(name):
         seconds = job_best_seconds(row)
         raw_job = hub_data()["jobs"].get(name)
         cached_fg = model_store.output_path(name, "best_fingering.json", job=raw_job, runs_dir=farm.RUNS)
-        if cached_fg.is_file() and row.get("arch", "mlp_82").startswith(("pro_", "foundation_")):
+        if cached_fg.is_file() and not _arch_supports_live_driver(row.get("arch", "mlp_82")):
             data = json.loads(cached_fg.read_text("utf-8"))
         else:
             try:
@@ -814,7 +814,7 @@ def keys_export(name):
                 scratch = Path(scratch)
                 snapshot, driver, output = scratch / "best.pt", scratch / "driver.json", scratch / "keys.json"
                 snapshot.write_bytes(model)  # a copy: training may replace the file meanwhile
-                if row.get("arch", "mlp_82").startswith(("pro_", "foundation_")):
+                if not _arch_supports_live_driver(row.get("arch", "mlp_82")):
                     race_cmd = [
                         sys.executable, "-X", "utf8", "-u", str(HERE / "train.py"),
                         "--map", row["map"], "--kart", str(row["kart"]), "--race", "--init", str(snapshot),
@@ -2165,6 +2165,111 @@ def export_task_driver(model, out, track, name, laps, kart, source, seconds, rac
     })
 
 
+_REPLAY_INPUT_KEYS = ["up", "down", "left", "right", "drift", "boost", "exceed"]
+
+
+def _arch_supports_live_driver(arch):
+    key = str(arch or "mlp_82").strip() or "mlp_82"
+    try:
+        return bool(model_registry.get_backbone(key).supports_live_driver)
+    except Exception:
+        return key in ("mlp_82", "mlp_82_wide")
+
+
+def _inputs_from_trajectory(traj_data, tick_ms, max_ticks, repeat):
+    """Convert a fingering trajectory JSON into kart-race `inputs` format for the replay player."""
+    ticks_list = traj_data.get("ticks") if isinstance(traj_data, dict) else None
+    if not isinstance(ticks_list, list) or not ticks_list:
+        return None
+    tick_ms = max(1, int(tick_ms or 100))
+    max_ticks = max(0, int(max_ticks or 0))
+    per_frame = {}
+    for row in ticks_list:
+        if not isinstance(row, dict):
+            continue
+        keys = row.get("keys")
+        if not isinstance(keys, dict):
+            continue
+        t_ms = row.get("timeMs")
+        if not isinstance(t_ms, (int, float)):
+            continue
+        frame_tick = min(max_ticks, max(0, int(round(float(t_ms) / tick_ms))))
+        mask = 0
+        for bit, key in enumerate(_REPLAY_INPUT_KEYS):
+            if keys.get(key):
+                mask |= (1 << bit)
+        per_frame[frame_tick] = mask
+    changes = []
+    held = 0
+    for frame_tick in sorted(per_frame):
+        mask = per_frame[frame_tick]
+        if mask != held:
+            held = mask
+            changes.append([frame_tick, mask])
+    return {
+        "keys": list(_REPLAY_INPUT_KEYS),
+        "slots": [{"repeat": max(1, int(repeat or frequency.DEFAULT_REPEAT)), "changes": changes}],
+    }
+
+
+def _build_unified_job_replay(task, row, snapshot, output, track_name, laps, label):
+    """Record a solo KSV via train.py --race for non-live-policy backbones and convert to kart-race JSON."""
+    scratch = output.parent
+    ksv_out = scratch / "solo.ksv"
+    traj_out = scratch / "keys.json"
+    merged_ksv = scratch / "merged.ksv"
+    summary_out = scratch / "summary.json"
+    arch = str(row.get("arch") or "").strip()
+    repeat = int(row.get("repeat") or frequency.DEFAULT_REPEAT)
+    task["text"] = f"{label} 모델({arch or '통합'})로 솔로 타임어택 리플레이를 녹화하는 중입니다..."
+    race_cmd = [
+        sys.executable, "-X", "utf8", "-u", str(HERE / "train.py"),
+        "--map", row["map"], "--kart", str(row["kart"]), "--race", "--init", str(snapshot),
+        "--repeat", str(repeat),
+        "--ksv", str(ksv_out), "--ksv-name", str(row["name"])[:64],
+        "--trajectory", str(traj_out),
+        *race_options.cli_args(*row_race(row)),
+    ]
+    if arch:
+        race_cmd.extend(["--arch", arch])
+    env = {**os.environ, "KART_KSV_PARTIAL": "1"}
+    done = subprocess.run(
+        race_cmd, cwd=HERE, env=env, capture_output=True, text=True,
+        encoding="utf-8", errors="replace", timeout=600,
+    )
+    if done.returncode != 0 or not ksv_out.is_file() or not ksv_out.stat().st_size:
+        detail = (done.stdout + done.stderr).strip()[-2200:]
+        raise RuntimeError("경기 리플레이 녹화에 실패했습니다." + (f"\n{detail}" if detail else ""))
+    task["text"] = "녹화된 리플레이를 관전용 경기 형식으로 변환하는 중입니다..."
+    merge_cmd = [
+        spectate._node(), str(spectate.bundle()),
+        "--input", str(ksv_out), "--label", str(row["name"]),
+        "--player", str(row["name"])[:64],
+        "--ksv", str(merged_ksv), "--race", str(output), "--summary", str(summary_out),
+        "--laps", str(laps), "--track-name", track_name,
+        "--kart", str(int(row["kart"])), "--kart-name", live_tools.kart_name(int(row["kart"]))[:64],
+    ]
+    merged = subprocess.run(
+        merge_cmd, cwd=config.CLIENT, capture_output=True, text=True,
+        encoding="utf-8", errors="replace", timeout=180,
+    )
+    if merged.returncode != 0 or not output.is_file():
+        detail = (merged.stdout + merged.stderr).strip()[-2200:]
+        raise RuntimeError("리플레이 형식 변환에 실패했습니다." + (f"\n{detail}" if detail else ""))
+    race = json.loads(output.read_text("utf-8"))
+    meta = race.setdefault("metadata", {})
+    meta.setdefault("track", {})["id"] = row["map"]
+    if traj_out.is_file():
+        try:
+            traj_data = json.loads(traj_out.read_text("utf-8"))
+            inputs = _inputs_from_trajectory(traj_data, meta.get("tickMs", 100), meta.get("ticks", 0), repeat)
+            if inputs is not None:
+                race["inputs"] = inputs
+        except (OSError, ValueError):
+            pass
+    return race
+
+
 def build_job_replay(task, row, model, seconds, force=False, source="best", model_note=""):
     """Race one task's best model and publish the result into the replay library."""
     label = REPLAY_LABELS.get(source, "경기")
@@ -2191,19 +2296,27 @@ def build_job_replay(task, row, model, seconds, force=False, source="best", mode
                       "name": final.stem, "cached": True, "source": source, "keys": True}
             task["replay"] = replay
             return {"ok": True, "text": f"{row['name']}: 기존 {label} 리플레이가 있어 캐시된 기록을 바로 엽니다."}
-        task["text"] = f"{label} 모델을 경기용 AI 드라이버로 내보내는 중..."
-        export_task_driver(snapshot, driver, row["map"], track_name, laps,
-                           row["kart"], row["name"], seconds if seconds is not None else 0.0, row_race(row))
-        task["text"] = "솔로 타임어택 리플레이를 생성하는 중입니다. 보통 10여 초 정도 걸립니다..."
-        done = subprocess.run([
-            sys.executable, "-X", "utf8", "-u", str(config.BENCH / "race_probe.py"),
-            "--driver", str(driver), "--out", str(output), "--seconds", f"{JOB_REPLAY_SECONDS:g}", "--racers", "1",
-            "--no-collisions", "--no-slipstream", "--no-catchup", "--faithful",
-        ], cwd=config.BENCH, capture_output=True, text=True, encoding="utf-8", errors="replace")
-        if done.returncode != 0 or not output.is_file():
-            detail = (done.stdout + done.stderr).strip()[-2200:]
-            raise RuntimeError("경기 리플레이 생성에 실패했습니다." + (f"\n{detail}" if detail else ""))
-        race = json.loads(output.read_text("utf-8"))
+        use_unified = not _arch_supports_live_driver(row.get("arch", "mlp_82"))
+        if not use_unified:
+            task["text"] = f"{label} 모델을 경기용 AI 드라이버로 내보내는 중..."
+            try:
+                export_task_driver(snapshot, driver, row["map"], track_name, laps,
+                                   row["kart"], row["name"], seconds if seconds is not None else 0.0, row_race(row))
+            except (ValueError, SystemExit):
+                use_unified = True
+        if use_unified:
+            race = _build_unified_job_replay(task, row, snapshot, output, track_name, laps, label)
+        else:
+            task["text"] = "솔로 타임어택 리플레이를 생성하는 중입니다. 보통 10여 초 정도 걸립니다..."
+            done = subprocess.run([
+                sys.executable, "-X", "utf8", "-u", str(config.BENCH / "race_probe.py"),
+                "--driver", str(driver), "--out", str(output), "--seconds", f"{JOB_REPLAY_SECONDS:g}", "--racers", "1",
+                "--no-collisions", "--no-slipstream", "--no-catchup", "--faithful",
+            ], cwd=config.BENCH, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600)
+            if done.returncode != 0 or not output.is_file():
+                detail = (done.stdout + done.stderr).strip()[-2200:]
+                raise RuntimeError("경기 리플레이 생성에 실패했습니다." + (f"\n{detail}" if detail else ""))
+            race = json.loads(output.read_text("utf-8"))
         metadata = race.get("metadata") or {}
         race_track = (metadata.get("track") or {}).get("id", "")
         if race.get("format") != "kart-race" or race_track.lower() != row["map"].lower() or \
@@ -3136,7 +3249,7 @@ def background(key, title, *args, script=None, success_text=None, failure_text=N
     def work():
         try:
             result = work_fn(task) if work_fn else run(*args, script=script) if script else run(*args)
-        except Exception as error:
+        except (Exception, SystemExit) as error:
             result = {"ok": False, "text": str(error)}
         text = success_text if result["ok"] and success_text else (
             f"{failure_text}\n{result['text']}" if not result["ok"] and failure_text else result["text"])

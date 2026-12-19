@@ -39,14 +39,14 @@ def export(model, out, track, name, laps, seconds, source, extra=None):
     state = ckpt["policy"]
     indices = _actor_layer_indices(state)
     if not indices:
-        raise SystemExit(f"{model} does not contain sequential MLP actor layers compatible with live-policy.ts")
+        raise ValueError(f"{model} does not contain sequential MLP actor layers compatible with live-policy.ts")
     layers = []
     for index in indices:  # Linear, Tanh, ..., Linear (supports both 256x2 mlp_82 and 512x3 mlp_82_wide)
         weight, bias = state[f"actor.{index}.weight"], state[f"actor.{index}.bias"]
         layers.append({"rows": weight.shape[0], "cols": weight.shape[1], "w": packed(weight), "b": packed(bias)})
     obs_dim = layers[0]["cols"]
     if layers[-1]["rows"] != sum(heads) or state["obs_mean"].shape[0] != obs_dim:
-        raise SystemExit(f"{model} is not a driver this page understands (outputs {layers[-1]['rows']}, inputs {obs_dim})")
+        raise ValueError(f"{model} is not a driver this page understands (outputs {layers[-1]['rows']}, inputs {obs_dim})")
     # the same expression as Policy.norm(), evaluated in 32-bit like the trainer does
     scale = state["obs_var"].sqrt() + 1e-6
     file = {"format": 1, "track": track, "name": name, "laps": int(laps), "seconds": round(float(seconds), 3),
@@ -84,7 +84,10 @@ def main():
     ap.add_argument("--seconds", type=float, required=True, help="the time of this model's deterministic race in training")
     ap.add_argument("--source", default="", help="the training job the model came from")
     args = ap.parse_args()
-    file = export(args.model, args.out, args.track, args.name or args.track, args.laps, args.seconds, args.source)
+    try:
+        file = export(args.model, args.out, args.track, args.name or args.track, args.laps, args.seconds, args.source)
+    except ValueError as error:
+        raise SystemExit(str(error)) from None
     print(f"RESULT wrote {args.out}: {file['track']} {file['seconds']:.3f} s, {file['obsDim']} inputs, "
           f"{'-'.join(str(layer['rows']) for layer in file['layers'])}, decides every {file['repeat']} ticks")
 
