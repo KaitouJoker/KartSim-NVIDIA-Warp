@@ -19,7 +19,9 @@ from foundation_model import (
     OBS_SCHEMA_NATIVE,
     KartFoundationPolicy,
 )
+from pro_gru_model import ProGruLitePolicy
 from pro_model import CRITIC_LOSS_MODES, DEFAULT_WINDOW, PRO_OBS_DIM, ProPolicy, hl_gauss_probs
+from resmlp_model import ResMlpPolicy
 
 
 class WideMlpPolicy(nn.Module):
@@ -156,6 +158,8 @@ class BackboneSpec:
     default_window: int = DEFAULT_WINDOW
     is_foundation: bool = False
     foundation_obs: bool = False
+    uses_recurrent: bool = False
+    recurrent_hidden_dim: int = 0
 
     def public_dict(self) -> dict[str, Any]:
         return {
@@ -164,6 +168,7 @@ class BackboneSpec:
             "description": self.description,
             "obsDim": self.obs_dim,
             "usesWindow": self.uses_window,
+            "usesRecurrent": self.uses_recurrent,
             "defaultWindow": self.default_window if self.uses_window else 1,
             "proObs": self.pro_obs,
             "foundationObs": self.foundation_obs,
@@ -214,6 +219,12 @@ def infer_arch(ckpt: dict) -> str:
     if "actor.slots" in state or ckpt.get("foundation_version"):
         d_model = int(state["actor.slots"].shape[1]) if "actor.slots" in state else 384
         return "foundation_xl" if d_model >= 512 else "foundation_base"
+    if "actor_gru.weight_ih_l0" in state:
+        return "pro_137_gru_lite"
+    if "actor_blocks.0.fc1.weight" in state or "actor_blocks.0.fc1.base.weight" in state:
+        if "critic_head_short.0.weight" in state:
+            return "resmlp_82_twin"
+        return "resmlp_82_silu"
     if "actor_body.stem.0.weight" in state or ckpt.get("pro_version"):
         actor_dim = int(state["actor_head.weight"].shape[1]) if "actor_head.weight" in state else 512
         return "pro_137_xl" if actor_dim >= 768 else "pro_137"
@@ -312,6 +323,39 @@ def _build_mlp_82_wide(heads: Sequence[int], reverse_start: bool = False, **kwar
     return WideMlpPolicy(82, heads=list(heads), hidden_dim=512, reverse_start=reverse_start, **_critic_kwargs(kwargs))
 
 
+def _build_resmlp_82_silu(heads: Sequence[int], reverse_start: bool = False, **_kwargs) -> nn.Module:
+    return ResMlpPolicy(
+        obs_dim=82,
+        heads=list(heads),
+        actor_dim=384,
+        critic_dim=512,
+        num_blocks=4,
+        twin_critic=False,
+        reverse_start=reverse_start,
+    )
+
+
+def _build_resmlp_82_twin(heads: Sequence[int], reverse_start: bool = False, **_kwargs) -> nn.Module:
+    return ResMlpPolicy(
+        obs_dim=82,
+        heads=list(heads),
+        actor_dim=384,
+        critic_dim=512,
+        num_blocks=4,
+        twin_critic=True,
+        reverse_start=reverse_start,
+    )
+
+
+def _build_pro_137_gru_lite(heads: Sequence[int], reverse_start: bool = False, **_kwargs) -> nn.Module:
+    return ProGruLitePolicy(
+        obs_dim=PRO_OBS_DIM,
+        heads=list(heads),
+        hidden_dim=384,
+        reverse_start=reverse_start,
+    )
+
+
 def _build_pro_137(heads: Sequence[int], window: int = DEFAULT_WINDOW, reverse_start: bool = False, **kwargs) -> nn.Module:
     return ProPolicy(
         obs_dim=PRO_OBS_DIM,
@@ -400,6 +444,53 @@ register_backbone(BackboneSpec(
     params_hint="~1.18M",
     recommended_for=("single", "base", "lora"),
     builder=_build_mlp_82_wide,
+))
+
+register_backbone(BackboneSpec(
+    id="resmlp_82_silu",
+    label="잔차 MLP (82차원 · SiLU)",
+    description="Pre-LayerNorm SiLU 4블록 잔차 MLP(Actor 384 / Critic 512)로 82차원 단일 프레임 환경에서 가소성 손실을 줄이고 안정적으로 수렴합니다.",
+    obs_dim=82,
+    uses_window=False,
+    pro_obs=False,
+    twin_critic=False,
+    min_repress_ticks=0,
+    supports_live_driver=False,
+    params_hint="~1.5M",
+    recommended_for=("single", "base", "lora"),
+    builder=_build_resmlp_82_silu,
+))
+
+register_backbone(BackboneSpec(
+    id="resmlp_82_twin",
+    label="잔차 MLP Twin-Gamma (82차원 · SiLU)",
+    description="Pre-LayerNorm SiLU 4블록 잔차 MLP에 단기(γ=0.995)·장기(γ=0.9992) Twin-Gamma Critic을 결합해 82차원 고속 학습과 장기 라인 최적화를 동시에 지원합니다.",
+    obs_dim=82,
+    uses_window=False,
+    pro_obs=False,
+    twin_critic=True,
+    min_repress_ticks=0,
+    supports_live_driver=False,
+    params_hint="~1.6M",
+    recommended_for=("single", "base", "lora"),
+    builder=_build_resmlp_82_twin,
+))
+
+register_backbone(BackboneSpec(
+    id="pro_137_gru_lite",
+    label="Pro 경량 GRU (137차원)",
+    description="137차원 PRO 관측을 고유상태·라이다·원거리 게이트로 분리 인코딩하고 경량 1층 GRU(384)와 Twin-Gamma Critic, ≥160ms 키 쿨다운 마스크를 결합한 시계열 모델입니다.",
+    obs_dim=PRO_OBS_DIM,
+    uses_window=False,
+    uses_recurrent=True,
+    recurrent_hidden_dim=384,
+    pro_obs=True,
+    twin_critic=True,
+    min_repress_ticks=10,
+    supports_live_driver=False,
+    params_hint="~2.1M",
+    recommended_for=("single", "base", "lora"),
+    builder=_build_pro_137_gru_lite,
 ))
 
 register_backbone(BackboneSpec(

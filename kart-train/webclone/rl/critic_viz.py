@@ -30,6 +30,7 @@ def extract_critic_step(
     *,
     is_foundation: bool = False,
     hvalid_t: Any = None,
+    hidden_t: Any = None,
 ) -> dict[str, Any]:
     """Evaluate policy critic at the current step (batch size 1) without gradients.
 
@@ -59,11 +60,19 @@ def extract_critic_step(
                 out["pred_value"] = float(val.reshape(-1)[0].item())
                 return out
 
-            if win_t is not None and hasattr(policy, "norm_obs_and_win") and hasattr(policy, "critic_body"):
+            if getattr(policy, "uses_recurrent", False) and hasattr(policy, "value_step"):
+                h_in = hidden_t if hidden_t is not None else policy.init_hidden(obs_t.shape[0], obs_t.device)
+                raw_critic = policy.value_step(obs_t, h_in)
+                is_twin = bool(getattr(policy, "twin_critic", True))
+            elif win_t is not None and hasattr(policy, "norm_obs_and_win") and hasattr(policy, "critic_body"):
                 # ProPolicy (pro_137 / pro_137_xl): Twin-Gamma [V_short, V_long]
                 n_obs, n_win = policy.norm_obs_and_win(obs_t, win_t)
                 raw_critic = policy.critic_head(policy.critic_body(n_obs, n_win))
                 is_twin = True
+            elif hasattr(policy, "value") and hasattr(policy, "critic_stem"):
+                # ResMlpPolicy (resmlp_82_silu / resmlp_82_twin)
+                raw_critic = policy.value(obs_t)
+                is_twin = bool(getattr(policy, "twin_critic", False))
             elif hasattr(policy, "norm") and hasattr(policy, "critic"):
                 # train.Policy (mlp_82) or WideMlpPolicy
                 raw_critic = policy.critic(policy.norm(obs_t))
@@ -124,7 +133,7 @@ def extract_policy_critic_meta(policy: Any) -> dict[str, Any]:
         "critic_vmax": None,
         "critic_sigma": float(getattr(policy, "critic_sigma", 0.0)),
         "bin_centers": None,
-        "twin_critic": bool(getattr(policy, "critic_head", None) is not None and hasattr(policy, "norm_obs_and_win")),
+        "twin_critic": bool(getattr(policy, "twin_critic", False) or (getattr(policy, "critic_head", None) is not None and hasattr(policy, "norm_obs_and_win"))),
     }
     if critic_loss == "hl_gauss" and hasattr(policy, "critic_edges") and hasattr(policy, "critic_centers"):
         edges = policy.critic_edges.detach().float().cpu().tolist()

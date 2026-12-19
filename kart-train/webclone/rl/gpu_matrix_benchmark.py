@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """GPU Matrix Benchmark, VRAM Ceiling Calibrator & Auto-Applier for KartSim Warp RL Training.
 
-Supports all 6 registered model backbones (`mlp_82`, `mlp_82_wide`, `pro_137`, `pro_137_xl`,
-`foundation_base`, `foundation_xl`) across BOTH FP32 and BF16 precisions in a two-phase workflow:
+Supports all 9 registered model backbones (`mlp_82`, `mlp_82_wide`, `resmlp_82_silu`, `resmlp_82_twin`,
+`pro_137_gru_lite`, `pro_137`, `pro_137_xl`, `foundation_base`, `foundation_xl`) across BOTH FP32 and BF16 precisions in a two-phase workflow:
   Phase 1 (VRAM Ceiling Pre-Measurement):
     Probes each (model, precision) pair with fast trials to find the maximum (`envs`, `minibatch`)
     that fits within the GPU's VRAM limit without OOM.
@@ -106,6 +106,42 @@ BENCHMARK_ARCHS: tuple[dict[str, Any], ...] = (
         "probe_hard_max_envs": 65536,
         "min_envs": 128,
         "max_probe_minibatch": 2097152,
+        "probe_timeout_s": 300.0,
+        "trial_timeout_s": 300.0,
+    },
+    {
+        "id": "pro_137_gru_lite",
+        "label": "Pro 경량 GRU (137차원)",
+        "aliases": ("pro_gru", "pro-gru", "pro_137_gru_lite", "pro_gru_lite", "gru_lite", "gru"),
+        "uses_graph_steps": False,
+        "probe_seed_envs": ((10.5, 1024), (18.5, 2048), (28.5, 4096), (9999.0, 8192)),
+        "probe_hard_max_envs": 65536,
+        "min_envs": 128,
+        "max_probe_minibatch": 2097152,
+        "probe_timeout_s": 300.0,
+        "trial_timeout_s": 300.0,
+    },
+    {
+        "id": "resmlp_82_twin",
+        "label": "잔차 MLP Twin-Gamma (82차원 · SiLU)",
+        "aliases": ("resmlp_twin", "resmlp-twin", "resmlp_82_twin", "res_twin"),
+        "uses_graph_steps": False,
+        "probe_seed_envs": ((10.5, 8192), (18.5, 16384), (28.5, 32768), (9999.0, 65536)),
+        "probe_hard_max_envs": 262144,
+        "min_envs": 256,
+        "max_probe_minibatch": 4194304,
+        "probe_timeout_s": 300.0,
+        "trial_timeout_s": 300.0,
+    },
+    {
+        "id": "resmlp_82_silu",
+        "label": "잔차 MLP (82차원 · SiLU)",
+        "aliases": ("resmlp", "resmlp_silu", "resmlp-silu", "resmlp_82_silu", "res_silu"),
+        "uses_graph_steps": False,
+        "probe_seed_envs": ((10.5, 8192), (18.5, 16384), (28.5, 32768), (9999.0, 65536)),
+        "probe_hard_max_envs": 262144,
+        "min_envs": 256,
+        "max_probe_minibatch": 4194304,
         "probe_timeout_s": 300.0,
         "trial_timeout_s": 300.0,
     },
@@ -1701,14 +1737,15 @@ def apply_from_saved_report(select_rank: int | None = None, auto_apply: bool = F
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap = argparse.ArgumentParser(
-        description="KartSim 모델·정밀도별(FP32/BF16 · MLP/MLP XL/Pro 137/Pro 137 XL/Foundation/Foundation XL) VRAM 선 측정 및 GPU 매트릭스 벤치마크 도구"
+        description="KartSim 모델·정밀도별(FP32/BF16 · 9종 전체 백본) VRAM 선 측정 및 GPU 매트릭스 벤치마크 도구"
     )
     ap.add_argument(
         "--archs",
         default="",
         help=(
-            "벤치마크할 모델 목록(번호 1~6, 범위 1-3, 쉼표 구분 또는 all; 미지정+대화형 실행 시 1~6 선택 메뉴 표시. "
-            "1:foundation_xl, 2:foundation_base, 3:pro_137_xl, 4:pro_137, 5:mlp_82_wide, 6:mlp_82)"
+            "벤치마크할 모델 목록(번호 1~9, 범위 5-7, 쉼표 구분 또는 all; 미지정+대화형 실행 시 1~9 선택 메뉴 표시. "
+            "1:foundation_xl, 2:foundation_base, 3:pro_137_xl, 4:pro_137, 5:pro_137_gru_lite, "
+            "6:resmlp_82_twin, 7:resmlp_82_silu, 8:mlp_82_wide, 9:mlp_82)"
         ),
     )
     ap.add_argument(
