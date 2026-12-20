@@ -390,6 +390,67 @@ def _local_potential(
 
 
 @wp.func
+def _path_metres_gpu(
+    src: int,
+    dst: int,
+    offsets: wp.array(dtype=int),
+    targets: wp.array(dtype=int),
+    metres: wp.array(dtype=float),
+) -> float:
+    o0 = offsets[src]
+    o1 = offsets[src + 1]
+    for i0 in range(o0, o1):
+        if targets[i0] == dst:
+            return metres[src]
+    for i0 in range(o0, o1):
+        m1 = targets[i0]
+        if m1 == src:
+            continue
+        a0 = offsets[m1]
+        a1 = offsets[m1 + 1]
+        for i1 in range(a0, a1):
+            if targets[i1] == dst:
+                return metres[src] + metres[m1]
+    for i0 in range(o0, o1):
+        m1 = targets[i0]
+        if m1 == src:
+            continue
+        a0 = offsets[m1]
+        a1 = offsets[m1 + 1]
+        for i1 in range(a0, a1):
+            m2 = targets[i1]
+            if m2 == src or m2 == m1:
+                continue
+            b0 = offsets[m2]
+            b1 = offsets[m2 + 1]
+            for i2 in range(b0, b1):
+                if targets[i2] == dst:
+                    return metres[src] + metres[m1] + metres[m2]
+    for i0 in range(o0, o1):
+        m1 = targets[i0]
+        if m1 == src:
+            continue
+        a0 = offsets[m1]
+        a1 = offsets[m1 + 1]
+        for i1 in range(a0, a1):
+            m2 = targets[i1]
+            if m2 == src or m2 == m1:
+                continue
+            b0 = offsets[m2]
+            b1 = offsets[m2 + 1]
+            for i2 in range(b0, b1):
+                m3 = targets[i2]
+                if m3 == src or m3 == m1 or m3 == m2:
+                    continue
+                c0 = offsets[m3]
+                c1 = offsets[m3 + 1]
+                for i3 in range(c0, c1):
+                    if targets[i3] == dst:
+                        return metres[src] + metres[m1] + metres[m2] + metres[m3]
+    return -1.0
+
+
+@wp.func
 def _finish_context(
     sec: int,
     lap: int,
@@ -1413,45 +1474,21 @@ def rl_post_frame_kernel(
         from_s = rl_section[e]
         if sec != from_s:
             if cfg.equal_branches != 0:
-                hit_fwd = int(0)
-                b0 = branch_exit_offsets[from_s]
-                b1 = branch_exit_offsets[from_s + 1]
-                for bi in range(b0, b1):
-                    if branch_exit_targets[bi] == sec:
-                        hit_fwd = 1
-                        break
-                if hit_fwd != 0:
-                    rl_base[e] = rl_base[e] + branch_metres[from_s]
+                dm = _path_metres_gpu(from_s, sec, branch_exit_offsets, branch_exit_targets, branch_metres)
+                if dm >= 0.0:
+                    rl_base[e] = rl_base[e] + dm
                 else:
-                    hit_rev = int(0)
-                    r0 = branch_exit_offsets[sec]
-                    r1 = branch_exit_offsets[sec + 1]
-                    for bi in range(r0, r1):
-                        if branch_exit_targets[bi] == from_s:
-                            hit_rev = 1
-                            break
-                    if hit_rev != 0:
-                        rl_base[e] = rl_base[e] - branch_metres[sec]
+                    dm_rev = _path_metres_gpu(sec, from_s, branch_exit_offsets, branch_exit_targets, branch_metres)
+                    if dm_rev >= 0.0:
+                        rl_base[e] = rl_base[e] - dm_rev
             else:
-                hit_fwd = int(0)
-                o0 = out_offsets[from_s]
-                o1 = out_offsets[from_s + 1]
-                for oi in range(o0, o1):
-                    if out_target[oi] == sec:
-                        hit_fwd = 1
-                        break
-                if hit_fwd != 0:
-                    rl_base[e] = rl_base[e] + chord[from_s]
+                dm = _path_metres_gpu(from_s, sec, out_offsets, out_target, chord)
+                if dm >= 0.0:
+                    rl_base[e] = rl_base[e] + dm
                 else:
-                    hit_rev = int(0)
-                    r0 = out_offsets[sec]
-                    r1 = out_offsets[sec + 1]
-                    for oi in range(r0, r1):
-                        if out_target[oi] == from_s:
-                            hit_rev = 1
-                            break
-                    if hit_rev != 0:
-                        rl_base[e] = rl_base[e] - chord[sec]
+                    dm_rev = _path_metres_gpu(sec, from_s, out_offsets, out_target, chord)
+                    if dm_rev >= 0.0:
+                        rl_base[e] = rl_base[e] - dm_rev
 
             pref = shortcut_pref[from_s]
             if pref >= 0 and sc_awarded_lap[e, from_s] != lap:

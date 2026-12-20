@@ -287,6 +287,33 @@ function foundationContextFor(shared: KartEnv, info: TrackInfo): FoundationSenso
   return ctx;
 }
 
+function pathMetres(src: number, dst: number, exits: number[][], metres: number[]): number {
+  const e0 = exits[src] ?? [];
+  for (const m1 of e0) if (m1 === dst) return metres[src]!;
+  for (const m1 of e0) {
+    if (m1 === src) continue;
+    for (const m2 of exits[m1] ?? []) if (m2 === dst) return metres[src]! + metres[m1]!;
+  }
+  for (const m1 of e0) {
+    if (m1 === src) continue;
+    for (const m2 of exits[m1] ?? []) {
+      if (m2 === src || m2 === m1) continue;
+      for (const m3 of exits[m2] ?? []) if (m3 === dst) return metres[src]! + metres[m1]! + metres[m2]!;
+    }
+  }
+  for (const m1 of e0) {
+    if (m1 === src) continue;
+    for (const m2 of exits[m1] ?? []) {
+      if (m2 === src || m2 === m1) continue;
+      for (const m3 of exits[m2] ?? []) {
+        if (m3 === src || m3 === m1 || m3 === m2) continue;
+        for (const m4 of exits[m3] ?? []) if (m4 === dst) return metres[src]! + metres[m1]! + metres[m2]! + metres[m3]!;
+      }
+    }
+  }
+  return -1;
+}
+
 export class RlEnv {
   readonly obs: Float32Array;
   readonly env: KartEnv;
@@ -455,11 +482,22 @@ export class RlEnv {
     const from = this.section;
     const branch = this.info.branchProgress;
     if (branch) {
-      if (branch.exits[this.section].includes(s)) this.base += branch.metres[this.section]!;
-      else if (branch.exits[s].includes(this.section)) this.base -= branch.metres[s]!;
-    } else if (this.info.exits ? this.info.exits[this.section]!.includes(s) : this.info.next[this.section] === s) {
-      this.base += this.info.chord[this.section]!;
-    } else if (this.info.exits ? this.info.exits[s]!.includes(this.section) : this.info.next[s] === this.section) {
+      const dm = pathMetres(from, s, branch.exits, branch.metres);
+      if (dm >= 0) this.base += dm;
+      else {
+        const dmRev = pathMetres(s, from, branch.exits, branch.metres);
+        if (dmRev >= 0) this.base -= dmRev;
+      }
+    } else if (this.info.exits) {
+      const dm = pathMetres(from, s, this.info.exits, this.info.chord);
+      if (dm >= 0) this.base += dm;
+      else {
+        const dmRev = pathMetres(s, from, this.info.exits, this.info.chord);
+        if (dmRev >= 0) this.base -= dmRev;
+      }
+    } else if (this.info.next[from] === s) {
+      this.base += this.info.chord[from]!;
+    } else if (this.info.next[s] === from) {
       this.base -= this.info.chord[s]!;
     }
     const shortcutKey = `${route.lap}:${from}`;
