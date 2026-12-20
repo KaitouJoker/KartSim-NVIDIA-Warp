@@ -519,7 +519,7 @@ function updateCars() {
     car.setRotationFromMatrix(rotation); car.position.set(row[S.x], row[S.y] + .12, row[S.z]);
     car.userData.ring.visible = !cleanView && slot === selected;
     updateNativeKart(nativeCars[slot], row, presentationTime(), finished(slot),
-      { ksvSteering: meta.replay?.source === 'dual-ksv' });
+      { ksvSteering: Boolean(meta.replay?.ksvSteering) || meta.replay?.source === 'dual-ksv' });
   });
 }
 

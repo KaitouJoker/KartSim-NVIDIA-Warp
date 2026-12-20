@@ -666,6 +666,8 @@ def _eval_one_target(
         collisions, touching = 0, False
         steps = drifting = 0
         speed_sum = 0.0
+        previous = raw_obs[0].copy()
+        last_charge = last_use = final_500_at = None
         trace_steps = [] if trace_path is not None else None
         while True:
             critic_step = (
@@ -694,6 +696,15 @@ def _eval_one_target(
             for key, idx in (("boosters", 17), ("mini", 16), ("dual", 18), ("exceeds", 21)):
                 counts[key] += int(cur[idx] > 0.5 and was[key] <= 0.5)
                 was[key] = float(cur[idx])
+            has_finish_obs = (not spec.foundation_obs) and len(previous) >= 82
+            remaining = float(previous[81]) * 1000.0 if has_finish_obs else None
+            if remaining is not None and remaining <= 500.0 and final_500_at is None:
+                final_500_at = (steps - 1) * args.repeat * base.TICK_S
+            if len(cur) > 17 and len(previous) > 17:
+                if cur[11] > previous[11] + 1e-5 or cur[12] > previous[12] + 0.25:
+                    last_charge = remaining
+                if cur[12] < previous[12] - 0.25 or (cur[17] > 0.5 and previous[17] <= 0.5):
+                    last_use = remaining
             if trace_steps is not None and critic_step is not None:
                 critic_step["reward"] = float(tail[0, 0])
                 critic_step["progress_m"] = float(tail[0, 3])
@@ -701,6 +712,7 @@ def _eval_one_target(
                 critic_step["speed_kmh"] = max(0.0, float(cur[0]) * 60.0 * 3.6)
                 critic_step["wall"] = int(contact)
                 trace_steps.append(critic_step)
+            previous = cur.copy()
             if tail[0, 1] != 0:
                 outcome = base.OUTCOMES[int(tail[0, 2])]
                 sec = float(tail[0, 5]) / 1000.0 if outcome == "finished" else float(tail[0, 4]) * args.repeat * base.TICK_S
@@ -710,9 +722,19 @@ def _eval_one_target(
                     f"exceeds={counts['exceeds']} drifting={drifting / max(steps, 1):.0%} "
                     f"collisions={collisions} mean_kmh={speed_sum / max(steps, 1):.1f}"
                 )
+                if len(cur) > 12:
+                    did += f" end_nitro={round(float(cur[12]) * 2)} end_gauge={float(cur[11]):.3f}"
+                if has_finish_obs:
+                    def _fmt_m(value):
+                        return "na" if value is None else f"{value:.3f}"
+                    did += (
+                        f" last_charge_remaining_m={_fmt_m(last_charge)}"
+                        f" last_use_remaining_m={_fmt_m(last_use)}"
+                        f" final_500_s={_fmt_m(sec - final_500_at if outcome == 'finished' and final_500_at is not None else None)}"
+                    )
                 if trace_steps is not None and trace_path is not None:
                     try:
-                        t_meta = {"track": entry["track"], "arch": spec.arch, "outcome": outcome, "seconds": sec, "progress_m": prog, **({"round": int(round_num)} if round_num is not None else {}), **critic_viz.extract_policy_critic_meta(policy)}
+                        t_meta = {"track": entry["track"], "arch": spec.id, "outcome": outcome, "seconds": sec, "progress_m": prog, **({"round": int(round_num)} if round_num is not None else {}), **critic_viz.extract_policy_critic_meta(policy)}
                         critic_viz.save_critic_trace_and_report(trace_path, pose_tmp if (pose_tmp is not None and pose_tmp.is_file()) else None, trace_steps, t_meta, gamma=float(getattr(args, "gamma", 0.997)), ret_std=1.0)
                     except Exception as error:
                         print(f"WARNING critic trace not saved: {error}", flush=True)

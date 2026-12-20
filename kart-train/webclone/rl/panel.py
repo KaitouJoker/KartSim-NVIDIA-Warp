@@ -2177,26 +2177,39 @@ def _arch_supports_live_driver(arch):
 
 
 def _inputs_from_trajectory(traj_data, tick_ms, max_ticks, repeat):
-    """Convert a fingering trajectory JSON into kart-race `inputs` format for the replay player."""
+    """Convert a fingering trajectory JSON (keys or DrivingAction edges) into kart-race `inputs` format."""
     ticks_list = traj_data.get("ticks") if isinstance(traj_data, dict) else None
     if not isinstance(ticks_list, list) or not ticks_list:
         return None
     tick_ms = max(1, int(tick_ms or 100))
     max_ticks = max(0, int(max_ticks or 0))
+    edge_key = fingering.EDGE_KEY
+    held_keys = {key: False for key in _REPLAY_INPUT_KEYS}
     per_frame = {}
     for row in ticks_list:
         if not isinstance(row, dict):
             continue
-        keys = row.get("keys")
-        if not isinstance(keys, dict):
-            continue
         t_ms = row.get("timeMs")
         if not isinstance(t_ms, (int, float)):
+            continue
+        keys = row.get("keys")
+        edges = row.get("edges")
+        if isinstance(keys, dict):
+            for key in _REPLAY_INPUT_KEYS:
+                held_keys[key] = bool(keys.get(key))
+        elif isinstance(edges, list):
+            for edge in edges:
+                if not isinstance(edge, dict):
+                    continue
+                kname = edge_key.get(edge.get("action"))
+                if kname is not None:
+                    held_keys[kname] = bool(edge.get("down"))
+        else:
             continue
         frame_tick = min(max_ticks, max(0, int(round(float(t_ms) / tick_ms))))
         mask = 0
         for bit, key in enumerate(_REPLAY_INPUT_KEYS):
-            if keys.get(key):
+            if held_keys.get(key):
                 mask |= (1 << bit)
         per_frame[frame_tick] = mask
     changes = []
@@ -2206,9 +2219,10 @@ def _inputs_from_trajectory(traj_data, tick_ms, max_ticks, repeat):
         if mask != held:
             held = mask
             changes.append([frame_tick, mask])
+    slot_repeat = 1 if tick_ms >= 50 else max(1, int(repeat or frequency.DEFAULT_REPEAT))
     return {
         "keys": list(_REPLAY_INPUT_KEYS),
-        "slots": [{"repeat": max(1, int(repeat or frequency.DEFAULT_REPEAT)), "changes": changes}],
+        "slots": [{"repeat": slot_repeat, "changes": changes}],
     }
 
 
@@ -2259,6 +2273,7 @@ def _build_unified_job_replay(task, row, snapshot, output, track_name, laps, lab
     race = json.loads(output.read_text("utf-8"))
     meta = race.setdefault("metadata", {})
     meta.setdefault("track", {})["id"] = row["map"]
+    meta.setdefault("replay", {})["ksvSteering"] = True
     if traj_out.is_file():
         try:
             traj_data = json.loads(traj_out.read_text("utf-8"))
@@ -2324,9 +2339,12 @@ def build_job_replay(task, row, model, seconds, force=False, source="best", mode
             raise ValueError("경기 리플레이 파일 형식이 올바르지 않아 리플레이 목록에 추가하지 않았습니다.")
         standings = race.get("standings") or [{}]
         finished = standings[0].get("outcome") == "finished"
+        prev_replay = race.get("metadata", {}).get("replay")
+        ksv_steering = bool(isinstance(prev_replay, dict) and prev_replay.get("ksvSteering"))
         race.setdefault("metadata", {})["replay"] = {
             "source": source, "job": row["name"], "partial": not finished,
             "progressM": standings[0].get("distance"), "lap": standings[0].get("lap"),
+            **({"ksvSteering": True} if ksv_steering else {}),
         }
         output.write_text(json.dumps(race, ensure_ascii=False), "utf-8")
         final.parent.mkdir(parents=True, exist_ok=True)
