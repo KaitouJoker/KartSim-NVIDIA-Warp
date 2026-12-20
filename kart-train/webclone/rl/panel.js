@@ -1189,7 +1189,7 @@ function renderCustom() {
   if (!machines.some(m => m.name === c.machine)) c.machine = (machines.find(m => freeSlots(m) > 0) || machines[0] || {}).name || null;
   const machineOptions = machines.map(m => `<option value="${esc(m.name)}" ${m.name === c.machine ? "selected" : ""}>${esc(workerAddress(m) || "로컬")} · ${esc(m.name)} · ${freeSlots(m) > 0 ? `여유 슬롯 ${freeSlots(m)}개` : "슬롯 가득 참, 새 작업 대기열 등록"}</option>`).join("") || `<option value="">로컬 워커 오프라인</option>`;
   const box = knob => `<label class="field ${customChanged(knob) ? "changed" : ""}"><b>${esc(knob.label)}</b>
-      <input type="number" step="any" min="${knob.low}" max="${knob.high}" data-knob="${esc(knob.name)}" value="${esc(c.values[knob.name] ?? "")}" placeholder="${knob.name === "--seed" ? "자동 랜덤" : knob.name === "--minibatch" ? "자동 (GPU 프로파일)" : `표준 ${customStandard(knob)}`}">
+      <input type="number" step="${knob.integer ? 1 : "any"}" min="${knob.low}" max="${knob.high}" data-knob="${esc(knob.name)}" value="${esc(c.values[knob.name] ?? "")}" placeholder="${knob.name === "--seed" ? "자동 랜덤" : knob.name === "--minibatch" ? "자동 (GPU 프로파일)" : `표준 ${customStandard(knob)}`}">
       <span>${esc(knob.help)}</span></label>`;
   put("custom", `<div class="row between"><h2>고급 훈련 설정</h2></div>
     <p class="dim">${d.finishVersion === 1 ? "새 작업은 기본적으로 결승선 정보가 활성화되며 기존 모델에서 이어서 훈련할 수 있습니다. 활성화 여부 및 세부 기록은 작업 목록에서 확인할 수 있습니다." : "패널 서비스가 최신 버전이 아닙니다. 콘솔 창을 닫고 start.bat을 다시 실행하세요."}</p>
