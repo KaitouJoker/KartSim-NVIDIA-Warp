@@ -623,6 +623,7 @@ def job_heatmap_summary(name, job=None, include_probs=False):
         "arch": str(meta.get("arch") or ""),
         "criticLoss": str(meta.get("critic_loss") or "mse"),
         "metrics": metrics_ranges,
+        "criticBins": meta.get("critic_bins"),
         "criticVmin": meta.get("critic_vmin"),
         "criticVmax": meta.get("critic_vmax"),
         "outcome": meta.get("outcome"),
@@ -4005,6 +4006,27 @@ def act(body):
         critic_loss = str(body.get("criticLoss") or "mse").strip()
         if critic_loss not in ("mse", "hl_gauss"):
             return {"ok": False, "text": "알 수 없는 크리틱 손실 방식입니다. 페이지를 새로고침한 뒤 다시 선택해 주세요."}
+        critic_bins_val = None
+        critic_vmin_val = None
+        critic_vmax_val = None
+        if critic_loss == "hl_gauss":
+            raw_cb = body.get("criticBins")
+            if raw_cb is not None and raw_cb != "":
+                if isinstance(raw_cb, bool) or not isinstance(raw_cb, (int, float)) or int(raw_cb) != raw_cb or not 5 <= int(raw_cb) <= 255:
+                    return {"ok": False, "text": "HL-Gauss 분포 구간 수(bins)는 5~255 사이의 정수여야 합니다."}
+                critic_bins_val = int(raw_cb)
+            raw_vmin = body.get("criticVmin")
+            if raw_vmin is not None and raw_vmin != "":
+                if isinstance(raw_vmin, bool) or not isinstance(raw_vmin, (int, float)) or not math.isfinite(raw_vmin) or not -50.0 <= float(raw_vmin) <= 0.0:
+                    return {"ok": False, "text": "HL-Gauss 가치 하한(vmin)은 -50~0 사이의 숫자여야 합니다."}
+                critic_vmin_val = float(raw_vmin)
+            raw_vmax = body.get("criticVmax")
+            if raw_vmax is not None and raw_vmax != "":
+                if isinstance(raw_vmax, bool) or not isinstance(raw_vmax, (int, float)) or not math.isfinite(raw_vmax) or not 0.0 <= float(raw_vmax) <= 50.0:
+                    return {"ok": False, "text": "HL-Gauss 가치 상한(vmax)은 0~50 사이의 숫자여야 합니다."}
+                critic_vmax_val = float(raw_vmax)
+            if (critic_vmin_val if critic_vmin_val is not None else -10.0) >= (critic_vmax_val if critic_vmax_val is not None else 10.0):
+                return {"ok": False, "text": "HL-Gauss 가치 하한(vmin)은 상한(vmax)보다 작아야 합니다."}
         args = [action, track, body["machine"], f"{hours:g}"]
         args += race_options.cli_args(*race)
         if repeat != frequency.DEFAULT_REPEAT:
@@ -4038,6 +4060,12 @@ def act(body):
                 direct_args += ["--lr", f"{float(body['lr']):g}"]
             if critic_loss == "hl_gauss":
                 direct_args += ["--critic-loss", "hl_gauss"]
+                if critic_bins_val is not None:
+                    direct_args += ["--critic-bins", str(critic_bins_val)]
+                if critic_vmin_val is not None:
+                    direct_args += ["--critic-vmin", f"{critic_vmin_val:g}"]
+                if critic_vmax_val is not None:
+                    direct_args += ["--critic-vmax", f"{critic_vmax_val:g}"]
             raw_mrt = body.get("minRepressTicks")
             if raw_mrt is not None and raw_mrt != "" and raw_mrt != "auto":
                 try:
@@ -4078,6 +4106,12 @@ def act(body):
             args += ["--lr", f"{float(lr_val):g}"]
         if critic_loss == "hl_gauss":
             args += ["--critic-loss", "hl_gauss"]
+            if critic_bins_val is not None:
+                args += ["--critic-bins", str(critic_bins_val)]
+            if critic_vmin_val is not None:
+                args += ["--critic-vmin", f"{critic_vmin_val:g}"]
+            if critic_vmax_val is not None:
+                args += ["--critic-vmax", f"{critic_vmax_val:g}"]
         seed = body.get("seed")
         if seed is None:
             seed = secrets.randbelow(1_000_000)

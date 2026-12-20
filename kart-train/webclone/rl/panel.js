@@ -1073,6 +1073,18 @@ function hlGaussEffectiveValues() {
   return { vmin, vmax, bins, minBins, maxBins, span, actualStep };
 }
 
+function taskHlGaussRangePayload() {
+  const vals = S.custom?.values || {};
+  const out = {};
+  const rawBins = String(vals["--critic-bins"] ?? "").trim();
+  const rawVmin = String(vals["--critic-vmin"] ?? "").trim();
+  const rawVmax = String(vals["--critic-vmax"] ?? "").trim();
+  if (rawBins !== "" && Number.isInteger(Number(rawBins))) out.criticBins = Number(rawBins);
+  if (rawVmin !== "" && Number.isFinite(Number(rawVmin))) out.criticVmin = Number(rawVmin);
+  if (rawVmax !== "" && Number.isFinite(Number(rawVmax))) out.criticVmax = Number(rawVmax);
+  return out;
+}
+
 function hlGaussRatioHintText() {
   const { bins, minBins, maxBins, span, actualStep } = hlGaussEffectiveValues();
   if (!(span > 0)) return "vmin < vmax 조건이 필요합니다.";
@@ -1738,10 +1750,45 @@ function renderActiveJobs() {
   if (!changed && document.activeElement?.matches?.(".extendHours")) return;
   $("#activeJobs").ariaBusy = "false";
   captureJobHeatmapScrolls();
+  const prevWinScrollY = window.scrollY;
+  const preservedHeatmaps = new Map();
+  document.querySelectorAll("#activeJobs [data-job-heatmap-body]").forEach(el => {
+    const jobName = el.dataset.jobHeatmapBody;
+    if (jobName && el.querySelector(".runHeatmapGrid")) {
+      preservedHeatmaps.set(jobName, el);
+    }
+  });
   const cards = running.map(job => jobCardHTML(job, false)
     .replace('<div class="runActions">', `<div class="runActions">${evolutionButton(job)}`)).join("");
   put("activeJobs", `<div class="runningBox"><div class="runningHead"><div class="runningTitle"><h2>현재 작업</h2><span class="runningSub">진행 중 <span class="runningCount"><b>${running.length}</b>개</span></span></div><div class="runningActions">${driverUpdateControls()}</div></div>
     ${running.length ? `<div class="runCards">${cards}</div>` : '<div class="runningEmpty" role="status"><b>진행 중인 작업이 없습니다</b><span>“새 작업” 탭에서 트랙과 카트를 선택해 훈련을 시작하면 여기에 표시됩니다.</span></div>'}</div>`, changed);
+  if (preservedHeatmaps.size) {
+    document.querySelectorAll("#activeJobs [data-job-heatmap-body]").forEach(slot => {
+      const jobName = slot.dataset.jobHeatmapBody;
+      const liveBody = preservedHeatmaps.get(jobName);
+      if (!liveBody) return;
+      slot.replaceWith(liveBody);
+      const grid = liveBody.querySelector(".runHeatmapGrid");
+      const saved = S.taskHeatmapScroll?.get(jobName);
+      if (grid && saved) {
+        liveBody.dataset.hmRestoringScroll = "1";
+        grid.scrollTop = saved.top;
+        grid.scrollLeft = saved.left;
+        requestAnimationFrame(() => {
+          if (grid.isConnected) {
+            grid.scrollTop = saved.top;
+            grid.scrollLeft = saved.left;
+          }
+          requestAnimationFrame(() => {
+            delete liveBody.dataset.hmRestoringScroll;
+          });
+        });
+      }
+    });
+    if (Math.abs(window.scrollY - prevWinScrollY) > 1) {
+      window.scrollTo(window.scrollX, prevWinScrollY);
+    }
+  }
   scheduleTaskCurves("activeJobs", running);
   tickCountdowns();
   syncActiveJobHeatmapRanges(running);
@@ -2996,10 +3043,11 @@ document.addEventListener("click", event => {
       start: () => {
         const ph = resolveTrainPhase(getTrainPhaseId(), getTrainPrecisionPref(), getTrainRatioOverride());
         const criticLoss = taskCriticLossNow();
+        const hlRange = criticLoss === "hl_gauss" ? taskHlGaussRangePayload() : {};
         const minRepressTicks = taskMinRepressTicks();
         return act(target, { action: "start", track, machine: S.machine, hours: S.hours.start, kart: S.kart,
                              repeat: taskRepeatNow(), ...taskRaceNow(),
-                             ...(criticLoss !== "mse" ? { criticLoss } : {}),
+                             ...(criticLoss !== "mse" ? { criticLoss, ...hlRange } : {}),
                              ...(minRepressTicks !== null ? { minRepressTicks } : {}),
                              bf16: ph.bf16, ...(ph.minibatch ? { minibatch: ph.minibatch } : {}), ...(ph.lr != null ? { lr: ph.lr } : {}),
                              ...(S.singleArch && S.singleArch !== "mlp_82" ? { arch: S.singleArch } : {}) },
@@ -3009,9 +3057,10 @@ document.addEventListener("click", event => {
        next: () => {
         const ph = resolveTrainPhase(getTrainPhaseId(), getTrainPrecisionPref(), getTrainRatioOverride());
         const criticLoss = taskCriticLossNow();
+        const hlRange = criticLoss === "hl_gauss" ? taskHlGaussRangePayload() : {};
         return act(target, { action: "next", track, machine: S.machine, hours: S.hours.next, kart: S.kart,
                              borrow: S.borrow, fromFirst: S.fromFirst ? S.d.latestFirst.name : null, repeat: taskRepeatNow(), ...taskRaceNow(),
-                             ...(criticLoss !== "mse" ? { criticLoss } : {}),
+                             ...(criticLoss !== "mse" ? { criticLoss, ...hlRange } : {}),
                              bf16: ph.bf16, ...(ph.minibatch ? { minibatch: ph.minibatch } : {}), ...(ph.lr != null ? { lr: ph.lr } : {}) },
           `로컬에서 [${name}] · ${kartName()} 2단계 이어서 훈련을 시작할까요? (${S.hours.next}시간, ${taskRaceLabel()}, ${taskFrequencyNow()} Hz, 크리틱: ${taskCriticLossLabel()})\n프리셋: ${ph.phase.label}\n${phaseSummaryText(ph)}`
             + (S.fromFirst ? `\n이 카트의 가장 최근 1단계 결과(${S.d.latestFirst.name})에서 이어갑니다.` :
@@ -4026,9 +4075,10 @@ function drawJobPopHistogram(canvas, sec, hm) {
     ctx.fillStyle = "#4d9cff";
     ctx.fillRect(padX + i * bw, padT + plotH - bh, Math.max(1, bw - 1), bh);
   }
-  const vmin = Number.isFinite(Number(hm.criticVmin)) ? Number(hm.criticVmin) : -10;
-  const vmax = Number.isFinite(Number(hm.criticVmax)) ? Number(hm.criticVmax) : 10;
-  const xOf = v => padX + Math.max(0, Math.min(1, (v - vmin) / Math.max(vmax - vmin, 1e-6))) * plotW;
+  const vmin = (hm.criticVmin != null && Number.isFinite(Number(hm.criticVmin))) ? Number(hm.criticVmin) : -10;
+  const vmax = (hm.criticVmax != null && Number.isFinite(Number(hm.criticVmax))) ? Number(hm.criticVmax) : 10;
+  const span = Math.max(vmax - vmin, 1e-6);
+  const xOf = v => padX + Math.max(0, Math.min(1, (v - vmin) / span)) * plotW;
 
   ctx.beginPath(); ctx.moveTo(padX, padT + plotH); ctx.lineTo(W - padX, padT + plotH);
   ctx.strokeStyle = "rgba(148,163,184,0.35)"; ctx.lineWidth = 1; ctx.stroke();
@@ -4044,9 +4094,9 @@ function drawJobPopHistogram(canvas, sec, hm) {
 
   const ticks = [
     { val: vmin, align: "left" },
-    { val: vmin * 0.5, align: "center" },
-    { val: 0.0, align: "center" },
-    { val: vmax * 0.5, align: "center" },
+    { val: vmin + span * 0.25, align: "center" },
+    { val: vmin + span * 0.5, align: "center" },
+    { val: vmin + span * 0.75, align: "center" },
     { val: vmax, align: "right" },
   ];
   ctx.fillStyle = "#94a3b8";
@@ -4078,16 +4128,19 @@ function renderJobHeatmapBody(jobName, payload) {
   if (!bodies.length) return;
   if (!S.taskHeatmapUi) S.taskHeatmapUi = new Map();
   if (!(S.taskHeatmapScroll instanceof Map)) S.taskHeatmapScroll = new Map();
-  const ui = S.taskHeatmapUi.get(jobName) || { metric: "predV", sort: "section" };
+  const ui = S.taskHeatmapUi.get(jobName) || { metric: "predV", sort: "section", expanded: false };
+  if (typeof ui.expanded !== "boolean") ui.expanded = false;
   S.taskHeatmapUi.set(jobName, ui);
 
   for (const body of bodies) {
     const existingGrid = body.querySelector(".runHeatmapGrid");
-    if (existingGrid) {
+    if (existingGrid && body.dataset.hmRestoringScroll !== "1") {
       S.taskHeatmapScroll.set(jobName, { top: existingGrid.scrollTop, left: existingGrid.scrollLeft });
     }
     if (!payload || payload.loading) {
-      body.innerHTML = '<div class="runHeatmapEmpty">구간별 히트맵 세부 데이터를 불러오는 중…</div>';
+      if (!existingGrid) {
+        body.innerHTML = '<div class="runHeatmapEmpty">구간별 히트맵 세부 데이터를 불러오는 중…</div>';
+      }
       continue;
     }
     if (payload.error) {
@@ -4101,6 +4154,13 @@ function renderJobHeatmapBody(jobName, payload) {
     const hm = payload.heatmap;
     const renderSig = `${hm.traceFile || ""}|${hm.mtime ?? ""}|${hm.round ?? ""}|${ui.metric}|${ui.sort}`;
     if (existingGrid && body.dataset.hmRenderSig === renderSig) {
+      existingGrid.classList.toggle("is-expanded", Boolean(ui.expanded));
+      const expBtn = body.querySelector("[data-job-hm-expand]");
+      if (expBtn) {
+        expBtn.textContent = ui.expanded ? "접기" : "전체 보기";
+        expBtn.classList.toggle("on", Boolean(ui.expanded));
+        expBtn.setAttribute("aria-pressed", ui.expanded ? "true" : "false");
+      }
       continue;
     }
     body.dataset.hmRenderSig = renderSig;
@@ -4118,6 +4178,10 @@ function renderJobHeatmapBody(jobName, payload) {
 
     const ov = hm.overall || {};
     const fmt2 = v => (v == null || Number.isNaN(Number(v))) ? "-" : Number(v).toFixed(2);
+    const rangeTag = (hm.criticLoss === "hl_gauss" && hm.criticVmin != null && hm.criticVmax != null)
+      ? ` [${Number(hm.criticVmin)}~${Number(hm.criticVmax)}${hm.criticBins ? `, ${Number(hm.criticBins)}bins` : ""}]`
+      : "";
+    const summaryHtml = `<b>${esc(hm.traceFile || "최신 트레이스")}</b><span>${esc((hm.criticLoss || "mse").toUpperCase())}${esc(rangeTag)} · 구간 ${Number(hm.sectionCount || 0)}개 · 평균 V ${fmt2(ov.meanV)} · 평균 σ ${fmt2(ov.meanStd)} · 평균 오차 ${fmt2(ov.meanAbsError)} · 벽 충돌 ${Number(ov.totalWallTicks || 0)}틱</span>`;
     const cardsHtml = sorted.map((sec, idx) => {
       const color = jobHmRampCss((Number(sec[ui.metric] ?? 0) - minV) / denom);
       return `<div class="runPopCard">
@@ -4138,49 +4202,71 @@ function renderJobHeatmapBody(jobName, payload) {
       </div>`;
     }).join("");
 
-    body.innerHTML = `
-      <div class="runHeatmapToolbar">
-        <div class="runHeatmapSummary">
-          <b>${esc(hm.traceFile || "최신 트레이스")}</b>
-          <span>${esc((hm.criticLoss || "mse").toUpperCase())} · 구간 ${Number(hm.sectionCount || 0)}개 · 평균 V ${fmt2(ov.meanV)} · 평균 σ ${fmt2(ov.meanStd)} · 평균 오차 ${fmt2(ov.meanAbsError)} · 벽 충돌 ${Number(ov.totalWallTicks || 0)}틱</span>
+    const savedScroll = S.taskHeatmapScroll.get(jobName) || (existingGrid ? { top: existingGrid.scrollTop, left: existingGrid.scrollLeft } : null);
+    body.dataset.hmRestoringScroll = "1";
+
+    if (existingGrid) {
+      const summaryEl = body.querySelector(".runHeatmapSummary");
+      if (summaryEl) summaryEl.innerHTML = summaryHtml;
+      const mSel = body.querySelector("[data-job-hm-metric]");
+      if (mSel && mSel.value !== ui.metric) mSel.value = ui.metric;
+      const sSel = body.querySelector("[data-job-hm-sort]");
+      if (sSel && sSel.value !== ui.sort) sSel.value = ui.sort;
+      const expBtn = body.querySelector("[data-job-hm-expand]");
+      if (expBtn) {
+        expBtn.textContent = ui.expanded ? "접기" : "전체 보기";
+        expBtn.classList.toggle("on", Boolean(ui.expanded));
+        expBtn.setAttribute("aria-pressed", ui.expanded ? "true" : "false");
+      }
+      existingGrid.classList.toggle("is-expanded", Boolean(ui.expanded));
+      existingGrid.innerHTML = cardsHtml || '<div class="runHeatmapEmpty">구간 데이터가 없습니다.</div>';
+    } else {
+      body.innerHTML = `
+        <div class="runHeatmapToolbar">
+          <div class="runHeatmapSummary">${summaryHtml}</div>
+          <div class="runHeatmapControls">
+            <select class="runHmSelect" data-job-hm-metric="${esc(jobName)}" aria-label="히트맵 지표">
+              <option value="predV"${ui.metric === "predV" ? " selected" : ""}>예상 V</option>
+              <option value="std"${ui.metric === "std" ? " selected" : ""}>분포 σ</option>
+              <option value="returnG"${ui.metric === "returnG" ? " selected" : ""}>리턴 G</option>
+              <option value="absError"${ui.metric === "absError" ? " selected" : ""}>오차 |V-G|</option>
+              <option value="speedKmh"${ui.metric === "speedKmh" ? " selected" : ""}>속도</option>
+            </select>
+            <select class="runHmSelect" data-job-hm-sort="${esc(jobName)}" aria-label="정렬 기준">
+              <option value="section"${ui.sort === "section" ? " selected" : ""}>구간 순</option>
+              <option value="absError"${ui.sort === "absError" ? " selected" : ""}>오차 큰 순</option>
+              <option value="std"${ui.sort === "std" ? " selected" : ""}>불확실성 큰 순</option>
+              <option value="walls"${ui.sort === "walls" ? " selected" : ""}>벽 충돌 순</option>
+            </select>
+            <button type="button" class="small${ui.expanded ? " on" : ""}" data-job-hm-expand="${esc(jobName)}" aria-pressed="${ui.expanded ? "true" : "false"}">${ui.expanded ? "접기" : "전체 보기"}</button>
+            <button type="button" class="small" data-job-hm-export="${esc(jobName)}" title="이 작업의 최신 크리틱 구간별 요약 및 전체 틱 트레이스 JSON을 한 번에 다운로드">크리틱 내보내기</button>
+            <button type="button" class="small" data-job-hm-refresh="${esc(jobName)}">새로고침</button>
+          </div>
         </div>
-        <div class="runHeatmapControls">
-          <select class="runHmSelect" data-job-hm-metric="${esc(jobName)}" aria-label="히트맵 지표">
-            <option value="predV"${ui.metric === "predV" ? " selected" : ""}>예상 V</option>
-            <option value="std"${ui.metric === "std" ? " selected" : ""}>분포 σ</option>
-            <option value="returnG"${ui.metric === "returnG" ? " selected" : ""}>리턴 G</option>
-            <option value="absError"${ui.metric === "absError" ? " selected" : ""}>오차 |V-G|</option>
-            <option value="speedKmh"${ui.metric === "speedKmh" ? " selected" : ""}>속도</option>
-          </select>
-          <select class="runHmSelect" data-job-hm-sort="${esc(jobName)}" aria-label="정렬 기준">
-            <option value="section"${ui.sort === "section" ? " selected" : ""}>구간 순</option>
-            <option value="absError"${ui.sort === "absError" ? " selected" : ""}>오차 큰 순</option>
-            <option value="std"${ui.sort === "std" ? " selected" : ""}>불확실성 큰 순</option>
-            <option value="walls"${ui.sort === "walls" ? " selected" : ""}>벽 충돌 순</option>
-          </select>
-          <button type="button" class="small" data-job-hm-export="${esc(jobName)}" title="이 작업의 최신 크리틱 구간별 요약 및 전체 틱 트레이스 JSON을 한 번에 다운로드">크리틱 내보내기</button>
-          <button type="button" class="small" data-job-hm-refresh="${esc(jobName)}">새로고침</button>
-        </div>
-      </div>
-      <div class="runHeatmapGrid">${cardsHtml || '<div class="runHeatmapEmpty">구간 데이터가 없습니다.</div>'}</div>
-    `;
+        <div class="runHeatmapGrid${ui.expanded ? " is-expanded" : ""}">${cardsHtml || '<div class="runHeatmapEmpty">구간 데이터가 없습니다.</div>'}</div>
+      `;
+    }
 
     body.querySelectorAll("canvas[data-pop-hist-idx]").forEach(cv => {
       const sec = sorted[Number(cv.dataset.popHistIdx)];
       if (sec) drawJobPopHistogram(cv, sec, hm);
     });
 
-    const savedScroll = S.taskHeatmapScroll.get(jobName);
-    const newGrid = body.querySelector(".runHeatmapGrid");
-    if (savedScroll && newGrid) {
-      newGrid.scrollTop = savedScroll.top;
-      newGrid.scrollLeft = savedScroll.left;
+    const targetGrid = body.querySelector(".runHeatmapGrid");
+    if (savedScroll && targetGrid) {
+      targetGrid.scrollTop = savedScroll.top;
+      targetGrid.scrollLeft = savedScroll.left;
       requestAnimationFrame(() => {
-        if (newGrid.isConnected) {
-          newGrid.scrollTop = savedScroll.top;
-          newGrid.scrollLeft = savedScroll.left;
+        if (targetGrid.isConnected) {
+          targetGrid.scrollTop = savedScroll.top;
+          targetGrid.scrollLeft = savedScroll.left;
         }
+        requestAnimationFrame(() => {
+          delete body.dataset.hmRestoringScroll;
+        });
       });
+    } else {
+      delete body.dataset.hmRestoringScroll;
     }
   }
 }
@@ -4361,13 +4447,35 @@ document.addEventListener("scroll", event => {
   const grid = event.target;
   if (!grid || !grid.classList?.contains?.("runHeatmapGrid")) return;
   const body = grid.closest?.("[data-job-heatmap-body]");
-  const name = body?.dataset?.jobHeatmapBody;
+  if (!body || body.dataset.hmRestoringScroll === "1") return;
+  const name = body.dataset.jobHeatmapBody;
   if (!name) return;
   if (!(S.taskHeatmapScroll instanceof Map)) S.taskHeatmapScroll = new Map();
   S.taskHeatmapScroll.set(name, { top: grid.scrollTop, left: grid.scrollLeft });
 }, true);
 
 document.addEventListener("click", event => {
+  const expandBtn = event.target?.closest?.("[data-job-hm-expand]");
+  if (expandBtn) {
+    event.stopPropagation();
+    const name = expandBtn.dataset.jobHmExpand;
+    if (!name) return;
+    if (!S.taskHeatmapUi) S.taskHeatmapUi = new Map();
+    const ui = S.taskHeatmapUi.get(name) || { metric: "predV", sort: "section", expanded: false };
+    ui.expanded = !ui.expanded;
+    S.taskHeatmapUi.set(name, ui);
+    document.querySelectorAll(`[data-job-heatmap-body="${CSS.escape(name)}"]`).forEach(body => {
+      const grid = body.querySelector(".runHeatmapGrid");
+      if (grid) grid.classList.toggle("is-expanded", ui.expanded);
+      const btnEl = body.querySelector("[data-job-hm-expand]");
+      if (btnEl) {
+        btnEl.textContent = ui.expanded ? "접기" : "전체 보기";
+        btnEl.classList.toggle("on", ui.expanded);
+        btnEl.setAttribute("aria-pressed", ui.expanded ? "true" : "false");
+      }
+    });
+    return;
+  }
   const exportBtn = event.target?.closest?.("[data-job-hm-export]");
   if (exportBtn) {
     event.stopPropagation();
@@ -4377,7 +4485,8 @@ document.addEventListener("click", event => {
   const btn = event.target?.closest?.("[data-job-hm-refresh]");
   if (!btn) return;
   event.stopPropagation();
-  void loadAndRenderJobHeatmap(btn.dataset.jobHmRefresh, true);
+  const jobName = btn.dataset.jobHmRefresh;
+  void loadAndRenderJobHeatmap(jobName, true, { silent: Boolean(S.taskHeatmapCache?.has(jobName)) });
 });
 
 document.addEventListener("change", event => {

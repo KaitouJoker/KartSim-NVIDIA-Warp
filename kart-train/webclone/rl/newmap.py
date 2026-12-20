@@ -494,7 +494,7 @@ def kart_suffix(kart):
 
 def cmd_train(command, key, machine, hours, local, kart=0, borrow_kart=None, from_first=None, seed=None,
               repeat=frequency.DEFAULT_REPEAT, race=race_options.DEFAULT, bf16=False, minibatch=None, lr=None,
-              critic_loss="mse"):
+              critic_loss="mse", critic_bins=None, critic_vmin=None, critic_vmax=None):
     row = find_map(key)
     size = free_machine(machine, local)
     suffix = kart_suffix(kart) + race_options.tag(*race)
@@ -514,6 +514,16 @@ def cmd_train(command, key, machine, hours, local, kart=0, borrow_kart=None, fro
         args += ["--lr", f"{float(lr):g}"]
     if critic_loss == "hl_gauss":
         args += ["--critic-loss", "hl_gauss"]
+        eff_vmin = float(critic_vmin) if critic_vmin is not None else -10.0
+        eff_vmax = float(critic_vmax) if critic_vmax is not None else 10.0
+        if eff_vmin >= eff_vmax:
+            raise SystemExit("HL-Gauss 가치 하한(--critic-vmin)은 상한(--critic-vmax)보다 작아야 합니다.")
+        if critic_bins is not None:
+            args += ["--critic-bins", str(int(critic_bins))]
+        if critic_vmin is not None:
+            args += ["--critic-vmin", f"{float(critic_vmin):g}"]
+        if critic_vmax is not None:
+            args += ["--critic-vmax", f"{float(critic_vmax):g}"]
     if command == "start":
         farm.pack([row["track"]])
         job = submit(machine, f"{row['track']}-s1{suffix}{rhythm}", [*args, "--gauge-reward", str(GAUGE_REWARD)])
@@ -1073,6 +1083,9 @@ def main():
     train_minibatch = None
     train_lr = None
     train_critic_loss = "mse"
+    train_critic_bins = None
+    train_critic_vmin = None
+    train_critic_vmax = None
     if command in HOURS:
         if "--bf16" in rest:
             train_bf16 = True
@@ -1106,6 +1119,39 @@ def main():
             train_critic_loss = str(rest[at + 1]).strip()
             if train_critic_loss not in ("mse", "hl_gauss"):
                 raise SystemExit("--critic-loss 값은 mse 또는 hl_gauss여야 합니다.")
+            rest = rest[:at] + rest[at + 2:]
+        if "--critic-bins" in rest:
+            at = rest.index("--critic-bins")
+            if at + 1 >= len(rest):
+                raise SystemExit("--critic-bins 뒤에 5~255 사이의 정수를 지정해야 합니다.")
+            try:
+                train_critic_bins = int(rest[at + 1])
+            except ValueError:
+                raise SystemExit("--critic-bins 뒤에 5~255 사이의 정수를 지정해야 합니다.")
+            if not 5 <= train_critic_bins <= 255:
+                raise SystemExit("--critic-bins 값은 5~255 범위여야 합니다.")
+            rest = rest[:at] + rest[at + 2:]
+        if "--critic-vmin" in rest:
+            at = rest.index("--critic-vmin")
+            if at + 1 >= len(rest):
+                raise SystemExit("--critic-vmin 뒤에 숫자를 지정해야 합니다.")
+            try:
+                train_critic_vmin = float(rest[at + 1])
+            except ValueError:
+                raise SystemExit("--critic-vmin 뒤에 숫자를 지정해야 합니다.")
+            if not -50.0 <= train_critic_vmin <= 0.0:
+                raise SystemExit("--critic-vmin 값은 -50~0 범위여야 합니다.")
+            rest = rest[:at] + rest[at + 2:]
+        if "--critic-vmax" in rest:
+            at = rest.index("--critic-vmax")
+            if at + 1 >= len(rest):
+                raise SystemExit("--critic-vmax 뒤에 숫자를 지정해야 합니다.")
+            try:
+                train_critic_vmax = float(rest[at + 1])
+            except ValueError:
+                raise SystemExit("--critic-vmax 뒤에 숫자를 지정해야 합니다.")
+            if not 0.0 <= train_critic_vmax <= 50.0:
+                raise SystemExit("--critic-vmax 값은 0~50 범위여야 합니다.")
             rest = rest[:at] + rest[at + 2:]
         if "--seed" in rest:
             at = rest.index("--seed")
@@ -1185,7 +1231,8 @@ def main():
             raise SystemExit("자기 자신에게 빌려올 수는 없습니다. --borrow-kart 에는 다른 카트 번호를 입력하세요.")
         cmd_train(command, rest[0], rest[1], float(rest[2]) if len(rest) == 3 else HOURS[command],
                   local, kart, borrow_kart, from_first, seed, repeat, race,
-                  bf16=train_bf16, minibatch=train_minibatch, lr=train_lr, critic_loss=train_critic_loss)
+                  bf16=train_bf16, minibatch=train_minibatch, lr=train_lr, critic_loss=train_critic_loss,
+                  critic_bins=train_critic_bins, critic_vmin=train_critic_vmin, critic_vmax=train_critic_vmax)
     elif command == "status" and len(rest) <= 1:
         cmd_status(*rest)
     elif command == "replay" and (len(rest) == 1 or len(rest) == 3 and rest[1] == "--job"):
