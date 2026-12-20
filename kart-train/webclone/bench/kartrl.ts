@@ -57,7 +57,7 @@ export function decisionsFor(ticks: number, repeat: number): number {
 
 export interface TrackInfo {
   finish?: ReturnType<typeof buildFinishContext>;
-  gateIn: Gate[]; gateOut: Gate[]; next: number[]; chord: number[]; lapLength: number;
+  gateIn: Gate[]; gateOut: Gate[]; next: number[]; exits?: number[][]; chord: number[]; lapLength: number;
   /** Cumulative chord distance at the start of each main-loop section; branch sections stay NaN. */
   sectionDistance?: number[];
   /** One full main-loop length in the same section lengths route.distance uses. */
@@ -132,6 +132,7 @@ export function buildTrackInfo(env: KartEnv, equalBranches = false): TrackInfo {
   // chord becomes 0 and they contribute nothing, instead of crashing on [0].gate.
   const gateOut = sections.map(s => gate((s.outgoing[0] ?? s.incoming[0]).gate));
   const next = sections.map((s, i) => (s.outgoing[0]?.section ?? i) as number);
+  const exits = sections.map(s => (s.outgoing ?? []).map((e: { section: number }) => e.section));
   const chord = sections.map((_, i) => Math.hypot(gateOut[i].c.x - gateIn[i].c.x, gateOut[i].c.y - gateIn[i].c.y, gateOut[i].c.z - gateIn[i].c.z));
   let lapLength = 0;
   const loop: number[] = [];
@@ -182,7 +183,7 @@ export function buildTrackInfo(env: KartEnv, equalBranches = false): TrackInfo {
     if (Number.isNaN(y) || Number.isNaN(ahead)) continue;
     starts.push({ section: s, position: { x, y, z }, forward });
   }
-  const info: TrackInfo = { gateIn, gateOut, next, chord, lapLength, sectionDistance, lapDistance: cumulative, starts,
+  const info: TrackInfo = { gateIn, gateOut, next, exits, chord, lapLength, sectionDistance, lapDistance: cumulative, starts,
     finish: buildFinishContext(sections, env.road.firstSection) };
   info.shortcutForks = shortestBranchForks(sections, env.road.firstSection);
   const shortcutSections = new Set<number>();
@@ -212,7 +213,6 @@ export function buildTrackInfo(env: KartEnv, equalBranches = false): TrackInfo {
     info.jumpHint = sections.map((_, i) => i === 34 ? 0.5 : i === 35 ? 1 : 0);
   }
   if (equalBranches) {
-    const exits = sections.map(s => s.outgoing.map((e: { section: number }) => e.section));
     info.branchProgress = equalizeBranchProgress(exits, chord, loop);
   }
   return info;
@@ -457,8 +457,11 @@ export class RlEnv {
     if (branch) {
       if (branch.exits[this.section].includes(s)) this.base += branch.metres[this.section]!;
       else if (branch.exits[s].includes(this.section)) this.base -= branch.metres[s]!;
-    } else if (this.info.next[this.section] === s) this.base += this.info.chord[this.section]!;
-    else if (this.info.next[s] === this.section) this.base -= this.info.chord[s]!;
+    } else if (this.info.exits ? this.info.exits[this.section]!.includes(s) : this.info.next[this.section] === s) {
+      this.base += this.info.chord[this.section]!;
+    } else if (this.info.exits ? this.info.exits[s]!.includes(this.section) : this.info.next[s] === this.section) {
+      this.base -= this.info.chord[s]!;
+    }
     const shortcutKey = `${route.lap}:${from}`;
     const preferred = this.shortcutPreferred.get(from);
     if (preferred !== undefined)

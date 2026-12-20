@@ -1433,10 +1433,25 @@ def rl_post_frame_kernel(
                     if hit_rev != 0:
                         rl_base[e] = rl_base[e] - branch_metres[sec]
             else:
-                if next_sec[from_s] == sec:
+                hit_fwd = int(0)
+                o0 = out_offsets[from_s]
+                o1 = out_offsets[from_s + 1]
+                for oi in range(o0, o1):
+                    if out_target[oi] == sec:
+                        hit_fwd = 1
+                        break
+                if hit_fwd != 0:
                     rl_base[e] = rl_base[e] + chord[from_s]
-                elif next_sec[sec] == from_s:
-                    rl_base[e] = rl_base[e] - chord[sec]
+                else:
+                    hit_rev = int(0)
+                    r0 = out_offsets[sec]
+                    r1 = out_offsets[sec + 1]
+                    for oi in range(r0, r1):
+                        if out_target[oi] == from_s:
+                            hit_rev = 1
+                            break
+                    if hit_rev != 0:
+                        rl_base[e] = rl_base[e] - chord[sec]
 
             pref = shortcut_pref[from_s]
             if pref >= 0 and sc_awarded_lap[e, from_s] != lap:
