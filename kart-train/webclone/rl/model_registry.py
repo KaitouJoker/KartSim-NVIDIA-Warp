@@ -295,6 +295,8 @@ def infer_critic_config(ckpt: dict | None) -> dict[str, Any]:
         elif "critic_centers" in weights and isinstance(weights["critic_centers"], torch.Tensor) and weights["critic_centers"].ndim == 1 and weights["critic_centers"].numel() >= 2:
             critic_loss = "hl_gauss"
             critic_bins = int(weights["critic_centers"].numel())
+        elif weights:
+            critic_loss = "mse"
     return {
         "critic_loss": critic_loss if critic_loss in CRITIC_LOSS_MODES else "mse",
         "critic_bins": critic_bins,
@@ -323,7 +325,7 @@ def _build_mlp_82_wide(heads: Sequence[int], reverse_start: bool = False, **kwar
     return WideMlpPolicy(82, heads=list(heads), hidden_dim=512, reverse_start=reverse_start, **_critic_kwargs(kwargs))
 
 
-def _build_resmlp_82_silu(heads: Sequence[int], reverse_start: bool = False, **_kwargs) -> nn.Module:
+def _build_resmlp_82_silu(heads: Sequence[int], reverse_start: bool = False, **kwargs) -> nn.Module:
     return ResMlpPolicy(
         obs_dim=82,
         heads=list(heads),
@@ -332,10 +334,11 @@ def _build_resmlp_82_silu(heads: Sequence[int], reverse_start: bool = False, **_
         num_blocks=4,
         twin_critic=False,
         reverse_start=reverse_start,
+        **_critic_kwargs(kwargs),
     )
 
 
-def _build_resmlp_82_twin(heads: Sequence[int], reverse_start: bool = False, **_kwargs) -> nn.Module:
+def _build_resmlp_82_twin(heads: Sequence[int], reverse_start: bool = False, **kwargs) -> nn.Module:
     return ResMlpPolicy(
         obs_dim=82,
         heads=list(heads),
@@ -344,15 +347,17 @@ def _build_resmlp_82_twin(heads: Sequence[int], reverse_start: bool = False, **_
         num_blocks=4,
         twin_critic=True,
         reverse_start=reverse_start,
+        **_critic_kwargs(kwargs),
     )
 
 
-def _build_pro_137_gru_lite(heads: Sequence[int], reverse_start: bool = False, **_kwargs) -> nn.Module:
+def _build_pro_137_gru_lite(heads: Sequence[int], reverse_start: bool = False, **kwargs) -> nn.Module:
     return ProGruLitePolicy(
         obs_dim=PRO_OBS_DIM,
         heads=list(heads),
         hidden_dim=384,
         reverse_start=reverse_start,
+        **_critic_kwargs(kwargs),
     )
 
 

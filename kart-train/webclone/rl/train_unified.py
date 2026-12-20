@@ -1758,13 +1758,18 @@ def main(args=None) -> None:
                             c_idx = idx_c[c_start : c_start + micro_chunks]
                             c_w = float(c_idx.numel()) / float(mb_c_len)
                             c_h0 = seq_h0[c_idx].transpose(0, 1).contiguous()
+                            use_rec_logits = hasattr(policy, "evaluate_seq_with_critic_logits") and hasattr(policy, "critic_loss_from_logits")
                             with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
-                                new_logp, ent, val = policy.evaluate_seq(
-                                    seq_obs[c_idx], seq_act[c_idx], c_h0, seq_done[c_idx]
-                                )
+                                if use_rec_logits:
+                                    new_logp, ent, val = policy.evaluate_seq_with_critic_logits(
+                                        seq_obs[c_idx], seq_act[c_idx], c_h0, seq_done[c_idx]
+                                    )
+                                else:
+                                    new_logp, ent, val = policy.evaluate_seq(
+                                        seq_obs[c_idx], seq_act[c_idx], c_h0, seq_done[c_idx]
+                                    )
                             new_logp_f = new_logp.float().reshape(-1)
                             ent_f = ent.float().reshape(-1)
-                            val_f = val.float().reshape(-1, 2) if spec.twin_critic else val.float().reshape(-1)
                             old_logp_f = seq_logp[c_idx].reshape(-1)
                             mb_adv_f = seq_adv[c_idx].reshape(-1)
                             mb_ret_f = seq_ret[c_idx].reshape(-1, 2) if spec.twin_critic else seq_ret[c_idx].reshape(-1)
@@ -1778,7 +1783,16 @@ def main(args=None) -> None:
                             pg_loss = -torch.min(
                                 ratio * mb_adv_f, ratio.clamp(1.0 - clip, 1.0 + clip) * mb_adv_f
                             ).mean()
-                            v_loss = 0.5 * (val_f - mb_ret_f).pow(2).mean()
+                            if use_rec_logits:
+                                if getattr(policy, "critic_loss", "mse") == "hl_gauss":
+                                    bins = int(getattr(policy, "critic_bins", 51))
+                                    val_f = val.float().reshape(-1, 2, bins) if spec.twin_critic else val.float().reshape(-1, bins)
+                                else:
+                                    val_f = val.float().reshape(-1, 2) if spec.twin_critic else val.float().reshape(-1)
+                                v_loss = policy.critic_loss_from_logits(val_f, mb_ret_f)
+                            else:
+                                val_f = val.float().reshape(-1, 2) if spec.twin_critic else val.float().reshape(-1)
+                                v_loss = 0.5 * (val_f - mb_ret_f).pow(2).mean()
                             loss = pg_loss + vf_coef * v_loss - entropy_coef * ent_f.mean()
                             (loss * c_w).backward()
                             kl_acc += kl_val * c_w

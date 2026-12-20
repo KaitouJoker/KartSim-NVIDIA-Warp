@@ -60,18 +60,18 @@ def extract_critic_step(
                 out["pred_value"] = float(val.reshape(-1)[0].item())
                 return out
 
-            if getattr(policy, "uses_recurrent", False) and hasattr(policy, "value_step"):
+            if getattr(policy, "uses_recurrent", False) and (hasattr(policy, "value_logits_step") or hasattr(policy, "value_step")):
                 h_in = hidden_t if hidden_t is not None else policy.init_hidden(obs_t.shape[0], obs_t.device)
-                raw_critic = policy.value_step(obs_t, h_in)
+                raw_critic = policy.value_logits_step(obs_t, h_in) if hasattr(policy, "value_logits_step") else policy.value_step(obs_t, h_in)
                 is_twin = bool(getattr(policy, "twin_critic", True))
             elif win_t is not None and hasattr(policy, "norm_obs_and_win") and hasattr(policy, "critic_body"):
                 # ProPolicy (pro_137 / pro_137_xl): Twin-Gamma [V_short, V_long]
                 n_obs, n_win = policy.norm_obs_and_win(obs_t, win_t)
                 raw_critic = policy.critic_head(policy.critic_body(n_obs, n_win))
                 is_twin = True
-            elif hasattr(policy, "value") and hasattr(policy, "critic_stem"):
+            elif (hasattr(policy, "critic_logits") or hasattr(policy, "value")) and hasattr(policy, "critic_stem"):
                 # ResMlpPolicy (resmlp_82_silu / resmlp_82_twin)
-                raw_critic = policy.value(obs_t)
+                raw_critic = policy.critic_logits(obs_t) if hasattr(policy, "critic_logits") else policy.value(obs_t)
                 is_twin = bool(getattr(policy, "twin_critic", False))
             elif hasattr(policy, "norm") and hasattr(policy, "critic"):
                 # train.Policy (mlp_82) or WideMlpPolicy

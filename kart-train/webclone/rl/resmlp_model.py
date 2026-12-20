@@ -13,6 +13,7 @@ import torch
 import torch.nn as nn
 
 from action_space import HEADS
+from pro_model import CRITIC_LOSS_MODES, hl_gauss_probs
 
 
 class PreNormResBlock(nn.Module):
@@ -46,16 +47,33 @@ class ResMlpPolicy(nn.Module):
         num_blocks: int = 4,
         twin_critic: bool = False,
         reverse_start: bool = False,
+        critic_loss: str = "mse",
+        critic_bins: int = 51,
+        critic_vmin: float = -10.0,
+        critic_vmax: float = 10.0,
+        critic_sigma_ratio: float = 0.75,
     ):
         super().__init__()
+        if critic_loss not in CRITIC_LOSS_MODES:
+            raise ValueError(f"unsupported critic_loss: {critic_loss}")
         self.obs_dim = int(obs_dim)
         self.heads = list(HEADS if heads is None else heads)
         self.actor_dim = int(actor_dim)
         self.critic_dim = int(critic_dim)
         self.num_blocks = int(num_blocks)
         self.twin_critic = bool(twin_critic)
-        self.critic_loss = "mse"
+        self.critic_loss = str(critic_loss)
+        self.critic_bins = max(2, int(critic_bins)) if self.critic_loss == "hl_gauss" else 1
         self.critic_sigma = 0.0
+        if self.critic_loss == "hl_gauss":
+            vmin, vmax = float(critic_vmin), float(critic_vmax)
+            if vmax <= vmin:
+                raise ValueError(f"critic_vmax ({vmax}) must exceed critic_vmin ({vmin})")
+            edges = torch.linspace(vmin, vmax, self.critic_bins + 1)
+            centers = 0.5 * (edges[:-1] + edges[1:])
+            self.register_buffer("critic_edges", edges)
+            self.register_buffer("critic_centers", centers)
+            self.critic_sigma = float(critic_sigma_ratio) * (vmax - vmin) / float(self.critic_bins)
 
         self.register_buffer("obs_mean", torch.zeros(self.obs_dim))
         self.register_buffer("obs_var", torch.ones(self.obs_dim))
@@ -87,25 +105,27 @@ class ResMlpPolicy(nn.Module):
         )
         self.critic_norm = nn.LayerNorm(self.critic_dim)
 
+        critic_out_dim = self.critic_bins if self.critic_loss == "hl_gauss" else 1
+        critic_gain = 0.01 if self.critic_loss == "hl_gauss" else 1.0
         if self.twin_critic:
             self.critic_head_short = nn.Sequential(
                 nn.Linear(self.critic_dim, 128),
                 nn.SiLU(),
-                nn.Linear(128, 1),
+                nn.Linear(128, critic_out_dim),
             )
             self.critic_head_long = nn.Sequential(
                 nn.Linear(self.critic_dim, 128),
                 nn.SiLU(),
-                nn.Linear(128, 1),
+                nn.Linear(128, critic_out_dim),
             )
             for head in (self.critic_head_short, self.critic_head_long):
                 nn.init.orthogonal_(head[0].weight, 2 ** 0.5)
                 nn.init.zeros_(head[0].bias)
-                nn.init.orthogonal_(head[2].weight, 1.0)
+                nn.init.orthogonal_(head[2].weight, critic_gain)
                 nn.init.zeros_(head[2].bias)
         else:
-            self.critic_head = nn.Linear(self.critic_dim, 1)
-            nn.init.orthogonal_(self.critic_head.weight, 1.0)
+            self.critic_head = nn.Linear(self.critic_dim, critic_out_dim)
+            nn.init.orthogonal_(self.critic_head.weight, critic_gain)
             nn.init.zeros_(self.critic_head.bias)
 
     def update_norm(self, x: torch.Tensor) -> None:
@@ -130,7 +150,7 @@ class ResMlpPolicy(nn.Module):
             h = blk(h)
         return self.actor_head(self.actor_norm(h))
 
-    def _critic_values(self, x: torch.Tensor) -> torch.Tensor:
+    def _critic_raw(self, x: torch.Tensor) -> torch.Tensor:
         h = self.critic_stem(x)
         for blk in self.critic_blocks:
             h = blk(h)
@@ -138,11 +158,37 @@ class ResMlpPolicy(nn.Module):
         if self.twin_critic:
             v_s = self.critic_head_short(h)
             v_l = self.critic_head_long(h)
-            return torch.cat([v_s, v_l], dim=-1).float()
-        return self.critic_head(h).squeeze(-1).float()
+            if self.critic_loss == "hl_gauss":
+                return torch.stack([v_s, v_l], dim=-2).float()  # [..., 2, bins]
+            return torch.cat([v_s, v_l], dim=-1).float()  # [..., 2]
+        out = self.critic_head(h).float()
+        return out if self.critic_loss == "hl_gauss" else out.squeeze(-1)
+
+    def critic_value_from_logits(self, raw_out: torch.Tensor) -> torch.Tensor:
+        if self.critic_loss == "hl_gauss":
+            if self.twin_critic:
+                logits = raw_out.reshape(*raw_out.shape[:-2], 2, self.critic_bins).float()
+                return (logits.softmax(-1) * self.critic_centers).sum(-1)
+            logits = raw_out.reshape(*raw_out.shape[:-1], self.critic_bins).float()
+            return (logits.softmax(-1) * self.critic_centers).sum(-1)
+        return raw_out.float()
+
+    def critic_loss_from_logits(self, raw_out: torch.Tensor, targets: torch.Tensor) -> torch.Tensor:
+        if self.critic_loss == "hl_gauss":
+            if self.twin_critic:
+                logits = raw_out.reshape(*raw_out.shape[:-2], 2, self.critic_bins).float()
+            else:
+                logits = raw_out.reshape(*raw_out.shape[:-1], self.critic_bins).float()
+            target_probs = hl_gauss_probs(targets, self.critic_edges, self.critic_sigma)
+            log_probs = logits.log_softmax(-1)
+            return -(target_probs * log_probs).sum(-1).mean()
+        return 0.5 * (raw_out.float() - targets.float()).pow(2).mean()
+
+    def critic_logits(self, obs: torch.Tensor) -> torch.Tensor:
+        return self._critic_raw(self.norm(obs))
 
     def value(self, obs: torch.Tensor) -> torch.Tensor:
-        return self._critic_values(self.norm(obs))
+        return self.critic_value_from_logits(self._critic_raw(self.norm(obs)))
 
     def act(
         self,
@@ -161,10 +207,10 @@ class ResMlpPolicy(nn.Module):
                 for lp in logps
             ]
         logp = sum(lp.gather(-1, a.unsqueeze(-1)).squeeze(-1) for lp, a in zip(logps, actions))
-        values = self._critic_values(x)
+        values = self.critic_value_from_logits(self._critic_raw(x))
         return torch.stack(actions, -1), logp, values
 
-    def evaluate(
+    def evaluate_with_critic_logits(
         self,
         obs: torch.Tensor,
         action: torch.Tensor,
@@ -175,5 +221,13 @@ class ResMlpPolicy(nn.Module):
         logps = [torch.log_softmax(p.float(), dim=-1) for p in parts]
         logp = sum(lp.gather(-1, action[:, i : i + 1]).squeeze(-1) for i, lp in enumerate(logps))
         entropy = sum(-(lp.exp() * lp).sum(-1) for lp in logps)
-        values = self._critic_values(x)
-        return logp, entropy, values
+        critic_out = self._critic_raw(x)
+        return logp, entropy, critic_out
+
+    def evaluate(
+        self,
+        obs: torch.Tensor,
+        action: torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        logp, entropy, critic_out = self.evaluate_with_critic_logits(obs, action)
+        return logp, entropy, self.critic_value_from_logits(critic_out)

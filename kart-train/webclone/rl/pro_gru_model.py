@@ -15,7 +15,7 @@ import torch
 import torch.nn as nn
 
 from action_space import HEADS
-from pro_model import PRO_OBS_DIM, build_valid_logit_mask
+from pro_model import CRITIC_LOSS_MODES, PRO_OBS_DIM, build_valid_logit_mask, hl_gauss_probs
 from resmlp_model import PreNormResBlock
 
 PROPRIO_KEYS_INDICES: tuple[int, ...] = (*range(0, 58), *range(80, 102))  # 58 + 22 = 80
@@ -56,16 +56,33 @@ class ProGruLitePolicy(nn.Module):
         heads: Sequence[int] | None = None,
         hidden_dim: int = 384,
         reverse_start: bool = False,
+        critic_loss: str = "mse",
+        critic_bins: int = 51,
+        critic_vmin: float = -10.0,
+        critic_vmax: float = 10.0,
+        critic_sigma_ratio: float = 0.75,
     ):
         super().__init__()
         if int(obs_dim) != PRO_OBS_DIM:
             raise ValueError(f"ProGruLitePolicy expects {PRO_OBS_DIM} obs dims, got {obs_dim}")
+        if critic_loss not in CRITIC_LOSS_MODES:
+            raise ValueError(f"unsupported critic_loss: {critic_loss}")
         self.obs_dim = int(obs_dim)
         self.heads = list(HEADS if heads is None else heads)
         self.hidden_dim = int(hidden_dim)
         self.twin_critic = True
-        self.critic_loss = "mse"
+        self.critic_loss = str(critic_loss)
+        self.critic_bins = max(2, int(critic_bins)) if self.critic_loss == "hl_gauss" else 1
         self.critic_sigma = 0.0
+        if self.critic_loss == "hl_gauss":
+            vmin, vmax = float(critic_vmin), float(critic_vmax)
+            if vmax <= vmin:
+                raise ValueError(f"critic_vmax ({vmax}) must exceed critic_vmin ({vmin})")
+            edges = torch.linspace(vmin, vmax, self.critic_bins + 1)
+            centers = 0.5 * (edges[:-1] + edges[1:])
+            self.register_buffer("critic_edges", edges)
+            self.register_buffer("critic_centers", centers)
+            self.critic_sigma = float(critic_sigma_ratio) * (vmax - vmin) / float(self.critic_bins)
 
         self.register_buffer("obs_mean", torch.zeros(self.obs_dim))
         self.register_buffer("obs_var", torch.ones(self.obs_dim))
@@ -111,20 +128,22 @@ class ProGruLitePolicy(nn.Module):
         _init_gru(self.critic_gru)
         self.critic_post = PreNormResBlock(self.hidden_dim, num_blocks=1)
         self.critic_norm = nn.LayerNorm(self.hidden_dim)
+        critic_out_dim = self.critic_bins if self.critic_loss == "hl_gauss" else 1
+        critic_gain = 0.01 if self.critic_loss == "hl_gauss" else 1.0
         self.critic_head_short = nn.Sequential(
             nn.Linear(self.hidden_dim, 128),
             nn.SiLU(),
-            nn.Linear(128, 1),
+            nn.Linear(128, critic_out_dim),
         )
         self.critic_head_long = nn.Sequential(
             nn.Linear(self.hidden_dim, 128),
             nn.SiLU(),
-            nn.Linear(128, 1),
+            nn.Linear(128, critic_out_dim),
         )
         for head in (self.critic_head_short, self.critic_head_long):
             nn.init.orthogonal_(head[0].weight, 2 ** 0.5)
             nn.init.zeros_(head[0].bias)
-            nn.init.orthogonal_(head[2].weight, 1.0)
+            nn.init.orthogonal_(head[2].weight, critic_gain)
             nn.init.zeros_(head[2].bias)
 
     def update_norm(self, x: torch.Tensor) -> None:
@@ -166,19 +185,42 @@ class ProGruLitePolicy(nn.Module):
         parts = masked.split(self.heads, dim=-1)
         return [torch.log_softmax(p, dim=-1) for p in parts]
 
-    def _critic_from_gru_out(self, c_out: torch.Tensor) -> torch.Tensor:
+    def _critic_raw_from_gru_out(self, c_out: torch.Tensor) -> torch.Tensor:
         h = self.critic_norm(self.critic_post(c_out))
         v_s = self.critic_head_short(h)
         v_l = self.critic_head_long(h)
-        return torch.cat([v_s, v_l], dim=-1).float()
+        if self.critic_loss == "hl_gauss":
+            return torch.stack([v_s, v_l], dim=-2).float()  # [..., 2, bins]
+        return torch.cat([v_s, v_l], dim=-1).float()  # [..., 2]
 
-    def value_step(self, obs: torch.Tensor, hidden: torch.Tensor) -> torch.Tensor:
-        """Compute Twin-Gamma value `[B, 2]` for a single step without mutating hidden state."""
+    def critic_value_from_logits(self, raw_out: torch.Tensor) -> torch.Tensor:
+        if self.critic_loss == "hl_gauss":
+            logits = raw_out.reshape(*raw_out.shape[:-2], 2, self.critic_bins).float()
+            return (logits.softmax(-1) * self.critic_centers).sum(-1)
+        return raw_out.float()
+
+    def critic_loss_from_logits(self, raw_out: torch.Tensor, targets: torch.Tensor) -> torch.Tensor:
+        if self.critic_loss == "hl_gauss":
+            logits = raw_out.reshape(*raw_out.shape[:-2], 2, self.critic_bins).float()
+            target_probs = hl_gauss_probs(targets, self.critic_edges, self.critic_sigma)
+            log_probs = logits.log_softmax(-1)
+            return -(target_probs * log_probs).sum(-1).mean()
+        return 0.5 * (raw_out.float() - targets.float()).pow(2).mean()
+
+    def _critic_from_gru_out(self, c_out: torch.Tensor) -> torch.Tensor:
+        return self.critic_value_from_logits(self._critic_raw_from_gru_out(c_out))
+
+    def value_logits_step(self, obs: torch.Tensor, hidden: torch.Tensor) -> torch.Tensor:
+        """Compute raw Twin-Gamma critic outputs (`[B, 2]` MSE or `[B, 2, bins]` HL-Gauss) for a single step."""
         x = self.norm(obs)
         c_in = self._encode_critic(x).unsqueeze(1)  # (B, 1, H)
         h_c = hidden[1:2].to(dtype=c_in.dtype).contiguous()
         c_out, _ = self.critic_gru(c_in, h_c)
-        return self._critic_from_gru_out(c_out.squeeze(1))
+        return self._critic_raw_from_gru_out(c_out.squeeze(1))
+
+    def value_step(self, obs: torch.Tensor, hidden: torch.Tensor) -> torch.Tensor:
+        """Compute Twin-Gamma value `[B, 2]` for a single step without mutating hidden state."""
+        return self.critic_value_from_logits(self.value_logits_step(obs, hidden))
 
     def act_step(
         self,
@@ -210,7 +252,7 @@ class ProGruLitePolicy(nn.Module):
         next_hidden = torch.cat([next_h_a.float(), next_h_c.float()], dim=0)
         return torch.stack(actions, -1), logp, values, next_hidden
 
-    def evaluate_seq(
+    def evaluate_seq_with_critic_logits(
         self,
         obs_seq: torch.Tensor,
         act_seq: torch.Tensor,
@@ -301,8 +343,18 @@ class ProGruLitePolicy(nn.Module):
         logps = self._masked_log_probs(logits, obs_seq)
         logp_seq = sum(lp.gather(-1, act_seq[..., i : i + 1]).squeeze(-1) for i, lp in enumerate(logps))
         ent_seq = sum(-(lp.exp() * lp).sum(-1) for lp in logps)
-        val_seq = self._critic_from_gru_out(c_out)
-        return logp_seq, ent_seq, val_seq
+        critic_seq = self._critic_raw_from_gru_out(c_out)
+        return logp_seq, ent_seq, critic_seq
+
+    def evaluate_seq(
+        self,
+        obs_seq: torch.Tensor,
+        act_seq: torch.Tensor,
+        h0: torch.Tensor,
+        done_seq: torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        logp_seq, ent_seq, critic_seq = self.evaluate_seq_with_critic_logits(obs_seq, act_seq, h0, done_seq)
+        return logp_seq, ent_seq, self.critic_value_from_logits(critic_seq)
 
     def act(
         self,
