@@ -835,7 +835,10 @@ def _load_unified_weights(policy: nn.Module, weights: dict, allow_critic_mismatc
         policy.load_state_dict(weights, strict=True)
         return False
     def _is_critic_head_key(k: str) -> bool:
-        return k.startswith(("critic_head.", "critic.")) or k in ("critic_edges", "critic_centers")
+        return (
+            k.startswith(("critic_head.", "critic_head_short.", "critic_head_long.", "critic."))
+            or k in ("critic_edges", "critic_centers")
+        )
     non_critic_bad = [k for k in (mismatched + missing) if not _is_critic_head_key(k)]
     if non_critic_bad:
         policy.load_state_dict(weights, strict=True)
@@ -843,6 +846,9 @@ def _load_unified_weights(policy: nn.Module, weights: dict, allow_critic_mismatc
     drop_keys = set()
     if support_changed:
         drop_keys.update({"critic_edges", "critic_centers", "critic_head.weight", "critic_head.bias"})
+        for k in weights:
+            if k.startswith(("critic_head_short.", "critic_head_long.")):
+                drop_keys.add(k)
         if hasattr(policy, "critic") and isinstance(policy.critic, nn.Sequential) and len(policy.critic) > 0:
             head_idx = len(policy.critic) - 1
             drop_keys.update({f"critic.{head_idx}.weight", f"critic.{head_idx}.bias"})
@@ -940,18 +946,6 @@ def main(args=None) -> None:
         ap.add_argument("--critic-vmin", type=float, default=-10.0)
         ap.add_argument("--critic-vmax", type=float, default=10.0)
         ap.add_argument("--critic-sigma-ratio", type=float, default=0.75)
-        ap.add_argument(
-            "--ret-var-freeze-rounds",
-            type=int,
-            default=-1,
-            help="Freeze running ret_var after N rounds (-1: auto=5 for hl_gauss/twin_critic else 0; 0: never freeze)",
-        )
-        ap.add_argument(
-            "--ret-std-fixed",
-            type=float,
-            default=0.0,
-            help="If > 0, lock reward normalization ret_std to this constant value (disables ret_var drift)",
-        )
         ap.add_argument("--vf-coef", type=float, default=0.5)
         ap.add_argument("--split-grad-clip", action="store_true")
         ap.add_argument("--min-repress-ticks", type=int, default=None)
@@ -1260,13 +1254,6 @@ def main(args=None) -> None:
     )
     window_len = int(getattr(args, "window", 0) or hint_args.get("window") or spec.default_window)
     gamma = float(getattr(args, "gamma", None) or 0.997)
-    ret_acc_gamma = 0.9992 if spec.twin_critic else gamma
-    raw_freeze_rounds = int(getattr(args, "ret_var_freeze_rounds", -1))
-    if raw_freeze_rounds < 0:
-        ret_var_freeze_rounds = 5 if (not spec.is_foundation and (critic_cfg["critic_loss"] == "hl_gauss" or spec.twin_critic)) else 0
-    else:
-        ret_var_freeze_rounds = raw_freeze_rounds
-    ret_std_fixed = float(getattr(args, "ret_std_fixed", 0.0) or 0.0)
     lam = float(getattr(args, "lam", None) or 0.95)
     clip = float(getattr(args, "clip", 0.2))
     entropy_coef = float(getattr(args, "entropy", 0.01))
@@ -1289,7 +1276,9 @@ def main(args=None) -> None:
     print(
         f"UNIFIED_TRAIN mode={train_mode} arch={arch} backend={resolved_backend} "
         f"targets={len(entries)} activeSlots={len(pool.slots)} envs={B} rollout={T} obsDim={D} "
-        f"criticLoss={critic_cfg['critic_loss']} vfCoef={vf_coef:g} splitClip={int(split_grad_clip)} minRepressTicks={int(args.min_repress_ticks)} "
+        f"criticLoss={critic_cfg['critic_loss']}"
+        + (f"(bins={critic_cfg['critic_bins']},vmin={critic_cfg['critic_vmin']:g},vmax={critic_cfg['critic_vmax']:g})" if critic_cfg['critic_loss'] == "hl_gauss" else "")
+        + f" vfCoef={vf_coef:g} splitClip={int(split_grad_clip)} minRepressTicks={int(args.min_repress_ticks)} "
         f"modelDir={model_store.rel_display(weight_dir)} outputDir={model_store.rel_display(out_dir)}"
         + (f" base={base_name} loraRank={lora_cfg.rank} trainable={lora_info['trainable_params']}/{lora_info['total_params']}" if lora_cfg and lora_info else ""),
         flush=True,
@@ -1313,19 +1302,14 @@ def main(args=None) -> None:
         "farthest_m": 0.0,
         "ret_var": 1.0,
         "ret_count": 1e-4,
-        "ret_var_frozen": False,
         "base_sha256": base_sha256,
         "reward_protocol": "legacy_scalar_pbrs" if spec.is_foundation else "standard",
     }
     if isinstance(resumed_state, dict):
-        for k in ("steps", "rounds", "best", "farthest_m", "ret_var", "ret_count", "ret_var_frozen"):
+        for k in ("steps", "rounds", "best", "farthest_m", "ret_var", "ret_count"):
             if k in resumed_state:
                 state[k] = resumed_state[k]
         print(f"RESUMED from {resume_path} at round={state['rounds']} steps={state['steps']} best={state['best']}", flush=True)
-    if not spec.is_foundation and ret_std_fixed > 0.0:
-        state["ret_var"] = max(1e-4, ret_std_fixed * ret_std_fixed)
-        state["ret_var_frozen"] = True
-        print(f"RET_STD locked to fixed value: {ret_std_fixed:.4f} (ret_var={state['ret_var']:.4f})", flush=True)
     started = time.time()
     deadline = started + float(args.hours) * 3600.0 if float(args.hours) > 0 else float("inf")
 
@@ -1627,21 +1611,12 @@ def main(args=None) -> None:
                     # PopArt normalizes original-unit targets directly; remove legacy variance scaling & [-10, 10] clip
                     rew_buf[t] = rew
                 else:
-                    returns_acc = returns_acc * ret_acc_gamma + rew.to(torch.float64)
-                    if not state.get("ret_var_frozen", False):
-                        if ret_var_freeze_rounds > 0 and state["rounds"] >= ret_var_freeze_rounds:
-                            state["ret_var_frozen"] = True
-                            print(
-                                f"RET_STD frozen at round={state['rounds']} "
-                                f"ret_std={math.sqrt(state['ret_var']):.4f} (gamma={ret_acc_gamma:g})",
-                                flush=True,
-                            )
-                        else:
-                            batch_var = float(returns_acc.var(unbiased=False).item())
-                            batch_n = float(B)
-                            total_c = state["ret_count"] + batch_n
-                            state["ret_var"] = max(1e-4, (state["ret_var"] * state["ret_count"] + batch_var * batch_n) / total_c)
-                            state["ret_count"] = total_c
+                    returns_acc = returns_acc * gamma + rew.to(torch.float64)
+                    batch_var = float(returns_acc.var(unbiased=False).item())
+                    batch_n = float(B)
+                    total_c = state["ret_count"] + batch_n
+                    state["ret_var"] = max(1e-4, (state["ret_var"] * state["ret_count"] + batch_var * batch_n) / total_c)
+                    state["ret_count"] = total_c
                     scale = math.sqrt(state["ret_var"]) + 1e-8
                     rew_buf[t] = (rew / scale).clamp(-10.0, 10.0)
                 done_buf[t] = (done != 0).to(torch.float32)
