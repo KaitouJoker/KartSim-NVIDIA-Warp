@@ -433,7 +433,7 @@ def _make_node_env(
             max_steps,
             1.0 if mode == "eval" else float(args.official),
             laps,
-            gauge_reward=0.0 if mode == "eval" else float(getattr(args, "gauge_reward", 0.0)),
+            gauge_reward=float(getattr(args, "gauge_reward", 0.0)),
             flying=False if mode == "eval" else bool(getattr(args, "flying_start", False)),
             wall_penalty=float(getattr(args, "wall_penalty", 0.4)),
             start_section=-1 if mode == "eval" else int(getattr(args, "start_section", -1)),
