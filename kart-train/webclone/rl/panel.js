@@ -1054,12 +1054,86 @@ function customDiff() {
     : `현재 기본 설정과 동일합니다: ${S.custom.start ? "2단계(이어서 훈련)와 동일 (시작 모델만 지정)" : "1단계(처음부터)와 동일"}.`;
 }
 // Typing in a box updates the summary line and the 已改 marks only: the form is never redrawn under the cursor.
+function hlGaussEffectiveValues() {
+  const vals = S.custom?.values || {};
+  const parseOr = (raw, fallback) => {
+    const s = String(raw ?? "").trim();
+    if (!s) return fallback;
+    const n = Number(s);
+    return Number.isFinite(n) ? n : fallback;
+  };
+  const binsKnob = S.d?.knobs?.find(k => k.name === "--critic-bins");
+  const minBins = Number(binsKnob?.low ?? 5);
+  const maxBins = Number(binsKnob?.high ?? 255);
+  const vmin = parseOr(vals["--critic-vmin"], -10);
+  const vmax = parseOr(vals["--critic-vmax"], 10);
+  const bins = parseOr(vals["--critic-bins"], 51);
+  const span = vmax - vmin;
+  const actualStep = (span > 0 && bins > 0) ? (span / bins) : null;
+  return { vmin, vmax, bins, minBins, maxBins, span, actualStep };
+}
+
+function hlGaussRatioHintText() {
+  const { bins, minBins, maxBins, span, actualStep } = hlGaussEffectiveValues();
+  if (!(span > 0)) return "vmin < vmax 조건이 필요합니다.";
+  const raw = String(S.custom?.hlGaussStep ?? "").trim();
+  const fmtSpan = +span.toFixed(4);
+  if (raw !== "") {
+    const target = Number(raw);
+    if (!Number.isFinite(target) || target <= 0) return "0보다 큰 숫자를 입력하세요 (예: 0.4, 0.5).";
+    const rawBins = span / target;
+    const adjBins = Math.max(minBins, Math.min(maxBins, Math.round(rawBins)));
+    const effStep = span / adjBins;
+    if (rawBins < minBins || rawBins > maxBins) {
+      return `근사 조정 (${minBins}~${maxBins} 제한): bins=${adjBins} · 실제 비율 ${effStep.toFixed(4)} (범위 ${fmtSpan})`;
+    }
+    if (Math.abs(rawBins - adjBins) > 1e-6) {
+      return `근사 조정: 목표 ${target} → bins=${adjBins} (실제 비율 ${effStep.toFixed(4)}, 범위 ${fmtSpan})`;
+    }
+    return `정확 일치: bins=${adjBins} · 비율 ${effStep.toFixed(4)} (범위 ${fmtSpan})`;
+  }
+  return `비율 = (vmax − vmin) / bins. 입력 시 가장 가까운 정수 bins로 자동 조정 (현재: 범위 ${fmtSpan} / ${bins}구간 = ${actualStep ? actualStep.toFixed(4) : "-"})`;
+}
+
+function updateHlGaussRatioHint() {
+  const hint = $("#customHlGaussRatioHint");
+  const input = $("#customHlGaussRatio");
+  if (!hint && !input) return;
+  const { actualStep } = hlGaussEffectiveValues();
+  if (hint) hint.textContent = hlGaussRatioHintText();
+  if (input) {
+    input.placeholder = actualStep ? `현재 ${actualStep.toFixed(4)}` : "예: 0.4";
+    input.closest(".field")?.classList.toggle("changed", String(S.custom?.hlGaussStep ?? "").trim() !== "");
+  }
+}
+
+function applyHlGaussRatio(rawValue) {
+  S.custom.hlGaussStep = String(rawValue ?? "");
+  const raw = S.custom.hlGaussStep.trim();
+  if (raw === "") {
+    updateHlGaussRatioHint();
+    return;
+  }
+  const target = Number(raw);
+  const { minBins, maxBins, span } = hlGaussEffectiveValues();
+  if (!Number.isFinite(target) || target <= 0 || !(span > 0)) {
+    updateHlGaussRatioHint();
+    return;
+  }
+  const adjBins = Math.max(minBins, Math.min(maxBins, Math.round(span / target)));
+  S.custom.values["--critic-bins"] = String(adjBins);
+  const binsInput = document.querySelector('#custom [data-knob="--critic-bins"]');
+  if (binsInput) binsInput.value = String(adjBins);
+  customNote();
+}
+
 function customNote() {
   const line = $("#customDiff");
   if (!line) return;
   line.innerHTML = customDiff();
   for (const box of document.querySelectorAll("#custom [data-knob]"))
     box.closest(".field").classList.toggle("changed", customChanged(S.d.knobs.find(knob => knob.name === box.dataset.knob)));
+  updateHlGaussRatioHint();
   updatePositionMap();
 }
 
@@ -1235,7 +1309,15 @@ function renderCustom() {
       })()}
       ${typeof backbonesCatalog === "function" ? `<label class="field"><b>단일 트랙 백본 아키텍처</b><select id="customArchSelect">${backbonesCatalog().map(row => `<option value="${esc(row.id)}"${row.id === (S.singleArch || "mlp_82") ? " selected" : ""}>${esc(row.label)}</option>`).join("")}</select><span>기본 mlp_82 (mlp_82_wide / pro_137 등 선택 가능).</span></label>` : ""}
     </div>
-    <div class="fields">${d.knobs.filter(k => !POSITION_FLAGS.includes(k.name) && k.name !== "--local-wall-penalty").map(box).join("")}</div>
+    <div class="fields">${d.knobs.filter(k => !POSITION_FLAGS.includes(k.name) && k.name !== "--local-wall-penalty").map(k => {
+      const html = box(k);
+      if (k.name !== "--critic-vmax") return html;
+      const { actualStep } = hlGaussEffectiveValues();
+      const ratioVal = c.hlGaussStep ?? "";
+      return html + `<label class="field ${String(ratioVal).trim() !== "" ? "changed" : ""}"><b>HL-Gauss 구간 비율 ((vmax−vmin)/bins)</b>
+        <input type="number" id="customHlGaussRatio" min="0.01" max="100" step="any" value="${esc(ratioVal)}" placeholder="${actualStep ? `현재 ${actualStep.toFixed(4)}` : "예: 0.4"}">
+        <span id="customHlGaussRatioHint">${esc(hlGaussRatioHintText())}</span></label>`;
+    }).join("")}</div>
     <div class="field ${c.ksvRef ? "changed" : ""}" style="margin:10px 0">
       <div class="fieldHead">
         <b>참고 KSV 리플레이 (선택)</b>
@@ -3105,7 +3187,20 @@ document.addEventListener("input", event => {
   else if (event.target.id === "mapPickerSearch") { renderMapPicker(true); }
   else if (event.target.dataset.hours) { S.hours[event.target.dataset.hours] = Math.min(Math.max(parseFloat(event.target.value) || 1, 0.1), 24); syncTaskPrimary(); }
   else if (event.target.dataset.extendJob) { extendHoursStore()[event.target.dataset.extendJob] = event.target.value; }
-  else if (event.target.dataset.knob) { S.custom.values[event.target.dataset.knob] = event.target.value; customNote(); }
+  else if (event.target.id === "customHlGaussRatio") { applyHlGaussRatio(event.target.value); }
+  else if (event.target.dataset.knob) {
+    const knobName = event.target.dataset.knob;
+    S.custom.values[knobName] = event.target.value;
+    if (knobName === "--critic-bins") {
+      S.custom.hlGaussStep = "";
+      const ratioInput = $("#customHlGaussRatio");
+      if (ratioInput) ratioInput.value = "";
+    } else if ((knobName === "--critic-vmin" || knobName === "--critic-vmax") && String(S.custom.hlGaussStep ?? "").trim() !== "") {
+      applyHlGaussRatio(S.custom.hlGaussStep);
+      return;
+    }
+    customNote();
+  }
   else if (event.target.id === "customHours") { S.custom.hours = parseFloat(event.target.value); syncTaskPrimary(); }
   else if (event.target.id === "customTag") S.custom.tag = event.target.value.trim();
   else if (event.target.id === "continueHours") $("#continueHoursOut").textContent = hoursText(event.target.value);
