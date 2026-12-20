@@ -5,8 +5,8 @@ const rememberedTaskFrequency = () => {
   return saved ? taskFrequency(saved).value : TASK_DEFAULTS.freq;
 };
 const TASK_CRITIC_LOSSES = [
-  { value: "mse", label: "MSE (기본 · 스칼라 회귀)", shortLabel: "MSE (기본)" },
-  { value: "hl_gauss", label: "HL-Gauss (분포형 · 51구간)", shortLabel: "HL-Gauss (분포형)" },
+  { value: "mse", label: "MSE (스칼라 회귀)", shortLabel: "MSE (스칼라 회귀)" },
+  { value: "hl_gauss", label: "HL-Gauss (분포형)", shortLabel: "HL-Gauss (분포형)" },
 ];
 const normalizeTaskCriticLoss = value => (String(value || "").trim() === "hl_gauss" ? "hl_gauss" : "mse");
 const rememberedTaskCriticLoss = () => normalizeTaskCriticLoss(localStorage.getItem("panel.taskCriticLoss"));
