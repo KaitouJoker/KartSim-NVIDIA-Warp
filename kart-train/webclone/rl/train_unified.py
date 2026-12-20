@@ -815,11 +815,12 @@ def _save_checkpoints(
 
 def _load_unified_weights(policy: nn.Module, weights: dict, allow_critic_mismatch: bool = False) -> bool:
     """Load policy weights; when allow_critic_mismatch=True, re-init critic head if critic_loss or support changed."""
+    from pro_model import POPART_BUFFER_KEYS, is_hl_gauss_loss, migrate_popart_state_dict
+    target = policy.state_dict()
+    weights = migrate_popart_state_dict(weights, target)
     if not allow_critic_mismatch:
         policy.load_state_dict(weights, strict=True)
         return False
-    target = policy.state_dict()
-    from pro_model import is_hl_gauss_loss
     popart_changed = ("critic_popart_mean" in weights) != ("critic_popart_mean" in target)
     support_changed = popart_changed or (
         is_hl_gauss_loss(getattr(policy, "critic_loss", "mse"))
@@ -839,7 +840,8 @@ def _load_unified_weights(policy: nn.Module, weights: dict, allow_critic_mismatc
     def _is_critic_head_key(k: str) -> bool:
         return (
             k.startswith(("critic_head.", "critic_head_short.", "critic_head_long.", "critic."))
-            or k in ("critic_edges", "critic_centers", "critic_popart_mean", "critic_popart_std", "critic_popart_initialized")
+            or k in ("critic_edges", "critic_centers")
+            or k in POPART_BUFFER_KEYS
         )
     non_critic_bad = [k for k in (mismatched + missing) if not _is_critic_head_key(k)]
     if non_critic_bad:
@@ -847,9 +849,9 @@ def _load_unified_weights(policy: nn.Module, weights: dict, allow_critic_mismatc
         return False
     drop_keys = set()
     if support_changed:
-        drop_keys.update({"critic_edges", "critic_centers", "critic_popart_mean", "critic_popart_std", "critic_popart_initialized", "critic_head.weight", "critic_head.bias"})
+        drop_keys.update({"critic_edges", "critic_centers", *POPART_BUFFER_KEYS, "critic_head.weight", "critic_head.bias"})
         for k in weights:
-            if k.startswith(("critic_head_short.", "critic_head_long.")):
+            if k.startswith(("critic_head.", "critic_head_short.", "critic_head_long.")):
                 drop_keys.add(k)
         if hasattr(policy, "critic") and isinstance(policy.critic, nn.Sequential) and len(policy.critic) > 0:
             head_idx = len(policy.critic) - 1
@@ -1075,7 +1077,7 @@ def main(args=None) -> None:
         return
 
     # Resolve critic loss config (HL-Gauss / PopArt HL-Gauss supported on non-foundation backbones)
-    from pro_model import default_hl_gauss_support, is_hl_gauss_loss, is_popart_hl_gauss_loss
+    from pro_model import default_hl_gauss_support, format_popart_log, is_hl_gauss_loss, is_popart_hl_gauss_loss, popart_diagnostics
     _req_critic_loss = str(getattr(args, "critic_loss", "mse") or "mse")
     _def_vmin, _def_vmax = default_hl_gauss_support(_req_critic_loss)
     _raw_vmin = getattr(args, "critic_vmin", None)
@@ -1780,7 +1782,7 @@ def main(args=None) -> None:
                 policy.critic.update_popart(flat_ret, optim=optim)
                 flat_ret_target = policy.critic.normalize_target(flat_ret)
             elif is_popart_hl and hasattr(policy, "update_critic_popart"):
-                policy.update_critic_popart(flat_ret, beta=critic_popart_beta)
+                popart_clip_rate = policy.update_critic_popart(flat_ret, beta=critic_popart_beta)
                 flat_ret_target = flat_ret
             else:
                 flat_ret_target = flat_ret
@@ -2087,6 +2089,8 @@ def main(args=None) -> None:
                 f"round {state['rounds']:4d} decisions={state['steps'] / 1e6:6.2f}M fps={fps:6.0f} "
                 f"speed={speed * 3.6:5.1f} km/h episode={mean_ep_m:5.0f} m entropy={avg_ent:.2f} kl={avg_kl:.4f}"
             )
+            if is_popart_hl:
+                line += format_popart_log(policy, clip_rate=locals().get("popart_clip_rate"))
 
             if state["rounds"] % eval_every == 0 or (max_rounds > 0 and state["rounds"] == max_rounds):
                 _save_checkpoints(policy, optim, state, args, heads, arch, train_mode, base_name, lora_cfg, weight_dir, "last")
@@ -2137,11 +2141,13 @@ def main(args=None) -> None:
                     )
                     row += [outcome, f"{sec:.2f}", f"{prog:.0f}", state["best"] or ""]
                     line += f"\nRACE round={state['rounds']} hours={hours:.2f} {outcome} {sec:.2f} s ({prog:.0f} m) {did} | best={state['best']}"
+                    _popart_diag = popart_diagnostics(policy, clip_rate=locals().get("popart_clip_rate")) if is_popart_hl else None
                     with metrics_path.open("a", encoding="utf-8") as mf:
                         mf.write(json.dumps({
                             "round": state["rounds"], "hours": round(hours, 4), "mode": train_mode,
                             "target": entries[0]["key"], "outcome": outcome, "seconds": round(sec, 3),
                             "progress": round(prog, 1), "best": state["best"],
+                            **({"popart": _popart_diag} if _popart_diag else {}),
                         }, ensure_ascii=False) + "\n")
                 else:
                     eval_batch = [entries[(eval_cursor + i) % len(entries)] for i in range(eval_targets_n)]

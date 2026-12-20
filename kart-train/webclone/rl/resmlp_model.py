@@ -87,8 +87,10 @@ class ResMlpPolicy(nn.Module):
             if is_popart_hl_gauss_loss(self.critic_loss):
                 stat_shape = (2,) if self.twin_critic else ()
                 self.register_buffer("critic_popart_mean", torch.zeros(stat_shape))
+                self.register_buffer("critic_popart_nu", torch.ones(stat_shape))
                 self.register_buffer("critic_popart_std", torch.ones(stat_shape))
-                self.register_buffer("critic_popart_initialized", torch.tensor(0.0))
+                self.register_buffer("critic_popart_updates", torch.tensor(0.0))
+                self._last_popart_clip_rate: torch.Tensor | None = None
 
         self.register_buffer("obs_mean", torch.zeros(self.obs_dim))
         self.register_buffer("obs_var", torch.ones(self.obs_dim))
@@ -186,15 +188,20 @@ class ResMlpPolicy(nn.Module):
         out = self.critic_head(h).float()
         return out if is_hl_gauss_loss(self.critic_loss) else out.squeeze(-1)
 
-    def update_critic_popart(self, targets: torch.Tensor, beta: float = DEFAULT_CRITIC_POPART_BETA) -> None:
+    def update_critic_popart(self, targets: torch.Tensor, beta: float = DEFAULT_CRITIC_POPART_BETA) -> torch.Tensor | None:
         if is_popart_hl_gauss_loss(self.critic_loss):
-            update_popart_stats(
+            clip_rate = update_popart_stats(
                 self.critic_popart_mean,
+                self.critic_popart_nu,
                 self.critic_popart_std,
-                self.critic_popart_initialized,
+                self.critic_popart_updates,
                 targets,
                 beta=beta,
+                edges=self.critic_edges,
             )
+            self._last_popart_clip_rate = clip_rate
+            return clip_rate
+        return None
 
     def critic_value_from_logits(self, raw_out: torch.Tensor) -> torch.Tensor:
         if is_hl_gauss_loss(self.critic_loss):

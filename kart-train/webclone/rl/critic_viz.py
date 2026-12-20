@@ -202,6 +202,8 @@ def extract_policy_critic_meta(policy: Any) -> dict[str, Any]:
             meta["critic_z_vmax"] = round(float(z_edges[-1].item()), 4)
             meta["critic_popart_mean"] = _round_list(mu_t.reshape(-1).tolist(), 4) if is_twin else round(mu_val, 4)
             meta["critic_popart_std"] = _round_list(sd_t.reshape(-1).tolist(), 4) if is_twin else round(sd_val, 4)
+            if hasattr(policy, "critic_popart_updates"):
+                meta["critic_popart_updates"] = int(round(float(policy.critic_popart_updates.detach().float().cpu().item())))
         else:
             edges = z_edges.tolist()
             centers = z_centers.tolist()
@@ -218,6 +220,7 @@ def build_critic_trace(
     meta: dict[str, Any],
     *,
     gamma: float = 0.99,
+    gamma_short: float = 0.995,
     ret_std: float = 1.0,
 ) -> dict[str, Any]:
     """Merge node eval pose telemetry with per-step critic predictions and discounted returns."""
@@ -240,21 +243,33 @@ def build_critic_trace(
     n = len(step_records)
     safe_ret_std = max(float(ret_std), 1e-8)
     g = float(gamma)
+    g_short = float(gamma_short)
+    is_twin = bool(meta.get("twin_critic"))
 
     # Backward discounted return accumulation (both raw and reward-normalized scale).
     raw_returns = [0.0] * n
     norm_returns = [0.0] * n
+    raw_returns_short = [0.0] * n if is_twin else None
+    norm_returns_short = [0.0] * n if is_twin else None
     acc_raw = 0.0
     acc_norm = 0.0
+    acc_raw_s = 0.0
+    acc_norm_s = 0.0
     for i in range(n - 1, -1, -1):
         r = float(step_records[i].get("reward", 0.0))
         acc_raw = r + g * acc_raw
         acc_norm = (r / safe_ret_std) + g * acc_norm
         raw_returns[i] = acc_raw
         norm_returns[i] = acc_norm
+        if is_twin:
+            acc_raw_s = r + g_short * acc_raw_s
+            acc_norm_s = (r / safe_ret_std) + g_short * acc_norm_s
+            raw_returns_short[i] = acc_raw_s
+            norm_returns_short[i] = acc_norm_s
 
     merged_steps: list[dict[str, Any]] = []
     abs_errors: list[float] = []
+    abs_errors_short: list[float] = []
     stds: list[float] = []
     for i, rec in enumerate(step_records):
         pose = pose_ticks[i] if i < len(pose_ticks) else {}
@@ -283,9 +298,15 @@ def build_critic_trace(
             "pred_std": _safe_round(pred_s, 4),
             "pred_entropy": _safe_round(rec.get("pred_entropy", 0.0), 4),
         }
+        if is_twin and raw_returns_short is not None and norm_returns_short is not None:
+            row["discounted_return_short"] = _safe_round(raw_returns_short[i], 4)
+            row["normalized_return_short"] = _safe_round(norm_returns_short[i], 4)
         if "pred_value_short" in rec:
-            row["pred_value_short"] = _safe_round(rec["pred_value_short"], 4)
+            pvs = float(rec["pred_value_short"])
+            row["pred_value_short"] = _safe_round(pvs, 4)
             row["pred_value_long"] = _safe_round(rec["pred_value_long"], 4)
+            if is_twin and norm_returns_short is not None and math.isfinite(pvs) and math.isfinite(norm_returns_short[i]):
+                abs_errors_short.append(abs(pvs - float(norm_returns_short[i])))
         if "pred_std_short" in rec:
             row["pred_std_short"] = _safe_round(rec["pred_std_short"], 4)
             row["pred_std_long"] = _safe_round(rec["pred_std_long"], 4)
@@ -302,6 +323,7 @@ def build_critic_trace(
         "steps": n,
         "has_xy": any(s["x"] is not None and s["y"] is not None for s in merged_steps),
         "mean_abs_error": round(sum(abs_errors) / len(abs_errors), 4) if abs_errors else None,
+        **({"mean_abs_error_short": round(sum(abs_errors_short) / len(abs_errors_short), 4)} if abs_errors_short else {}),
         "mean_pred_std": round(sum(stds) / len(stds), 4) if stds else None,
         "max_pred_std": round(max(stds), 4) if stds else None,
         "min_norm_return": round(min(finite_norm_returns), 4) if finite_norm_returns else None,
@@ -310,7 +332,13 @@ def build_critic_trace(
 
     return {
         "format": "kart-critic-trace-v1",
-        "meta": {**pose_meta, **meta, "gamma": g, "ret_std": round(safe_ret_std, 6)},
+        "meta": {
+            **pose_meta,
+            **meta,
+            "gamma": g,
+            **({"gamma_short": g_short} if is_twin else {}),
+            "ret_std": round(safe_ret_std, 6),
+        },
         "summary": summary,
         "steps": merged_steps,
     }
@@ -323,10 +351,11 @@ def save_critic_trace_and_report(
     meta: dict[str, Any],
     *,
     gamma: float = 0.99,
+    gamma_short: float = 0.995,
     ret_std: float = 1.0,
 ) -> tuple[Path, Path]:
     """Write trace JSON and companion interactive HTML report; returns (json_path, html_path)."""
-    trace = build_critic_trace(pose_path, step_records, meta, gamma=gamma, ret_std=ret_std)
+    trace = build_critic_trace(pose_path, step_records, meta, gamma=gamma, gamma_short=gamma_short, ret_std=ret_std)
     trace_path.parent.mkdir(parents=True, exist_ok=True)
     tmp_json = trace_path.with_suffix(trace_path.suffix + ".tmp")
     tmp_json.write_text(json.dumps(_sanitize_json(trace), ensure_ascii=False, separators=(",", ":"), allow_nan=False), "utf-8")

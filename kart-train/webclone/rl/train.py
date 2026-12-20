@@ -653,12 +653,45 @@ def infer_checkpoint_critic_config(checkpoint, weights):
     }
 
 
+_POPART_BUF_KEYS = (
+    "critic_popart_mean",
+    "critic_popart_nu",
+    "critic_popart_std",
+    "critic_popart_updates",
+    "critic_popart_initialized",
+)
+
+
+def _migrate_popart_weights(weights, target):
+    """Upgrade legacy v1 PopArt buffers (initialized) to v2 (nu, updates) in-memory."""
+    if (
+        isinstance(weights, dict)
+        and "critic_popart_mean" in target
+        and "critic_popart_nu" in target
+        and "critic_popart_updates" in target
+        and "critic_popart_mean" in weights
+        and "critic_popart_std" in weights
+        and "critic_popart_nu" not in weights
+    ):
+        migrated = dict(weights)
+        mu = migrated["critic_popart_mean"].detach().to(torch.float64)
+        sd = migrated["critic_popart_std"].detach().to(torch.float64).clamp_min(1e-2)
+        migrated["critic_popart_nu"] = (mu * mu + sd * sd).to(target["critic_popart_nu"].dtype)
+        init_t = migrated.pop("critic_popart_initialized", None)
+        if "critic_popart_updates" not in migrated:
+            upd_val = 1.0 if (init_t is not None and float(init_t.detach().float().item()) > 0.5) else 0.0
+            migrated["critic_popart_updates"] = torch.tensor(upd_val, dtype=target["critic_popart_updates"].dtype)
+        return migrated
+    return weights
+
+
 def load_policy_weights(policy, weights, allow_critic_mismatch=False):
     """Load policy weights; when allow_critic_mismatch=True, re-init critic head if critic_loss or HL-Gauss support changed."""
+    target = policy.state_dict()
+    weights = _migrate_popart_weights(weights, target)
     if not allow_critic_mismatch:
         policy.load_state_dict(weights)
         return False
-    target = policy.state_dict()
     popart_changed = ("critic_popart_mean" in weights) != ("critic_popart_mean" in target)
     support_changed = popart_changed or (
         is_hl_gauss_loss(getattr(policy, "critic_loss", "mse"))
@@ -677,14 +710,14 @@ def load_policy_weights(policy, weights, allow_critic_mismatch=False):
         return False
     non_critic_bad = [
         k for k in (mismatched + missing)
-        if not (k.startswith("critic.") or k in ("critic_edges", "critic_centers", "critic_popart_mean", "critic_popart_std", "critic_popart_initialized"))
+        if not (k.startswith("critic.") or k in ("critic_edges", "critic_centers") or k in _POPART_BUF_KEYS)
     ]
     if non_critic_bad:
         policy.load_state_dict(weights)
         return False
     drop_keys = set()
     if support_changed:
-        drop_keys.update({"critic_edges", "critic_centers", "critic_popart_mean", "critic_popart_std", "critic_popart_initialized"})
+        drop_keys.update({"critic_edges", "critic_centers", *_POPART_BUF_KEYS})
         # Drop the final linear head of self.critic so it re-initializes cleanly for the new vmin/vmax bins.
         critic_head_idx = len(policy.critic) - 1
         drop_keys.update({f"critic.{critic_head_idx}.weight", f"critic.{critic_head_idx}.bias"})
@@ -721,8 +754,10 @@ class Policy(nn.Module):
             self.critic_sigma = max(1e-6, float(critic_sigma_ratio) * (vmax - vmin) / bins)
             if is_popart_hl_gauss_loss(self.critic_loss):
                 self.register_buffer("critic_popart_mean", torch.tensor(0.0))
+                self.register_buffer("critic_popart_nu", torch.tensor(1.0))
                 self.register_buffer("critic_popart_std", torch.tensor(1.0))
-                self.register_buffer("critic_popart_initialized", torch.tensor(0.0))
+                self.register_buffer("critic_popart_updates", torch.tensor(0.0))
+                self._last_popart_clip_rate = None
         else:
             self.critic_bins = 1
             self.critic = mlp(obs_dim, hidden, 1, 1.0)
@@ -750,23 +785,45 @@ class Policy(nn.Module):
 
     def update_critic_popart(self, targets, beta=DEFAULT_CRITIC_POPART_BETA, min_std=1e-2):
         if not is_popart_hl_gauss_loss(self.critic_loss):
-            return
+            return None
         with torch.no_grad():
-            t = targets.detach().float().reshape(-1)
+            t = targets.detach().to(torch.float64).reshape(-1)
             valid = torch.isfinite(t)
-            cnt = valid.sum().clamp_min(1.0)
+            cnt = valid.sum().to(torch.float64).clamp_min(1.0)
             safe_t = torch.where(valid, t, torch.zeros_like(t))
             batch_mean = safe_t.sum() / cnt
-            batch_var = torch.where(valid, (safe_t - batch_mean).pow(2), torch.zeros_like(t)).sum() / cnt
-            batch_std = batch_var.clamp_min(0.0).sqrt().clamp_min(min_std)
+            batch_nu = torch.where(valid, safe_t * safe_t, torch.zeros_like(t)).sum() / cnt
             has_valid = valid.any()
-            is_init = self.critic_popart_initialized > 0.5
+
             b = float(max(1e-5, min(1.0, beta)))
-            next_mean = torch.where(is_init, (1.0 - b) * self.critic_popart_mean + b * batch_mean, batch_mean)
-            next_std = torch.where(is_init, (1.0 - b) * self.critic_popart_std + b * batch_std, batch_std).clamp_min(min_std)
-            self.critic_popart_mean.copy_(torch.where(has_valid, next_mean, self.critic_popart_mean))
-            self.critic_popart_std.copy_(torch.where(has_valid, next_std, self.critic_popart_std))
-            self.critic_popart_initialized.copy_(torch.where(has_valid, torch.ones_like(self.critic_popart_initialized), self.critic_popart_initialized))
+            min_sd = float(min_std)
+            min_var = min_sd * min_sd
+            n_cur = self.critic_popart_updates.to(torch.float64).clamp_min(0.0)
+            beta_eff = torch.clamp(1.0 / (n_cur + 1.0), min=b, max=1.0)
+
+            prev_mean = self.critic_popart_mean.to(torch.float64)
+            prev_nu = self.critic_popart_nu.to(torch.float64)
+            next_mean = (1.0 - beta_eff) * prev_mean + beta_eff * batch_mean
+            next_nu = (1.0 - beta_eff) * prev_nu + beta_eff * batch_nu
+            next_std = (next_nu - next_mean * next_mean).clamp_min(min_var).sqrt().clamp_min(min_sd)
+
+            mean_out = torch.where(has_valid, next_mean, prev_mean)
+            nu_out = torch.where(has_valid, next_nu, prev_nu)
+            std_out = torch.where(has_valid, next_std, self.critic_popart_std.to(torch.float64).clamp_min(min_sd))
+
+            self.critic_popart_mean.copy_(mean_out.to(self.critic_popart_mean.dtype))
+            self.critic_popart_nu.copy_(nu_out.to(self.critic_popart_nu.dtype))
+            self.critic_popart_std.copy_(std_out.to(self.critic_popart_std.dtype))
+            self.critic_popart_updates.copy_(torch.where(has_valid, (n_cur + 1.0).to(self.critic_popart_updates.dtype), self.critic_popart_updates))
+
+            lo = self.critic_edges[0].to(torch.float64)
+            hi = self.critic_edges[-1].to(torch.float64)
+            z = (safe_t - mean_out) / std_out.clamp_min(min_sd)
+            clipped = valid & ((z < lo) | (z > hi))
+            clip_rate = clipped.sum().to(torch.float32) / cnt.to(torch.float32)
+            clip_rate = torch.where(has_valid, clip_rate, torch.zeros_like(clip_rate))
+            self._last_popart_clip_rate = clip_rate
+            return clip_rate
 
     def critic_value_from_logits(self, logits):
         if is_hl_gauss_loss(self.critic_loss):
@@ -1954,6 +2011,12 @@ def main():
                 f"entropy={average(entropies):.2f} kl={average(kls):.4f} "
                 # Where the round went: the kart simulation, the network update; the rest is choosing actions.
                 f"| sim={sim_s / round_s:.0%} update={update_s / round_s:.0%}")
+        if is_popart_hl and hasattr(policy, "critic_popart_mean") and hasattr(policy, "critic_popart_std"):
+            _pmu = float(policy.critic_popart_mean.detach().float().cpu().item())
+            _psd = float(policy.critic_popart_std.detach().float().cpu().item())
+            _pcr = getattr(policy, "_last_popart_clip_rate", None)
+            _pcr_str = f",zclip={float(_pcr.detach().float().cpu().item()) * 100:.2f}%" if isinstance(_pcr, torch.Tensor) else ""
+            line += f" popart(mu={_pmu:.2f},std={_psd:.2f}{_pcr_str})"
         cpu_end = system_cpu_times()
         if cpu_start and cpu_end and cpu_end[1] > cpu_start[1]:
             load = 1 - (cpu_end[0] - cpu_start[0]) / (cpu_end[1] - cpu_start[1])

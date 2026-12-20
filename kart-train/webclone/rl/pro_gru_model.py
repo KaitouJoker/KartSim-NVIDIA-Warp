@@ -97,8 +97,10 @@ class ProGruLitePolicy(nn.Module):
             self.critic_sigma = float(critic_sigma_ratio) * (vmax - vmin) / float(self.critic_bins)
             if is_popart_hl_gauss_loss(self.critic_loss):
                 self.register_buffer("critic_popart_mean", torch.zeros(2))
+                self.register_buffer("critic_popart_nu", torch.ones(2))
                 self.register_buffer("critic_popart_std", torch.ones(2))
-                self.register_buffer("critic_popart_initialized", torch.tensor(0.0))
+                self.register_buffer("critic_popart_updates", torch.tensor(0.0))
+                self._last_popart_clip_rate: torch.Tensor | None = None
 
         self.register_buffer("obs_mean", torch.zeros(self.obs_dim))
         self.register_buffer("obs_var", torch.ones(self.obs_dim))
@@ -209,15 +211,20 @@ class ProGruLitePolicy(nn.Module):
             return torch.stack([v_s, v_l], dim=-2).float()  # [..., 2, bins]
         return torch.cat([v_s, v_l], dim=-1).float()  # [..., 2]
 
-    def update_critic_popart(self, targets: torch.Tensor, beta: float = DEFAULT_CRITIC_POPART_BETA) -> None:
+    def update_critic_popart(self, targets: torch.Tensor, beta: float = DEFAULT_CRITIC_POPART_BETA) -> torch.Tensor | None:
         if is_popart_hl_gauss_loss(self.critic_loss):
-            update_popart_stats(
+            clip_rate = update_popart_stats(
                 self.critic_popart_mean,
+                self.critic_popart_nu,
                 self.critic_popart_std,
-                self.critic_popart_initialized,
+                self.critic_popart_updates,
                 targets,
                 beta=beta,
+                edges=self.critic_edges,
             )
+            self._last_popart_clip_rate = clip_rate
+            return clip_rate
+        return None
 
     def critic_value_from_logits(self, raw_out: torch.Tensor) -> torch.Tensor:
         if is_hl_gauss_loss(self.critic_loss):

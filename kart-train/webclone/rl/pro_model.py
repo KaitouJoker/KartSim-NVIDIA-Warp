@@ -203,44 +203,161 @@ def default_hl_gauss_support(critic_loss: str | None) -> tuple[float, float]:
     return (-10.0, 10.0)
 
 
+POPART_BUFFER_KEYS = (
+    "critic_popart_mean",
+    "critic_popart_nu",
+    "critic_popart_std",
+    "critic_popart_updates",
+    "critic_popart_initialized",
+)
+
+
 def update_popart_stats(
     mean_buf: torch.Tensor,
+    nu_buf: torch.Tensor,
     std_buf: torch.Tensor,
-    init_buf: torch.Tensor,
+    updates_buf: torch.Tensor,
     targets: torch.Tensor,
     beta: float = DEFAULT_CRITIC_POPART_BETA,
     min_std: float = 1e-2,
-) -> None:
-    """Zero-sync EMA update for PopArt-coupled HL-Gauss return mean/std (single or twin critic)."""
+    edges: torch.Tensor | None = None,
+) -> torch.Tensor | None:
+    """Zero-sync 2nd-moment EMA update for PopArt-coupled HL-Gauss return mean/std.
+
+    Computes float64 batch moments (E[G], E[G^2]) with adaptive early step size
+    beta_eff = max(beta, 1 / (n + 1)) so n=0 cold-starts immediately, early rounds
+    track like a cumulative average, and later rounds decay smoothly at `beta`.
+    Returns z-space clipping rate tensor (scalar or [heads]) when `edges` is given.
+    """
     with torch.no_grad():
         if mean_buf.ndim == 0:
-            t = targets.detach().float().reshape(-1)
+            t = targets.detach().to(torch.float64).reshape(-1)
             valid = torch.isfinite(t)
-            cnt = valid.sum().clamp_min(1.0)
+            cnt = valid.sum().to(torch.float64).clamp_min(1.0)
             safe_t = torch.where(valid, t, torch.zeros_like(t))
             batch_mean = safe_t.sum() / cnt
-            batch_var = torch.where(valid, (safe_t - batch_mean).pow(2), torch.zeros_like(t)).sum() / cnt
-            batch_std = batch_var.clamp_min(0.0).sqrt().clamp_min(min_std)
+            batch_nu = torch.where(valid, safe_t * safe_t, torch.zeros_like(t)).sum() / cnt
             has_valid = valid.any()
             all_valid = has_valid
         else:
             heads = int(mean_buf.shape[0])
-            t = targets.detach().float().reshape(-1, heads)
+            t = targets.detach().to(torch.float64).reshape(-1, heads)
             valid = torch.isfinite(t)
-            cnt = valid.sum(dim=0).clamp_min(1.0)
+            cnt = valid.sum(dim=0).to(torch.float64).clamp_min(1.0)
             safe_t = torch.where(valid, t, torch.zeros_like(t))
             batch_mean = safe_t.sum(dim=0) / cnt
-            batch_var = torch.where(valid, (safe_t - batch_mean.unsqueeze(0)).pow(2), torch.zeros_like(t)).sum(dim=0) / cnt
-            batch_std = batch_var.clamp_min(0.0).sqrt().clamp_min(min_std)
+            batch_nu = torch.where(valid, safe_t * safe_t, torch.zeros_like(t)).sum(dim=0) / cnt
             has_valid = valid.any(dim=0)
             all_valid = has_valid.all()
-        is_init = init_buf > 0.5
+
         b = float(max(1e-5, min(1.0, beta)))
-        next_mean = torch.where(is_init, (1.0 - b) * mean_buf + b * batch_mean, batch_mean)
-        next_std = torch.where(is_init, (1.0 - b) * std_buf + b * batch_std, batch_std).clamp_min(min_std)
-        mean_buf.copy_(torch.where(has_valid, next_mean, mean_buf))
-        std_buf.copy_(torch.where(has_valid, next_std, std_buf))
-        init_buf.copy_(torch.where(all_valid, torch.ones_like(init_buf), init_buf))
+        min_sd = float(min_std)
+        min_var = min_sd * min_sd
+        n_cur = updates_buf.to(torch.float64).clamp_min(0.0)
+        beta_eff = torch.clamp(1.0 / (n_cur + 1.0), min=b, max=1.0)
+
+        prev_mean = mean_buf.to(torch.float64)
+        prev_nu = nu_buf.to(torch.float64)
+        next_mean = (1.0 - beta_eff) * prev_mean + beta_eff * batch_mean
+        next_nu = (1.0 - beta_eff) * prev_nu + beta_eff * batch_nu
+        next_std = (next_nu - next_mean * next_mean).clamp_min(min_var).sqrt().clamp_min(min_sd)
+
+        mean_out = torch.where(has_valid, next_mean, prev_mean)
+        nu_out = torch.where(has_valid, next_nu, prev_nu)
+        std_out = torch.where(has_valid, next_std, std_buf.to(torch.float64).clamp_min(min_sd))
+
+        mean_buf.copy_(mean_out.to(mean_buf.dtype))
+        nu_buf.copy_(nu_out.to(nu_buf.dtype))
+        std_buf.copy_(std_out.to(std_buf.dtype))
+        updates_buf.copy_(torch.where(all_valid, (n_cur + 1.0).to(updates_buf.dtype), updates_buf))
+
+        if edges is not None:
+            lo = edges[0].to(torch.float64)
+            hi = edges[-1].to(torch.float64)
+            if mean_buf.ndim == 0:
+                z = (safe_t - mean_out) / std_out.clamp_min(min_sd)
+                clipped = valid & ((z < lo) | (z > hi))
+                clip_rate = clipped.sum().to(torch.float32) / cnt.to(torch.float32)
+                return torch.where(has_valid, clip_rate, torch.zeros_like(clip_rate))
+            z = (safe_t - mean_out.unsqueeze(0)) / std_out.clamp_min(min_sd).unsqueeze(0)
+            clipped = valid & ((z < lo) | (z > hi))
+            clip_rate = clipped.sum(dim=0).to(torch.float32) / cnt.to(torch.float32)
+            return torch.where(has_valid, clip_rate, torch.zeros_like(clip_rate))
+        return None
+
+
+def migrate_popart_state_dict(weights: dict, target: dict) -> dict:
+    """Upgrade legacy v1 PopArt buffers (initialized) to v2 (nu, updates) in-memory."""
+    if (
+        "critic_popart_mean" in target
+        and "critic_popart_nu" in target
+        and "critic_popart_updates" in target
+        and "critic_popart_mean" in weights
+        and "critic_popart_std" in weights
+        and "critic_popart_nu" not in weights
+    ):
+        migrated = dict(weights)
+        mu = migrated["critic_popart_mean"].detach().to(torch.float64)
+        sd = migrated["critic_popart_std"].detach().to(torch.float64).clamp_min(1e-2)
+        migrated["critic_popart_nu"] = (mu * mu + sd * sd).to(target["critic_popart_nu"].dtype)
+        init_t = migrated.pop("critic_popart_initialized", None)
+        if "critic_popart_updates" not in migrated:
+            upd_val = 1.0 if (init_t is not None and float(init_t.detach().float().item()) > 0.5) else 0.0
+            migrated["critic_popart_updates"] = torch.tensor(upd_val, dtype=target["critic_popart_updates"].dtype)
+        return migrated
+    return weights
+
+
+def popart_diagnostics(policy: nn.Module, clip_rate: torch.Tensor | None = None) -> dict | None:
+    """Extract CPU float diagnostics (mu, std, z_clip_rate, updates) for logging."""
+    if not (
+        is_popart_hl_gauss_loss(getattr(policy, "critic_loss", "mse"))
+        and hasattr(policy, "critic_popart_mean")
+        and hasattr(policy, "critic_popart_std")
+    ):
+        return None
+    mu = policy.critic_popart_mean.detach().float().cpu().reshape(-1).tolist()
+    sd = policy.critic_popart_std.detach().float().cpu().reshape(-1).tolist()
+    cr_t = clip_rate if clip_rate is not None else getattr(policy, "_last_popart_clip_rate", None)
+    cr = cr_t.detach().float().cpu().reshape(-1).tolist() if isinstance(cr_t, torch.Tensor) else None
+    upd_t = getattr(policy, "critic_popart_updates", None)
+    upd = int(round(float(upd_t.detach().float().cpu().item()))) if isinstance(upd_t, torch.Tensor) else None
+    if len(mu) == 2:
+        out = {
+            "mu_short": round(mu[0], 4),
+            "std_short": round(sd[0], 4),
+            "mu_long": round(mu[1], 4),
+            "std_long": round(sd[1], 4),
+        }
+        if cr is not None and len(cr) == 2:
+            out["z_clip_short"] = round(cr[0], 6)
+            out["z_clip_long"] = round(cr[1], 6)
+    else:
+        out = {
+            "mu": round(mu[0], 4),
+            "std": round(sd[0], 4),
+        }
+        if cr is not None and len(cr) >= 1:
+            out["z_clip"] = round(cr[0], 6)
+    if upd is not None:
+        out["updates"] = upd
+    return out
+
+
+def format_popart_log(policy: nn.Module, clip_rate: torch.Tensor | None = None) -> str:
+    """Format compact single-line PopArt diagnostic suffix for training logs."""
+    d = popart_diagnostics(policy, clip_rate=clip_rate)
+    if not d:
+        return ""
+    if "mu_short" in d:
+        cs = f",zclip={d['z_clip_short']*100:.2f}%" if "z_clip_short" in d else ""
+        cl = f",zclip={d['z_clip_long']*100:.2f}%" if "z_clip_long" in d else ""
+        return (
+            f" popartS(mu={d['mu_short']:.2f},std={d['std_short']:.2f}{cs})"
+            f" popartL(mu={d['mu_long']:.2f},std={d['std_long']:.2f}{cl})"
+        )
+    c = f",zclip={d['z_clip']*100:.2f}%" if "z_clip" in d else ""
+    return f" popart(mu={d['mu']:.2f},std={d['std']:.2f}{c})"
 
 
 def hl_gauss_probs(targets: torch.Tensor, edges: torch.Tensor, sigma: float) -> torch.Tensor:
@@ -310,8 +427,10 @@ class ProPolicy(nn.Module):
             self.critic_sigma = max(1e-6, float(critic_sigma_ratio) * (vmax - vmin) / bins)
             if is_popart_hl_gauss_loss(self.critic_loss):
                 self.register_buffer("critic_popart_mean", torch.zeros(2))
+                self.register_buffer("critic_popart_nu", torch.ones(2))
                 self.register_buffer("critic_popart_std", torch.ones(2))
-                self.register_buffer("critic_popart_initialized", torch.tensor(0.0))
+                self.register_buffer("critic_popart_updates", torch.tensor(0.0))
+                self._last_popart_clip_rate: torch.Tensor | None = None
         else:
             self.critic_bins = 1
             self.critic_head = nn.Linear(critic_dim, 2)
@@ -357,15 +476,20 @@ class ProPolicy(nn.Module):
         masked = raw_logits.masked_fill(~valid_mask, -1e9)
         return masked, valid_mask
 
-    def update_critic_popart(self, targets: torch.Tensor, beta: float = DEFAULT_CRITIC_POPART_BETA) -> None:
+    def update_critic_popart(self, targets: torch.Tensor, beta: float = DEFAULT_CRITIC_POPART_BETA) -> torch.Tensor | None:
         if is_popart_hl_gauss_loss(self.critic_loss):
-            update_popart_stats(
+            clip_rate = update_popart_stats(
                 self.critic_popart_mean,
+                self.critic_popart_nu,
                 self.critic_popart_std,
-                self.critic_popart_initialized,
+                self.critic_popart_updates,
                 targets,
                 beta=beta,
+                edges=self.critic_edges,
             )
+            self._last_popart_clip_rate = clip_rate
+            return clip_rate
+        return None
 
     def critic_value_from_logits(self, raw_out: torch.Tensor) -> torch.Tensor:
         if is_hl_gauss_loss(self.critic_loss):
