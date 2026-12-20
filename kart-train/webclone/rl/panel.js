@@ -1748,9 +1748,12 @@ function renderActiveJobs() {
   const changed = S._activeJobsSig !== sig;
   S._activeJobsSig = sig;
   if (!changed && document.activeElement?.matches?.(".extendHours")) return;
-  $("#activeJobs").ariaBusy = "false";
+  const activeEl = $("#activeJobs");
+  activeEl.ariaBusy = "false";
   captureJobHeatmapScrolls();
+  const prevWinScrollX = window.scrollX;
   const prevWinScrollY = window.scrollY;
+  const prevActiveHeight = activeEl.offsetHeight;
   const preservedHeatmaps = new Map();
   document.querySelectorAll("#activeJobs [data-job-heatmap-body]").forEach(el => {
     const jobName = el.dataset.jobHeatmapBody;
@@ -1758,6 +1761,9 @@ function renderActiveJobs() {
       preservedHeatmaps.set(jobName, el);
     }
   });
+  if (prevActiveHeight > 0 && preservedHeatmaps.size) {
+    activeEl.style.minHeight = `${prevActiveHeight}px`;
+  }
   const cards = running.map(job => jobCardHTML(job, false)
     .replace('<div class="runActions">', `<div class="runActions">${evolutionButton(job)}`)).join("");
   put("activeJobs", `<div class="runningBox"><div class="runningHead"><div class="runningTitle"><h2>현재 작업</h2><span class="runningSub">진행 중 <span class="runningCount"><b>${running.length}</b>개</span></span></div><div class="runningActions">${driverUpdateControls()}</div></div>
@@ -1785,9 +1791,19 @@ function renderActiveJobs() {
         });
       }
     });
-    if (Math.abs(window.scrollY - prevWinScrollY) > 1) {
-      window.scrollTo(window.scrollX, prevWinScrollY);
+    if (Math.abs(window.scrollY - prevWinScrollY) > 1 || Math.abs(window.scrollX - prevWinScrollX) > 1) {
+      window.scrollTo(prevWinScrollX, prevWinScrollY);
     }
+    requestAnimationFrame(() => {
+      if (Math.abs(window.scrollY - prevWinScrollY) > 1 || Math.abs(window.scrollX - prevWinScrollX) > 1) {
+        window.scrollTo(prevWinScrollX, prevWinScrollY);
+      }
+      requestAnimationFrame(() => {
+        activeEl.style.minHeight = "";
+      });
+    });
+  } else if (activeEl.style.minHeight) {
+    activeEl.style.minHeight = "";
   }
   scheduleTaskCurves("activeJobs", running);
   tickCountdowns();
@@ -4202,10 +4218,14 @@ function renderJobHeatmapBody(jobName, payload) {
       </div>`;
     }).join("");
 
+    const prevWinScrollX = window.scrollX;
+    const prevWinScrollY = window.scrollY;
     const savedScroll = S.taskHeatmapScroll.get(jobName) || (existingGrid ? { top: existingGrid.scrollTop, left: existingGrid.scrollLeft } : null);
     body.dataset.hmRestoringScroll = "1";
 
     if (existingGrid) {
+      const prevGridHeight = existingGrid.offsetHeight;
+      if (prevGridHeight > 0) existingGrid.style.minHeight = `${prevGridHeight}px`;
       const summaryEl = body.querySelector(".runHeatmapSummary");
       if (summaryEl) summaryEl.innerHTML = summaryHtml;
       const mSel = body.querySelector("[data-job-hm-metric]");
@@ -4256,18 +4276,23 @@ function renderJobHeatmapBody(jobName, payload) {
     if (savedScroll && targetGrid) {
       targetGrid.scrollTop = savedScroll.top;
       targetGrid.scrollLeft = savedScroll.left;
-      requestAnimationFrame(() => {
-        if (targetGrid.isConnected) {
-          targetGrid.scrollTop = savedScroll.top;
-          targetGrid.scrollLeft = savedScroll.left;
-        }
-        requestAnimationFrame(() => {
-          delete body.dataset.hmRestoringScroll;
-        });
-      });
-    } else {
-      delete body.dataset.hmRestoringScroll;
     }
+    if (Math.abs(window.scrollY - prevWinScrollY) > 1 || Math.abs(window.scrollX - prevWinScrollX) > 1) {
+      window.scrollTo(prevWinScrollX, prevWinScrollY);
+    }
+    requestAnimationFrame(() => {
+      if (savedScroll && targetGrid && targetGrid.isConnected) {
+        targetGrid.scrollTop = savedScroll.top;
+        targetGrid.scrollLeft = savedScroll.left;
+      }
+      if (Math.abs(window.scrollY - prevWinScrollY) > 1 || Math.abs(window.scrollX - prevWinScrollX) > 1) {
+        window.scrollTo(prevWinScrollX, prevWinScrollY);
+      }
+      requestAnimationFrame(() => {
+        if (targetGrid) targetGrid.style.minHeight = "";
+        delete body.dataset.hmRestoringScroll;
+      });
+    });
   }
 }
 

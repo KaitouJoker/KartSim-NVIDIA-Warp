@@ -454,18 +454,47 @@ def evaluate_critic_trace(name, which="best"):
         CRITIC_TRACE_LOCK.release()
 
 
+def _job_started_epoch(job):
+    if not isinstance(job, dict):
+        return None
+    raw = job.get("started")
+    if isinstance(raw, (int, float)) and math.isfinite(raw) and raw > 0:
+        return float(raw)
+    if isinstance(raw, str) and raw.strip():
+        try:
+            from datetime import datetime
+            s = raw.strip()
+            if s.endswith("Z"):
+                s = s[:-1] + "+00:00"
+            return datetime.fromisoformat(s).timestamp()
+        except ValueError:
+            return None
+    return None
+
+
 def _find_latest_job_critic_trace(name, job=None):
     out_dir = model_store.output_dir(name, job=job, runs_dir=farm.RUNS)
+    min_mtime = None
+    if isinstance(job, dict) and job.get("status") in farm.ACTIVE:
+        started_ts = _job_started_epoch(job)
+        if started_ts is not None:
+            min_mtime = started_ts - 2.0
     candidates = []
     for folder in (out_dir / "records", out_dir):
         if folder.is_dir():
             for p in folder.glob("*-critic-trace.json"):
                 if p.is_file():
-                    candidates.append(p)
+                    try:
+                        mt = p.stat().st_mtime
+                    except OSError:
+                        continue
+                    if min_mtime is not None and mt < min_mtime:
+                        continue
+                    candidates.append((mt, p))
     if not candidates:
         return None
-    candidates.sort(key=lambda p: p.stat().st_mtime, reverse=True)
-    return candidates[0]
+    candidates.sort(key=lambda item: item[0], reverse=True)
+    return candidates[0][1]
 
 
 def _heatmap_metric_ranges(sections):

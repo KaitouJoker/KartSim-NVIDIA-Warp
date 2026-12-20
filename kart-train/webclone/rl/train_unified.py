@@ -1098,6 +1098,14 @@ def main(args=None) -> None:
     args.critic_vmax = critic_cfg["critic_vmax"]
     args.critic_sigma_ratio = critic_cfg["critic_sigma_ratio"]
 
+    if resume_path is None:
+        for stale_pat in ("*-critic-trace.json", "*-critic-trace.html"):
+            for stale_p in records_path.glob(stale_pat):
+                try:
+                    stale_p.unlink(missing_ok=True)
+                except OSError:
+                    pass
+
     # Build policy and optionally load base weights + inject LoRA
     policy = model_registry.build_policy(arch, heads=heads, **critic_cfg).to(device)
 
