@@ -631,6 +631,7 @@ def _eval_one_target(
     trace_path: Path | None = None,
     driver_name: str = "AI",
     round_num: int | None = None,
+    ret_std: float = 1.0,
 ) -> tuple[str, float, float, str]:
     import train as base
     use_native_obs = (
@@ -735,7 +736,9 @@ def _eval_one_target(
                 if trace_steps is not None and trace_path is not None:
                     try:
                         t_meta = {"track": entry["track"], "arch": spec.id, "outcome": outcome, "seconds": sec, "progress_m": prog, **({"round": int(round_num)} if round_num is not None else {}), **critic_viz.extract_policy_critic_meta(policy)}
-                        critic_viz.save_critic_trace_and_report(trace_path, pose_tmp if (pose_tmp is not None and pose_tmp.is_file()) else None, trace_steps, t_meta, gamma=float(getattr(args, "gamma", 0.997)), ret_std=1.0)
+                        eval_gamma = 0.9992 if spec.twin_critic else float(getattr(args, "gamma", 0.997))
+                        eval_ret_std = 1.0 if spec.is_foundation else max(float(ret_std), 1e-4)
+                        critic_viz.save_critic_trace_and_report(trace_path, pose_tmp if (pose_tmp is not None and pose_tmp.is_file()) else None, trace_steps, t_meta, gamma=eval_gamma, ret_std=eval_ret_std)
                     except Exception as error:
                         print(f"WARNING critic trace not saved: {error}", flush=True)
                 return outcome, sec, prog, did
@@ -1038,9 +1041,12 @@ def main(args=None) -> None:
         ksv_out = Path(args.ksv) if getattr(args, "ksv", "") else None
         traj_out = Path(args.trajectory) if getattr(args, "trajectory", "") else None
         trace_out = Path(args.critic_trace) if getattr(args, "critic_trace", "") else (ksv_out.with_name(ksv_out.stem + "-critic-trace.json") if ksv_out is not None else None)
+        ckpt_state = ckpt.get("state") if isinstance(ckpt.get("state"), dict) else {}
+        race_ret_std = 1.0 if spec.is_foundation else math.sqrt(max(float(ckpt_state.get("ret_var", 1.0)), 1e-8))
         outcome, sec, prog, did = _eval_one_target(
             policy, spec, entries[0], device, args,
             ksv_path=ksv_out, traj_path=traj_out, trace_path=trace_out, driver_name=str(getattr(args, "ksv_name", "AI") or "AI"),
+            ret_std=race_ret_std,
         )
         if trace_out is not None and trace_out.is_file():
             print(f"RESULT critic_trace={trace_out} critic_report={trace_out.with_suffix('.html')}", flush=True)
@@ -1989,9 +1995,11 @@ def main(args=None) -> None:
                     pending_ksv = records_path / f".pending-{state['rounds']}.ksv"
                     pending_traj = records_path / f".pending-{state['rounds']}-fingering.json"
                     latest_trace = records_path / "latest-critic-trace.json"
+                    eval_ret_std = 1.0 if spec.is_foundation else math.sqrt(max(float(state.get("ret_var", 1.0)), 1e-8))
                     outcome, sec, prog, did = _eval_one_target(
                         policy, spec, entries[0], device, args,
                         ksv_path=pending_ksv, traj_path=pending_traj, trace_path=latest_trace, driver_name=f"R{state['rounds']}", round_num=state["rounds"],
+                        ret_std=eval_ret_std,
                     )
                     improved = outcome == "finished" and (state["best"] is None or sec < state["best"])
                     if improved:

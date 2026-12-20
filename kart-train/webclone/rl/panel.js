@@ -226,6 +226,41 @@ async function downloadKeys(button) {
   }
 }
 
+/** Export the latest critic heatmap summary + full per-tick trace JSON for a job in one click. */
+async function downloadCriticData(button, jobOverride = "") {
+  const job = jobOverride || button?.dataset?.job || button?.dataset?.jobHmExport || "";
+  if (!job) return;
+  const label = button ? button.textContent : "";
+  if (button) {
+    if (button.disabled) return;
+    button.disabled = true;
+    button.textContent = "내보내는 중…";
+  }
+  try {
+    const response = await fetch("/api/critic-export?" + new URLSearchParams({ job }));
+    if (!response.ok) {
+      const result = await response.json().catch(() => ({}));
+      throw new Error(result.error || `내보내기 실패 (${response.status})`);
+    }
+    const url = URL.createObjectURL(await response.blob());
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = response.headers.get("Content-Disposition")?.match(/filename="([^"]+)"/)?.[1] || `${job}-critic-data.json`;
+    document.body.append(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+    note(true, `크리틱 데이터 다운로드를 시작했습니다: ${link.download}`);
+  } catch (error) {
+    note(false, "크리틱 데이터 내보내기 실패: " + error.message);
+  } finally {
+    if (button) {
+      button.textContent = label;
+      button.disabled = false;
+    }
+  }
+}
+
 const jobAtFrequency = job => (job.repeat ?? 2) === taskRepeatNow();
 const jobAtRace = job => {
   const race = taskRaceNow();
@@ -1569,7 +1604,7 @@ function jobCardHTML(j, history = false) {
         <div class="runRaceSettings" aria-label="경기 설정"><span class="runSetting mode"><span>모드</span><b>${esc(race.mode)}</b></span><span class="runSetting speed"><span>속도</span><b>${esc(race.speed)}</b></span><span class="runSetting"><span>빈도</span><b>${esc(race.frequency)}</b></span>${petSetting}</div>
         <div class="runCardMeta">${meta}</div>
       </div>
-      <div class="runActions">${loraExportBtns}${j.model ? `<button class="small" data-act="export-model" data-job="${esc(j.name)}" data-which="best" title="${j.trainMode === "lora" ? "자동 병합된 전체 최고 모델(best.pt) 다운로드" : "이 작업의 최고 기록 모델 PT 다운로드"}">${j.trainMode === "lora" ? "병합 PT 내보내기" : "최고 PT 내보내기"}</button>` : ""}${j.last ? `<button class="small" data-act="export-model" data-job="${esc(j.name)}" data-which="last" title="이 작업의 마지막 모델 PT 다운로드">마지막 PT 내보내기</button>` : ""}${j.model ? `<button class="small" data-act="export-keys" data-job="${esc(j.name)}" title="최고 모델로 로컬에서 1회 주행(수 초 소요)해 틱별 키 입력 및 차량 상태 JSON 다운로드">키 입력 내보내기</button>` : ""}${j.model || j.last ? `<button class="small" data-act="critic-trace-eval" data-job="${esc(j.name)}" data-which="${j.model ? "best" : "last"}" title="이 모델(.pt)을 1회 평가해 *-critic-trace.json을 생성하고 3D 히트맵 분석 탭에서 바로 엽니다">히트맵 평가</button>` : ""}<button class="small" data-act="analysis-job" data-job="${esc(j.name)}">기록 분석</button><button class="small" data-act="lineage" data-job="${esc(j.name)}">계보 보기</button>${!history && j.active ? `${extendControlHtml(j)}<button class="small danger" data-act="stop" data-job="${esc(j.name)}" aria-label="작업 중지 ${esc(j.name)}">중지</button>` : ""}</div>
+      <div class="runActions">${loraExportBtns}${j.model ? `<button class="small" data-act="export-model" data-job="${esc(j.name)}" data-which="best" title="${j.trainMode === "lora" ? "자동 병합된 전체 최고 모델(best.pt) 다운로드" : "이 작업의 최고 기록 모델 PT 다운로드"}">${j.trainMode === "lora" ? "병합 PT 내보내기" : "최고 PT 내보내기"}</button>` : ""}${j.last ? `<button class="small" data-act="export-model" data-job="${esc(j.name)}" data-which="last" title="이 작업의 마지막 모델 PT 다운로드">마지막 PT 내보내기</button>` : ""}${j.model ? `<button class="small" data-act="export-keys" data-job="${esc(j.name)}" title="최고 모델로 로컬에서 1회 주행(수 초 소요)해 틱별 키 입력 및 차량 상태 JSON 다운로드">키 입력 내보내기</button>` : ""}${j.model || j.last ? `<button class="small" data-act="critic-trace-eval" data-job="${esc(j.name)}" data-which="${j.model ? "best" : "last"}" title="이 모델(.pt)을 1회 평가해 *-critic-trace.json을 생성하고 3D 히트맵 분석 탭에서 바로 엽니다">히트맵 평가</button>` : ""}<button class="small" data-act="export-critic" data-job="${esc(j.name)}" title="이 작업의 최신 크리틱 구간별 요약 및 전체 틱 트레이스 JSON을 한 번에 다운로드">크리틱 내보내기</button><button class="small" data-act="analysis-job" data-job="${esc(j.name)}">기록 분석</button><button class="small" data-act="lineage" data-job="${esc(j.name)}">계보 보기</button>${!history && j.active ? `${extendControlHtml(j)}<button class="small danger" data-act="stop" data-job="${esc(j.name)}" aria-label="작업 중지 ${esc(j.name)}">중지</button>` : ""}</div>
     </div>
     <div class="runMain">
       <section class="runPerformance" aria-label="기록 현황">
@@ -1620,6 +1655,7 @@ function renderActiveJobs() {
   S._activeJobsSig = sig;
   if (!changed && document.activeElement?.matches?.(".extendHours")) return;
   $("#activeJobs").ariaBusy = "false";
+  captureJobHeatmapScrolls();
   const cards = running.map(job => jobCardHTML(job, false)
     .replace('<div class="runActions">', `<div class="runActions">${evolutionButton(job)}`)).join("");
   put("activeJobs", `<div class="runningBox"><div class="runningHead"><div class="runningTitle"><h2>현재 작업</h2><span class="runningSub">진행 중 <span class="runningCount"><b>${running.length}</b>개</span></span></div><div class="runningActions">${driverUpdateControls()}</div></div>
@@ -2964,6 +3000,7 @@ document.addEventListener("click", event => {
       "export-model": () => downloadModel(target),
       "export-keys": () => downloadKeys(target),
       "critic-trace-eval": () => runCriticTraceEval(target),
+      "export-critic": () => downloadCriticData(target),
       "import-model": () => $("#importModelFile").click(),
       "choose-trajectory": () => $("#importTrajectoryFile").click(),
       "convert-ksv": () => convertTrajectory(data.mode),
@@ -3930,14 +3967,30 @@ function drawJobPopHistogram(canvas, sec, hm) {
   }
 }
 
+function captureJobHeatmapScrolls() {
+  if (!(S.taskHeatmapScroll instanceof Map)) S.taskHeatmapScroll = new Map();
+  document.querySelectorAll("[data-job-heatmap-body]").forEach(body => {
+    const name = body.dataset.jobHeatmapBody;
+    const grid = body.querySelector(".runHeatmapGrid");
+    if (name && grid) {
+      S.taskHeatmapScroll.set(name, { top: grid.scrollTop, left: grid.scrollLeft });
+    }
+  });
+}
+
 function renderJobHeatmapBody(jobName, payload) {
   const bodies = [...document.querySelectorAll(`[data-job-heatmap-body="${CSS.escape(jobName)}"]`)];
   if (!bodies.length) return;
   if (!S.taskHeatmapUi) S.taskHeatmapUi = new Map();
+  if (!(S.taskHeatmapScroll instanceof Map)) S.taskHeatmapScroll = new Map();
   const ui = S.taskHeatmapUi.get(jobName) || { metric: "predV", sort: "section" };
   S.taskHeatmapUi.set(jobName, ui);
 
   for (const body of bodies) {
+    const existingGrid = body.querySelector(".runHeatmapGrid");
+    if (existingGrid) {
+      S.taskHeatmapScroll.set(jobName, { top: existingGrid.scrollTop, left: existingGrid.scrollLeft });
+    }
     if (!payload || payload.loading) {
       body.innerHTML = '<div class="runHeatmapEmpty">구간별 히트맵 세부 데이터를 불러오는 중…</div>';
       continue;
@@ -3951,6 +4004,11 @@ function renderJobHeatmapBody(jobName, payload) {
       continue;
     }
     const hm = payload.heatmap;
+    const renderSig = `${hm.traceFile || ""}|${hm.mtime ?? ""}|${hm.round ?? ""}|${ui.metric}|${ui.sort}`;
+    if (existingGrid && body.dataset.hmRenderSig === renderSig) {
+      continue;
+    }
+    body.dataset.hmRenderSig = renderSig;
     const rawSections = Array.isArray(hm.sections) ? hm.sections : [];
     const vals = rawSections.map(s => Number(s[ui.metric] ?? 0)).filter(Number.isFinite);
     const minV = vals.length ? Math.min(...vals) : 0;
@@ -4005,6 +4063,7 @@ function renderJobHeatmapBody(jobName, payload) {
             <option value="std"${ui.sort === "std" ? " selected" : ""}>불확실성 큰 순</option>
             <option value="walls"${ui.sort === "walls" ? " selected" : ""}>벽 충돌 순</option>
           </select>
+          <button type="button" class="small" data-job-hm-export="${esc(jobName)}" title="이 작업의 최신 크리틱 구간별 요약 및 전체 틱 트레이스 JSON을 한 번에 다운로드">크리틱 내보내기</button>
           <button type="button" class="small" data-job-hm-refresh="${esc(jobName)}">새로고침</button>
         </div>
       </div>
@@ -4015,6 +4074,19 @@ function renderJobHeatmapBody(jobName, payload) {
       const sec = sorted[Number(cv.dataset.popHistIdx)];
       if (sec) drawJobPopHistogram(cv, sec, hm);
     });
+
+    const savedScroll = S.taskHeatmapScroll.get(jobName);
+    const newGrid = body.querySelector(".runHeatmapGrid");
+    if (savedScroll && newGrid) {
+      newGrid.scrollTop = savedScroll.top;
+      newGrid.scrollLeft = savedScroll.left;
+      requestAnimationFrame(() => {
+        if (newGrid.isConnected) {
+          newGrid.scrollTop = savedScroll.top;
+          newGrid.scrollLeft = savedScroll.left;
+        }
+      });
+    }
   }
 }
 
@@ -4190,7 +4262,23 @@ function hydrateOpenActiveHeatmaps() {
   }
 }
 
+document.addEventListener("scroll", event => {
+  const grid = event.target;
+  if (!grid || !grid.classList?.contains?.("runHeatmapGrid")) return;
+  const body = grid.closest?.("[data-job-heatmap-body]");
+  const name = body?.dataset?.jobHeatmapBody;
+  if (!name) return;
+  if (!(S.taskHeatmapScroll instanceof Map)) S.taskHeatmapScroll = new Map();
+  S.taskHeatmapScroll.set(name, { top: grid.scrollTop, left: grid.scrollLeft });
+}, true);
+
 document.addEventListener("click", event => {
+  const exportBtn = event.target?.closest?.("[data-job-hm-export]");
+  if (exportBtn) {
+    event.stopPropagation();
+    void downloadCriticData(exportBtn, exportBtn.dataset.jobHmExport);
+    return;
+  }
   const btn = event.target?.closest?.("[data-job-hm-refresh]");
   if (!btn) return;
   event.stopPropagation();

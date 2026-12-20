@@ -4480,6 +4480,37 @@ class Handler(BaseHTTPRequestHandler):
                 if summary is None:
                     return self.reply(200, {"ok": True, "available": False, "job": job_name})
                 self.reply(200, {"ok": True, "available": True, "job": job_name, "heatmap": summary})
+            elif url.path == "/api/critic-export":
+                job_name = (query.get("job") or "").strip()
+                if not job_name:
+                    return self.reply(400, {"error": "작업 이름이 필요합니다."})
+                raw_job = (hub_data().get("jobs") or {}).get(job_name)
+                trace_path = _find_latest_job_critic_trace(job_name, job=raw_job)
+                if trace_path is None:
+                    return self.reply(404, {"error": "아직 생성된 크리틱 히트맵 트레이스가 없습니다. 첫 평가 완료 후 다시 시도하거나 히트맵 평가를 먼저 실행해 주세요."})
+                try:
+                    raw_trace = json.loads(trace_path.read_text("utf-8"))
+                except Exception as exc:
+                    return self.reply(500, {"error": f"크리틱 트레이스 파일 읽기 실패: {exc}"})
+                summary = job_heatmap_summary(job_name, job=raw_job, include_probs=True)
+                export_payload = {
+                    "format": "kart-critic-export-v1",
+                    "job": job_name,
+                    "exportedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                    "traceFile": trace_path.name,
+                    "summary": summary,
+                    "trace": raw_trace,
+                }
+                data = json.dumps(export_payload, ensure_ascii=False, indent=2).encode("utf-8")
+                safe_name = re.sub(r"[^A-Za-z0-9._-]+", "_", job_name).strip("_") or "critic"
+                filename = f"{safe_name}-critic-data.json"
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Content-Disposition", f'attachment; filename="{quote(filename, safe="._-")}"')
+                self.send_header("Content-Length", str(len(data)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(data)
             elif url.path == "/heatmap":
                 location = "/heatmap/" + (f"?{url.query}" if url.query else "")
                 self.send_response(302)
