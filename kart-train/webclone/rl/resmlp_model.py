@@ -129,11 +129,17 @@ class ResMlpPolicy(nn.Module):
             nn.init.zeros_(self.critic_head.bias)
 
     def update_norm(self, x: torch.Tensor) -> None:
-        n = x.shape[0]
+        x_f = x.float()
+        finite_mask = torch.isfinite(x_f).all(dim=-1)
+        if not bool(finite_mask.all().item()):
+            x_f = x_f[finite_mask]
+        n = x_f.shape[0]
         if n == 0:
             return
-        mean = x.mean(0)
-        var = x.var(0, unbiased=False)
+        mean = x_f.mean(0)
+        var = x_f.var(0, unbiased=False)
+        if not (bool(torch.isfinite(mean).all().item()) and bool(torch.isfinite(var).all().item())):
+            return
         total = self.obs_count + n
         delta = mean - self.obs_mean
         self.obs_mean += delta * (n / total)
@@ -142,7 +148,8 @@ class ResMlpPolicy(nn.Module):
         self.obs_count = total
 
     def norm(self, x: torch.Tensor) -> torch.Tensor:
-        return ((x - self.obs_mean) / (self.obs_var.sqrt() + 1e-6)).clamp(-8.0, 8.0)
+        out = ((x - self.obs_mean) / (self.obs_var.sqrt() + 1e-6)).clamp(-8.0, 8.0)
+        return torch.nan_to_num(out, nan=0.0, posinf=8.0, neginf=-8.0)
 
     def _actor_logits(self, x: torch.Tensor) -> torch.Tensor:
         h = self.actor_stem(x)

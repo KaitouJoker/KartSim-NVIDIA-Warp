@@ -190,7 +190,7 @@ CRITIC_LOSS_MODES = ("mse", "hl_gauss")
 def hl_gauss_probs(targets: torch.Tensor, edges: torch.Tensor, sigma: float) -> torch.Tensor:
     """Project scalar targets onto categorical bin probabilities via Gaussian CDF (HL-Gauss)."""
     y = targets.float().clamp(edges[0], edges[-1]).unsqueeze(-1)
-    denom = math.sqrt(2.0) * float(sigma)
+    denom = max(1e-6, math.sqrt(2.0) * float(sigma))
     cdf = 0.5 * (1.0 + torch.special.erf((edges - y) / denom))
     probs = (cdf[..., 1:] - cdf[..., :-1]).clamp_min(0.0)
     return probs / probs.sum(dim=-1, keepdim=True).clamp_min(1e-8)
@@ -264,20 +264,28 @@ class ProPolicy(nn.Module):
 
     def update_norm(self, obs: torch.Tensor) -> None:
         obs_f = obs.float()
-        mean, var, count = obs_f.mean(0), obs_f.var(0, unbiased=False), obs_f.shape[0]
+        finite_mask = torch.isfinite(obs_f).all(dim=-1)
+        if not bool(finite_mask.all().item()):
+            obs_f = obs_f[finite_mask]
+        count = obs_f.shape[0]
+        if count == 0:
+            return
+        mean, var = obs_f.mean(0), obs_f.var(0, unbiased=False)
+        if not (bool(torch.isfinite(mean).all().item()) and bool(torch.isfinite(var).all().item())):
+            return
         delta, total = mean - self.obs_mean, self.obs_count + count
         self.obs_var.copy_(
-            (self.obs_var * self.obs_count + var * count + delta ** 2 * self.obs_count * count / total) / total
+            ((self.obs_var * self.obs_count + var * count + delta ** 2 * self.obs_count * count / total) / total).clamp(min=1e-4)
         )
         self.obs_mean.add_(delta * count / total)
         self.obs_count.copy_(total)
 
     def norm_obs_and_win(self, raw_obs: torch.Tensor, raw_win: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         std = self.obs_var.sqrt() + 1e-6
-        n_obs = ((raw_obs.float() - self.obs_mean) / std).clamp(-8.0, 8.0)
+        n_obs = torch.nan_to_num(((raw_obs.float() - self.obs_mean) / std).clamp(-8.0, 8.0), nan=0.0, posinf=8.0, neginf=-8.0)
         dyn_mean = self.obs_mean.index_select(0, self.dyn_idx)
         dyn_std = std.index_select(0, self.dyn_idx)
-        n_win = ((raw_win.float() - dyn_mean) / dyn_std).clamp(-8.0, 8.0)
+        n_win = torch.nan_to_num(((raw_win.float() - dyn_mean) / dyn_std).clamp(-8.0, 8.0), nan=0.0, posinf=8.0, neginf=-8.0)
         return n_obs, n_win
 
     def masked_logits(self, raw_obs: torch.Tensor, norm_obs: torch.Tensor,

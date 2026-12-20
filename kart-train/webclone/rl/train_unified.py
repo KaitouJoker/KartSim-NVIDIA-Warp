@@ -1654,10 +1654,11 @@ def main(args=None) -> None:
                             )
                         else:
                             batch_var = float(returns_acc.var(unbiased=False).item())
-                            batch_n = float(B)
-                            total_c = state["ret_count"] + batch_n
-                            state["ret_var"] = max(1e-4, (state["ret_var"] * state["ret_count"] + batch_var * batch_n) / total_c)
-                            state["ret_count"] = total_c
+                            if math.isfinite(batch_var):
+                                batch_n = float(B)
+                                total_c = state["ret_count"] + batch_n
+                                state["ret_var"] = max(1e-4, (state["ret_var"] * state["ret_count"] + batch_var * batch_n) / total_c)
+                                state["ret_count"] = total_c
                     scale = math.sqrt(state["ret_var"]) + 1e-8
                     rew_buf[t] = (rew / scale).clamp(-10.0, 10.0)
                 done_buf[t] = (done != 0).to(torch.float32)
@@ -1809,6 +1810,7 @@ def main(args=None) -> None:
                         vloss_acc = 0.0
                         ent_acc = 0.0
                         aborted_kl = False
+                        aborted_nonfinite = False
                         for c_start in range(0, mb_c_len, micro_chunks):
                             c_idx = idx_c[c_start : c_start + micro_chunks]
                             c_w = float(c_idx.numel()) / float(mb_c_len)
@@ -1849,24 +1851,39 @@ def main(args=None) -> None:
                                 val_f = val.float().reshape(-1, 2) if spec.twin_critic else val.float().reshape(-1)
                                 v_loss = 0.5 * (val_f - mb_ret_f).pow(2).mean()
                             loss = pg_loss + vf_coef * v_loss - entropy_coef * ent_f.mean()
+                            if not torch.isfinite(loss):
+                                aborted_nonfinite = True
+                                break
                             (loss * c_w).backward()
                             kl_acc += kl_val * c_w
                             vloss_acc += float(v_loss.item()) * c_w
                             ent_acc += float(ent_f.mean().item()) * c_w
+                        if aborted_nonfinite:
+                            optim.zero_grad(set_to_none=True)
+                            print(f"[WARN] non-finite loss skipped (recurrent round={state['rounds'] + 1})", flush=True)
+                            continue
                         if aborted_kl or (max_kl_limit > 0 and kl_acc > max_kl_limit * 1.5):
                             optim.zero_grad(set_to_none=True)
                             stop_early = True
                             break
+                        grads_finite = True
                         if split_grad_clip and train_mode != "lora":
                             actor_params, critic_params = _split_actor_critic_params(policy)
                             if actor_params:
-                                nn.utils.clip_grad_norm_(actor_params, 0.5)
+                                g_act = nn.utils.clip_grad_norm_(actor_params, 0.5)
+                                grads_finite = grads_finite and bool(torch.isfinite(g_act).all().item())
                             if critic_params:
-                                nn.utils.clip_grad_norm_(critic_params, 0.5)
+                                g_crit = nn.utils.clip_grad_norm_(critic_params, 0.5)
+                                grads_finite = grads_finite and bool(torch.isfinite(g_crit).all().item())
                         else:
-                            nn.utils.clip_grad_norm_(
+                            g_all = nn.utils.clip_grad_norm_(
                                 lora_mod.trainable_parameters(policy) if train_mode == "lora" else policy.parameters(), 0.5
                             )
+                            grads_finite = bool(torch.isfinite(g_all).all().item())
+                        if not grads_finite:
+                            optim.zero_grad(set_to_none=True)
+                            print(f"[WARN] non-finite gradient skipped (recurrent round={state['rounds'] + 1})", flush=True)
+                            continue
                         optim.step()
                         kls.append(kl_acc)
                         v_losses.append(vloss_acc)
@@ -1905,9 +1922,16 @@ def main(args=None) -> None:
                                         tok_mb, tok_valid_mb, z_mb, _ = policy.actor.encode_tokens(fobs_mb, policy.veh_normalizer)
                                     val_norm = policy.critic.forward_normalized(tok_mb.detach(), tok_valid_mb, z_mb.detach())
                                 v_loss = (val_norm.float() - flat_ret_target[c_idx]).pow(2).mean()
+                                if not torch.isfinite(v_loss):
+                                    vloss_acc = float("nan")
+                                    break
                                 (0.5 * v_loss * c_w).backward()
                                 vloss_acc += float(v_loss.item()) * c_w
-                            nn.utils.clip_grad_norm_(lora_mod.trainable_parameters(policy), 0.5)
+                            g_fw = nn.utils.clip_grad_norm_(lora_mod.trainable_parameters(policy), 0.5)
+                            if not math.isfinite(vloss_acc) or not bool(torch.isfinite(g_fw).all().item()):
+                                optim.zero_grad(set_to_none=True)
+                                print(f"[WARN] non-finite warmup step skipped (round={state['rounds'] + 1})", flush=True)
+                                continue
                             optim.step()
                             kls.append(0.0)
                             v_losses.append(vloss_acc)
@@ -1928,6 +1952,7 @@ def main(args=None) -> None:
                         ent_acc = 0.0
                         max_kl_limit = float(getattr(args, "max_kl", 0.03))
                         aborted_kl = False
+                        aborted_nonfinite = False
                         for c_start in range(0, mb_len, max_train_micro):
                             c_idx = idx[c_start : c_start + max_train_micro]
                             c_w = float(c_idx.numel()) / float(mb_len)
@@ -1974,24 +1999,39 @@ def main(args=None) -> None:
                             else:
                                 v_loss = 0.5 * (val - flat_ret_target[c_idx]).pow(2).mean()
                             loss = pg_loss + vf_coef * v_loss - entropy_coef * ent.mean()
+                            if not torch.isfinite(loss):
+                                aborted_nonfinite = True
+                                break
                             (loss * c_w).backward()
                             kl_acc += kl_val * c_w
                             vloss_acc += float(v_loss.item()) * c_w
                             ent_acc += float(ent.mean().item()) * c_w
+                        if aborted_nonfinite:
+                            optim.zero_grad(set_to_none=True)
+                            print(f"[WARN] non-finite loss skipped (round={state['rounds'] + 1})", flush=True)
+                            continue
                         if aborted_kl or (max_kl_limit > 0 and kl_acc > max_kl_limit * 1.5):
                             optim.zero_grad(set_to_none=True)
                             stop_early = True
                             break
+                        grads_finite = True
                         if split_grad_clip and train_mode != "lora" and not spec.is_foundation:
                             actor_params, critic_params = _split_actor_critic_params(policy)
                             if actor_params:
-                                nn.utils.clip_grad_norm_(actor_params, 0.5)
+                                g_act = nn.utils.clip_grad_norm_(actor_params, 0.5)
+                                grads_finite = grads_finite and bool(torch.isfinite(g_act).all().item())
                             if critic_params:
-                                nn.utils.clip_grad_norm_(critic_params, 0.5)
+                                g_crit = nn.utils.clip_grad_norm_(critic_params, 0.5)
+                                grads_finite = grads_finite and bool(torch.isfinite(g_crit).all().item())
                         else:
-                            nn.utils.clip_grad_norm_(
+                            g_all = nn.utils.clip_grad_norm_(
                                 lora_mod.trainable_parameters(policy) if train_mode == "lora" else policy.parameters(), 0.5
                             )
+                            grads_finite = bool(torch.isfinite(g_all).all().item())
+                        if not grads_finite:
+                            optim.zero_grad(set_to_none=True)
+                            print(f"[WARN] non-finite gradient skipped (round={state['rounds'] + 1})", flush=True)
+                            continue
                         optim.step()
                         kls.append(kl_acc)
                         v_losses.append(vloss_acc)

@@ -19,8 +19,33 @@ from pathlib import Path
 from typing import Any
 
 
-def _round_list(values: list[float], digits: int = 4) -> list[float]:
-    return [round(float(v), digits) for v in values]
+def _safe_round(value: Any, digits: int = 4) -> float | None:
+    if value is None:
+        return None
+    f = float(value)
+    if not math.isfinite(f):
+        return None
+    return round(f, digits)
+
+
+def _sanitize_json(obj: Any) -> Any:
+    if isinstance(obj, float):
+        return obj if math.isfinite(obj) else None
+    if isinstance(obj, dict):
+        return {k: _sanitize_json(v) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [_sanitize_json(v) for v in obj]
+    return obj
+
+
+def _round_list(values: list[float], digits: int = 4) -> list[float] | None:
+    out: list[float] = []
+    for v in values:
+        f = float(v)
+        if not math.isfinite(f):
+            return None
+        out.append(round(f, digits))
+    return out
 
 
 def extract_critic_step(
@@ -194,48 +219,51 @@ def build_critic_trace(
         pred_v = float(rec.get("pred_value", 0.0))
         pred_s = float(rec.get("pred_std", 0.0))
         norm_r = float(norm_returns[i])
-        abs_errors.append(abs(pred_v - norm_r))
-        stds.append(pred_s)
+        if math.isfinite(pred_v) and math.isfinite(norm_r):
+            abs_errors.append(abs(pred_v - norm_r))
+        if math.isfinite(pred_s):
+            stds.append(pred_s)
 
         row: dict[str, Any] = {
             "step": i + 1,
-            "time_ms": round(float(pose.get("timeMs", rec.get("time_ms", 0.0))), 1),
-            "progress_m": round(float(pose.get("progress", rec.get("progress_m", 0.0))), 2),
-            "x": round(float(pose["x"]), 3) if "x" in pose else None,
-            "y": round(float(pose["y"]), 3) if "y" in pose else None,
-            "z": round(float(pose["z"]), 3) if "z" in pose else None,
-            "speed_kmh": round(float(pose.get("speedKmh", rec.get("speed_kmh", 0.0))), 1),
+            "time_ms": _safe_round(pose.get("timeMs", rec.get("time_ms", 0.0)), 1),
+            "progress_m": _safe_round(pose.get("progress", rec.get("progress_m", 0.0)), 2),
+            "x": _safe_round(pose["x"], 3) if "x" in pose else None,
+            "y": _safe_round(pose["y"], 3) if "y" in pose else None,
+            "z": _safe_round(pose["z"], 3) if "z" in pose else None,
+            "speed_kmh": _safe_round(pose.get("speedKmh", rec.get("speed_kmh", 0.0)), 1),
             "wall": int(pose.get("wall", rec.get("wall", 0))),
             "section": int(pose.get("section", -1)),
-            "reward": round(float(rec.get("reward", 0.0)), 5),
-            "discounted_return": round(float(raw_returns[i]), 4),
-            "normalized_return": round(norm_r, 4),
-            "pred_value": round(pred_v, 4),
-            "pred_std": round(pred_s, 4),
-            "pred_entropy": round(float(rec.get("pred_entropy", 0.0)), 4),
+            "reward": _safe_round(rec.get("reward", 0.0), 5),
+            "discounted_return": _safe_round(raw_returns[i], 4),
+            "normalized_return": _safe_round(norm_r, 4),
+            "pred_value": _safe_round(pred_v, 4),
+            "pred_std": _safe_round(pred_s, 4),
+            "pred_entropy": _safe_round(rec.get("pred_entropy", 0.0), 4),
         }
         if "pred_value_short" in rec:
-            row["pred_value_short"] = round(float(rec["pred_value_short"]), 4)
-            row["pred_value_long"] = round(float(rec["pred_value_long"]), 4)
+            row["pred_value_short"] = _safe_round(rec["pred_value_short"], 4)
+            row["pred_value_long"] = _safe_round(rec["pred_value_long"], 4)
         if "pred_std_short" in rec:
-            row["pred_std_short"] = round(float(rec["pred_std_short"]), 4)
-            row["pred_std_long"] = round(float(rec["pred_std_long"]), 4)
+            row["pred_std_short"] = _safe_round(rec["pred_std_short"], 4)
+            row["pred_std_long"] = _safe_round(rec["pred_std_long"], 4)
         for axis_key in ("r", "u", "f"):
             vec = pose.get(axis_key)
             if isinstance(vec, list) and len(vec) == 3:
-                row[axis_key] = [round(float(vec[0]), 4), round(float(vec[1]), 4), round(float(vec[2]), 4)]
+                row[axis_key] = [_safe_round(vec[0], 4), _safe_round(vec[1], 4), _safe_round(vec[2], 4)]
         if rec.get("probs") is not None:
-            row["probs"] = rec["probs"]
+            row["probs"] = _sanitize_json(rec["probs"])
         merged_steps.append(row)
 
+    finite_norm_returns = [x for x in norm_returns if math.isfinite(x)]
     summary = {
         "steps": n,
         "has_xy": any(s["x"] is not None and s["y"] is not None for s in merged_steps),
-        "mean_abs_error": round(sum(abs_errors) / max(len(abs_errors), 1), 4),
-        "mean_pred_std": round(sum(stds) / max(len(stds), 1), 4),
-        "max_pred_std": round(max(stds) if stds else 0.0, 4),
-        "min_norm_return": round(min(norm_returns) if norm_returns else 0.0, 4),
-        "max_norm_return": round(max(norm_returns) if norm_returns else 0.0, 4),
+        "mean_abs_error": round(sum(abs_errors) / len(abs_errors), 4) if abs_errors else None,
+        "mean_pred_std": round(sum(stds) / len(stds), 4) if stds else None,
+        "max_pred_std": round(max(stds), 4) if stds else None,
+        "min_norm_return": round(min(finite_norm_returns), 4) if finite_norm_returns else None,
+        "max_norm_return": round(max(finite_norm_returns), 4) if finite_norm_returns else None,
     }
 
     return {
@@ -259,7 +287,7 @@ def save_critic_trace_and_report(
     trace = build_critic_trace(pose_path, step_records, meta, gamma=gamma, ret_std=ret_std)
     trace_path.parent.mkdir(parents=True, exist_ok=True)
     tmp_json = trace_path.with_suffix(trace_path.suffix + ".tmp")
-    tmp_json.write_text(json.dumps(trace, ensure_ascii=False, separators=(",", ":")), "utf-8")
+    tmp_json.write_text(json.dumps(_sanitize_json(trace), ensure_ascii=False, separators=(",", ":"), allow_nan=False), "utf-8")
     tmp_json.replace(trace_path)
 
     html_path = trace_path.with_suffix(".html")
@@ -269,7 +297,7 @@ def save_critic_trace_and_report(
 
 def render_critic_trace_html(trace: dict[str, Any], out_html: Path) -> Path:
     """Render a self-contained interactive HTML report (heatmap + distance charts + HL-Gauss bins)."""
-    payload = json.dumps(trace, ensure_ascii=False, separators=(",", ":")).replace("</", "<\\/")
+    payload = json.dumps(_sanitize_json(trace), ensure_ascii=False, separators=(",", ":"), allow_nan=False).replace("</", "<\\/")
     html = _HTML_TEMPLATE.replace("__TRACE_JSON__", payload)
     out_html.parent.mkdir(parents=True, exist_ok=True)
     tmp = out_html.with_suffix(".html.tmp")
