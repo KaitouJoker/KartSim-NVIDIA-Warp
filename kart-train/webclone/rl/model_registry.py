@@ -20,7 +20,18 @@ from foundation_model import (
     KartFoundationPolicy,
 )
 from pro_gru_model import ProGruLitePolicy
-from pro_model import CRITIC_LOSS_MODES, DEFAULT_WINDOW, PRO_OBS_DIM, ProPolicy, hl_gauss_probs
+from pro_model import (
+    CRITIC_LOSS_MODES,
+    DEFAULT_CRITIC_POPART_BETA,
+    DEFAULT_WINDOW,
+    PRO_OBS_DIM,
+    ProPolicy,
+    default_hl_gauss_support,
+    hl_gauss_probs,
+    is_hl_gauss_loss,
+    is_popart_hl_gauss_loss,
+    update_popart_stats,
+)
 from resmlp_model import ResMlpPolicy
 
 
@@ -35,8 +46,8 @@ class WideMlpPolicy(nn.Module):
         reverse_start: bool = False,
         critic_loss: str = "mse",
         critic_bins: int = 51,
-        critic_vmin: float = -10.0,
-        critic_vmax: float = 10.0,
+        critic_vmin: float | None = None,
+        critic_vmax: float | None = None,
         critic_sigma_ratio: float = 0.75,
     ):
         super().__init__()
@@ -69,18 +80,26 @@ class WideMlpPolicy(nn.Module):
             steer_bias = [0.0, 0.0, 0.0] + ([-4.6] if self.heads[0] == 4 else [])
             accel_bias = [-0.5, -1.0, 1.5] if reverse_start else [0.0, 1.5, -0.5]
             self.actor[-1].bias.copy_(torch.tensor(steer_bias + accel_bias + [1.0, -1.0, 0.5, -0.5, 1.0, -1.0]))
-        if self.critic_loss == "hl_gauss":
+        if is_hl_gauss_loss(self.critic_loss):
             bins = max(2, int(critic_bins))
-            vmin, vmax = float(critic_vmin), float(critic_vmax)
+            def_vmin, def_vmax = default_hl_gauss_support(self.critic_loss)
+            vmin = float(def_vmin if critic_vmin is None else critic_vmin)
+            vmax = float(def_vmax if critic_vmax is None else critic_vmax)
             if vmax <= vmin:
                 raise ValueError(f"critic_vmax ({vmax}) must exceed critic_vmin ({vmin})")
+            self.critic_bins = bins
             self.critic = mlp(bins, 0.01)
             edges = torch.linspace(vmin, vmax, bins + 1)
             centers = 0.5 * (edges[:-1] + edges[1:])
             self.register_buffer("critic_edges", edges)
             self.register_buffer("critic_centers", centers)
             self.critic_sigma = max(1e-6, float(critic_sigma_ratio) * (vmax - vmin) / bins)
+            if is_popart_hl_gauss_loss(self.critic_loss):
+                self.register_buffer("critic_popart_mean", torch.tensor(0.0))
+                self.register_buffer("critic_popart_std", torch.tensor(1.0))
+                self.register_buffer("critic_popart_initialized", torch.tensor(0.0))
         else:
+            self.critic_bins = 1
             self.critic = mlp(1, 1.0)
             self.critic_sigma = 0.0
 
@@ -100,14 +119,30 @@ class WideMlpPolicy(nn.Module):
     def norm(self, x: torch.Tensor) -> torch.Tensor:
         return ((x - self.obs_mean) / (self.obs_var.sqrt() + 1e-6)).clamp(-8, 8)
 
+    def update_critic_popart(self, targets: torch.Tensor, beta: float = DEFAULT_CRITIC_POPART_BETA) -> None:
+        if is_popart_hl_gauss_loss(self.critic_loss):
+            update_popart_stats(
+                self.critic_popart_mean,
+                self.critic_popart_std,
+                self.critic_popart_initialized,
+                targets,
+                beta=beta,
+            )
+
     def critic_value_from_logits(self, raw_out: torch.Tensor) -> torch.Tensor:
-        if self.critic_loss == "hl_gauss":
-            return (raw_out.float().softmax(-1) * self.critic_centers).sum(-1)
+        if is_hl_gauss_loss(self.critic_loss):
+            val = (raw_out.float().softmax(-1) * self.critic_centers).sum(-1)
+            if is_popart_hl_gauss_loss(self.critic_loss):
+                return self.critic_popart_mean + self.critic_popart_std * val
+            return val
         return raw_out.squeeze(-1).float()
 
     def critic_loss_from_logits(self, raw_out: torch.Tensor, targets: torch.Tensor) -> torch.Tensor:
-        if self.critic_loss == "hl_gauss":
-            target_probs = hl_gauss_probs(targets, self.critic_edges, self.critic_sigma)
+        if is_hl_gauss_loss(self.critic_loss):
+            t = targets.float()
+            if is_popart_hl_gauss_loss(self.critic_loss):
+                t = (t - self.critic_popart_mean) / self.critic_popart_std.clamp_min(1e-2)
+            target_probs = hl_gauss_probs(t, self.critic_edges, self.critic_sigma)
             log_probs = raw_out.float().log_softmax(-1)
             return -(target_probs * log_probs).sum(-1).mean()
         return 0.5 * (raw_out.squeeze(-1).float() - targets.float()).pow(2).mean()
@@ -281,19 +316,23 @@ def infer_critic_config(ckpt: dict | None) -> dict[str, Any]:
     saved_args = ckpt.get("args", {}) if isinstance(ckpt, dict) else {}
     weights = ckpt.get("policy", {}) if isinstance(ckpt, dict) else {}
     critic_loss = str((saved_args or {}).get("critic_loss") or "mse")
+    def_vmin, def_vmax = default_hl_gauss_support(critic_loss)
     critic_bins = int((saved_args or {}).get("critic_bins") or 51)
-    critic_vmin = float((saved_args or {}).get("critic_vmin", -10.0))
-    critic_vmax = float((saved_args or {}).get("critic_vmax", 10.0))
+    raw_vmin = (saved_args or {}).get("critic_vmin")
+    raw_vmax = (saved_args or {}).get("critic_vmax")
+    critic_vmin = float(def_vmin if raw_vmin is None else raw_vmin)
+    critic_vmax = float(def_vmax if raw_vmax is None else raw_vmax)
     critic_sigma_ratio = float((saved_args or {}).get("critic_sigma_ratio", 0.75))
     if isinstance(weights, dict):
+        has_popart = "critic_popart_mean" in weights or critic_loss == "hl_gauss_popart"
         if "critic_edges" in weights and isinstance(weights["critic_edges"], torch.Tensor) and weights["critic_edges"].ndim == 1 and weights["critic_edges"].numel() >= 3:
             edges = weights["critic_edges"]
-            critic_loss = "hl_gauss"
+            critic_loss = "hl_gauss_popart" if has_popart else "hl_gauss"
             critic_bins = int(edges.numel() - 1)
             critic_vmin = float(edges[0].item())
             critic_vmax = float(edges[-1].item())
         elif "critic_centers" in weights and isinstance(weights["critic_centers"], torch.Tensor) and weights["critic_centers"].ndim == 1 and weights["critic_centers"].numel() >= 2:
-            critic_loss = "hl_gauss"
+            critic_loss = "hl_gauss_popart" if has_popart else "hl_gauss"
             critic_bins = int(weights["critic_centers"].numel())
         elif weights:
             critic_loss = "mse"
@@ -307,11 +346,15 @@ def infer_critic_config(ckpt: dict | None) -> dict[str, Any]:
 
 
 def _critic_kwargs(kwargs: dict[str, Any]) -> dict[str, Any]:
+    critic_loss = str(kwargs.get("critic_loss") or "mse")
+    def_vmin, def_vmax = default_hl_gauss_support(critic_loss)
+    raw_vmin = kwargs.get("critic_vmin")
+    raw_vmax = kwargs.get("critic_vmax")
     return {
-        "critic_loss": str(kwargs.get("critic_loss") or "mse"),
+        "critic_loss": critic_loss,
         "critic_bins": int(kwargs.get("critic_bins") or 51),
-        "critic_vmin": float(kwargs.get("critic_vmin", -10.0)),
-        "critic_vmax": float(kwargs.get("critic_vmax", 10.0)),
+        "critic_vmin": float(def_vmin if raw_vmin is None else raw_vmin),
+        "critic_vmax": float(def_vmax if raw_vmax is None else raw_vmax),
         "critic_sigma_ratio": float(kwargs.get("critic_sigma_ratio", 0.75)),
     }
 

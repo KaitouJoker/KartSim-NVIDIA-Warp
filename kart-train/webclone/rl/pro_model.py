@@ -184,7 +184,63 @@ class SpatioTemporalEncoder(nn.Module):
         return self.out_norm(h)
 
 
-CRITIC_LOSS_MODES = ("mse", "hl_gauss")
+CRITIC_LOSS_MODES = ("mse", "hl_gauss", "hl_gauss_popart")
+DEFAULT_CRITIC_POPART_BETA = 0.005
+
+
+def is_hl_gauss_loss(mode: str | None) -> bool:
+    return str(mode or "") in ("hl_gauss", "hl_gauss_popart")
+
+
+def is_popart_hl_gauss_loss(mode: str | None) -> bool:
+    return str(mode or "") == "hl_gauss_popart"
+
+
+def default_hl_gauss_support(critic_loss: str | None) -> tuple[float, float]:
+    """Default HL-Gauss support bounds: [-5, 5] (±5σ) for PopArt-coupled, [-10, 10] for fixed."""
+    if is_popart_hl_gauss_loss(critic_loss):
+        return (-5.0, 5.0)
+    return (-10.0, 10.0)
+
+
+def update_popart_stats(
+    mean_buf: torch.Tensor,
+    std_buf: torch.Tensor,
+    init_buf: torch.Tensor,
+    targets: torch.Tensor,
+    beta: float = DEFAULT_CRITIC_POPART_BETA,
+    min_std: float = 1e-2,
+) -> None:
+    """Zero-sync EMA update for PopArt-coupled HL-Gauss return mean/std (single or twin critic)."""
+    with torch.no_grad():
+        if mean_buf.ndim == 0:
+            t = targets.detach().float().reshape(-1)
+            valid = torch.isfinite(t)
+            cnt = valid.sum().clamp_min(1.0)
+            safe_t = torch.where(valid, t, torch.zeros_like(t))
+            batch_mean = safe_t.sum() / cnt
+            batch_var = torch.where(valid, (safe_t - batch_mean).pow(2), torch.zeros_like(t)).sum() / cnt
+            batch_std = batch_var.clamp_min(0.0).sqrt().clamp_min(min_std)
+            has_valid = valid.any()
+            all_valid = has_valid
+        else:
+            heads = int(mean_buf.shape[0])
+            t = targets.detach().float().reshape(-1, heads)
+            valid = torch.isfinite(t)
+            cnt = valid.sum(dim=0).clamp_min(1.0)
+            safe_t = torch.where(valid, t, torch.zeros_like(t))
+            batch_mean = safe_t.sum(dim=0) / cnt
+            batch_var = torch.where(valid, (safe_t - batch_mean.unsqueeze(0)).pow(2), torch.zeros_like(t)).sum(dim=0) / cnt
+            batch_std = batch_var.clamp_min(0.0).sqrt().clamp_min(min_std)
+            has_valid = valid.any(dim=0)
+            all_valid = has_valid.all()
+        is_init = init_buf > 0.5
+        b = float(max(1e-5, min(1.0, beta)))
+        next_mean = torch.where(is_init, (1.0 - b) * mean_buf + b * batch_mean, batch_mean)
+        next_std = torch.where(is_init, (1.0 - b) * std_buf + b * batch_std, batch_std).clamp_min(min_std)
+        mean_buf.copy_(torch.where(has_valid, next_mean, mean_buf))
+        std_buf.copy_(torch.where(has_valid, next_std, std_buf))
+        init_buf.copy_(torch.where(all_valid, torch.ones_like(init_buf), init_buf))
 
 
 def hl_gauss_probs(targets: torch.Tensor, edges: torch.Tensor, sigma: float) -> torch.Tensor:
@@ -211,8 +267,8 @@ class ProPolicy(nn.Module):
         reverse_start: bool = False,
         critic_loss: str = "mse",
         critic_bins: int = 51,
-        critic_vmin: float = -10.0,
-        critic_vmax: float = 10.0,
+        critic_vmin: float | None = None,
+        critic_vmax: float | None = None,
         critic_sigma_ratio: float = 0.75,
     ):
         super().__init__()
@@ -236,9 +292,11 @@ class ProPolicy(nn.Module):
 
         # Asymmetric larger Twin-Gamma Critic: outputs [V_short, V_long] (scalar MSE or 2 x bins HL-Gauss)
         self.critic_body = SpatioTemporalEncoder(obs_dim, window=window, out_dim=critic_dim, num_blocks=3)
-        if self.critic_loss == "hl_gauss":
+        if is_hl_gauss_loss(self.critic_loss):
             bins = max(2, int(critic_bins))
-            vmin, vmax = float(critic_vmin), float(critic_vmax)
+            def_vmin, def_vmax = default_hl_gauss_support(self.critic_loss)
+            vmin = float(def_vmin if critic_vmin is None else critic_vmin)
+            vmax = float(def_vmax if critic_vmax is None else critic_vmax)
             if vmax <= vmin:
                 raise ValueError(f"critic_vmax ({vmax}) must exceed critic_vmin ({vmin})")
             self.critic_bins = bins
@@ -250,6 +308,10 @@ class ProPolicy(nn.Module):
             self.register_buffer("critic_edges", edges)
             self.register_buffer("critic_centers", centers)
             self.critic_sigma = max(1e-6, float(critic_sigma_ratio) * (vmax - vmin) / bins)
+            if is_popart_hl_gauss_loss(self.critic_loss):
+                self.register_buffer("critic_popart_mean", torch.zeros(2))
+                self.register_buffer("critic_popart_std", torch.ones(2))
+                self.register_buffer("critic_popart_initialized", torch.tensor(0.0))
         else:
             self.critic_bins = 1
             self.critic_head = nn.Linear(critic_dim, 2)
@@ -295,16 +357,32 @@ class ProPolicy(nn.Module):
         masked = raw_logits.masked_fill(~valid_mask, -1e9)
         return masked, valid_mask
 
+    def update_critic_popart(self, targets: torch.Tensor, beta: float = DEFAULT_CRITIC_POPART_BETA) -> None:
+        if is_popart_hl_gauss_loss(self.critic_loss):
+            update_popart_stats(
+                self.critic_popart_mean,
+                self.critic_popart_std,
+                self.critic_popart_initialized,
+                targets,
+                beta=beta,
+            )
+
     def critic_value_from_logits(self, raw_out: torch.Tensor) -> torch.Tensor:
-        if self.critic_loss == "hl_gauss":
+        if is_hl_gauss_loss(self.critic_loss):
             logits = raw_out.reshape(*raw_out.shape[:-1], 2, self.critic_bins).float()
-            return (logits.softmax(-1) * self.critic_centers).sum(-1)
+            val = (logits.softmax(-1) * self.critic_centers).sum(-1)
+            if is_popart_hl_gauss_loss(self.critic_loss):
+                return self.critic_popart_mean + self.critic_popart_std * val
+            return val
         return raw_out.float()
 
     def critic_loss_from_logits(self, raw_out: torch.Tensor, targets: torch.Tensor) -> torch.Tensor:
-        if self.critic_loss == "hl_gauss":
+        if is_hl_gauss_loss(self.critic_loss):
             logits = raw_out.reshape(*raw_out.shape[:-1], 2, self.critic_bins).float()
-            target_probs = hl_gauss_probs(targets, self.critic_edges, self.critic_sigma)
+            t = targets.float()
+            if is_popart_hl_gauss_loss(self.critic_loss):
+                t = (t - self.critic_popart_mean) / self.critic_popart_std.clamp_min(1e-2)
+            target_probs = hl_gauss_probs(t, self.critic_edges, self.critic_sigma)
             log_probs = logits.log_softmax(-1)
             return -(target_probs * log_probs).sum(-1).mean()
         return 0.5 * (raw_out.float() - targets.float()).pow(2).mean()

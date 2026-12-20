@@ -104,14 +104,25 @@ def extract_critic_step(
             else:
                 return out
 
-            if critic_loss == "hl_gauss" and hasattr(policy, "critic_centers"):
+            if critic_loss in ("hl_gauss", "hl_gauss_popart") and hasattr(policy, "critic_centers"):
                 centers = policy.critic_centers.detach().float()
                 bins = int(getattr(policy, "critic_bins", centers.numel()))
+                is_popart = (
+                    critic_loss == "hl_gauss_popart"
+                    and hasattr(policy, "critic_popart_mean")
+                    and hasattr(policy, "critic_popart_std")
+                )
                 if is_twin:
                     logits = raw_critic.reshape(-1, 2, bins).float()[0]  # [2, bins]
                     probs = logits.softmax(-1)
-                    means = (probs * centers).sum(-1)  # [2]
-                    vars_ = (probs * (centers.unsqueeze(0) - means.unsqueeze(-1)).pow(2)).sum(-1).clamp_min(0.0)
+                    if is_popart:
+                        mu = policy.critic_popart_mean.detach().float().reshape(2, 1)
+                        sd = policy.critic_popart_std.detach().float().reshape(2, 1).clamp_min(1e-2)
+                        eff_centers = mu + sd * centers.unsqueeze(0)
+                    else:
+                        eff_centers = centers.unsqueeze(0)
+                    means = (probs * eff_centers).sum(-1)  # [2]
+                    vars_ = (probs * (eff_centers - means.unsqueeze(-1)).pow(2)).sum(-1).clamp_min(0.0)
                     stds = vars_.sqrt()
                     ents = -(probs * (probs.clamp_min(1e-12)).log()).sum(-1)
                     # Primary display uses V_long (index 1, full-horizon return) while preserving both heads.
@@ -127,8 +138,14 @@ def extract_critic_step(
                 else:
                     logits = raw_critic.reshape(-1, bins).float()[0]
                     probs = logits.softmax(-1)
-                    mean = (probs * centers).sum(-1)
-                    var = (probs * (centers - mean).pow(2)).sum(-1).clamp_min(0.0)
+                    if is_popart:
+                        mu = policy.critic_popart_mean.detach().float().reshape(())
+                        sd = policy.critic_popart_std.detach().float().reshape(()).clamp_min(1e-2)
+                        eff_centers = mu + sd * centers
+                    else:
+                        eff_centers = centers
+                    mean = (probs * eff_centers).sum(-1)
+                    var = (probs * (eff_centers - mean).pow(2)).sum(-1).clamp_min(0.0)
                     std = var.sqrt()
                     ent = -(probs * (probs.clamp_min(1e-12)).log()).sum(-1)
                     out["pred_value"] = float(mean.item())
@@ -151,18 +168,43 @@ def extract_critic_step(
 def extract_policy_critic_meta(policy: Any) -> dict[str, Any]:
     """Return critic head metadata (mode, bins, vmin, vmax, centers, sigma)."""
     critic_loss = str(getattr(policy, "critic_loss", "mse") or "mse")
+    is_hl = critic_loss in ("hl_gauss", "hl_gauss_popart")
+    is_twin = bool(
+        getattr(policy, "twin_critic", False)
+        or (getattr(policy, "critic_head", None) is not None and hasattr(policy, "norm_obs_and_win"))
+    )
     meta: dict[str, Any] = {
         "critic_loss": critic_loss,
-        "critic_bins": int(getattr(policy, "critic_bins", 51)) if critic_loss == "hl_gauss" else 1,
+        "critic_bins": int(getattr(policy, "critic_bins", 51)) if is_hl else 1,
         "critic_vmin": None,
         "critic_vmax": None,
         "critic_sigma": float(getattr(policy, "critic_sigma", 0.0)),
         "bin_centers": None,
-        "twin_critic": bool(getattr(policy, "twin_critic", False) or (getattr(policy, "critic_head", None) is not None and hasattr(policy, "norm_obs_and_win"))),
+        "twin_critic": is_twin,
     }
-    if critic_loss == "hl_gauss" and hasattr(policy, "critic_edges") and hasattr(policy, "critic_centers"):
-        edges = policy.critic_edges.detach().float().cpu().tolist()
-        centers = policy.critic_centers.detach().float().cpu().tolist()
+    if is_hl and hasattr(policy, "critic_edges") and hasattr(policy, "critic_centers"):
+        z_edges = policy.critic_edges.detach().float().cpu()
+        z_centers = policy.critic_centers.detach().float().cpu()
+        if (
+            critic_loss == "hl_gauss_popart"
+            and hasattr(policy, "critic_popart_mean")
+            and hasattr(policy, "critic_popart_std")
+        ):
+            mu_t = policy.critic_popart_mean.detach().float().cpu()
+            sd_t = policy.critic_popart_std.detach().float().cpu().clamp_min(1e-2)
+            # Twin critic primary display uses V_long (index 1).
+            mu_val = float(mu_t[1].item()) if (is_twin and mu_t.numel() >= 2) else float(mu_t.reshape(-1)[0].item())
+            sd_val = float(sd_t[1].item()) if (is_twin and sd_t.numel() >= 2) else float(sd_t.reshape(-1)[0].item())
+            edges = (mu_val + sd_val * z_edges).tolist()
+            centers = (mu_val + sd_val * z_centers).tolist()
+            meta["critic_sigma"] = round(float(meta["critic_sigma"]) * sd_val, 4)
+            meta["critic_z_vmin"] = round(float(z_edges[0].item()), 4)
+            meta["critic_z_vmax"] = round(float(z_edges[-1].item()), 4)
+            meta["critic_popart_mean"] = _round_list(mu_t.reshape(-1).tolist(), 4) if is_twin else round(mu_val, 4)
+            meta["critic_popart_std"] = _round_list(sd_t.reshape(-1).tolist(), 4) if is_twin else round(sd_val, 4)
+        else:
+            edges = z_edges.tolist()
+            centers = z_centers.tolist()
         if edges:
             meta["critic_vmin"] = round(float(edges[0]), 4)
             meta["critic_vmax"] = round(float(edges[-1]), 4)

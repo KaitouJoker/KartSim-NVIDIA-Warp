@@ -280,6 +280,7 @@ class ZeroSyncPpoLearner:
         vf_coef: float = 0.5,
         split_grad_clip: bool = False,
         max_microbatch: int = 524288,
+        popart_beta: float = 0.005,
     ) -> None:
         """Queue GAE + all PPO epochs + obs_norm update on current CUDA stream with ZERO host syncs.
 
@@ -304,6 +305,8 @@ class ZeroSyncPpoLearner:
         flat_logp = logp_buf.reshape(-1)
         flat_adv = self.adv_buf.reshape(-1)
         flat_ret = self.ret_buf.reshape(-1)
+        if getattr(self.policy, "critic_loss", "mse") == "hl_gauss_popart" and hasattr(self.policy, "update_critic_popart"):
+            self.policy.update_critic_popart(flat_ret, beta=float(popart_beta))
 
         # 2. Reset GPU latch & accumulators
         wp.launch(

@@ -7,8 +7,12 @@ const rememberedTaskFrequency = () => {
 const TASK_CRITIC_LOSSES = [
   { value: "mse", label: "MSE (스칼라 회귀)", shortLabel: "MSE (스칼라 회귀)" },
   { value: "hl_gauss", label: "HL-Gauss (분포형)", shortLabel: "HL-Gauss (분포형)" },
+  { value: "hl_gauss_popart", label: "적응형 HL-Gauss (PopArt · ±5σ)", shortLabel: "적응형 HL-Gauss (±5σ)" },
 ];
-const normalizeTaskCriticLoss = value => (String(value || "").trim() === "hl_gauss" ? "hl_gauss" : "mse");
+const normalizeTaskCriticLoss = value => {
+  const s = String(value || "").trim();
+  return TASK_CRITIC_LOSSES.some(row => row.value === s) ? s : "mse";
+};
 const rememberedTaskCriticLoss = () => normalizeTaskCriticLoss(localStorage.getItem("panel.taskCriticLoss"));
 const TASK_MIN_REPRESS_OPTIONS = [
   { value: "auto", label: "백본 기본값 (Pro 160ms)", shortLabel: "백본 기본값" },
@@ -92,6 +96,7 @@ function setTaskCriticLoss(value) {
   S.taskDraft = { ...defaultTaskDraft(S.track, S.kart), ...(S.taskDraft || {}), track: S.track, kart: S.kart, criticLoss };
   renderTaskPickers();
   syncTaskPrimary();
+  if (typeof updateHlGaussRatioHint === "function") updateHlGaussRatioHint();
 }
 function setTaskMinRepress(value) {
   const minRepress = normalizeTaskMinRepress(value);
@@ -203,12 +208,14 @@ function renderTaskPickers() {
   const criticLossSelect = $("#taskCriticLossSelect");
   if (criticLossSelect) {
     const criticLoss = taskCriticLossNow();
-    criticLossSelect.title = criticLoss === "hl_gauss"
-      ? "HL-Gauss 분포형 크리틱 (51구간, [-10, 10], σ=0.75·Δz): 이상치에 강건하고 다봉 가치 분포 표현 가능"
-      : "MSE 스칼라 회귀 크리틱 (기본): 기존 PPO 가치 함수 손실";
+    criticLossSelect.title = criticLoss === "hl_gauss_popart"
+      ? "적응형 HL-Gauss (PopArt 결합, 51구간, 기본 [-5, +5] ±5σ): 실제 리턴 평균·표준편차에 맞춰 지지 구간을 자동 추적"
+      : criticLoss === "hl_gauss"
+        ? "HL-Gauss 분포형 크리틱 (51구간, [-10, 10], σ=0.75·Δz): 이상치에 강건하고 다봉 가치 분포 표현 가능"
+        : "MSE 스칼라 회귀 크리틱 (기본): 기존 PPO 가치 함수 손실";
     syncSelectOptions(
       criticLossSelect,
-      "criticLoss:v1",
+      "criticLoss:v2",
       () => TASK_CRITIC_LOSSES.map(row => `<option value="${row.value}">${esc(row.label)}</option>`).join(""),
       criticLoss,
     );

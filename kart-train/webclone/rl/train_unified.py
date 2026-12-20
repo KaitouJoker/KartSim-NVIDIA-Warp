@@ -819,8 +819,10 @@ def _load_unified_weights(policy: nn.Module, weights: dict, allow_critic_mismatc
         policy.load_state_dict(weights, strict=True)
         return False
     target = policy.state_dict()
-    support_changed = (
-        getattr(policy, "critic_loss", "mse") == "hl_gauss"
+    from pro_model import is_hl_gauss_loss
+    popart_changed = ("critic_popart_mean" in weights) != ("critic_popart_mean" in target)
+    support_changed = popart_changed or (
+        is_hl_gauss_loss(getattr(policy, "critic_loss", "mse"))
         and "critic_edges" in weights
         and "critic_edges" in target
         and tuple(weights["critic_edges"].shape) == tuple(target["critic_edges"].shape)
@@ -837,7 +839,7 @@ def _load_unified_weights(policy: nn.Module, weights: dict, allow_critic_mismatc
     def _is_critic_head_key(k: str) -> bool:
         return (
             k.startswith(("critic_head.", "critic_head_short.", "critic_head_long.", "critic."))
-            or k in ("critic_edges", "critic_centers")
+            or k in ("critic_edges", "critic_centers", "critic_popart_mean", "critic_popart_std", "critic_popart_initialized")
         )
     non_critic_bad = [k for k in (mismatched + missing) if not _is_critic_head_key(k)]
     if non_critic_bad:
@@ -845,7 +847,7 @@ def _load_unified_weights(policy: nn.Module, weights: dict, allow_critic_mismatc
         return False
     drop_keys = set()
     if support_changed:
-        drop_keys.update({"critic_edges", "critic_centers", "critic_head.weight", "critic_head.bias"})
+        drop_keys.update({"critic_edges", "critic_centers", "critic_popart_mean", "critic_popart_std", "critic_popart_initialized", "critic_head.weight", "critic_head.bias"})
         for k in weights:
             if k.startswith(("critic_head_short.", "critic_head_long.")):
                 drop_keys.add(k)
@@ -941,11 +943,12 @@ def main(args=None) -> None:
         ap.add_argument("--lam", type=float, default=0.95)
         ap.add_argument("--clip", type=float, default=0.2)
         ap.add_argument("--entropy", type=float, default=0.01)
-        ap.add_argument("--critic-loss", choices=("mse", "hl_gauss"), default="mse")
+        ap.add_argument("--critic-loss", choices=("mse", "hl_gauss", "hl_gauss_popart"), default="mse")
         ap.add_argument("--critic-bins", type=int, default=51)
-        ap.add_argument("--critic-vmin", type=float, default=-10.0)
-        ap.add_argument("--critic-vmax", type=float, default=10.0)
+        ap.add_argument("--critic-vmin", type=float, default=None)
+        ap.add_argument("--critic-vmax", type=float, default=None)
         ap.add_argument("--critic-sigma-ratio", type=float, default=0.75)
+        ap.add_argument("--critic-popart-beta", type=float, default=0.005)
         ap.add_argument(
             "--ret-var-freeze-rounds",
             type=int,
@@ -1060,7 +1063,7 @@ def main(args=None) -> None:
         traj_out = Path(args.trajectory) if getattr(args, "trajectory", "") else None
         trace_out = Path(args.critic_trace) if getattr(args, "critic_trace", "") else (ksv_out.with_name(ksv_out.stem + "-critic-trace.json") if ksv_out is not None else None)
         ckpt_state = ckpt.get("state") if isinstance(ckpt.get("state"), dict) else {}
-        race_ret_std = 1.0 if spec.is_foundation else math.sqrt(max(float(ckpt_state.get("ret_var", 1.0)), 1e-8))
+        race_ret_std = 1.0 if (spec.is_foundation or race_critic_cfg["critic_loss"] == "hl_gauss_popart") else math.sqrt(max(float(ckpt_state.get("ret_var", 1.0)), 1e-8))
         outcome, sec, prog, did = _eval_one_target(
             policy, spec, entries[0], device, args,
             ksv_path=ksv_out, traj_path=traj_out, trace_path=trace_out, driver_name=str(getattr(args, "ksv_name", "AI") or "AI"),
@@ -1071,15 +1074,20 @@ def main(args=None) -> None:
         print(f"RESULT map={entries[0]['track']} laps={entries[0]['laps']} deterministic: outcome={outcome} time={sec:.2f} s progress={prog:.0f} m {did}", flush=True)
         return
 
-    # Resolve critic loss config (HL-Gauss supported on mlp_82, mlp_82_wide, pro_137, pro_137_xl)
+    # Resolve critic loss config (HL-Gauss / PopArt HL-Gauss supported on non-foundation backbones)
+    from pro_model import default_hl_gauss_support, is_hl_gauss_loss, is_popart_hl_gauss_loss
+    _req_critic_loss = str(getattr(args, "critic_loss", "mse") or "mse")
+    _def_vmin, _def_vmax = default_hl_gauss_support(_req_critic_loss)
+    _raw_vmin = getattr(args, "critic_vmin", None)
+    _raw_vmax = getattr(args, "critic_vmax", None)
     critic_cfg = {
-        "critic_loss": str(getattr(args, "critic_loss", "mse") or "mse"),
+        "critic_loss": _req_critic_loss,
         "critic_bins": int(getattr(args, "critic_bins", 51) or 51),
-        "critic_vmin": float(getattr(args, "critic_vmin", -10.0)),
-        "critic_vmax": float(getattr(args, "critic_vmax", 10.0)),
+        "critic_vmin": float(_def_vmin if _raw_vmin is None else _raw_vmin),
+        "critic_vmax": float(_def_vmax if _raw_vmax is None else _raw_vmax),
         "critic_sigma_ratio": float(getattr(args, "critic_sigma_ratio", 0.75)),
     }
-    if spec.is_foundation and critic_cfg["critic_loss"] == "hl_gauss":
+    if spec.is_foundation and is_hl_gauss_loss(critic_cfg["critic_loss"]):
         raise ValueError("foundation 아키텍처는 현재 PopArt MSE 크리틱만 지원합니다.")
 
     lora_cfg: lora_mod.LoRAConfig | None = None
@@ -1275,9 +1283,11 @@ def main(args=None) -> None:
     window_len = int(getattr(args, "window", 0) or hint_args.get("window") or spec.default_window)
     gamma = float(getattr(args, "gamma", None) or 0.997)
     ret_acc_gamma = 0.9992 if spec.twin_critic else gamma
+    is_popart_hl = is_popart_hl_gauss_loss(critic_cfg["critic_loss"])
+    critic_popart_beta = float(getattr(args, "critic_popart_beta", 0.005) or 0.005)
     raw_freeze_rounds = int(getattr(args, "ret_var_freeze_rounds", -1))
     if raw_freeze_rounds < 0:
-        ret_var_freeze_rounds = 5 if (not spec.is_foundation and (critic_cfg["critic_loss"] == "hl_gauss" or spec.twin_critic)) else 0
+        ret_var_freeze_rounds = 0 if (spec.is_foundation or is_popart_hl) else (5 if (critic_cfg["critic_loss"] == "hl_gauss" or spec.twin_critic) else 0)
     else:
         ret_var_freeze_rounds = raw_freeze_rounds
     ret_std_fixed = float(getattr(args, "ret_std_fixed", 0.0) or 0.0)
@@ -1304,7 +1314,11 @@ def main(args=None) -> None:
         f"UNIFIED_TRAIN mode={train_mode} arch={arch} backend={resolved_backend} "
         f"targets={len(entries)} activeSlots={len(pool.slots)} envs={B} rollout={T} obsDim={D} "
         f"criticLoss={critic_cfg['critic_loss']}"
-        + (f"(bins={critic_cfg['critic_bins']},vmin={critic_cfg['critic_vmin']:g},vmax={critic_cfg['critic_vmax']:g})" if critic_cfg['critic_loss'] == "hl_gauss" else "")
+        + (
+            f"(bins={critic_cfg['critic_bins']},vmin={critic_cfg['critic_vmin']:g},vmax={critic_cfg['critic_vmax']:g}"
+            + (f",popartBeta={critic_popart_beta:g})" if is_popart_hl else ")")
+            if is_hl_gauss_loss(critic_cfg['critic_loss']) else ""
+        )
         + f" vfCoef={vf_coef:g} splitClip={int(split_grad_clip)} minRepressTicks={int(args.min_repress_ticks)} "
         f"modelDir={model_store.rel_display(weight_dir)} outputDir={model_store.rel_display(out_dir)}"
         + (f" base={base_name} loraRank={lora_cfg.rank} trainable={lora_info['trainable_params']}/{lora_info['total_params']}" if lora_cfg and lora_info else ""),
@@ -1639,7 +1653,7 @@ def main(args=None) -> None:
                     ep_m.append(s["progress"])
                     ep_s.append(s["steps"] * args.repeat * base.TICK_S)
 
-                if spec.is_foundation:
+                if spec.is_foundation or is_popart_hl:
                     # PopArt normalizes original-unit targets directly; remove legacy variance scaling & [-10, 10] clip
                     rew_buf[t] = rew
                 else:
@@ -1765,6 +1779,9 @@ def main(args=None) -> None:
                 # Rescale PopArt head ONCE after original-unit targets are finalized, before PPO epoch 0
                 policy.critic.update_popart(flat_ret, optim=optim)
                 flat_ret_target = policy.critic.normalize_target(flat_ret)
+            elif is_popart_hl and hasattr(policy, "update_critic_popart"):
+                policy.update_critic_popart(flat_ret, beta=critic_popart_beta)
+                flat_ret_target = flat_ret
             else:
                 flat_ret_target = flat_ret
 
@@ -1841,7 +1858,7 @@ def main(args=None) -> None:
                                 ratio * mb_adv_f, ratio.clamp(1.0 - clip, 1.0 + clip) * mb_adv_f
                             ).mean()
                             if use_rec_logits:
-                                if getattr(policy, "critic_loss", "mse") == "hl_gauss":
+                                if is_hl_gauss_loss(getattr(policy, "critic_loss", "mse")):
                                     bins = int(getattr(policy, "critic_bins", 51))
                                     val_f = val.float().reshape(-1, 2, bins) if spec.twin_critic else val.float().reshape(-1, bins)
                                 else:
@@ -2084,7 +2101,7 @@ def main(args=None) -> None:
                     pending_ksv = records_path / f".pending-{state['rounds']}.ksv"
                     pending_traj = records_path / f".pending-{state['rounds']}-fingering.json"
                     latest_trace = records_path / "latest-critic-trace.json"
-                    eval_ret_std = 1.0 if spec.is_foundation else math.sqrt(max(float(state.get("ret_var", 1.0)), 1e-8))
+                    eval_ret_std = 1.0 if (spec.is_foundation or is_popart_hl) else math.sqrt(max(float(state.get("ret_var", 1.0)), 1e-8))
                     outcome, sec, prog, did = _eval_one_target(
                         policy, spec, entries[0], device, args,
                         ksv_path=pending_ksv, traj_path=pending_traj, trace_path=latest_trace, driver_name=f"R{state['rounds']}", round_num=state["rounds"],

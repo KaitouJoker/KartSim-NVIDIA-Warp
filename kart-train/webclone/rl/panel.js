@@ -1054,6 +1054,7 @@ function customDiff() {
     : `현재 기본 설정과 동일합니다: ${S.custom.start ? "2단계(이어서 훈련)와 동일 (시작 모델만 지정)" : "1단계(처음부터)와 동일"}.`;
 }
 // Typing in a box updates the summary line and the 已改 marks only: the form is never redrawn under the cursor.
+const isHlGaussCriticLoss = loss => loss === "hl_gauss" || loss === "hl_gauss_popart";
 function hlGaussEffectiveValues() {
   const vals = S.custom?.values || {};
   const parseOr = (raw, fallback) => {
@@ -1065,8 +1066,11 @@ function hlGaussEffectiveValues() {
   const binsKnob = S.d?.knobs?.find(k => k.name === "--critic-bins");
   const minBins = Number(binsKnob?.low ?? 5);
   const maxBins = Number(binsKnob?.high ?? 255);
-  const vmin = parseOr(vals["--critic-vmin"], -10);
-  const vmax = parseOr(vals["--critic-vmax"], 10);
+  const curLoss = typeof taskCriticLossNow === "function" ? taskCriticLossNow() : "mse";
+  const defVmin = curLoss === "hl_gauss_popart" ? -5 : -10;
+  const defVmax = curLoss === "hl_gauss_popart" ? 5 : 10;
+  const vmin = parseOr(vals["--critic-vmin"], defVmin);
+  const vmax = parseOr(vals["--critic-vmax"], defVmax);
   const bins = parseOr(vals["--critic-bins"], 51);
   const span = vmax - vmin;
   const actualStep = (span > 0 && bins > 0) ? (span / bins) : null;
@@ -3059,7 +3063,7 @@ document.addEventListener("click", event => {
       start: () => {
         const ph = resolveTrainPhase(getTrainPhaseId(), getTrainPrecisionPref(), getTrainRatioOverride());
         const criticLoss = taskCriticLossNow();
-        const hlRange = criticLoss === "hl_gauss" ? taskHlGaussRangePayload() : {};
+        const hlRange = isHlGaussCriticLoss(criticLoss) ? taskHlGaussRangePayload() : {};
         const minRepressTicks = taskMinRepressTicks();
         return act(target, { action: "start", track, machine: S.machine, hours: S.hours.start, kart: S.kart,
                              repeat: taskRepeatNow(), ...taskRaceNow(),
@@ -3073,7 +3077,7 @@ document.addEventListener("click", event => {
        next: () => {
         const ph = resolveTrainPhase(getTrainPhaseId(), getTrainPrecisionPref(), getTrainRatioOverride());
         const criticLoss = taskCriticLossNow();
-        const hlRange = criticLoss === "hl_gauss" ? taskHlGaussRangePayload() : {};
+        const hlRange = isHlGaussCriticLoss(criticLoss) ? taskHlGaussRangePayload() : {};
         return act(target, { action: "next", track, machine: S.machine, hours: S.hours.next, kart: S.kart,
                              borrow: S.borrow, fromFirst: S.fromFirst ? S.d.latestFirst.name : null, repeat: taskRepeatNow(), ...taskRaceNow(),
                              ...(criticLoss !== "mse" ? { criticLoss, ...hlRange } : {}),
@@ -4194,8 +4198,8 @@ function renderJobHeatmapBody(jobName, payload) {
 
     const ov = hm.overall || {};
     const fmt2 = v => (v == null || Number.isNaN(Number(v))) ? "-" : Number(v).toFixed(2);
-    const rangeTag = (hm.criticLoss === "hl_gauss" && hm.criticVmin != null && hm.criticVmax != null)
-      ? ` [${Number(hm.criticVmin)}~${Number(hm.criticVmax)}${hm.criticBins ? `, ${Number(hm.criticBins)}bins` : ""}]`
+    const rangeTag = (isHlGaussCriticLoss(hm.criticLoss) && hm.criticVmin != null && hm.criticVmax != null)
+      ? ` [${Number(Number(hm.criticVmin).toFixed(2))}~${Number(Number(hm.criticVmax).toFixed(2))}${hm.criticBins ? `, ${Number(hm.criticBins)}bins` : ""}]`
       : "";
     const summaryHtml = `<b>${esc(hm.traceFile || "최신 트레이스")}</b><span>${esc((hm.criticLoss || "mse").toUpperCase())}${esc(rangeTag)} · 구간 ${Number(hm.sectionCount || 0)}개 · 평균 V ${fmt2(ov.meanV)} · 평균 σ ${fmt2(ov.meanStd)} · 평균 오차 ${fmt2(ov.meanAbsError)} · 벽 충돌 ${Number(ov.totalWallTicks || 0)}틱</span>`;
     const cardsHtml = sorted.map((sec, idx) => {

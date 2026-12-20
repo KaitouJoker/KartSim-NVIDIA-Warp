@@ -15,7 +15,17 @@ import torch
 import torch.nn as nn
 
 from action_space import HEADS
-from pro_model import CRITIC_LOSS_MODES, PRO_OBS_DIM, build_valid_logit_mask, hl_gauss_probs
+from pro_model import (
+    CRITIC_LOSS_MODES,
+    DEFAULT_CRITIC_POPART_BETA,
+    PRO_OBS_DIM,
+    build_valid_logit_mask,
+    default_hl_gauss_support,
+    hl_gauss_probs,
+    is_hl_gauss_loss,
+    is_popart_hl_gauss_loss,
+    update_popart_stats,
+)
 from resmlp_model import PreNormResBlock
 
 PROPRIO_KEYS_INDICES: tuple[int, ...] = (*range(0, 58), *range(80, 102))  # 58 + 22 = 80
@@ -58,8 +68,8 @@ class ProGruLitePolicy(nn.Module):
         reverse_start: bool = False,
         critic_loss: str = "mse",
         critic_bins: int = 51,
-        critic_vmin: float = -10.0,
-        critic_vmax: float = 10.0,
+        critic_vmin: float | None = None,
+        critic_vmax: float | None = None,
         critic_sigma_ratio: float = 0.75,
     ):
         super().__init__()
@@ -72,10 +82,12 @@ class ProGruLitePolicy(nn.Module):
         self.hidden_dim = int(hidden_dim)
         self.twin_critic = True
         self.critic_loss = str(critic_loss)
-        self.critic_bins = max(2, int(critic_bins)) if self.critic_loss == "hl_gauss" else 1
+        self.critic_bins = max(2, int(critic_bins)) if is_hl_gauss_loss(self.critic_loss) else 1
         self.critic_sigma = 0.0
-        if self.critic_loss == "hl_gauss":
-            vmin, vmax = float(critic_vmin), float(critic_vmax)
+        if is_hl_gauss_loss(self.critic_loss):
+            def_vmin, def_vmax = default_hl_gauss_support(self.critic_loss)
+            vmin = float(def_vmin if critic_vmin is None else critic_vmin)
+            vmax = float(def_vmax if critic_vmax is None else critic_vmax)
             if vmax <= vmin:
                 raise ValueError(f"critic_vmax ({vmax}) must exceed critic_vmin ({vmin})")
             edges = torch.linspace(vmin, vmax, self.critic_bins + 1)
@@ -83,6 +95,10 @@ class ProGruLitePolicy(nn.Module):
             self.register_buffer("critic_edges", edges)
             self.register_buffer("critic_centers", centers)
             self.critic_sigma = float(critic_sigma_ratio) * (vmax - vmin) / float(self.critic_bins)
+            if is_popart_hl_gauss_loss(self.critic_loss):
+                self.register_buffer("critic_popart_mean", torch.zeros(2))
+                self.register_buffer("critic_popart_std", torch.ones(2))
+                self.register_buffer("critic_popart_initialized", torch.tensor(0.0))
 
         self.register_buffer("obs_mean", torch.zeros(self.obs_dim))
         self.register_buffer("obs_var", torch.ones(self.obs_dim))
@@ -128,8 +144,8 @@ class ProGruLitePolicy(nn.Module):
         _init_gru(self.critic_gru)
         self.critic_post = PreNormResBlock(self.hidden_dim, num_blocks=1)
         self.critic_norm = nn.LayerNorm(self.hidden_dim)
-        critic_out_dim = self.critic_bins if self.critic_loss == "hl_gauss" else 1
-        critic_gain = 0.01 if self.critic_loss == "hl_gauss" else 1.0
+        critic_out_dim = self.critic_bins if is_hl_gauss_loss(self.critic_loss) else 1
+        critic_gain = 0.01 if is_hl_gauss_loss(self.critic_loss) else 1.0
         self.critic_head_short = nn.Sequential(
             nn.Linear(self.hidden_dim, 128),
             nn.SiLU(),
@@ -189,20 +205,36 @@ class ProGruLitePolicy(nn.Module):
         h = self.critic_norm(self.critic_post(c_out))
         v_s = self.critic_head_short(h)
         v_l = self.critic_head_long(h)
-        if self.critic_loss == "hl_gauss":
+        if is_hl_gauss_loss(self.critic_loss):
             return torch.stack([v_s, v_l], dim=-2).float()  # [..., 2, bins]
         return torch.cat([v_s, v_l], dim=-1).float()  # [..., 2]
 
+    def update_critic_popart(self, targets: torch.Tensor, beta: float = DEFAULT_CRITIC_POPART_BETA) -> None:
+        if is_popart_hl_gauss_loss(self.critic_loss):
+            update_popart_stats(
+                self.critic_popart_mean,
+                self.critic_popart_std,
+                self.critic_popart_initialized,
+                targets,
+                beta=beta,
+            )
+
     def critic_value_from_logits(self, raw_out: torch.Tensor) -> torch.Tensor:
-        if self.critic_loss == "hl_gauss":
+        if is_hl_gauss_loss(self.critic_loss):
             logits = raw_out.reshape(*raw_out.shape[:-2], 2, self.critic_bins).float()
-            return (logits.softmax(-1) * self.critic_centers).sum(-1)
+            val = (logits.softmax(-1) * self.critic_centers).sum(-1)
+            if is_popart_hl_gauss_loss(self.critic_loss):
+                return self.critic_popart_mean + self.critic_popart_std * val
+            return val
         return raw_out.float()
 
     def critic_loss_from_logits(self, raw_out: torch.Tensor, targets: torch.Tensor) -> torch.Tensor:
-        if self.critic_loss == "hl_gauss":
+        if is_hl_gauss_loss(self.critic_loss):
             logits = raw_out.reshape(*raw_out.shape[:-2], 2, self.critic_bins).float()
-            target_probs = hl_gauss_probs(targets, self.critic_edges, self.critic_sigma)
+            t = targets.float()
+            if is_popart_hl_gauss_loss(self.critic_loss):
+                t = (t - self.critic_popart_mean) / self.critic_popart_std.clamp_min(1e-2)
+            target_probs = hl_gauss_probs(t, self.critic_edges, self.critic_sigma)
             log_probs = logits.log_softmax(-1)
             return -(target_probs * log_probs).sum(-1).mean()
         return 0.5 * (raw_out.float() - targets.float()).pow(2).mean()

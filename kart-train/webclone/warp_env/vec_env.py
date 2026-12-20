@@ -661,9 +661,11 @@ class RolloutGraphRunner:
         ret_var: float = 1.0,
         ret_count: float = 1e-4,
         use_bf16: bool = False,
+        disable_ret_norm: bool = False,
     ):
         self.env = env
         self.use_bf16 = bool(use_bf16 and env.torch_device.type == "cuda")
+        self.disable_ret_norm = bool(disable_ret_norm)
         self.policy = policy
         self.T = int(T)
         self.B = env.B
@@ -699,7 +701,7 @@ class RolloutGraphRunner:
 
         # Exact float64 return-variance state on GPU
         self.returns_acc_t = torch.zeros((self.B,), dtype=torch.float64, device=self.device)
-        self.ret_var_t = torch.tensor([float(ret_var)], dtype=torch.float64, device=self.device)
+        self.ret_var_t = torch.tensor([1.0 if self.disable_ret_norm else float(ret_var)], dtype=torch.float64, device=self.device)
         self.ret_count_t = torch.tensor([float(ret_count)], dtype=torch.float64, device=self.device)
 
         # Single round-end pinned D2H buffer (11 float64 = 88 bytes once per round)
@@ -785,7 +787,8 @@ class RolloutGraphRunner:
                     boot_val = self.policy.value(env.final_obs_t)
                 self.boot_val_t.copy_(boot_val)
 
-                self._update_ret_var_parallel(gamma_f64)
+                if not self.disable_ret_norm:
+                    self._update_ret_var_parallel(gamma_f64)
                 wp.launch(
                     rollout_store_post_step_kernel,
                     dim=B,

@@ -1884,7 +1884,10 @@ def jobs(data):
             extras.append(f"튜닝 {kart_build.label(race_options.build_of(race))}")
         if pet_id:
             extras.append(f"플라잉 펫 {pet_label}")
-        if newmap.option(job, "--critic-loss", "mse") == "hl_gauss":
+        _job_cl = newmap.option(job, "--critic-loss", "mse")
+        if _job_cl == "hl_gauss_popart":
+            extras.append("크리틱 적응형 HL-Gauss")
+        elif _job_cl == "hl_gauss":
             extras.append("크리틱 HL-Gauss")
         if meta["arch"] and meta["arch"] != "mlp_82":
             extras.append(f"아키텍처 {meta['arch']}")
@@ -3969,7 +3972,7 @@ def act(body):
         job_critic_loss = newmap.option(job, "--critic-loss", "mse")
         result = act({"action": "custom", "track": job_track, "machine": machine, "hours": hours, "kart": kart,
                       "start": start, "settings": settings, "switches": switches, "repeat": repeat,
-                      **({"criticLoss": job_critic_loss} if job_critic_loss == "hl_gauss" else {}),
+                      **({"criticLoss": job_critic_loss} if job_critic_loss in ("hl_gauss", "hl_gauss_popart") else {}),
                       **race_options.fields(race),
                       **({"tag": "coach"} if advised else {})})
         if advised and result.get("ok"):
@@ -4033,12 +4036,12 @@ def act(body):
         if kart not in {entry["id"] for entry in karts()}:
             return {"ok": False, "text": "알 수 없는 카트입니다. 페이지를 새로고침한 뒤 다시 선택해 주세요."}
         critic_loss = str(body.get("criticLoss") or "mse").strip()
-        if critic_loss not in ("mse", "hl_gauss"):
+        if critic_loss not in ("mse", "hl_gauss", "hl_gauss_popart"):
             return {"ok": False, "text": "알 수 없는 크리틱 손실 방식입니다. 페이지를 새로고침한 뒤 다시 선택해 주세요."}
         critic_bins_val = None
         critic_vmin_val = None
         critic_vmax_val = None
-        if critic_loss == "hl_gauss":
+        if critic_loss in ("hl_gauss", "hl_gauss_popart"):
             raw_cb = body.get("criticBins")
             if raw_cb is not None and raw_cb != "":
                 if isinstance(raw_cb, bool) or not isinstance(raw_cb, (int, float)) or int(raw_cb) != raw_cb or not 5 <= int(raw_cb) <= 255:
@@ -4054,7 +4057,8 @@ def act(body):
                 if isinstance(raw_vmax, bool) or not isinstance(raw_vmax, (int, float)) or not math.isfinite(raw_vmax) or not 0.0 <= float(raw_vmax) <= 50.0:
                     return {"ok": False, "text": "HL-Gauss 가치 상한(vmax)은 0~50 사이의 숫자여야 합니다."}
                 critic_vmax_val = float(raw_vmax)
-            if (critic_vmin_val if critic_vmin_val is not None else -10.0) >= (critic_vmax_val if critic_vmax_val is not None else 10.0):
+            def_vmin, def_vmax = (-5.0, 5.0) if critic_loss == "hl_gauss_popart" else (-10.0, 10.0)
+            if (critic_vmin_val if critic_vmin_val is not None else def_vmin) >= (critic_vmax_val if critic_vmax_val is not None else def_vmax):
                 return {"ok": False, "text": "HL-Gauss 가치 하한(vmin)은 상한(vmax)보다 작아야 합니다."}
         args = [action, track, body["machine"], f"{hours:g}"]
         args += race_options.cli_args(*race)
@@ -4087,8 +4091,8 @@ def act(body):
                 direct_args += ["--minibatch", str(int(body["minibatch"]))]
             if body.get("lr") is not None and not isinstance(body.get("lr"), bool):
                 direct_args += ["--lr", f"{float(body['lr']):g}"]
-            if critic_loss == "hl_gauss":
-                direct_args += ["--critic-loss", "hl_gauss"]
+            if critic_loss in ("hl_gauss", "hl_gauss_popart"):
+                direct_args += ["--critic-loss", critic_loss]
                 if critic_bins_val is not None:
                     direct_args += ["--critic-bins", str(critic_bins_val)]
                 if critic_vmin_val is not None:
@@ -4133,8 +4137,8 @@ def act(body):
             if isinstance(lr_val, bool) or not isinstance(lr_val, (int, float)) or not math.isfinite(lr_val) or not 1e-6 <= float(lr_val) <= 0.01:
                 return {"ok": False, "text": "학습률(LR)은 1e-6~0.01 사이의 숫자여야 합니다."}
             args += ["--lr", f"{float(lr_val):g}"]
-        if critic_loss == "hl_gauss":
-            args += ["--critic-loss", "hl_gauss"]
+        if critic_loss in ("hl_gauss", "hl_gauss_popart"):
+            args += ["--critic-loss", critic_loss]
             if critic_bins_val is not None:
                 args += ["--critic-bins", str(critic_bins_val)]
             if critic_vmin_val is not None:
@@ -4167,7 +4171,7 @@ def act(body):
         if not 0.05 <= hours <= 24:
             return {"ok": False, "text": "학습 시간은 0.05~24시간 사이여야 합니다."}
         critic_loss = str(body.get("criticLoss") or "mse").strip()
-        if critic_loss not in ("mse", "hl_gauss"):
+        if critic_loss not in ("mse", "hl_gauss", "hl_gauss_popart"):
             return {"ok": False, "text": "알 수 없는 크리틱 손실 방식입니다. 페이지를 새로고침한 뒤 다시 선택해 주세요."}
         args = ["custom", track, body["machine"], f"{hours:g}"]
         args += race_options.cli_args(*race)
@@ -4207,7 +4211,8 @@ def act(body):
             if flag not in {name for name, *_ in newmap.SWITCHES} or not visible_setting(flag):
                 return {"ok": False, "text": "패널에서 인식할 수 없는 옵션 스위치가 있습니다. 페이지를 새로고침한 뒤 다시 선택해 주세요."}
             args.append(flag)
-        if float(settings.get("--critic-vmin", -10.0)) >= float(settings.get("--critic-vmax", 10.0)):
+        _c_def_vmin, _c_def_vmax = (-5.0, 5.0) if critic_loss == "hl_gauss_popart" else (-10.0, 10.0)
+        if float(settings.get("--critic-vmin", _c_def_vmin)) >= float(settings.get("--critic-vmax", _c_def_vmax)):
             return {"ok": False, "text": "HL-Gauss 가치 하한(vmin)은 상한(vmax)보다 작아야 합니다."}
         problem = section_problem(track, body.get("settings") or {})
         if problem:
@@ -4233,8 +4238,8 @@ def act(body):
             if isinstance(raw_mrt, bool) or not 0 <= mrt_val <= 60:
                 return {"ok": False, "text": "키 입력 쿨다운(틱)은 0~60 사이의 정수여야 합니다."}
             args += ["--min-repress-ticks", str(mrt_val)]
-        if critic_loss == "hl_gauss":
-            args += ["--critic-loss", "hl_gauss"]
+        if critic_loss in ("hl_gauss", "hl_gauss_popart"):
+            args += ["--critic-loss", critic_loss]
         if body.get("queue"):
             args.append("--queue")
         return run(*args)

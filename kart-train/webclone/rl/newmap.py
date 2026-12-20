@@ -512,10 +512,11 @@ def cmd_train(command, key, machine, hours, local, kart=0, borrow_kart=None, fro
         args += ["--minibatch", str(int(minibatch))]
     if lr is not None and float(lr) > 0:
         args += ["--lr", f"{float(lr):g}"]
-    if critic_loss == "hl_gauss":
-        args += ["--critic-loss", "hl_gauss"]
-        eff_vmin = float(critic_vmin) if critic_vmin is not None else -10.0
-        eff_vmax = float(critic_vmax) if critic_vmax is not None else 10.0
+    if critic_loss in ("hl_gauss", "hl_gauss_popart"):
+        args += ["--critic-loss", critic_loss]
+        def_vmin, def_vmax = (-5.0, 5.0) if critic_loss == "hl_gauss_popart" else (-10.0, 10.0)
+        eff_vmin = float(critic_vmin) if critic_vmin is not None else def_vmin
+        eff_vmax = float(critic_vmax) if critic_vmax is not None else def_vmax
         if eff_vmin >= eff_vmax:
             raise SystemExit("HL-Gauss 가치 하한(--critic-vmin)은 상한(--critic-vmax)보다 작아야 합니다.")
         if critic_bins is not None:
@@ -656,8 +657,8 @@ def cmd_custom(key, machine, hours, local, kart=0, start=None, settings=None, sw
         if not 0 <= mrt_val <= 60:
             raise SystemExit("--min-repress-ticks 값은 0~60 범위여야 합니다.")
         args += ["--min-repress-ticks", str(mrt_val)]
-    if critic_loss == "hl_gauss":
-        args += ["--critic-loss", "hl_gauss"]
+    if critic_loss in ("hl_gauss", "hl_gauss_popart"):
+        args += ["--critic-loss", critic_loss]
     for name, _, kind, default, *_ in KNOBS:
         if name in settings and (name == "--gauge-reward" or settings[name] != default):
             args += [name, str(settings[name]) if kind is int else f"{settings[name]:g}"]
@@ -672,7 +673,7 @@ def cmd_custom(key, machine, hours, local, kart=0, start=None, settings=None, sw
                + [label for name, label, *_ in SWITCHES if name in switches]
                + ([f"아키텍처 {arch}"] if arch and arch != "mlp_82" else [])
                + ([f"키 입력 쿨다운 {int(min_repress_ticks)}틱"] if min_repress_ticks is not None else [])
-               + (["크리틱 HL-Gauss"] if critic_loss == "hl_gauss" else [])
+               + (["크리틱 적응형 HL-Gauss" if critic_loss == "hl_gauss_popart" else "크리틱 HL-Gauss"] if critic_loss in ("hl_gauss", "hl_gauss_popart") else [])
                + ([f"KSV 참고 {reference.get('source', ksv_reference)}"] if ksv_reference else []))
     base = f"{row['track']}-x{kart_suffix(kart)}{race_options.tag(*race)}{frequency.tag(repeat)}" \
         + ("-ksv" if ksv_reference else "") \
@@ -1115,10 +1116,10 @@ def main():
         if "--critic-loss" in rest:
             at = rest.index("--critic-loss")
             if at + 1 >= len(rest):
-                raise SystemExit("--critic-loss 뒤에 mse 또는 hl_gauss를 지정해야 합니다.")
+                raise SystemExit("--critic-loss 뒤에 mse, hl_gauss 또는 hl_gauss_popart를 지정해야 합니다.")
             train_critic_loss = str(rest[at + 1]).strip()
-            if train_critic_loss not in ("mse", "hl_gauss"):
-                raise SystemExit("--critic-loss 값은 mse 또는 hl_gauss여야 합니다.")
+            if train_critic_loss not in ("mse", "hl_gauss", "hl_gauss_popart"):
+                raise SystemExit("--critic-loss 값은 mse, hl_gauss 또는 hl_gauss_popart여야 합니다.")
             rest = rest[:at] + rest[at + 2:]
         if "--critic-bins" in rest:
             at = rest.index("--critic-bins")
@@ -1213,8 +1214,8 @@ def main():
         flags, parts = [word for word in parts if word.startswith("--")], [word for word in parts if not word.startswith("--")]
         if len(parts) not in (2, 3):
             raise SystemExit(__doc__)
-        if chosen["--critic-loss"] not in ("mse", "hl_gauss"):
-            raise SystemExit("--critic-loss 값은 mse 또는 hl_gauss여야 합니다.")
+        if chosen["--critic-loss"] not in ("mse", "hl_gauss", "hl_gauss_popart"):
+            raise SystemExit("--critic-loss 값은 mse, hl_gauss 또는 hl_gauss_popart여야 합니다.")
         mrt_val = None
         if chosen["--min-repress-ticks"] is not None:
             try:

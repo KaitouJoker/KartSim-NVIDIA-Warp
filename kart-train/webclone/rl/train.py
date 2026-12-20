@@ -597,7 +597,20 @@ def mlp(inp, hidden, out, out_gain):
     return nn.Sequential(*layers, head)
 
 
-CRITIC_LOSS_MODES = ("mse", "hl_gauss")
+CRITIC_LOSS_MODES = ("mse", "hl_gauss", "hl_gauss_popart")
+DEFAULT_CRITIC_POPART_BETA = 0.005
+
+
+def is_hl_gauss_loss(mode):
+    return str(mode or "") in ("hl_gauss", "hl_gauss_popart")
+
+
+def is_popart_hl_gauss_loss(mode):
+    return str(mode or "") == "hl_gauss_popart"
+
+
+def default_hl_gauss_support(critic_loss):
+    return (-5.0, 5.0) if is_popart_hl_gauss_loss(critic_loss) else (-10.0, 10.0)
 
 
 def hl_gauss_probs(targets, edges, sigma):
@@ -613,19 +626,23 @@ def infer_checkpoint_critic_config(checkpoint, weights):
     """Read critic_loss and HL-Gauss support parameters from a saved checkpoint or its weight shapes."""
     saved_args = checkpoint.get("args", {}) if isinstance(checkpoint, dict) else {}
     critic_loss = str(saved_args.get("critic_loss") or "mse")
+    def_vmin, def_vmax = default_hl_gauss_support(critic_loss)
     critic_bins = int(saved_args.get("critic_bins") or 51)
-    critic_vmin = float(saved_args.get("critic_vmin", -10.0))
-    critic_vmax = float(saved_args.get("critic_vmax", 10.0))
+    raw_vmin = saved_args.get("critic_vmin")
+    raw_vmax = saved_args.get("critic_vmax")
+    critic_vmin = float(def_vmin if raw_vmin is None else raw_vmin)
+    critic_vmax = float(def_vmax if raw_vmax is None else raw_vmax)
     critic_sigma_ratio = float(saved_args.get("critic_sigma_ratio", 0.75))
     if isinstance(weights, dict):
+        has_popart = "critic_popart_mean" in weights or critic_loss == "hl_gauss_popart"
         if "critic_edges" in weights and weights["critic_edges"].ndim == 1 and weights["critic_edges"].numel() >= 3:
             edges = weights["critic_edges"]
-            critic_loss = "hl_gauss"
+            critic_loss = "hl_gauss_popart" if has_popart else "hl_gauss"
             critic_bins = int(edges.numel() - 1)
             critic_vmin = float(edges[0].item())
             critic_vmax = float(edges[-1].item())
         elif "critic_centers" in weights and weights["critic_centers"].ndim == 1 and weights["critic_centers"].numel() >= 2:
-            critic_loss = "hl_gauss"
+            critic_loss = "hl_gauss_popart" if has_popart else "hl_gauss"
             critic_bins = int(weights["critic_centers"].numel())
     return {
         "critic_loss": critic_loss if critic_loss in CRITIC_LOSS_MODES else "mse",
@@ -642,8 +659,9 @@ def load_policy_weights(policy, weights, allow_critic_mismatch=False):
         policy.load_state_dict(weights)
         return False
     target = policy.state_dict()
-    support_changed = (
-        getattr(policy, "critic_loss", "mse") == "hl_gauss"
+    popart_changed = ("critic_popart_mean" in weights) != ("critic_popart_mean" in target)
+    support_changed = popart_changed or (
+        is_hl_gauss_loss(getattr(policy, "critic_loss", "mse"))
         and "critic_edges" in weights
         and "critic_edges" in target
         and tuple(weights["critic_edges"].shape) == tuple(target["critic_edges"].shape)
@@ -659,14 +677,14 @@ def load_policy_weights(policy, weights, allow_critic_mismatch=False):
         return False
     non_critic_bad = [
         k for k in (mismatched + missing)
-        if not (k.startswith("critic.") or k in ("critic_edges", "critic_centers"))
+        if not (k.startswith("critic.") or k in ("critic_edges", "critic_centers", "critic_popart_mean", "critic_popart_std", "critic_popart_initialized"))
     ]
     if non_critic_bad:
         policy.load_state_dict(weights)
         return False
     drop_keys = set()
     if support_changed:
-        drop_keys.update({"critic_edges", "critic_centers"})
+        drop_keys.update({"critic_edges", "critic_centers", "critic_popart_mean", "critic_popart_std", "critic_popart_initialized"})
         # Drop the final linear head of self.critic so it re-initializes cleanly for the new vmin/vmax bins.
         critic_head_idx = len(policy.critic) - 1
         drop_keys.update({f"critic.{critic_head_idx}.weight", f"critic.{critic_head_idx}.bias"})
@@ -680,25 +698,33 @@ def load_policy_weights(policy, weights, allow_critic_mismatch=False):
 
 class Policy(nn.Module):
     def __init__(self, obs_dim, hidden=256, heads=None, reverse_start=False,
-                 critic_loss="mse", critic_bins=51, critic_vmin=-10.0, critic_vmax=10.0, critic_sigma_ratio=0.75):
+                 critic_loss="mse", critic_bins=51, critic_vmin=None, critic_vmax=None, critic_sigma_ratio=0.75):
         super().__init__()
         if critic_loss not in CRITIC_LOSS_MODES:
             raise ValueError(f"unsupported critic_loss: {critic_loss}")
         self.heads = list(HEADS if heads is None else heads)
         self.critic_loss = critic_loss
         self.actor = mlp(obs_dim, hidden, sum(self.heads), 0.01)
-        if self.critic_loss == "hl_gauss":
+        if is_hl_gauss_loss(self.critic_loss):
             bins = max(2, int(critic_bins))
-            vmin, vmax = float(critic_vmin), float(critic_vmax)
+            def_vmin, def_vmax = default_hl_gauss_support(self.critic_loss)
+            vmin = float(def_vmin if critic_vmin is None else critic_vmin)
+            vmax = float(def_vmax if critic_vmax is None else critic_vmax)
             if vmax <= vmin:
                 raise ValueError(f"critic_vmax ({vmax}) must exceed critic_vmin ({vmin})")
+            self.critic_bins = bins
             self.critic = mlp(obs_dim, hidden, bins, 0.01)
             edges = torch.linspace(vmin, vmax, bins + 1)
             centers = 0.5 * (edges[:-1] + edges[1:])
             self.register_buffer("critic_edges", edges)
             self.register_buffer("critic_centers", centers)
             self.critic_sigma = max(1e-6, float(critic_sigma_ratio) * (vmax - vmin) / bins)
+            if is_popart_hl_gauss_loss(self.critic_loss):
+                self.register_buffer("critic_popart_mean", torch.tensor(0.0))
+                self.register_buffer("critic_popart_std", torch.tensor(1.0))
+                self.register_buffer("critic_popart_initialized", torch.tensor(0.0))
         else:
+            self.critic_bins = 1
             self.critic = mlp(obs_dim, hidden, 1, 1.0)
             self.critic_sigma = 0.0
         # Start out mostly holding forward, rarely drifting or boosting: a kart that never moves learns nothing.
@@ -722,14 +748,40 @@ class Policy(nn.Module):
     def norm(self, obs):
         return ((obs - self.obs_mean) / (self.obs_var.sqrt() + 1e-6)).clamp(-8, 8)
 
+    def update_critic_popart(self, targets, beta=DEFAULT_CRITIC_POPART_BETA, min_std=1e-2):
+        if not is_popart_hl_gauss_loss(self.critic_loss):
+            return
+        with torch.no_grad():
+            t = targets.detach().float().reshape(-1)
+            valid = torch.isfinite(t)
+            cnt = valid.sum().clamp_min(1.0)
+            safe_t = torch.where(valid, t, torch.zeros_like(t))
+            batch_mean = safe_t.sum() / cnt
+            batch_var = torch.where(valid, (safe_t - batch_mean).pow(2), torch.zeros_like(t)).sum() / cnt
+            batch_std = batch_var.clamp_min(0.0).sqrt().clamp_min(min_std)
+            has_valid = valid.any()
+            is_init = self.critic_popart_initialized > 0.5
+            b = float(max(1e-5, min(1.0, beta)))
+            next_mean = torch.where(is_init, (1.0 - b) * self.critic_popart_mean + b * batch_mean, batch_mean)
+            next_std = torch.where(is_init, (1.0 - b) * self.critic_popart_std + b * batch_std, batch_std).clamp_min(min_std)
+            self.critic_popart_mean.copy_(torch.where(has_valid, next_mean, self.critic_popart_mean))
+            self.critic_popart_std.copy_(torch.where(has_valid, next_std, self.critic_popart_std))
+            self.critic_popart_initialized.copy_(torch.where(has_valid, torch.ones_like(self.critic_popart_initialized), self.critic_popart_initialized))
+
     def critic_value_from_logits(self, logits):
-        if self.critic_loss == "hl_gauss":
-            return (logits.float().softmax(-1) * self.critic_centers).sum(-1)
+        if is_hl_gauss_loss(self.critic_loss):
+            val = (logits.float().softmax(-1) * self.critic_centers).sum(-1)
+            if is_popart_hl_gauss_loss(self.critic_loss):
+                return self.critic_popart_mean + self.critic_popart_std * val
+            return val
         return logits.squeeze(-1).float()
 
     def critic_loss_from_logits(self, logits, targets):
-        if self.critic_loss == "hl_gauss":
-            target_probs = hl_gauss_probs(targets, self.critic_edges, self.critic_sigma)
+        if is_hl_gauss_loss(self.critic_loss):
+            t = targets.float()
+            if is_popart_hl_gauss_loss(self.critic_loss):
+                t = (t - self.critic_popart_mean) / self.critic_popart_std.clamp_min(1e-2)
+            target_probs = hl_gauss_probs(t, self.critic_edges, self.critic_sigma)
             log_probs = logits.float().log_softmax(-1)
             return -(target_probs * log_probs).sum(-1).mean()
         return 0.5 * (logits.squeeze(-1).float() - targets.float()).pow(2).mean()
@@ -979,15 +1031,17 @@ def main():
     ap.add_argument("--clip", type=float, default=0.2)
     ap.add_argument("--entropy", type=float, default=0.01)
     ap.add_argument("--critic-loss", choices=CRITIC_LOSS_MODES, default="mse",
-                    help="critic value loss: mse (default scalar regression) or hl_gauss (distributional HL-Gauss)")
+                    help="critic value loss: mse, hl_gauss, or hl_gauss_popart (PopArt-coupled adaptive HL-Gauss)")
     ap.add_argument("--critic-bins", type=int, default=51,
-                    help="number of categorical bins for --critic-loss hl_gauss (default: 51)")
-    ap.add_argument("--critic-vmin", type=float, default=-10.0,
-                    help="minimum normalized return support for --critic-loss hl_gauss (default: -10.0)")
-    ap.add_argument("--critic-vmax", type=float, default=10.0,
-                    help="maximum normalized return support for --critic-loss hl_gauss (default: 10.0)")
+                    help="number of categorical bins for HL-Gauss critic (default: 51)")
+    ap.add_argument("--critic-vmin", type=float, default=None,
+                    help="minimum support bound (default: -5.0 for hl_gauss_popart, -10.0 for hl_gauss)")
+    ap.add_argument("--critic-vmax", type=float, default=None,
+                    help="maximum support bound (default: 5.0 for hl_gauss_popart, 10.0 for hl_gauss)")
     ap.add_argument("--critic-sigma-ratio", type=float, default=0.75,
-                    help="Gaussian smoothing ratio (sigma / bin_width) for --critic-loss hl_gauss (default: 0.75)")
+                    help="Gaussian smoothing ratio (sigma / bin_width) for HL-Gauss critic (default: 0.75)")
+    ap.add_argument("--critic-popart-beta", type=float, default=DEFAULT_CRITIC_POPART_BETA,
+                    help="EMA rate for hl_gauss_popart return mean/std adaptation (default: 0.005)")
     ap.add_argument("--vf-coef", type=float, default=0.5,
                     help="value loss weight in PPO total loss (default: 0.5)")
     ap.add_argument("--split-grad-clip", action="store_true",
@@ -1344,6 +1398,12 @@ def main():
         args.critic_vmin = ckpt_critic["critic_vmin"]
         args.critic_vmax = ckpt_critic["critic_vmax"]
         args.critic_sigma_ratio = ckpt_critic["critic_sigma_ratio"]
+    _def_vmin, _def_vmax = default_hl_gauss_support(args.critic_loss)
+    if args.critic_vmin is None:
+        args.critic_vmin = _def_vmin
+    if args.critic_vmax is None:
+        args.critic_vmax = _def_vmax
+    is_popart_hl = is_popart_hl_gauss_loss(args.critic_loss)
     policy = Policy(
         eval_env.obs_dim,
         heads=heads,
@@ -1387,7 +1447,7 @@ def main():
             if trace_steps is not None and trace_out is not None:
                 try:
                     trace_meta = {"track": args.map, "kart": int(args.kart), "arch": "mlp_82", "outcome": outcome, "seconds": seconds, "progress_m": progress, **critic_viz.extract_policy_critic_meta(policy)}
-                    j_path, h_path = critic_viz.save_critic_trace_and_report(trace_out, pose_tmp, trace_steps, trace_meta, gamma=args.gamma, ret_std=math.sqrt(max(float(state.get("ret_var", 1.0)), 1e-8)))
+                    j_path, h_path = critic_viz.save_critic_trace_and_report(trace_out, pose_tmp, trace_steps, trace_meta, gamma=args.gamma, ret_std=1.0 if is_popart_hl else math.sqrt(max(float(state.get("ret_var", 1.0)), 1e-8)))
                     print(f"RESULT critic_trace={j_path} critic_report={h_path}", flush=True)
                 finally:
                     if pose_tmp is not None:
@@ -1554,8 +1614,9 @@ def main():
         runner = RolloutGraphRunner(
             env, policy, T=T, gamma=args.gamma,
             graph_steps=effective_graph_steps,
-            ret_var=state["ret_var"], ret_count=state["ret_count"],
+            ret_var=1.0 if is_popart_hl else state["ret_var"], ret_count=state["ret_count"],
             use_bf16=use_bf16,
+            disable_ret_norm=is_popart_hl,
         )
         ppo_learner = ZeroSyncPpoLearner(policy, optim, T=T, B=B, device=device, use_bf16=use_bf16)
         ev_upd_start = torch.cuda.Event(enable_timing=True)
@@ -1604,6 +1665,8 @@ def main():
 
         flat_obs, flat_act = obs_buf.reshape(T * B, D), act_buf.reshape(T * B, len(heads))
         flat_logp, flat_adv, flat_ret = logp_buf.reshape(-1), adv.reshape(-1), ret.reshape(-1)
+        if is_popart_hl and hasattr(policy, "update_critic_popart"):
+            policy.update_critic_popart(flat_ret, beta=float(getattr(args, "critic_popart_beta", DEFAULT_CRITIC_POPART_BETA)))
         kls, v_losses, entropies = [], [], []
         kl_stopped = False
         # With a split device the minibatch order comes from the CPU generator, as in a CPU run with this seed.
@@ -1770,6 +1833,7 @@ def main():
                 gamma=args.gamma, lam=args.lam, epochs=args.epochs, minibatch=args.minibatch,
                 clip=args.clip, entropy_coef=args.entropy, max_kl=args.max_kl,
                 vf_coef=args.vf_coef, split_grad_clip=args.split_grad_clip,
+                popart_beta=float(getattr(args, "critic_popart_beta", DEFAULT_CRITIC_POPART_BETA)),
             )
             ev_upd_end.record()
             torch.cuda.synchronize(device)
@@ -1830,13 +1894,16 @@ def main():
                     if t + 1 < T:
                         launch(group, t + 1, current)
                 reward, done = tail[:, 0].astype(np.float64), tail[:, 1]
-                # Scale rewards by the running spread of discounted returns so value targets stay O(1).
-                returns_acc = returns_acc * args.gamma + reward
-                batch_var, n = returns_acc.var(), B
-                total = state["ret_count"] + n
-                state["ret_var"] = (state["ret_var"] * state["ret_count"] + batch_var * n) / total
-                state["ret_count"] = total
-                scaled = torch.from_numpy(reward / (state["ret_var"] ** 0.5 + 1e-8)).float().to(act_device)
+                if is_popart_hl:
+                    scaled = torch.from_numpy(reward).float().to(act_device)
+                else:
+                    # Scale rewards by the running spread of discounted returns so value targets stay O(1).
+                    returns_acc = returns_acc * args.gamma + reward
+                    batch_var, n = returns_acc.var(), B
+                    total = state["ret_count"] + n
+                    state["ret_var"] = (state["ret_var"] * state["ret_count"] + batch_var * n) / total
+                    state["ret_count"] = total
+                    scaled = torch.from_numpy(reward / (state["ret_var"] ** 0.5 + 1e-8)).float().to(act_device)
                 ended = np.nonzero(done)[0]
                 if len(ended):
                     returns_acc[ended] = 0
@@ -1942,7 +2009,7 @@ def main():
                     eval_pol = actor if split else policy
                     trace_meta = {"track": args.map, "kart": int(args.kart), "arch": "mlp_82", "round": state["rounds"], "outcome": det[0], "seconds": det[1], "progress_m": det[2], **critic_viz.extract_policy_critic_meta(eval_pol)}
                     latest_json = out / "records" / "latest-critic-trace.json"
-                    j_path, h_path = critic_viz.save_critic_trace_and_report(latest_json, pose_tmp if pose_tmp.is_file() else None, trace_steps, trace_meta, gamma=args.gamma, ret_std=math.sqrt(max(float(state.get("ret_var", 1.0)), 1e-8)))
+                    j_path, h_path = critic_viz.save_critic_trace_and_report(latest_json, pose_tmp if pose_tmp.is_file() else None, trace_steps, trace_meta, gamma=args.gamma, ret_std=1.0 if is_popart_hl else math.sqrt(max(float(state.get("ret_var", 1.0)), 1e-8)))
                     if improved:
                         best_stem = f"{state['rounds']:05d}-{det[1]:.3f}s-critic-trace"
                         shutil.copyfile(j_path, out / "records" / f"{best_stem}.json")
