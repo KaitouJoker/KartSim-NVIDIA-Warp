@@ -817,14 +817,21 @@ def _save_checkpoints(
         tmp_l.replace(lora_path)
 
 
-def _load_unified_weights(policy: nn.Module, weights: dict, allow_critic_mismatch: bool = False) -> bool:
-    """Load policy weights; when allow_critic_mismatch=True, re-init critic head if critic_loss or support changed."""
+def _load_unified_weights(
+    policy: nn.Module,
+    weights: dict,
+    allow_critic_mismatch: bool = False,
+    popart_reset: str = "keep",
+) -> bool:
+    """Load policy weights; when allow_critic_mismatch=True, re-init critic head if critic_loss, support, or PopArt reset requests it."""
     from pro_model import POPART_BUFFER_KEYS, is_hl_gauss_loss, migrate_popart_state_dict
     target = policy.state_dict()
     weights = migrate_popart_state_dict(weights, target)
     if not allow_critic_mismatch:
         policy.load_state_dict(weights, strict=True)
         return False
+    reset_mode = str(popart_reset or "keep").strip() or "keep"
+    effective_reset = reset_mode if (reset_mode in ("stats", "full") and "critic_popart_mean" in target) else "keep"
     popart_changed = ("critic_popart_mean" in weights) != ("critic_popart_mean" in target)
     support_changed = popart_changed or (
         is_hl_gauss_loss(getattr(policy, "critic_loss", "mse"))
@@ -838,7 +845,7 @@ def _load_unified_weights(policy: nn.Module, weights: dict, allow_critic_mismatc
         if k not in target or tuple(v.shape) != tuple(target[k].shape)
     ]
     missing = [k for k in target if k not in weights]
-    if not mismatched and not missing and not support_changed:
+    if not mismatched and not missing and not support_changed and effective_reset == "keep":
         policy.load_state_dict(weights, strict=True)
         return False
     def _is_critic_head_key(k: str) -> bool:
@@ -860,12 +867,22 @@ def _load_unified_weights(policy: nn.Module, weights: dict, allow_critic_mismatc
         if hasattr(policy, "critic") and isinstance(policy.critic, nn.Sequential) and len(policy.critic) > 0:
             head_idx = len(policy.critic) - 1
             drop_keys.update({f"critic.{head_idx}.weight", f"critic.{head_idx}.bias"})
+    elif effective_reset in ("stats", "full"):
+        drop_keys.update(POPART_BUFFER_KEYS)
+        if effective_reset == "full":
+            drop_keys.update({"critic_head.weight", "critic_head.bias"})
+            for k in weights:
+                if k.startswith(("critic_head.", "critic_head_short.", "critic_head_long.")):
+                    drop_keys.add(k)
+            if hasattr(policy, "critic") and isinstance(policy.critic, nn.Sequential) and len(policy.critic) > 0:
+                head_idx = len(policy.critic) - 1
+                drop_keys.update({f"critic.{head_idx}.weight", f"critic.{head_idx}.bias"})
     filtered = {
         k: v for k, v in weights.items()
         if k not in drop_keys and k in target and tuple(v.shape) == tuple(target[k].shape)
     }
     policy.load_state_dict(filtered, strict=False)
-    return True
+    return bool(mismatched or missing or support_changed or effective_reset == "full")
 
 
 def _split_actor_critic_params(policy: nn.Module) -> tuple[list[nn.Parameter], list[nn.Parameter]]:
@@ -964,6 +981,7 @@ def main(args=None) -> None:
         ap.add_argument("--critic-vmax", type=float, default=None)
         ap.add_argument("--critic-sigma-ratio", type=float, default=0.75)
         ap.add_argument("--critic-popart-beta", type=float, default=0.005)
+        ap.add_argument("--critic-popart-reset", choices=("auto", "stats", "full", "keep"), default="auto")
         ap.add_argument(
             "--ret-var-freeze-rounds",
             type=int,
@@ -1091,7 +1109,14 @@ def main(args=None) -> None:
         return
 
     # Resolve critic loss config (HL-Gauss / PopArt HL-Gauss supported on non-foundation backbones)
-    from pro_model import default_hl_gauss_support, format_popart_log, is_hl_gauss_loss, is_popart_hl_gauss_loss, popart_diagnostics
+    from pro_model import (
+        default_hl_gauss_support,
+        format_popart_log,
+        is_hl_gauss_loss,
+        is_popart_hl_gauss_loss,
+        popart_diagnostics,
+        resolve_popart_reset,
+    )
     _req_critic_loss = str(getattr(args, "critic_loss", "mse") or "mse")
     _def_vmin, _def_vmax = default_hl_gauss_support(_req_critic_loss)
     _raw_vmin = getattr(args, "critic_vmin", None)
@@ -1210,7 +1235,26 @@ def main(args=None) -> None:
             if getattr(args, "init", ""):
                 init_path, _ = _resolve_base_checkpoint("", args.init, models_dir=models_dir)
                 init_ckpt = torch.load(init_path, map_location="cpu", weights_only=False)
-                critic_reinit = _load_unified_weights(policy, init_ckpt["policy"], allow_critic_mismatch=not spec.is_foundation)
+                popart_reset = "keep"
+                req_popart_reset = str(getattr(args, "critic_popart_reset", "auto") or "auto")
+                if not spec.is_foundation and is_popart_hl_gauss_loss(critic_cfg["critic_loss"]):
+                    popart_reset, popart_reasons = resolve_popart_reset(
+                        req_popart_reset, init_ckpt.get("args"), vars(args)
+                    )
+                    if popart_reset != "keep" or (req_popart_reset == "keep" and popart_reasons):
+                        if req_popart_reset == "auto":
+                            reason_tag = f"auto: {', '.join(popart_reasons)}"
+                        elif popart_reasons:
+                            reason_tag = f"manual ({req_popart_reset}), diff: {', '.join(popart_reasons)}"
+                        else:
+                            reason_tag = "manual"
+                        print(f"PopArt reset (mode={popart_reset}, reason={reason_tag})", flush=True)
+                critic_reinit = _load_unified_weights(
+                    policy,
+                    init_ckpt["policy"],
+                    allow_critic_mismatch=not spec.is_foundation,
+                    popart_reset=popart_reset,
+                )
                 if critic_reinit:
                     print(f"critic head re-initialized for --critic-loss {critic_cfg['critic_loss']} (actor and critic body weights preserved)", flush=True)
             param_groups = (

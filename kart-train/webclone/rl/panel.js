@@ -1044,7 +1044,12 @@ const customChanged = knob => !isPopartManagedKnob(knob) && customValue(knob) !=
   && (knob.name === "--seed" || customValue(knob) !== customStandard(knob));
 // What the form changes, in words.
 function customChanges() {
-  const popartExtra = isPopartLossNow() && popartSigmaNow() !== 5 ? [`적응형 HL-Gauss 범위: ±${popartSigmaNow()}σ`] : [];
+  const popartExtra = isPopartLossNow()
+    ? [
+        ...(popartSigmaNow() !== 5 ? [`적응형 HL-Gauss 범위: ±${popartSigmaNow()}σ`] : []),
+        ...(popartResetNow() !== "auto" ? [`PopArt 처리: ${popartResetLabel(popartResetNow())}`] : []),
+      ]
+    : [];
   return [...S.d.knobs.filter(customChanged).map(knob => knob.name === "--seed"
             ? `${knob.label}: ${customValue(knob)}` : POSITION_FLAGS.includes(knob.name)
               ? `${knob.label}: ${positionLabel(customValue(knob))}` : `${knob.label} ${customStandard(knob)} → ${customValue(knob)}`),
@@ -1071,6 +1076,24 @@ function popartSigmaHintText(sigma = popartSigmaNow(), bins = hlGaussEffectiveVa
   if (k === 3) return `범위 [-3, +3] (폭 6) · 현재 ${nBins} bins 기준 폭 ${step}σ — 중앙(일반 주행) 구간 해상도 최대화, 극단 충돌·대형 페널티 꼬리 클리핑 가능`;
   if (k === 4) return `범위 [-4, +4] (폭 8) · 현재 ${nBins} bins 기준 폭 ${step}σ — 일반 주행 해상도와 극단 꼬리 포용 간 균형`;
   return `범위 [-5, +5] (폭 10, 기본값) · 현재 ${nBins} bins 기준 폭 ${step}σ — 충돌·완주 직전 등 극단적 리턴 이상치까지 폭넓게 수용`;
+}
+const POPART_RESET_OPTIONS = [
+  { value: "auto", label: "자동 (보상 변경 시 초기화, 기본)" },
+  { value: "stats", label: "버퍼만 초기화" },
+  { value: "full", label: "버퍼 + 최종 출력층 초기화" },
+  { value: "keep", label: "항상 유지" },
+];
+const popartResetNow = () => {
+  const raw = String(S.custom?.popartReset ?? localStorage.getItem("panel.popartReset") ?? "auto").trim();
+  return POPART_RESET_OPTIONS.some(opt => opt.value === raw) ? raw : "auto";
+};
+const popartResetLabel = (mode = popartResetNow()) =>
+  (POPART_RESET_OPTIONS.find(opt => opt.value === mode) || POPART_RESET_OPTIONS[0]).label;
+function popartResetHintText(mode = popartResetNow()) {
+  if (mode === "stats") return "PopArt 평균·표준편차·카운트만 초기화해 첫 라운드에 새 스케일로 즉시 재정렬하고, 크리틱 출력층 가중치는 유지합니다. 소폭 보상 조정 시 충격을 줄이기에 적합합니다.";
+  if (mode === "full") return "PopArt 버퍼와 최종 크리틱 출력층을 함께 초기화합니다(액터·크리틱 본체 유지). 게이지 보상 100→0처럼 리턴 규모와 가치 함수 모양이 크게 바뀔 때 적합합니다.";
+  if (mode === "keep") return "보상 설정이 바뀌어도 기존 PopArt 통계를 그대로 유지합니다. 미세 튜닝이나 수동 비교 실험 시 사용합니다(bin 개수·±σ 변경 시에는 자동 재정렬).";
+  return "이어 학습(--init) 시 체크포인트와 보상·환경 설정 차이를 자동 감지합니다. 주요 스케일(게이지 보상·트랙·γ 등) 변경 시 버퍼+출력층 초기화, 소폭 페널티 변경 시 버퍼만 초기화, 동일 시 유지합니다. (재개 학습에는 미적용)";
 }
 function hlGaussEffectiveValues() {
   const vals = S.custom?.values || {};
@@ -1372,10 +1395,15 @@ function renderCustom() {
       const html = box(k);
       if (k.name === "--critic-bins" && popartActive) {
         const effBins = hlGaussEffectiveValues().bins;
+        const popartReset = popartResetNow();
         return html + `<label class="field ${popartSigma !== 5 ? "changed" : ""}"><b>적응형 HL-Gauss 범위 (±σ)</b>
         <select id="customPopartSigmaSelect">${POPART_SIGMA_OPTIONS.map(opt =>
           `<option value="${opt}"${opt === popartSigma ? " selected" : ""}>±${opt}σ${opt === 5 ? " (기본)" : ""}</option>`).join("")}</select>
-        <span id="customPopartSigmaHint">${esc(popartSigmaHintText(popartSigma, effBins))}</span></label>`;
+        <span id="customPopartSigmaHint">${esc(popartSigmaHintText(popartSigma, effBins))}</span></label>`
+        + `<label class="field ${popartReset !== "auto" ? "changed" : ""}"><b>이어 학습 PopArt 처리</b>
+        <select id="customPopartResetSelect">${POPART_RESET_OPTIONS.map(opt =>
+          `<option value="${opt.value}"${opt.value === popartReset ? " selected" : ""}>${esc(opt.label)}</option>`).join("")}</select>
+        <span id="customPopartResetHint">${esc(popartResetHintText(popartReset))}</span></label>`;
       }
       if (k.name !== "--critic-vmax") return html;
       const { actualStep } = hlGaussEffectiveValues();
@@ -1460,6 +1488,7 @@ function customSubmit(button, track, name) {
   const criticLoss = taskCriticLossNow();
   const popartActive = criticLoss === "hl_gauss_popart";
   const popartSigma = popartSigmaNow();
+  const popartReset = popartResetNow();
   for (const knob of d.knobs) {
     if (popartActive && (knob.name === "--critic-vmin" || knob.name === "--critic-vmax")) continue;
     const value = customValue(knob);
@@ -1489,10 +1518,11 @@ function customSubmit(button, track, name) {
                 ...(c.ksvRef?.id ? { ksvReference: c.ksvRef.id } : {}),
                 repeat: taskRepeatNow(), ...taskRaceNow(),
                 ...(criticLoss !== "mse" ? { criticLoss } : {}),
+                ...(popartActive && popartReset !== "auto" ? { criticPopartReset: popartReset } : {}),
                 ...(minRepressTicks !== null ? { minRepressTicks } : {}),
                 ...(S.singleArch && S.singleArch !== "mlp_82" ? { arch: S.singleArch } : {}),
                 switches: d.switches.filter(item => c.switches[item.name]).map(item => item.name), tag: c.tag, queue: Boolean(machine && freeSlots(machine) === 0) },
-    `로컬에서 고급 훈련을 시작할까요?\n[${name}] · ${kartName()} · ${taskRaceLabel()} · ${c.hours}시간 · ${taskFrequencyNow()} Hz · 크리틱: ${taskCriticLossLabel()}${S.singleArch && S.singleArch !== "mlp_82" ? ` · 아키텍처: ${S.singleArch}` : ""}\n시작점: ${start}\n`
+    `로컬에서 고급 훈련을 시작할까요?\n[${name}] · ${kartName()} · ${taskRaceLabel()} · ${c.hours}시간 · ${taskFrequencyNow()} Hz · 크리틱: ${taskCriticLossLabel()}${popartActive && popartReset !== "auto" ? ` · PopArt 처리: ${popartResetLabel(popartReset)}` : ""}${S.singleArch && S.singleArch !== "mlp_82" ? ` · 아키텍처: ${S.singleArch}` : ""}\n시작점: ${start}\n`
       + (rows.length ? `기본 설정과 다른 항목: ${rows.join("; ")}` : "기본 설정과 동일")
       + (machine && freeSlots(machine) === 0 ? "\n로컬 슬롯이 모두 사용 중이므로 대기열 등록 후 자동 시작됩니다." : ""));
 }
@@ -3139,10 +3169,12 @@ document.addEventListener("click", event => {
         const ph = resolveTrainPhase(getTrainPhaseId(), getTrainPrecisionPref(), getTrainRatioOverride());
         const criticLoss = taskCriticLossNow();
         const hlRange = isHlGaussCriticLoss(criticLoss) ? taskHlGaussRangePayload() : {};
+        const popartReset = criticLoss === "hl_gauss_popart" ? popartResetNow() : "auto";
         const minRepressTicks = taskMinRepressTicks();
         return act(target, { action: "start", track, machine: S.machine, hours: S.hours.start, kart: S.kart,
                              repeat: taskRepeatNow(), ...taskRaceNow(),
                              ...(criticLoss !== "mse" ? { criticLoss, ...hlRange } : {}),
+                             ...(criticLoss === "hl_gauss_popart" && popartReset !== "auto" ? { criticPopartReset: popartReset } : {}),
                              ...(minRepressTicks !== null ? { minRepressTicks } : {}),
                              bf16: ph.bf16, ...(ph.minibatch ? { minibatch: ph.minibatch } : {}), ...(ph.lr != null ? { lr: ph.lr } : {}),
                              ...(S.singleArch && S.singleArch !== "mlp_82" ? { arch: S.singleArch } : {}) },
@@ -3153,10 +3185,12 @@ document.addEventListener("click", event => {
         const ph = resolveTrainPhase(getTrainPhaseId(), getTrainPrecisionPref(), getTrainRatioOverride());
         const criticLoss = taskCriticLossNow();
         const hlRange = isHlGaussCriticLoss(criticLoss) ? taskHlGaussRangePayload() : {};
+        const popartReset = criticLoss === "hl_gauss_popart" ? popartResetNow() : "auto";
         const minRepressTicks = taskMinRepressTicks();
         return act(target, { action: "next", track, machine: S.machine, hours: S.hours.next, kart: S.kart,
                              borrow: S.borrow, fromFirst: S.fromFirst ? S.d.latestFirst.name : null, repeat: taskRepeatNow(), ...taskRaceNow(),
                              ...(criticLoss !== "mse" ? { criticLoss, ...hlRange } : {}),
+                             ...(criticLoss === "hl_gauss_popart" && popartReset !== "auto" ? { criticPopartReset: popartReset } : {}),
                              ...(minRepressTicks !== null ? { minRepressTicks } : {}),
                              bf16: ph.bf16, ...(ph.minibatch ? { minibatch: ph.minibatch } : {}), ...(ph.lr != null ? { lr: ph.lr } : {}) },
           `로컬에서 [${name}] · ${kartName()} 2단계 이어서 훈련을 시작할까요? (${S.hours.next}시간, ${taskRaceLabel()}, ${taskFrequencyNow()} Hz, 크리틱: ${taskCriticLossLabel()})\n프리셋: ${ph.phase.label}\n${phaseSummaryText(ph)}`
@@ -3175,7 +3209,7 @@ document.addEventListener("click", event => {
       "task-custom": () => customSubmit(target, track, name),
       "custom-refresh": () => refreshTrainingLists(),
       "borrow-refresh": () => refreshTrainingLists(),
-      "custom-reset": () => { localStorage.removeItem("panel.fastLidar"); localStorage.removeItem("panel.popartSigma"); S.custom = { ...freshCustom(), machine: S.custom.machine, phase: "stage1", ratioDivisor: null, phaseInitialized: false }; if (typeof renderTaskPickers === "function") renderTaskPickers(); renderCustom(); },
+      "custom-reset": () => { localStorage.removeItem("panel.fastLidar"); localStorage.removeItem("panel.popartSigma"); localStorage.removeItem("panel.popartReset"); S.custom = { ...freshCustom(), machine: S.custom.machine, phase: "stage1", ratioDivisor: null, phaseInitialized: false }; if (typeof renderTaskPickers === "function") renderTaskPickers(); renderCustom(); },
       "custom-ksv-pick": () => $("#customKsvFile")?.click(),
       "custom-ksv-clear": () => {
         S.custom.ksvRef = null;
@@ -3410,6 +3444,16 @@ document.addEventListener("change", event => {
     }
     event.target.closest(".field")?.classList.toggle("changed", sigma !== 5);
     if (typeof renderTaskPickers === "function") renderTaskPickers();
+    customNote();
+  }
+  else if (event.target.id === "customPopartResetSelect") {
+    const raw = String(event.target.value || "auto").trim();
+    const mode = POPART_RESET_OPTIONS.some(opt => opt.value === raw) ? raw : "auto";
+    S.custom.popartReset = mode;
+    localStorage.setItem("panel.popartReset", mode);
+    const hint = $("#customPopartResetHint");
+    if (hint) hint.textContent = popartResetHintText(mode);
+    event.target.closest(".field")?.classList.toggle("changed", mode !== "auto");
     customNote();
   }
   else if (event.target.id === "taskMinRepressSelect") { setTaskMinRepress(event.target.value); event.target.blur(); }

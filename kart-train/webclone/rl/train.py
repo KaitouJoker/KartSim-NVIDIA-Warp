@@ -44,6 +44,7 @@ import race_options
 import virtual_walls
 import warp_backend
 from action_space import HEADS, checkpoint_heads, encode_actions, policy_weights, observation_weights
+from pro_model import POPART_RESET_MODES, resolve_popart_reset
 
 HERE = Path(__file__).resolve().parent
 # A packed copy (farm/pack) keeps the bundled env server, tracks and kart parameters next to this file
@@ -685,13 +686,15 @@ def _migrate_popart_weights(weights, target):
     return weights
 
 
-def load_policy_weights(policy, weights, allow_critic_mismatch=False):
-    """Load policy weights; when allow_critic_mismatch=True, re-init critic head if critic_loss or HL-Gauss support changed."""
+def load_policy_weights(policy, weights, allow_critic_mismatch=False, popart_reset="keep"):
+    """Load policy weights; when allow_critic_mismatch=True, re-init critic head if critic_loss, support, or PopArt reset requests it."""
     target = policy.state_dict()
     weights = _migrate_popart_weights(weights, target)
     if not allow_critic_mismatch:
         policy.load_state_dict(weights)
         return False
+    reset_mode = str(popart_reset or "keep").strip() or "keep"
+    effective_reset = reset_mode if (reset_mode in ("stats", "full") and "critic_popart_mean" in target) else "keep"
     popart_changed = ("critic_popart_mean" in weights) != ("critic_popart_mean" in target)
     support_changed = popart_changed or (
         is_hl_gauss_loss(getattr(policy, "critic_loss", "mse"))
@@ -705,7 +708,7 @@ def load_policy_weights(policy, weights, allow_critic_mismatch=False):
         if k not in target or tuple(v.shape) != tuple(target[k].shape)
     ]
     missing = [k for k in target if k not in weights]
-    if not mismatched and not missing and not support_changed:
+    if not mismatched and not missing and not support_changed and effective_reset == "keep":
         policy.load_state_dict(weights)
         return False
     non_critic_bad = [
@@ -721,12 +724,17 @@ def load_policy_weights(policy, weights, allow_critic_mismatch=False):
         # Drop the final linear head of self.critic so it re-initializes cleanly for the new vmin/vmax bins.
         critic_head_idx = len(policy.critic) - 1
         drop_keys.update({f"critic.{critic_head_idx}.weight", f"critic.{critic_head_idx}.bias"})
+    elif effective_reset in ("stats", "full"):
+        drop_keys.update(_POPART_BUF_KEYS)
+        if effective_reset == "full":
+            critic_head_idx = len(policy.critic) - 1
+            drop_keys.update({f"critic.{critic_head_idx}.weight", f"critic.{critic_head_idx}.bias"})
     filtered = {
         k: v for k, v in weights.items()
         if k not in drop_keys and k in target and tuple(v.shape) == tuple(target[k].shape)
     }
     policy.load_state_dict(filtered, strict=False)
-    return True
+    return bool(mismatched or missing or support_changed or effective_reset == "full")
 
 
 class Policy(nn.Module):
@@ -1099,6 +1107,8 @@ def main():
                     help="Gaussian smoothing ratio (sigma / bin_width) for HL-Gauss critic (default: 0.75)")
     ap.add_argument("--critic-popart-beta", type=float, default=DEFAULT_CRITIC_POPART_BETA,
                     help="EMA rate for hl_gauss_popart return mean/std adaptation (default: 0.005)")
+    ap.add_argument("--critic-popart-reset", choices=POPART_RESET_MODES, default="auto",
+                    help="PopArt handling on --init continuation: auto, stats, full, or keep (default: auto)")
     ap.add_argument("--vf-coef", type=float, default=0.5,
                     help="value loss weight in PPO total loss (default: 0.5)")
     ap.add_argument("--split-grad-clip", action="store_true",
@@ -1514,7 +1524,21 @@ def main():
 
     if args.init:
         ckpt = checkpoint
-        critic_reinit = load_policy_weights(policy, weights, allow_critic_mismatch=True)
+        popart_reset = "keep"
+        req_popart_reset = str(getattr(args, "critic_popart_reset", "auto") or "auto")
+        if is_popart_hl_gauss_loss(args.critic_loss):
+            popart_reset, popart_reasons = resolve_popart_reset(
+                req_popart_reset, ckpt.get("args"), vars(args)
+            )
+            if popart_reset != "keep" or (req_popart_reset == "keep" and popart_reasons):
+                if req_popart_reset == "auto":
+                    reason_tag = f"auto: {', '.join(popart_reasons)}"
+                elif popart_reasons:
+                    reason_tag = f"manual ({req_popart_reset}), diff: {', '.join(popart_reasons)}"
+                else:
+                    reason_tag = "manual"
+                print(f"PopArt reset (mode={popart_reset}, reason={reason_tag})", flush=True)
+        critic_reinit = load_policy_weights(policy, weights, allow_critic_mismatch=True, popart_reset=popart_reset)
         # Keep the reward scale the network's value estimates were learned with.
         state.update({key: ckpt["state"][key] for key in ("ret_var", "ret_count")})
         print(f"started from {args.init}: {ckpt['state']['steps']} decisions, best race {ckpt['state']['best']} s", flush=True)

@@ -99,6 +99,7 @@ SWITCHES = [
     ("--split-grad-clip", "액터/크리틱 기울기 클리핑 분리", "기본 꺼짐(전체 합산 0.5 클리핑). 켜면 액터와 크리틱을 각각 0.5로 독립 클리핑해 HL-Gauss 등 큰 크리틱 기울기가 액터 보폭을 누르는 현상을 방지합니다.", None),
 ]
 TAG = re.compile(r"[A-Za-z][A-Za-z0-9]{0,15}")
+POPART_RESET_MODES = ("auto", "stats", "full", "keep")
 BLOCKERS = {"moving-road": "움직이는 노면이 있음", "road-descriptor": "훈련 환경이 해석하지 못하는 노면 데이터가 포함됨", "runtime-object": "동적 기믹이 있음",
             "runtime-object:visual-only movables": "충돌하지 않는 배경 전용 동적 기믹이 있음",
             "special-surface": "특수 노면이 있음", "load-error": "트랙 파일을 읽을 수 없음", "no-lap-count-in-the-track-table": "게임 트랙 테이블에 랩 수 정보가 없음",
@@ -520,7 +521,7 @@ def kart_suffix(kart):
 
 def cmd_train(command, key, machine, hours, local, kart=0, borrow_kart=None, from_first=None, seed=None,
               repeat=frequency.DEFAULT_REPEAT, race=race_options.DEFAULT, bf16=False, minibatch=None, lr=None,
-              critic_loss="mse", critic_bins=None, critic_vmin=None, critic_vmax=None):
+              critic_loss="mse", critic_bins=None, critic_vmin=None, critic_vmax=None, critic_popart_reset="auto"):
     row = find_map(key)
     size = free_machine(machine, local)
     suffix = kart_suffix(kart) + race_options.tag(*race)
@@ -551,6 +552,11 @@ def cmd_train(command, key, machine, hours, local, kart=0, borrow_kart=None, fro
             args += ["--critic-vmin", f"{float(critic_vmin):g}"]
         if critic_vmax is not None:
             args += ["--critic-vmax", f"{float(critic_vmax):g}"]
+    popart_reset = str(critic_popart_reset or "auto").strip() or "auto"
+    if popart_reset not in POPART_RESET_MODES:
+        raise SystemExit("--critic-popart-reset 값은 auto, stats, full 또는 keep여야 합니다.")
+    if critic_loss == "hl_gauss_popart" and popart_reset != "auto":
+        args += ["--critic-popart-reset", popart_reset]
     if command == "start":
         farm.pack([row["track"]])
         job = submit(machine, f"{row['track']}-s1{suffix}{rhythm}", [*args, "--gauge-reward", str(GAUGE_REWARD)])
@@ -620,7 +626,7 @@ def cmd_drill(key, machine, section, hours, local, flying=False, entropy=None, k
 
 def cmd_custom(key, machine, hours, local, kart=0, start=None, settings=None, switches=(), tag="", queue=False, dry_run=False,
                repeat=frequency.DEFAULT_REPEAT, race=race_options.DEFAULT, ksv_reference=None, critic_loss="mse",
-               arch="", min_repress_ticks=None):
+               arch="", min_repress_ticks=None, critic_popart_reset="auto"):
     """自己配的一次训练：从哪起步、练多久、KNOBS 和 SWITCHES 里的设置都自己定，没给的和标准两步一样。
 
     With nothing set it submits exactly what start (no `start`) or next (a `start`) would, under another job name.
@@ -685,6 +691,11 @@ def cmd_custom(key, machine, hours, local, kart=0, start=None, settings=None, sw
         args += ["--min-repress-ticks", str(mrt_val)]
     if critic_loss in ("hl_gauss", "hl_gauss_popart"):
         args += ["--critic-loss", critic_loss]
+    popart_reset = str(critic_popart_reset or "auto").strip() or "auto"
+    if popart_reset not in POPART_RESET_MODES:
+        raise SystemExit("--critic-popart-reset 값은 auto, stats, full 또는 keep여야 합니다.")
+    if critic_loss == "hl_gauss_popart" and popart_reset != "auto":
+        args += ["--critic-popart-reset", popart_reset]
     for name, _, kind, default, *_ in KNOBS:
         if name in settings and (name == "--gauge-reward" or settings[name] != default):
             args += [name, str(settings[name]) if kind is int else f"{settings[name]:g}"]
@@ -700,6 +711,7 @@ def cmd_custom(key, machine, hours, local, kart=0, start=None, settings=None, sw
                + ([f"아키텍처 {arch}"] if arch and arch != "mlp_82" else [])
                + ([f"키 입력 쿨다운 {int(min_repress_ticks)}틱"] if min_repress_ticks is not None else [])
                + (["크리틱 적응형 HL-Gauss" if critic_loss == "hl_gauss_popart" else "크리틱 HL-Gauss"] if critic_loss in ("hl_gauss", "hl_gauss_popart") else [])
+               + ([f"PopArt 초기화 {popart_reset}"] if critic_loss == "hl_gauss_popart" and popart_reset != "auto" else [])
                + ([f"KSV 참고 {reference.get('source', ksv_reference)}"] if ksv_reference else []))
     base = f"{row['track']}-x{kart_suffix(kart)}{race_options.tag(*race)}{frequency.tag(repeat)}" \
         + ("-ksv" if ksv_reference else "") \
@@ -1113,6 +1125,7 @@ def main():
     train_critic_bins = None
     train_critic_vmin = None
     train_critic_vmax = None
+    train_critic_popart_reset = "auto"
     if command in HOURS:
         if "--bf16" in rest:
             train_bf16 = True
@@ -1146,6 +1159,14 @@ def main():
             train_critic_loss = str(rest[at + 1]).strip()
             if train_critic_loss not in ("mse", "hl_gauss", "hl_gauss_popart"):
                 raise SystemExit("--critic-loss 값은 mse, hl_gauss 또는 hl_gauss_popart여야 합니다.")
+            rest = rest[:at] + rest[at + 2:]
+        if "--critic-popart-reset" in rest:
+            at = rest.index("--critic-popart-reset")
+            if at + 1 >= len(rest):
+                raise SystemExit("--critic-popart-reset 뒤에 auto, stats, full 또는 keep을 지정해야 합니다.")
+            train_critic_popart_reset = str(rest[at + 1]).strip()
+            if train_critic_popart_reset not in POPART_RESET_MODES:
+                raise SystemExit("--critic-popart-reset 값은 auto, stats, full 또는 keep여야 합니다.")
             rest = rest[:at] + rest[at + 2:]
         if "--critic-bins" in rest:
             at = rest.index("--critic-bins")
@@ -1218,7 +1239,7 @@ def main():
         if borrow_kart is not None:
             raise SystemExit("custom 에서는 다른 카트의 모델을 빌려올 수 없습니다. 다른 카트의 주행 라인을 빌려오려면 next 에 --borrow-kart 를 사용하세요.")
         kinds = {name: kind for name, _, kind, *_ in KNOBS}
-        settings, switches, parts, chosen, words = {}, [], [], {"--from": None, "--tag": "", "--ksv-reference": None, "--critic-loss": "mse", "--arch": "", "--min-repress-ticks": None}, iter(rest)
+        settings, switches, parts, chosen, words = {}, [], [], {"--from": None, "--tag": "", "--ksv-reference": None, "--critic-loss": "mse", "--critic-popart-reset": "auto", "--arch": "", "--min-repress-ticks": None}, iter(rest)
         for word in words:
             if word in kinds or word in chosen:
                 value = next(words, None)
@@ -1242,6 +1263,8 @@ def main():
             raise SystemExit(__doc__)
         if chosen["--critic-loss"] not in ("mse", "hl_gauss", "hl_gauss_popart"):
             raise SystemExit("--critic-loss 값은 mse, hl_gauss 또는 hl_gauss_popart여야 합니다.")
+        if chosen["--critic-popart-reset"] not in POPART_RESET_MODES:
+            raise SystemExit("--critic-popart-reset 값은 auto, stats, full 또는 keep여야 합니다.")
         mrt_val = None
         if chosen["--min-repress-ticks"] is not None:
             try:
@@ -1252,14 +1275,16 @@ def main():
                 raise SystemExit("--min-repress-ticks 값은 0~60 범위여야 합니다.")
         cmd_custom(parts[0], parts[1], float(parts[2]) if len(parts) == 3 else 1.0, local, kart, chosen["--from"], settings, switches,
                    chosen["--tag"], "--queue" in flags, "--dry-run" in flags, repeat, race, chosen["--ksv-reference"],
-                   critic_loss=chosen["--critic-loss"], arch=str(chosen["--arch"] or "").strip(), min_repress_ticks=mrt_val)
+                   critic_loss=chosen["--critic-loss"], arch=str(chosen["--arch"] or "").strip(), min_repress_ticks=mrt_val,
+                   critic_popart_reset=chosen["--critic-popart-reset"])
     elif command in HOURS and len(rest) in (2, 3):
         if borrow_kart == kart and not race_options.build_of(race):
             raise SystemExit("자기 자신에게 빌려올 수는 없습니다. --borrow-kart 에는 다른 카트 번호를 입력하세요.")
         cmd_train(command, rest[0], rest[1], float(rest[2]) if len(rest) == 3 else HOURS[command],
                   local, kart, borrow_kart, from_first, seed, repeat, race,
                   bf16=train_bf16, minibatch=train_minibatch, lr=train_lr, critic_loss=train_critic_loss,
-                  critic_bins=train_critic_bins, critic_vmin=train_critic_vmin, critic_vmax=train_critic_vmax)
+                  critic_bins=train_critic_bins, critic_vmin=train_critic_vmin, critic_vmax=train_critic_vmax,
+                  critic_popart_reset=train_critic_popart_reset)
     elif command == "status" and len(rest) <= 1:
         cmd_status(*rest)
     elif command == "replay" and (len(rest) == 1 or len(rest) == 3 and rest[1] == "--job"):

@@ -3754,8 +3754,26 @@ def _pick_submit_machine(body, data):
     return None, "로컬 워커를 사용할 수 없습니다. 먼저 오른쪽 상단 '서비스 진단'에서 백그라운드 서비스를 시작해 주세요."
 
 
+POPART_RESET_MODES = ("auto", "stats", "full", "keep")
+
+
+def _parse_popart_reset(body):
+    raw = body.get("criticPopartReset")
+    if raw is None or raw == "":
+        return "auto", None
+    if not isinstance(raw, str):
+        return None, "알 수 없는 PopArt 초기화 방식입니다. auto, stats, full 또는 keep 중 하나를 선택해 주세요."
+    mode = raw.strip()
+    if mode not in POPART_RESET_MODES:
+        return None, "알 수 없는 PopArt 초기화 방식입니다. auto, stats, full 또는 keep 중 하나를 선택해 주세요."
+    return mode, None
+
+
 def submit_base_job(body, data):
     """Validate and submit a Base Model (multi-track/kart/build/pet) training task."""
+    _, popart_reset_err = _parse_popart_reset(body)
+    if popart_reset_err:
+        return {"ok": False, "text": popart_reset_err}
     machine, err = _pick_submit_machine(body, data)
     if err:
         return {"ok": False, "text": err}
@@ -4155,6 +4173,9 @@ def act(body):
         critic_loss = str(body.get("criticLoss") or "mse").strip()
         if critic_loss not in ("mse", "hl_gauss", "hl_gauss_popart"):
             return {"ok": False, "text": "알 수 없는 크리틱 손실 방식입니다. 페이지를 새로고침한 뒤 다시 선택해 주세요."}
+        critic_popart_reset, popart_reset_err = _parse_popart_reset(body)
+        if popart_reset_err:
+            return {"ok": False, "text": popart_reset_err}
         critic_bins_val = None
         critic_vmin_val = None
         critic_vmax_val = None
@@ -4216,6 +4237,8 @@ def act(body):
                     direct_args += ["--critic-vmin", f"{critic_vmin_val:g}"]
                 if critic_vmax_val is not None:
                     direct_args += ["--critic-vmax", f"{critic_vmax_val:g}"]
+                if critic_loss == "hl_gauss_popart" and critic_popart_reset != "auto":
+                    direct_args += ["--critic-popart-reset", critic_popart_reset]
             raw_mrt = body.get("minRepressTicks")
             if raw_mrt is not None and raw_mrt != "" and raw_mrt != "auto":
                 try:
@@ -4262,6 +4285,8 @@ def act(body):
                 args += ["--critic-vmin", f"{critic_vmin_val:g}"]
             if critic_vmax_val is not None:
                 args += ["--critic-vmax", f"{critic_vmax_val:g}"]
+            if critic_loss == "hl_gauss_popart" and critic_popart_reset != "auto":
+                args += ["--critic-popart-reset", critic_popart_reset]
         seed = body.get("seed")
         if seed is None:
             seed = secrets.randbelow(1_000_000)
@@ -4290,6 +4315,9 @@ def act(body):
         critic_loss = str(body.get("criticLoss") or "mse").strip()
         if critic_loss not in ("mse", "hl_gauss", "hl_gauss_popart"):
             return {"ok": False, "text": "알 수 없는 크리틱 손실 방식입니다. 페이지를 새로고침한 뒤 다시 선택해 주세요."}
+        critic_popart_reset, popart_reset_err = _parse_popart_reset(body)
+        if popart_reset_err:
+            return {"ok": False, "text": popart_reset_err}
         args = ["custom", track, body["machine"], f"{hours:g}"]
         args += race_options.cli_args(*race)
         if repeat != frequency.DEFAULT_REPEAT:
@@ -4357,6 +4385,8 @@ def act(body):
             args += ["--min-repress-ticks", str(mrt_val)]
         if critic_loss in ("hl_gauss", "hl_gauss_popart"):
             args += ["--critic-loss", critic_loss]
+            if critic_loss == "hl_gauss_popart" and critic_popart_reset != "auto":
+                args += ["--critic-popart-reset", critic_popart_reset]
         if body.get("queue"):
             args.append("--queue")
         return run(*args)

@@ -27,7 +27,12 @@ const rememberedPopartSigma = () => {
   const value = Number(localStorage.getItem("panel.popartSigma"));
   return POPART_SIGMA_CHOICES.includes(value) ? value : 5;
 };
-const freshCustom = () => ({ start: undefined, machine: null, hours: 1, tag: "", values: {}, switches: rememberedFastLidar() ? { "--fast-lidar": true } : {}, pick: "--start-section", positionsOpen: false, popartSigma: rememberedPopartSigma() });
+const POPART_RESET_CHOICES = ["auto", "stats", "full", "keep"];
+const rememberedPopartReset = () => {
+  const value = String(localStorage.getItem("panel.popartReset") || "").trim();
+  return POPART_RESET_CHOICES.includes(value) ? value : "auto";
+};
+const freshCustom = () => ({ start: undefined, machine: null, hours: 1, tag: "", values: {}, switches: rememberedFastLidar() ? { "--fast-lidar": true } : {}, pick: "--start-section", positionsOpen: false, popartSigma: rememberedPopartSigma(), popartReset: rememberedPopartReset() });
 const rememberedChoice = (key, choices, fallback) => { const value = localStorage.getItem(key); return choices.includes(value) ? value : fallback; };
 const S = { o: null, staticCatalog: null, staticTrack: null, d: null, environment: null, track: localStorage.getItem("panel.track") || "village_R01", machine: null, hours: { start: 1, next: 2 }, replay: null, lap: 0, progressZoom: 1,
              jobFilter: ["all", "running", "history"].includes(localStorage.getItem("panel.jobFilter")) ? localStorage.getItem("panel.jobFilter") : "running",

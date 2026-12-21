@@ -211,6 +211,89 @@ POPART_BUFFER_KEYS = (
     "critic_popart_initialized",
 )
 
+POPART_RESET_MODES = ("auto", "stats", "full", "keep")
+POPART_RESET_MAJOR_KEYS = (
+    "gauge_reward",
+    "map",
+    "laps",
+    "repeat",
+    "gamma",
+    "finish_aware",
+    "flying_start",
+    "episode_steps",
+    "ksv_time_reward",
+    "ksv_route_reward",
+)
+POPART_RESET_MINOR_KEYS = (
+    "wall_penalty",
+    "wall_speed_penalty",
+    "mini_boost_reward",
+    "low_speed_exceed_reward",
+    "shortcut_reward",
+    "shortcut_penalty",
+    "local_wall_penalty",
+    "local_section_start",
+    "local_section_end",
+)
+
+
+def _format_popart_diff_value(val: object) -> str:
+    if isinstance(val, bool):
+        return str(val)
+    if isinstance(val, float):
+        return f"{val:g}"
+    return str(val)
+
+
+def _popart_values_equal(key: str, old: object, new: object) -> bool:
+    if key == "map":
+        return str(old or "").strip().lower() == str(new or "").strip().lower()
+    if isinstance(old, bool) or isinstance(new, bool):
+        return bool(old) == bool(new)
+    if isinstance(old, (int, float)) and isinstance(new, (int, float)):
+        return math.isclose(float(old), float(new), rel_tol=1e-6, abs_tol=1e-6)
+    return old == new
+
+
+def resolve_popart_reset(
+    requested_mode: str | None,
+    ckpt_args: dict | None,
+    cur_args: dict | None,
+) -> tuple[str, list[str]]:
+    """Determine effective PopArt reset mode ('keep', 'stats', or 'full') and changed-key reasons on --init."""
+    mode = str(requested_mode or "auto").strip() or "auto"
+    if mode not in POPART_RESET_MODES:
+        raise ValueError(f"unsupported critic_popart_reset: {mode}")
+
+    major_diffs: list[str] = []
+    minor_diffs: list[str] = []
+    if isinstance(ckpt_args, dict) and isinstance(cur_args, dict):
+        for key in POPART_RESET_MAJOR_KEYS:
+            if key not in ckpt_args or key not in cur_args:
+                continue
+            old_v, new_v = ckpt_args[key], cur_args[key]
+            if old_v is None or new_v is None:
+                continue
+            if not _popart_values_equal(key, old_v, new_v):
+                major_diffs.append(f"{key} {_format_popart_diff_value(old_v)}->{_format_popart_diff_value(new_v)}")
+        for key in POPART_RESET_MINOR_KEYS:
+            if key not in ckpt_args or key not in cur_args:
+                continue
+            old_v, new_v = ckpt_args[key], cur_args[key]
+            if old_v is None or new_v is None:
+                continue
+            if not _popart_values_equal(key, old_v, new_v):
+                minor_diffs.append(f"{key} {_format_popart_diff_value(old_v)}->{_format_popart_diff_value(new_v)}")
+
+    reasons = [*major_diffs, *minor_diffs]
+    if mode in ("stats", "full", "keep"):
+        return mode, reasons
+    if major_diffs:
+        return "full", reasons
+    if minor_diffs:
+        return "stats", reasons
+    return "keep", []
+
 
 def update_popart_stats(
     mean_buf: torch.Tensor,
