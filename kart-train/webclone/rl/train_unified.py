@@ -398,10 +398,14 @@ def _make_node_env(
         env_vars["KART_FOUNDATION_OBS"] = "1"
     else:
         env_vars.pop("KART_FOUNDATION_OBS", None)
+    _mrt = getattr(args, "min_repress_ticks", None)
+    env_vars["KART_MIN_REPRESS_TICKS"] = (
+        str(spec.min_repress_ticks if _mrt is None else max(0, int(_mrt)))
+        if spec.pro_obs
+        else "0"
+    )
     if spec.pro_obs:
         env_vars["KART_PRO_OBS"] = "1"
-        _mrt = getattr(args, "min_repress_ticks", None)
-        env_vars["KART_MIN_REPRESS_TICKS"] = str(spec.min_repress_ticks if _mrt is None else max(0, int(_mrt)))
         env_vars["KART_DUAL_BOOST"] = "keys"
         if mode == "train":
             env_vars["KART_TIME_PENALTY"] = str(getattr(args, "time_penalty", 6.0))
@@ -1068,7 +1072,8 @@ def main(args=None) -> None:
         if not int(getattr(args, "window", 0) or 0):
             args.window = int(ckpt_args.get("window") or spec.default_window)
         if getattr(args, "min_repress_ticks", None) is None:
-            args.min_repress_ticks = int(ckpt_args.get("min_repress_ticks", spec.min_repress_ticks))
+            _ckpt_mrt = ckpt_args.get("min_repress_ticks")
+            args.min_repress_ticks = int(spec.min_repress_ticks if _ckpt_mrt is None else _ckpt_mrt)
         policy.eval()
         ksv_out = Path(args.ksv) if getattr(args, "ksv", "") else None
         traj_out = Path(args.trajectory) if getattr(args, "trajectory", "") else None
@@ -1222,7 +1227,8 @@ def main(args=None) -> None:
     else:
         _mrt_hint = base_ckpt or (r_ckpt if "r_ckpt" in locals() else None)
         _mrt_hint_args = _mrt_hint.get("args") if isinstance(_mrt_hint, dict) and isinstance(_mrt_hint.get("args"), dict) else {}
-        args.min_repress_ticks = max(0, int(_mrt_hint_args.get("min_repress_ticks", spec.min_repress_ticks)))
+        _hint_mrt = _mrt_hint_args.get("min_repress_ticks")
+        args.min_repress_ticks = max(0, int(spec.min_repress_ticks if _hint_mrt is None else _hint_mrt))
 
     # Resolve backend (Warp GPU or Node CPU) and Foundation sensor mode
     schema_hint_ckpt = base_ckpt

@@ -1278,7 +1278,9 @@ def _cmd_eval(args: argparse.Namespace) -> int:
         steer_choices=heads[0],
         window=resolved_window,
         obs_mode=str(getattr(args, "obs_mode", "auto") or "auto"),
-        min_repress_ticks=int(ckpt_args.get("min_repress_ticks", spec.min_repress_ticks)),
+        min_repress_ticks=int(
+            spec.min_repress_ticks if ckpt_args.get("min_repress_ticks") is None else ckpt_args["min_repress_ticks"]
+        ),
     )
     try:
         outcome, sec, prog, did = train_unified._eval_one_target(

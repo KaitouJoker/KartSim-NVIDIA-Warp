@@ -861,6 +861,13 @@ def keys_export(name):
                         "--repeat", str(row.get("repeat") or frequency.DEFAULT_REPEAT),
                         "--trajectory", str(output), *race_options.cli_args(*row_race(row)),
                     ]
+                    arch = str(row.get("arch") or "").strip()
+                    if arch:
+                        race_cmd.extend(["--arch", arch])
+                    if isinstance(raw_job, dict) and isinstance(raw_job.get("args"), list):
+                        mrt = newmap.option(raw_job, "--min-repress-ticks", "")
+                        if mrt != "":
+                            race_cmd.extend(["--min-repress-ticks", str(mrt)])
                     done = subprocess.run(race_cmd, cwd=HERE, capture_output=True, text=True,
                                           encoding="utf-8", errors="replace", timeout=600)
                 else:
@@ -1051,6 +1058,11 @@ def best_ksv_export(task, name, source):
                 for flag in ("--equal-branch-progress", "--no-finish-drift-guard"):
                     if flag in job.get("args", []):
                         command.append(flag)
+                if isinstance(job.get("args"), list):
+                    for opt in ("--arch", "--min-repress-ticks"):
+                        val = newmap.option(job, opt, "")
+                        if val != "":
+                            command.extend([opt, str(val)])
                 node = ksv_node()
                 if not node:
                     raise RuntimeError("Node.js를 찾을 수 없습니다. 프로젝트 설치 프로그램을 다시 실행해 주세요.")
@@ -2251,8 +2263,26 @@ def _inputs_from_trajectory(traj_data, tick_ms, max_ticks, repeat):
     ticks_list = traj_data.get("ticks") if isinstance(traj_data, dict) else None
     if not isinstance(ticks_list, list) or not ticks_list:
         return None
-    tick_ms = max(1, int(tick_ms or 100))
-    max_ticks = max(0, int(max_ticks or 0))
+    meta_tick_ms = max(1, int(tick_ms or 100))
+    meta_max_ticks = max(0, int(max_ticks or 0))
+    timing = traj_data.get("timing") if isinstance(traj_data, dict) else None
+    native_tick_ms = timing.get("tickMs") if isinstance(timing, dict) else None
+    native_repeat = timing.get("repeat") if isinstance(timing, dict) else None
+    if isinstance(native_tick_ms, (int, float)) and not isinstance(native_tick_ms, bool) and native_tick_ms >= 1:
+        key_tick_ms = max(1, int(native_tick_ms))
+        if meta_max_ticks > 0:
+            key_ticks = (meta_max_ticks * meta_tick_ms + key_tick_ms - 1) // key_tick_ms
+        else:
+            key_ticks = max(
+                (int(round(float(row["timeMs"]) / key_tick_ms)) for row in ticks_list
+                 if isinstance(row, dict) and isinstance(row.get("timeMs"), (int, float))),
+                default=0,
+            )
+        has_native = True
+    else:
+        key_tick_ms = meta_tick_ms
+        key_ticks = meta_max_ticks
+        has_native = False
     edge_key = fingering.EDGE_KEY
     held_keys = {key: False for key in _REPLAY_INPUT_KEYS}
     per_frame = {}
@@ -2276,7 +2306,7 @@ def _inputs_from_trajectory(traj_data, tick_ms, max_ticks, repeat):
                     held_keys[kname] = bool(edge.get("down"))
         else:
             continue
-        frame_tick = min(max_ticks, max(0, int(round(float(t_ms) / tick_ms))))
+        frame_tick = min(key_ticks, max(0, int(round(float(t_ms) / key_tick_ms))))
         mask = 0
         for bit, key in enumerate(_REPLAY_INPUT_KEYS):
             if held_keys.get(key):
@@ -2289,7 +2319,15 @@ def _inputs_from_trajectory(traj_data, tick_ms, max_ticks, repeat):
         if mask != held:
             held = mask
             changes.append([frame_tick, mask])
-    slot_repeat = 1 if tick_ms >= 50 else max(1, int(repeat or frequency.DEFAULT_REPEAT))
+    if has_native:
+        slot_repeat = 1 if key_tick_ms >= 50 else max(1, int(native_repeat or repeat or frequency.DEFAULT_REPEAT))
+        return {
+            "keys": list(_REPLAY_INPUT_KEYS),
+            "tickMs": key_tick_ms,
+            "ticks": key_ticks,
+            "slots": [{"repeat": slot_repeat, "changes": changes}],
+        }
+    slot_repeat = 1 if key_tick_ms >= 50 else max(1, int(repeat or frequency.DEFAULT_REPEAT))
     return {
         "keys": list(_REPLAY_INPUT_KEYS),
         "slots": [{"repeat": slot_repeat, "changes": changes}],
@@ -2316,6 +2354,11 @@ def _build_unified_job_replay(task, row, snapshot, output, track_name, laps, lab
     ]
     if arch:
         race_cmd.extend(["--arch", arch])
+    raw_job = (hub_data().get("jobs") or {}).get(row["name"]) or {}
+    if isinstance(raw_job.get("args"), list):
+        mrt = newmap.option(raw_job, "--min-repress-ticks", "")
+        if mrt != "":
+            race_cmd.extend(["--min-repress-ticks", str(mrt)])
     env = {**os.environ, "KART_KSV_PARTIAL": "1"}
     done = subprocess.run(
         race_cmd, cwd=HERE, env=env, capture_output=True, text=True,

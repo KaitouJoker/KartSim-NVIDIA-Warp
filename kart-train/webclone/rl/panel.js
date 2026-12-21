@@ -3153,9 +3153,11 @@ document.addEventListener("click", event => {
         const ph = resolveTrainPhase(getTrainPhaseId(), getTrainPrecisionPref(), getTrainRatioOverride());
         const criticLoss = taskCriticLossNow();
         const hlRange = isHlGaussCriticLoss(criticLoss) ? taskHlGaussRangePayload() : {};
+        const minRepressTicks = taskMinRepressTicks();
         return act(target, { action: "next", track, machine: S.machine, hours: S.hours.next, kart: S.kart,
                              borrow: S.borrow, fromFirst: S.fromFirst ? S.d.latestFirst.name : null, repeat: taskRepeatNow(), ...taskRaceNow(),
                              ...(criticLoss !== "mse" ? { criticLoss, ...hlRange } : {}),
+                             ...(minRepressTicks !== null ? { minRepressTicks } : {}),
                              bf16: ph.bf16, ...(ph.minibatch ? { minibatch: ph.minibatch } : {}), ...(ph.lr != null ? { lr: ph.lr } : {}) },
           `로컬에서 [${name}] · ${kartName()} 2단계 이어서 훈련을 시작할까요? (${S.hours.next}시간, ${taskRaceLabel()}, ${taskFrequencyNow()} Hz, 크리틱: ${taskCriticLossLabel()})\n프리셋: ${ph.phase.label}\n${phaseSummaryText(ph)}`
             + (S.fromFirst ? `\n이 카트의 가장 최근 1단계 결과(${S.d.latestFirst.name})에서 이어갑니다.` :

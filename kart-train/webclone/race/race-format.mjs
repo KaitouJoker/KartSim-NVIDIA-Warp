@@ -111,7 +111,10 @@ export function readRace(input) {
     const inputs = race.inputs;
     requireValue(Array.isArray(inputs?.keys) && inputs.keys.length === INPUT_KEYS.length &&
       inputs.keys.every((key, i) => key === INPUT_KEYS[i]) && Array.isArray(inputs.slots) &&
-      inputs.slots.length === roster.length, '키 입력 기록 정의');
+      inputs.slots.length === roster.length &&
+      (inputs.tickMs === undefined || positive(inputs.tickMs)) &&
+      (inputs.ticks === undefined || integer(inputs.ticks)), '키 입력 기록 정의');
+    const inputTicks = inputs.ticks ?? meta.ticks;
     for (const record of inputs.slots) {
       if (record === null) continue; // This racer's keys were not recorded.
       requireValue(record && (record.repeat === undefined || integer(record.repeat, 1)) &&
@@ -119,7 +122,7 @@ export function readRace(input) {
       let tick = -1;
       for (const change of record.changes) {
         requireValue(Array.isArray(change) && change.length === 2 && integer(change[0]) && change[0] > tick &&
-          change[0] <= meta.ticks && integer(change[1]) && change[1] < 1 << INPUT_KEYS.length, '키 입력 기록의 시간 또는 키 값');
+          change[0] <= inputTicks && integer(change[1]) && change[1] < 1 << INPUT_KEYS.length, '키 입력 기록의 시간 또는 키 값');
         tick = change[0];
       }
     }

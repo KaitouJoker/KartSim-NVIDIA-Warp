@@ -17,8 +17,12 @@ export const KEY_LANES = Object.freeze([
  * `inputs` (KSV imports, replays made before key capture) yields `available: false`.
  */
 export function buildKeyTrack(race, slot) {
-  const tickMs = Number(race?.metadata?.tickMs) || 16;
-  const ticks = Math.max(0, Number(race?.metadata?.ticks) || 0);
+  const metaTickMs = Number(race?.metadata?.tickMs) || 16;
+  const metaTicks = Math.max(0, Number(race?.metadata?.ticks) || 0);
+  const inputTickMs = Number(race?.inputs?.tickMs);
+  const tickMs = Number.isFinite(inputTickMs) && inputTickMs > 0 ? inputTickMs : metaTickMs;
+  const inputTicks = Number(race?.inputs?.ticks);
+  const ticks = Number.isFinite(inputTicks) && inputTicks >= 0 ? inputTicks : metaTicks;
   const duration = ticks * tickMs / 1000;
   const lanes = Object.fromEntries(KEY_LANES.map(lane => [lane.key, []]));
   const stats = Object.fromEntries(KEY_LANES.map(lane => [lane.key, { presses: 0, seconds: 0 }]));
