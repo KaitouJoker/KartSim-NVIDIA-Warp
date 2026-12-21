@@ -1038,13 +1038,17 @@ const customMachines = () => panelMachines(S.o).filter(m => m.approved && m.onli
 // The value the standard steps give a setting: only the gauge reward depends on where the run starts.
 const customStandard = knob => knob.name === "--gauge-reward" ? (S.custom.start ? 0 : S.d.gauge) : knob.standard;
 const customValue = knob => { const text = S.custom.values[knob.name]; return text == null || text === "" ? null : Number(text); };
-const customChanged = knob => customValue(knob) != null
+const isPopartLossNow = () => (typeof taskCriticLossNow === "function" ? taskCriticLossNow() : "mse") === "hl_gauss_popart";
+const isPopartManagedKnob = knob => isPopartLossNow() && (knob.name === "--critic-vmin" || knob.name === "--critic-vmax");
+const customChanged = knob => !isPopartManagedKnob(knob) && customValue(knob) != null
   && (knob.name === "--seed" || customValue(knob) !== customStandard(knob));
 // What the form changes, in words.
 function customChanges() {
+  const popartExtra = isPopartLossNow() && popartSigmaNow() !== 5 ? [`적응형 HL-Gauss 범위: ±${popartSigmaNow()}σ`] : [];
   return [...S.d.knobs.filter(customChanged).map(knob => knob.name === "--seed"
             ? `${knob.label}: ${customValue(knob)}` : POSITION_FLAGS.includes(knob.name)
               ? `${knob.label}: ${positionLabel(customValue(knob))}` : `${knob.label} ${customStandard(knob)} → ${customValue(knob)}`),
+          ...popartExtra,
           ...(S.custom.ksvRef ? [`KSV 참고: ${S.custom.ksvRef.source} (${sec(S.custom.ksvRef.seconds)}초)`] : []),
           ...S.d.switches.filter(item => S.custom.switches[item.name]).map(item => item.label)];
 }
@@ -1055,6 +1059,19 @@ function customDiff() {
 }
 // Typing in a box updates the summary line and the 已改 marks only: the form is never redrawn under the cursor.
 const isHlGaussCriticLoss = loss => loss === "hl_gauss" || loss === "hl_gauss_popart";
+const POPART_SIGMA_OPTIONS = [3, 4, 5];
+const popartSigmaNow = () => {
+  const raw = Number(S.custom?.popartSigma ?? localStorage.getItem("panel.popartSigma"));
+  return POPART_SIGMA_OPTIONS.includes(raw) ? raw : 5;
+};
+function popartSigmaHintText(sigma = popartSigmaNow(), bins = hlGaussEffectiveValues().bins) {
+  const k = POPART_SIGMA_OPTIONS.includes(Number(sigma)) ? Number(sigma) : 5;
+  const nBins = Number.isFinite(Number(bins)) && Number(bins) > 0 ? Number(bins) : 51;
+  const step = ((2 * k) / nBins).toFixed(4);
+  if (k === 3) return `범위 [-3, +3] (폭 6) · 현재 ${nBins} bins 기준 폭 ${step}σ — 중앙(일반 주행) 구간 해상도 최대화, 극단 충돌·대형 페널티 꼬리 클리핑 가능`;
+  if (k === 4) return `범위 [-4, +4] (폭 8) · 현재 ${nBins} bins 기준 폭 ${step}σ — 일반 주행 해상도와 극단 꼬리 포용 간 균형`;
+  return `범위 [-5, +5] (폭 10, 기본값) · 현재 ${nBins} bins 기준 폭 ${step}σ — 충돌·완주 직전 등 극단적 리턴 이상치까지 폭넓게 수용`;
+}
 function hlGaussEffectiveValues() {
   const vals = S.custom?.values || {};
   const parseOr = (raw, fallback) => {
@@ -1067,11 +1084,17 @@ function hlGaussEffectiveValues() {
   const minBins = Number(binsKnob?.low ?? 5);
   const maxBins = Number(binsKnob?.high ?? 255);
   const curLoss = typeof taskCriticLossNow === "function" ? taskCriticLossNow() : "mse";
-  const defVmin = curLoss === "hl_gauss_popart" ? -5 : -10;
-  const defVmax = curLoss === "hl_gauss_popart" ? 5 : 10;
-  const vmin = parseOr(vals["--critic-vmin"], defVmin);
-  const vmax = parseOr(vals["--critic-vmax"], defVmax);
   const bins = parseOr(vals["--critic-bins"], 51);
+  if (curLoss === "hl_gauss_popart") {
+    const k = popartSigmaNow();
+    const vmin = -k;
+    const vmax = k;
+    const span = 2 * k;
+    const actualStep = bins > 0 ? (span / bins) : null;
+    return { vmin, vmax, bins, minBins, maxBins, span, actualStep };
+  }
+  const vmin = parseOr(vals["--critic-vmin"], -10);
+  const vmax = parseOr(vals["--critic-vmax"], 10);
   const span = vmax - vmin;
   const actualStep = (span > 0 && bins > 0) ? (span / bins) : null;
   return { vmin, vmax, bins, minBins, maxBins, span, actualStep };
@@ -1081,9 +1104,17 @@ function taskHlGaussRangePayload() {
   const vals = S.custom?.values || {};
   const out = {};
   const rawBins = String(vals["--critic-bins"] ?? "").trim();
+  if (rawBins !== "" && Number.isInteger(Number(rawBins))) out.criticBins = Number(rawBins);
+  if (isPopartLossNow()) {
+    const k = popartSigmaNow();
+    if (k !== 5) {
+      out.criticVmin = -k;
+      out.criticVmax = k;
+    }
+    return out;
+  }
   const rawVmin = String(vals["--critic-vmin"] ?? "").trim();
   const rawVmax = String(vals["--critic-vmax"] ?? "").trim();
-  if (rawBins !== "" && Number.isInteger(Number(rawBins))) out.criticBins = Number(rawBins);
   if (rawVmin !== "" && Number.isFinite(Number(rawVmin))) out.criticVmin = Number(rawVmin);
   if (rawVmax !== "" && Number.isFinite(Number(rawVmax))) out.criticVmax = Number(rawVmax);
   return out;
@@ -1114,9 +1145,11 @@ function hlGaussRatioHintText() {
 function updateHlGaussRatioHint() {
   const hint = $("#customHlGaussRatioHint");
   const input = $("#customHlGaussRatio");
-  if (!hint && !input) return;
-  const { actualStep } = hlGaussEffectiveValues();
+  const popartHint = $("#customPopartSigmaHint");
+  if (!hint && !input && !popartHint) return;
+  const { bins, actualStep } = hlGaussEffectiveValues();
   if (hint) hint.textContent = hlGaussRatioHintText();
+  if (popartHint) popartHint.textContent = popartSigmaHintText(popartSigmaNow(), bins);
   if (input) {
     input.placeholder = actualStep ? `현재 ${actualStep.toFixed(4)}` : "예: 0.4";
     input.closest(".field")?.classList.toggle("changed", String(S.custom?.hlGaussStep ?? "").trim() !== "");
@@ -1278,9 +1311,19 @@ function renderCustom() {
   if (c.start === undefined || (c.start && !starts.some(([value]) => value === c.start))) c.start = starts.length ? starts[0][0] : "";
   if (!machines.some(m => m.name === c.machine)) c.machine = (machines.find(m => freeSlots(m) > 0) || machines[0] || {}).name || null;
   const machineOptions = machines.map(m => `<option value="${esc(m.name)}" ${m.name === c.machine ? "selected" : ""}>${esc(workerAddress(m) || "로컬")} · ${esc(m.name)} · ${freeSlots(m) > 0 ? `여유 슬롯 ${freeSlots(m)}개` : "슬롯 가득 참, 새 작업 대기열 등록"}</option>`).join("") || `<option value="">로컬 워커 오프라인</option>`;
-  const box = knob => `<label class="field ${customChanged(knob) ? "changed" : ""}"><b>${esc(knob.label)}</b>
+  const popartActive = isPopartLossNow();
+  const popartSigma = popartSigmaNow();
+  const box = knob => {
+    if (popartActive && (knob.name === "--critic-vmin" || knob.name === "--critic-vmax")) {
+      const autoVal = knob.name === "--critic-vmin" ? -popartSigma : popartSigma;
+      return `<label class="field"><b>${esc(knob.label)}</b>
+      <input type="number" step="any" min="${knob.low}" max="${knob.high}" data-knob="${esc(knob.name)}" value="${autoVal}" disabled>
+      <span>±${popartSigma}σ 프리셋으로 자동 설정됨 (z-점수 범위)</span></label>`;
+    }
+    return `<label class="field ${customChanged(knob) ? "changed" : ""}"><b>${esc(knob.label)}</b>
       <input type="number" step="${knob.integer ? 1 : "any"}" min="${knob.low}" max="${knob.high}" data-knob="${esc(knob.name)}" value="${esc(c.values[knob.name] ?? "")}" placeholder="${knob.name === "--seed" ? "자동 랜덤" : knob.name === "--minibatch" ? "자동 (GPU 프로파일)" : `표준 ${customStandard(knob)}`}">
       <span>${esc(knob.help)}</span></label>`;
+  };
   put("custom", `<div class="row between"><h2>고급 훈련 설정</h2></div>
     <p class="dim">${d.finishVersion === 1 ? "새 작업은 기본적으로 결승선 정보가 활성화되며 기존 모델에서 이어서 훈련할 수 있습니다. 활성화 여부 및 세부 기록은 작업 목록에서 확인할 수 있습니다." : "패널 서비스가 최신 버전이 아닙니다. 콘솔 창을 닫고 start.bat을 다시 실행하세요."}</p>
     <p class="dim">위 두 버튼은 고정 방식입니다. 여기서는 시작점, 훈련 시간, 보상 설정을 직접 지정할 수 있습니다. 랜덤 시드를 제외한 빈 칸은 기본값이 적용되며, 시드를 비워두면 실행마다 자동 랜덤, 정수를 입력하면 재현 가능합니다. 특정 항목의 효과를 검증하려면 해당 항목만 바꾼 작업과 기본 대조 작업을 함께 실행해 "최근 ${d.recent}회 중앙값"을 비교하세요. 최고 기록만 비교하면 운에 따른 편차가 클 수 있습니다.</p>
@@ -1327,6 +1370,13 @@ function renderCustom() {
     </div>
     <div class="fields">${d.knobs.filter(k => !POSITION_FLAGS.includes(k.name) && k.name !== "--local-wall-penalty").map(k => {
       const html = box(k);
+      if (k.name === "--critic-bins" && popartActive) {
+        const effBins = hlGaussEffectiveValues().bins;
+        return html + `<label class="field ${popartSigma !== 5 ? "changed" : ""}"><b>적응형 HL-Gauss 범위 (±σ)</b>
+        <select id="customPopartSigmaSelect">${POPART_SIGMA_OPTIONS.map(opt =>
+          `<option value="${opt}"${opt === popartSigma ? " selected" : ""}>±${opt}σ${opt === 5 ? " (기본)" : ""}</option>`).join("")}</select>
+        <span id="customPopartSigmaHint">${esc(popartSigmaHintText(popartSigma, effBins))}</span></label>`;
+      }
       if (k.name !== "--critic-vmax") return html;
       const { actualStep } = hlGaussEffectiveValues();
       const ratioVal = c.hlGaussStep ?? "";
@@ -1407,18 +1457,26 @@ async function uploadKsvReference(file) {
 
 function customSubmit(button, track, name) {
   const d = S.d, c = S.custom, settings = {}, problems = [];
+  const criticLoss = taskCriticLossNow();
+  const popartActive = criticLoss === "hl_gauss_popart";
+  const popartSigma = popartSigmaNow();
   for (const knob of d.knobs) {
+    if (popartActive && (knob.name === "--critic-vmin" || knob.name === "--critic-vmax")) continue;
     const value = customValue(knob);
     if (value == null) continue;
     if (!isFinite(value) || value < knob.low || value > knob.high || (knob.integer && !Number.isInteger(value)))
       problems.push(`${knob.label} 항목은 ${knob.low}~${knob.high} 사이의 ${knob.integer ? "정수" : "숫자"}를 입력하세요`);
     else if (knob.name === "--seed" || value !== customStandard(knob)) settings[knob.name] = value;
   }
+  if (popartActive && popartSigma !== 5) {
+    settings["--critic-vmin"] = -popartSigma;
+    settings["--critic-vmax"] = popartSigma;
+  }
   if (!(c.hours >= 0.05 && c.hours <= 24)) problems.push("훈련 시간은 0.05~24 사이의 시간을 입력하세요");
   if (c.tag && !/^[A-Za-z][A-Za-z0-9]{0,15}$/.test(c.tag)) problems.push("태그는 영문으로 시작하는 영문/숫자만 가능하며 최대 16자입니다");
   if (positionProblem()) problems.push(positionProblem());
-  const effVmin = settings["--critic-vmin"] ?? -10;
-  const effVmax = settings["--critic-vmax"] ?? 10;
+  const effVmin = settings["--critic-vmin"] ?? (popartActive ? -5 : -10);
+  const effVmax = settings["--critic-vmax"] ?? (popartActive ? 5 : 10);
   if (Number(effVmin) >= Number(effVmax)) problems.push("HL-Gauss 가치 하한(vmin)은 상한(vmax)보다 작아야 합니다");
   const ksvWeights = (Number(settings["--ksv-time-reward"]) || 0) + (Number(settings["--ksv-route-reward"]) || 0);
   if (ksvWeights > 0 && !c.ksvRef?.id) problems.push("KSV 속도/경로 보상이 입력되었습니다. 먼저 참고 KSV를 업로드하세요");
@@ -1426,7 +1484,6 @@ function customSubmit(button, track, name) {
   if (problems.length) return note(false, problems.join("; ") + ".");
   const machine = panelMachines(S.o).find(m => m.name === c.machine), rows = customChanges();
   const start = c.start ? (customStarts().find(([value]) => value === c.start) || [c.start, c.start])[1] : "처음부터 시작";
-  const criticLoss = taskCriticLossNow();
   const minRepressTicks = taskMinRepressTicks();
   act(button, { action: "custom", track, machine: c.machine, hours: c.hours, kart: S.kart, start: c.start || null, settings,
                 ...(c.ksvRef?.id ? { ksvReference: c.ksvRef.id } : {}),
@@ -1468,6 +1525,19 @@ function customCopy(name, like) {
     else missing = true;
   }
   c.values = Object.fromEntries(Object.entries(job.settings).map(([flag, value]) => [flag, String(value)]));
+  if ((job.criticLoss || taskCriticLossNow()) === "hl_gauss_popart") {
+    const vminRaw = job.settings["--critic-vmin"];
+    const vmaxRaw = job.settings["--critic-vmax"];
+    const vmin = vminRaw != null ? Number(vminRaw) : null;
+    const vmax = vmaxRaw != null ? Number(vmaxRaw) : null;
+    const sym = vmin != null && vmax != null && Number.isFinite(vmin) && Number.isFinite(vmax) && vmin === -vmax && POPART_SIGMA_OPTIONS.includes(vmax) ? vmax : 5;
+    c.popartSigma = sym;
+    localStorage.setItem("panel.popartSigma", String(sym));
+    if (job.criticLoss === "hl_gauss_popart") {
+      delete c.values["--critic-vmin"];
+      delete c.values["--critic-vmax"];
+    }
+  }
   c.switches = Object.fromEntries(job.switches.filter(flag => S.d.switches.some(item => item.name === flag)).map(flag => [flag, true]));
   S.taskDraft = { ...defaultTaskDraft(S.track, S.kart), ...(S.taskDraft || {}), track: S.track, kart: S.kart,
     freq: taskFrequencyFromRepeat(job.repeat ?? 2), mode: job.mode || TASK_DEFAULTS.mode,
@@ -2933,13 +3003,18 @@ async function refresh() {
     }
     if (Array.isArray(o.activeJobs)) {
       if (!S.liveProgress) S.liveProgress = {};
+      if (!S.liveHeatmapRanges) S.liveHeatmapRanges = {};
       const activeNames = new Set();
       for (const job of o.activeJobs) {
         activeNames.add(job.name);
         if (job.live) S.liveProgress[job.name] = job.live;
+        else delete S.liveProgress[job.name];
       }
       for (const key of Object.keys(S.liveProgress)) {
         if (!activeNames.has(key)) delete S.liveProgress[key];
+      }
+      for (const key of Object.keys(S.liveHeatmapRanges)) {
+        if (!activeNames.has(key)) delete S.liveHeatmapRanges[key];
       }
       scheduleLiveProgressPoll();
     }
@@ -3098,7 +3173,7 @@ document.addEventListener("click", event => {
       "task-custom": () => customSubmit(target, track, name),
       "custom-refresh": () => refreshTrainingLists(),
       "borrow-refresh": () => refreshTrainingLists(),
-      "custom-reset": () => { localStorage.removeItem("panel.fastLidar"); S.custom = { ...freshCustom(), machine: S.custom.machine, phase: "stage1", ratioDivisor: null, phaseInitialized: false }; renderCustom(); },
+      "custom-reset": () => { localStorage.removeItem("panel.fastLidar"); localStorage.removeItem("panel.popartSigma"); S.custom = { ...freshCustom(), machine: S.custom.machine, phase: "stage1", ratioDivisor: null, phaseInitialized: false }; if (typeof renderTaskPickers === "function") renderTaskPickers(); renderCustom(); },
       "custom-ksv-pick": () => $("#customKsvFile")?.click(),
       "custom-ksv-clear": () => {
         S.custom.ksvRef = null;
@@ -3313,6 +3388,28 @@ document.addEventListener("change", event => {
   else if (event.target.id === "taskFreqSelect") { setTaskFrequency(event.target.value); event.target.blur(); refreshTrainingLists(); }
   else if (event.target.id === "taskPetSelect") { setTaskPet(event.target.value); event.target.blur(); refreshTrainingLists(); }
   else if (event.target.id === "taskCriticLossSelect") { setTaskCriticLoss(event.target.value); event.target.blur(); }
+  else if (event.target.id === "customPopartSigmaSelect") {
+    const raw = Number(event.target.value);
+    const sigma = POPART_SIGMA_OPTIONS.includes(raw) ? raw : 5;
+    S.custom.popartSigma = sigma;
+    localStorage.setItem("panel.popartSigma", String(sigma));
+    if (String(S.custom.hlGaussStep ?? "").trim() !== "") applyHlGaussRatio(S.custom.hlGaussStep);
+    const vminEl = document.querySelector('#custom [data-knob="--critic-vmin"]');
+    const vmaxEl = document.querySelector('#custom [data-knob="--critic-vmax"]');
+    if (vminEl) {
+      vminEl.value = String(-sigma);
+      const hint = vminEl.closest(".field")?.querySelector("span");
+      if (hint) hint.textContent = `±${sigma}σ 프리셋으로 자동 설정됨 (z-점수 범위)`;
+    }
+    if (vmaxEl) {
+      vmaxEl.value = String(sigma);
+      const hint = vmaxEl.closest(".field")?.querySelector("span");
+      if (hint) hint.textContent = `±${sigma}σ 프리셋으로 자동 설정됨 (z-점수 범위)`;
+    }
+    event.target.closest(".field")?.classList.toggle("changed", sigma !== 5);
+    if (typeof renderTaskPickers === "function") renderTaskPickers();
+    customNote();
+  }
   else if (event.target.id === "taskMinRepressSelect") { setTaskMinRepress(event.target.value); event.target.blur(); }
   else if (event.target.id === "taskModeSelect" || event.target.id === "taskSpeedSelect") {
     const race = taskRaceNow();
@@ -3908,6 +4005,7 @@ function applyLiveProgressMap(jobsMap, heatmapRanges) {
   if (!S.liveHeatmapRanges) S.liveHeatmapRanges = {};
   for (const [name, live] of Object.entries(jobsMap)) {
     if (live) S.liveProgress[name] = live;
+    else delete S.liveProgress[name];
   }
   if (heatmapRanges && typeof heatmapRanges === "object") {
     for (const [name, range] of Object.entries(heatmapRanges)) {

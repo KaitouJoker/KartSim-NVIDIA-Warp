@@ -472,7 +472,17 @@ def _job_started_epoch(job):
     return None
 
 
+def _is_queued_fresh_job(job):
+    """True when a job is queued for a fresh start (not --resume)."""
+    if not isinstance(job, dict):
+        return False
+    args = job.get("args")
+    return newmap.status_of(job) == "queued" and "--resume" not in (args if isinstance(args, (list, tuple)) else ())
+
+
 def _find_latest_job_critic_trace(name, job=None):
+    if _is_queued_fresh_job(job):
+        return None
     out_dir = model_store.output_dir(name, job=job, runs_dir=farm.RUNS)
     min_mtime = None
     if isinstance(job, dict) and job.get("status") in farm.ACTIVE:
@@ -1771,6 +1781,8 @@ def save_panel_settings(payload: dict) -> dict:
 
 def live_progress(name, job):
     """Read lightweight live computation telemetry published by active trainers."""
+    if _is_queued_fresh_job(job):
+        return None
     path = model_store.output_path(name, "live-progress.json", job=job, runs_dir=farm.RUNS)
 
     def read():
@@ -1824,6 +1836,8 @@ def pace(name, job):
     speedup: game seconds driven per real second, all its karts together; driven: hours of driving so far;
     nextRace: seconds until its next timed race, at the pace of its rounds so far.
     """
+    if _is_queued_fresh_job(job):
+        return None
     path = model_store.output_path(name, "progress.csv", job=job, runs_dir=farm.RUNS)
 
     def read():
@@ -1858,9 +1872,15 @@ def jobs(data):
         last_lora_pt = model_store.weight_path(name, "last_lora.pt", job=job, runs_dir=farm.RUNS)
         meta = model_store.parse_job_meta(job)
         manifest = model_store.read_manifest(run_model_dir)
-        races = cached(("races", name), stamp(run_log), lambda: newmap.races(name))
-        collisions = cached(("collisions", name), stamp(run_log),
-                            lambda: newmap.race_collision_counts(name))
+        status = newmap.status_of(job)
+        queued_fresh = _is_queued_fresh_job(job)
+        if queued_fresh:
+            races = []
+            collisions = {"best": None, "last": None}
+        else:
+            races = cached(("races", name), stamp(run_log), lambda: newmap.races(name))
+            collisions = cached(("collisions", name), stamp(run_log),
+                                lambda: newmap.race_collision_counts(name))
         finished = [seconds for _, outcome, seconds in races if outcome == "finished"]
         seed = newmap.option(job, "--seed")
         try:
@@ -1895,14 +1915,31 @@ def jobs(data):
             extras.append(f"LoRA r={meta.get('lora_rank') or 16} · 베이스 모델 {meta['base_model']}")
         # The level a job drives at now: one race is a draw, and its best race is the luckiest of all its draws.
         recent = [seconds for _, outcome, seconds in races[-RECENT:] if outcome == "finished"]
-        status = newmap.status_of(job)
-        live_pace = pace(name, job) if status in farm.ACTIVE else None
-        live_state = live_progress(name, job) if status in farm.ACTIVE else None
-        resources = cached(("finish_resources", name), stamp(run_log),
-                           lambda: finish_stats.resource_stats(run_log, RECENT))
-        finish_mode = cached(("finish_mode", name),
-                             (stamp(run_cfg), stamp(run_log), tuple(job["args"])),
-                             lambda: finish_stats.training_mode(run_out_dir, job))
+        if queued_fresh:
+            live_pace = None
+            live_state = None
+            resources = {"best": None, "last": None,
+                         "recent": {"recorded": 0, "zero": 0, "finished": 0, "final_500_median": None}}
+            flags = [arg for arg in (job.get("args") or ()) if arg in ("--finish-aware", "--no-finish-aware")]
+            finish_mode = {"enabled": flags[-1] == "--finish-aware" if flags else None,
+                           "source": "planned" if flags else "unknown"}
+            has_best = has_last = has_lora_best = has_lora_last = False
+            heatmap_range = None
+            last_update = None
+        else:
+            live_pace = pace(name, job) if status in farm.ACTIVE else None
+            live_state = live_progress(name, job) if status in farm.ACTIVE else None
+            resources = cached(("finish_resources", name), stamp(run_log),
+                               lambda: finish_stats.resource_stats(run_log, RECENT))
+            finish_mode = cached(("finish_mode", name),
+                                 (stamp(run_cfg), stamp(run_log), tuple(job["args"])),
+                                 lambda: finish_stats.training_mode(run_out_dir, job))
+            has_best = stamp(best_pt) is not None
+            has_last = stamp(last_pt) is not None
+            has_lora_best = stamp(best_lora_pt) is not None
+            has_lora_last = stamp(last_lora_pt) is not None
+            heatmap_range = job_heatmap_range(name, job) if status in farm.ACTIVE else None
+            last_update = stamp(run_log)[0] / 1e9 if stamp(run_log) else None
         try:
             evolution = spectate.evolution_count(name, data, evolution_chains)
         except ValueError:
@@ -1919,8 +1956,8 @@ def jobs(data):
                      "cohortSummary": cohort_summary,
                      "modelDir": model_store.rel_display(run_model_dir),
                      "outputDir": model_store.rel_display(run_out_dir),
-                     "hasLoraBest": stamp(best_lora_pt) is not None,
-                     "hasLoraLast": stamp(last_lora_pt) is not None,
+                     "hasLoraBest": has_lora_best,
+                     "hasLoraLast": has_lora_last,
                      "speed": race_options.label(*race[:3]),
                      "stage": 2 if newmap.option(job, "--init") else 1,
                      "machine": job["worker"], "status": status, "statusText": "가져옴" if job.get("imported") else newmap.status_text(job),
@@ -1931,16 +1968,16 @@ def jobs(data):
                       "hours": live_pace["hours"] if live_pace else (races[-1][0] if races else 0.0),
                       "best": min(finished, default=None), "races": races, "collisions": collisions,
                      "finishMode": finish_mode, "resources": resources,
-                     "model": stamp(best_pt) is not None, "extras": extras, "seed": seed,
+                     "model": has_best, "extras": extras, "seed": seed,
                      "evolution": evolution,
-                     "last": stamp(last_pt) is not None, "settings": settings, "switches": switches,
+                     "last": has_last, "settings": settings, "switches": switches,
                      "init": newmap.option(job, "--init"), "start": newmap.start_of(job, data["jobs"]),
                      "recent": {"median": round(statistics.median(recent), 3) if recent else None, "finished": len(recent),
                                 "races": len(races[-RECENT:])},
                       "oldRules": newmap.old_rules(job),
                       "pace": live_pace, "live": live_state,
-                      "heatmapRange": job_heatmap_range(name, job) if status in farm.ACTIVE else None,
-                      "lastUpdate": stamp(run_log)[0] / 1e9 if stamp(run_log) else None})
+                      "heatmapRange": heatmap_range,
+                      "lastUpdate": last_update})
     return rows
 
 
@@ -2633,6 +2670,27 @@ def _clean_autopilot_job(job_name):
             tmp.unlink(missing_ok=True)
 
 
+def _evict_job_caches(job_name, moved_paths=()):
+    prefixes = set()
+    for p in moved_paths:
+        prefixes.add(os.path.normcase(str(p)))
+        try:
+            prefixes.add(os.path.normcase(str(Path(p).resolve())))
+        except OSError:
+            pass
+    with LOCK:
+        for key in list(CACHE):
+            if isinstance(key, tuple) and len(key) >= 2 and key[1] == job_name:
+                CACHE.pop(key, None)
+    if prefixes:
+        with STAMP_LOCK:
+            for key in list(STAMP_CACHE):
+                norm = os.path.normcase(key)
+                if any(norm == pref or norm.startswith(pref + os.sep) for pref in prefixes):
+                    STAMP_CACHE.pop(key, None)
+                    STAMP_FUTURES.pop(key, None)
+
+
 def trash_job(job_name):
     if not isinstance(job_name, str) or not re.fullmatch(r"[A-Za-z0-9._-]{1,160}", job_name) or ".." in job_name:
         raise ValueError("유효하지 않은 작업명입니다.")
@@ -2656,22 +2714,34 @@ def trash_job(job_name):
                 tmp.write_text(json.dumps(raw, ensure_ascii=False, indent=2), "utf-8")
                 os.replace(tmp, hub_file)
     candidates = []
-    canonical_run = farm.RUNS / job_name
-    if canonical_run.exists():
-        candidates.append(("runs", canonical_run))
-    pack_run = farm.HERE / "pack" / "runs" / job_name
-    if pack_run.exists():
-        candidates.append(("pack-runs", pack_run))
+    seen_paths = set()
+
+    def add_candidate(bucket, path):
+        if not path or not path.exists():
+            return
+        try:
+            key = os.path.normcase(str(path.resolve()))
+        except OSError:
+            key = os.path.normcase(str(path))
+        if key in seen_paths:
+            return
+        seen_paths.add(key)
+        candidates.append((bucket, path))
+
+    add_candidate("runs", farm.RUNS / job_name)
+    add_candidate("pack-runs", farm.HERE / "pack" / "runs" / job_name)
     local_worker_dir = farm.HERE / "local-worker"
     if local_worker_dir.is_dir():
         for child in sorted(local_worker_dir.iterdir()):
-            worker_run = child / "runs" / job_name
-            if worker_run.exists():
-                candidates.append((f"worker-{child.name}-runs", worker_run))
-    if hasattr(model_store, "MODELS_DIR"):
-        model_dir = Path(model_store.MODELS_DIR) / job_name
-        if model_dir.exists():
-            candidates.append(("models", model_dir))
+            add_candidate(f"worker-{child.name}-runs", child / "runs" / job_name)
+    job_for_path = removed_hub_job if isinstance(removed_hub_job, dict) else hub_job
+    try:
+        model_dir = model_store.resolve_model_dir(job_name, job=job_for_path, runs_dir=farm.RUNS, create=False)
+    except ValueError:
+        model_dir = None
+    if model_dir is not None:
+        bucket = "models" if model_store.is_canonical_model_dir(model_dir) else "runs"
+        add_candidate(bucket, model_dir)
     if removed_hub_job is None and not candidates:
         raise KeyError("해당 작업 기록이나 모델 파일을 찾을 수 없습니다.")
     TRASH_DIR.mkdir(parents=True, exist_ok=True)
@@ -2683,6 +2753,7 @@ def trash_job(job_name):
         dest_root = TRASH_DIR / f"{stamp}__{job_name}_{suffix}"
     dest_root.mkdir(parents=True, exist_ok=True)
     moved = []
+    moved_paths = []
     total_bytes = 0
     for bucket, src in candidates:
         bucket_dir = dest_root / bucket
@@ -2690,6 +2761,7 @@ def trash_job(job_name):
         total_bytes += _dir_size(src)
         shutil.move(str(src), str(bucket_dir / src.name))
         moved.append({"bucket": bucket, "from": str(src)})
+        moved_paths.append(src)
     meta = {
         "name": job_name,
         "trashedAt": time.time(),
@@ -2698,6 +2770,7 @@ def trash_job(job_name):
         "bytes": total_bytes,
     }
     (dest_root / "meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2), "utf-8")
+    _evict_job_caches(job_name, moved_paths)
     _clean_autopilot_job(job_name)
     return {
         "ok": True,
@@ -3616,10 +3689,11 @@ def cohort_preview(body):
 
 def _unique_job_name(base_slug: str, existing_jobs: dict) -> str:
     clean = model_store.sanitize_slug(base_slug, fallback="train")[:54]
-    if clean not in existing_jobs:
+    used = newmap.existing_job_names(existing_jobs)
+    if clean not in used:
         return clean
     idx = 2
-    while f"{clean}-{idx}" in existing_jobs:
+    while f"{clean}-{idx}" in used:
         idx += 1
     return f"{clean}-{idx}"
 
@@ -4324,18 +4398,31 @@ def act(body):
     return {"ok": False, "text": "패널에서 인식할 수 없는 작업입니다. 페이지를 새로고침한 뒤 다시 시도해 주세요."}
 
 
+CLIENT_DISCONNECT_ERRORS = (BrokenPipeError, ConnectionResetError, ConnectionAbortedError)
+
+
+class PanelServer(ThreadingHTTPServer):
+    def handle_error(self, request, client_address):
+        if isinstance(sys.exc_info()[1], CLIENT_DISCONNECT_ERRORS):
+            return
+        super().handle_error(request, client_address)
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
     def reply(self, code, body, kind="application/json; charset=utf-8"):
         data = body if isinstance(body, bytes) else json.dumps(body, ensure_ascii=False).encode("utf-8")
-        self.send_response(code)
-        self.send_header("Content-Type", kind)
-        self.send_header("Content-Length", str(len(data)))
-        self.send_header("Cache-Control", "no-store")
-        self.end_headers()
-        self.wfile.write(data)
+        try:
+            self.send_response(code)
+            self.send_header("Content-Type", kind)
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(data)
+        except CLIENT_DISCONNECT_ERRORS:
+            self.close_connection = True
 
     def map_viewer(self):
         """A map-viewer handler sharing this request's socket and stream state."""
@@ -4351,6 +4438,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(403, {"error": "forbidden"})
         try:
             answer()
+        except CLIENT_DISCONNECT_ERRORS:
+            self.close_connection = True
         except StopIteration:
             self.reply(404, {"error": "해당 트랙을 찾을 수 없습니다."})
         except Exception as error:  # the page shows it; folders are cut out because they name the Windows user
@@ -5243,7 +5332,7 @@ def main():
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         print(f"리플레이·맵 리소스 준비 실패 ({error}). 학습 패널은 계속 시작합니다.", flush=True)
     try:
-        server = ThreadingHTTPServer(("0.0.0.0", PORT), Handler)
+        server = PanelServer(("0.0.0.0", PORT), Handler)
     except OSError as error:
         print(f"학습 패널 시작 실패: {error}", flush=True)
         return

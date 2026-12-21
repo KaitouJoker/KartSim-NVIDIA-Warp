@@ -7,7 +7,7 @@ const rememberedTaskFrequency = () => {
 const TASK_CRITIC_LOSSES = [
   { value: "mse", label: "MSE (스칼라 회귀)", shortLabel: "MSE (스칼라 회귀)" },
   { value: "hl_gauss", label: "HL-Gauss (분포형)", shortLabel: "HL-Gauss (분포형)" },
-  { value: "hl_gauss_popart", label: "적응형 HL-Gauss (PopArt · ±5σ)", shortLabel: "적응형 HL-Gauss (±5σ)" },
+  { value: "hl_gauss_popart", label: "적응형 HL-Gauss (PopArt)", shortLabel: "적응형 HL-Gauss (PopArt)" },
 ];
 const normalizeTaskCriticLoss = value => {
   const s = String(value || "").trim();
@@ -59,7 +59,11 @@ const petSummaryText = id => {
   return row.summary ? `${row.name} (${row.summary})` : row.name;
 };
 const taskCriticLossNow = () => normalizeTaskCriticLoss((S.taskDraft || {}).criticLoss || rememberedTaskCriticLoss());
-const taskCriticLossLabel = () => (TASK_CRITIC_LOSSES.find(item => item.value === taskCriticLossNow()) || TASK_CRITIC_LOSSES[0]).shortLabel;
+const taskCriticLossLabel = () => {
+  const loss = taskCriticLossNow();
+  if (loss === "hl_gauss_popart" && typeof popartSigmaNow === "function") return `적응형 HL-Gauss (±${popartSigmaNow()}σ)`;
+  return (TASK_CRITIC_LOSSES.find(item => item.value === loss) || TASK_CRITIC_LOSSES[0]).shortLabel;
+};
 const taskMinRepressNow = () => normalizeTaskMinRepress((S.taskDraft || {}).minRepress ?? rememberedTaskMinRepress());
 const taskMinRepressTicks = () => {
   const v = taskMinRepressNow();
@@ -96,6 +100,7 @@ function setTaskCriticLoss(value) {
   S.taskDraft = { ...defaultTaskDraft(S.track, S.kart), ...(S.taskDraft || {}), track: S.track, kart: S.kart, criticLoss };
   renderTaskPickers();
   syncTaskPrimary();
+  if (typeof renderCustom === "function" && S.d && $("#custom")) renderCustom();
   if (typeof updateHlGaussRatioHint === "function") updateHlGaussRatioHint();
 }
 function setTaskMinRepress(value) {
@@ -208,14 +213,15 @@ function renderTaskPickers() {
   const criticLossSelect = $("#taskCriticLossSelect");
   if (criticLossSelect) {
     const criticLoss = taskCriticLossNow();
+    const sigma = typeof popartSigmaNow === "function" ? popartSigmaNow() : 5;
     criticLossSelect.title = criticLoss === "hl_gauss_popart"
-      ? "적응형 HL-Gauss (PopArt 결합, 51구간, 기본 [-5, +5] ±5σ): 실제 리턴 평균·표준편차에 맞춰 지지 구간을 자동 추적"
+      ? `적응형 HL-Gauss (PopArt 결합, 현재 ±${sigma}σ 범위): 실제 리턴 평균·표준편차에 맞춰 지지 구간을 자동 추적 (고급 설정에서 ±3σ/±4σ/±5σ 선택 가능)`
       : criticLoss === "hl_gauss"
-        ? "HL-Gauss 분포형 크리틱 (51구간, [-10, 10], σ=0.75·Δz): 이상치에 강건하고 다봉 가치 분포 표현 가능"
+        ? "HL-Gauss 분포형 크리틱 ([-10, 10] 기본, σ=0.75·Δz): 이상치에 강건하고 다봉 가치 분포 표현 가능"
         : "MSE 스칼라 회귀 크리틱 (기본): 기존 PPO 가치 함수 손실";
     syncSelectOptions(
       criticLossSelect,
-      "criticLoss:v2",
+      "criticLoss:v3",
       () => TASK_CRITIC_LOSSES.map(row => `<option value="${row.value}">${esc(row.label)}</option>`).join(""),
       criticLoss,
     );

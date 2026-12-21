@@ -445,11 +445,37 @@ def _fit_job_name(base, suffix="", limit=None):
     return f"{prefix}{tail}"
 
 
+def existing_job_names(used=None):
+    """Collect job names already claimed in hub.json, canonical/nested models/, or farm.RUNS."""
+    names = set(used or ())
+    models_root = model_store.current_models_root()
+    for root in (models_root, farm.RUNS):
+        if not root or not root.is_dir():
+            continue
+        try:
+            for child in root.iterdir():
+                if not child.is_dir():
+                    continue
+                names.add(child.name)
+                if root == models_root:
+                    loras = child / "loras"
+                    if loras.is_dir():
+                        try:
+                            for lora in loras.iterdir():
+                                if lora.is_dir():
+                                    names.add(lora.name)
+                        except OSError:
+                            pass
+        except OSError:
+            pass
+    return names
+
+
 def submit(machine, base, args):
     # Persist the new-run default in the job, so queued work has a reviewable mode.
     if not any(flag in args for flag in ("--resume", "--finish-aware", "--no-finish-aware")):
         args = [*args, "--finish-aware"]
-    used = hub()["jobs"]
+    used = existing_job_names(hub()["jobs"])
     max_len = getattr(farm, "MAX_NAME_LEN", 128)
     candidates = (_fit_job_name(base, suffix, max_len) for suffix in ("", *(f"-{n}" for n in range(2, 1000))))
     job = next(name for name in candidates if name not in used)
