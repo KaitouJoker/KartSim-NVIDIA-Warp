@@ -230,25 +230,32 @@ def update_popart_stats(
     Returns z-space clipping rate tensor (scalar or [heads]) when `edges` is given.
     """
     with torch.no_grad():
-        if mean_buf.ndim == 0:
-            t = targets.detach().to(torch.float64).reshape(-1)
-            valid = torch.isfinite(t)
-            cnt = valid.sum().to(torch.float64).clamp_min(1.0)
-            safe_t = torch.where(valid, t, torch.zeros_like(t))
-            batch_mean = safe_t.sum() / cnt
-            batch_nu = torch.where(valid, safe_t * safe_t, torch.zeros_like(t)).sum() / cnt
-            has_valid = valid.any()
-            all_valid = has_valid
+        is_scalar = mean_buf.ndim == 0
+        if is_scalar:
+            t_flat = targets.detach().reshape(-1)
+            stat_shape: tuple[int, ...] = ()
         else:
             heads = int(mean_buf.shape[0])
-            t = targets.detach().to(torch.float64).reshape(-1, heads)
-            valid = torch.isfinite(t)
-            cnt = valid.sum(dim=0).to(torch.float64).clamp_min(1.0)
-            safe_t = torch.where(valid, t, torch.zeros_like(t))
-            batch_mean = safe_t.sum(dim=0) / cnt
-            batch_nu = torch.where(valid, safe_t * safe_t, torch.zeros_like(t)).sum(dim=0) / cnt
-            has_valid = valid.any(dim=0)
-            all_valid = has_valid.all()
+            t_flat = targets.detach().reshape(-1, heads)
+            stat_shape = (heads,)
+        dev = t_flat.device
+        n_rows = int(t_flat.shape[0])
+        chunk_size = 262144
+        raw_cnt = torch.zeros(stat_shape, dtype=torch.float64, device=dev)
+        sum_t = torch.zeros(stat_shape, dtype=torch.float64, device=dev)
+        sum_t2 = torch.zeros(stat_shape, dtype=torch.float64, device=dev)
+        for s0 in range(0, n_rows, chunk_size):
+            tc = t_flat[s0 : s0 + chunk_size].to(torch.float64)
+            vc = torch.isfinite(tc)
+            sc = torch.where(vc, tc, torch.zeros_like(tc))
+            raw_cnt += vc.sum() if is_scalar else vc.sum(dim=0)
+            sum_t += sc.sum() if is_scalar else sc.sum(dim=0)
+            sum_t2 += (sc * sc).sum() if is_scalar else (sc * sc).sum(dim=0)
+        has_valid = raw_cnt > 0
+        all_valid = has_valid if is_scalar else has_valid.all()
+        cnt = raw_cnt.clamp_min(1.0)
+        batch_mean = sum_t / cnt
+        batch_nu = sum_t2 / cnt
 
         b = float(max(1e-5, min(1.0, beta)))
         min_sd = float(min_std)
@@ -274,14 +281,18 @@ def update_popart_stats(
         if edges is not None:
             lo = edges[0].to(torch.float64)
             hi = edges[-1].to(torch.float64)
-            if mean_buf.ndim == 0:
-                z = (safe_t - mean_out) / std_out.clamp_min(min_sd)
-                clipped = valid & ((z < lo) | (z > hi))
-                clip_rate = clipped.sum().to(torch.float32) / cnt.to(torch.float32)
-                return torch.where(has_valid, clip_rate, torch.zeros_like(clip_rate))
-            z = (safe_t - mean_out.unsqueeze(0)) / std_out.clamp_min(min_sd).unsqueeze(0)
-            clipped = valid & ((z < lo) | (z > hi))
-            clip_rate = clipped.sum(dim=0).to(torch.float32) / cnt.to(torch.float32)
+            clipped_cnt = torch.zeros(stat_shape, dtype=torch.float64, device=dev)
+            mu_c = mean_out if is_scalar else mean_out.unsqueeze(0)
+            sd_c = std_out.clamp_min(min_sd)
+            sd_c = sd_c if is_scalar else sd_c.unsqueeze(0)
+            for s0 in range(0, n_rows, chunk_size):
+                tc = t_flat[s0 : s0 + chunk_size].to(torch.float64)
+                vc = torch.isfinite(tc)
+                sc = torch.where(vc, tc, torch.zeros_like(tc))
+                z = (sc - mu_c) / sd_c
+                cc = vc & ((z < lo) | (z > hi))
+                clipped_cnt += cc.sum() if is_scalar else cc.sum(dim=0)
+            clip_rate = clipped_cnt.to(torch.float32) / cnt.to(torch.float32)
             return torch.where(has_valid, clip_rate, torch.zeros_like(clip_rate))
         return None
 

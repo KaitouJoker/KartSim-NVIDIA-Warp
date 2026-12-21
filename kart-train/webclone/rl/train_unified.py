@@ -871,7 +871,16 @@ def _split_actor_critic_params(policy: nn.Module) -> tuple[list[nn.Parameter], l
     for name, p in policy.named_parameters():
         if not p.requires_grad:
             continue
-        if name.startswith(("critic_body.", "critic_head.", "critic.")):
+        if name.startswith((
+            "critic_body.",
+            "critic_head.",
+            "critic_head_short.",
+            "critic_head_long.",
+            "critic_stem.",
+            "critic_blocks.",
+            "critic_norm.",
+            "critic.",
+        )):
             critic_params.append(p)
         else:
             actor_params.append(p)
@@ -1417,6 +1426,9 @@ def main(args=None) -> None:
     def _stop_requested() -> bool:
         return (weight_dir / "STOP").exists() or (out_dir / "STOP").exists()
 
+    rollout_buf_key = None
+    obs_buf = ep_start_buf = act_buf = logp_buf = rew_buf = done_buf = val_buf = trunc_buf = h0_buf = None
+
     try:
         while not _stop_requested() and time.time() < _effective_deadline():
             if max_rounds > 0 and state["rounds"] >= max_rounds:
@@ -1451,7 +1463,6 @@ def main(args=None) -> None:
             if f_hist is not None:
                 f_hist.begin_rollout(T)
 
-            obs_buf = torch.zeros((T, B, D), dtype=torch.float32, device=device)
             # Reconstruct Pro sliding windows on-the-fly per PPO minibatch instead of materializing
             # a full (T, B, window_len, 53) buffer (which would allocate 53 GiB at T*B=16M, K=16).
             use_pro_win_gather = bool(spec.uses_window and not spec.is_foundation and hist is not None)
@@ -1460,18 +1471,11 @@ def main(args=None) -> None:
                 if (use_pro_win_gather and window_len > 1)
                 else None
             )
-            ep_start_buf = torch.empty((T, B), dtype=torch.int32, device=device) if use_pro_win_gather else None
             cur_ep_start = (
                 torch.full((B,), -(window_len - 1), dtype=torch.int32, device=device)
                 if use_pro_win_gather
                 else None
             )
-            act_buf = torch.zeros((T, B, 5), dtype=torch.int64, device=device)
-            logp_buf = torch.zeros((T, B), dtype=torch.float32, device=device)
-            rew_buf = torch.zeros((T, B), dtype=torch.float32, device=device)
-            done_buf = torch.zeros((T, B), dtype=torch.float32, device=device)
-            val_buf = torch.zeros((T, B, 2) if spec.twin_critic else (T, B), dtype=torch.float32, device=device)
-            trunc_buf = torch.zeros_like(val_buf)
 
             use_bf16 = bool(getattr(args, "bf16", False)) and device.type == "cuda"
             is_foundation_xl = spec.is_foundation and ("xl" in str(getattr(spec, "name", arch)).lower())
@@ -1479,15 +1483,36 @@ def main(args=None) -> None:
             if spec.uses_recurrent and rec_chunk_len <= 0:
                 rec_chunk_len = 1
             rec_num_chunks_t = (T // rec_chunk_len) if spec.uses_recurrent else 0
-            h0_buf = (
-                torch.zeros(
-                    (rec_num_chunks_t, 2, B, int(spec.recurrent_hidden_dim)),
-                    dtype=torch.float32,
-                    device=device,
+
+            # Reuse rollout buffers across rounds; reallocate only when shape/mode/device changes
+            # (e.g. pool.can_rotate() changes B), clearing stale flat/GAE/seq views first to avoid overlap.
+            val_shape = (T, B, 2) if spec.twin_critic else (T, B)
+            desired_buf_key = (T, B, D, val_shape, use_pro_win_gather, spec.uses_recurrent, rec_num_chunks_t, device)
+            if rollout_buf_key != desired_buf_key:
+                obs_buf = ep_start_buf = act_buf = logp_buf = rew_buf = done_buf = val_buf = trunc_buf = h0_buf = None
+                flat_obs = flat_act = flat_logp = flat_adv = flat_ret = flat_ret_target = None
+                adv = ret = adv_s = ret_s = adv_l = ret_l = None
+                seq_obs = seq_act = seq_logp = seq_done = seq_adv = seq_ret = seq_h0 = None
+                obs_buf = torch.empty((T, B, D), dtype=torch.float32, device=device)
+                ep_start_buf = torch.empty((T, B), dtype=torch.int32, device=device) if use_pro_win_gather else None
+                act_buf = torch.empty((T, B, 5), dtype=torch.int64, device=device)
+                logp_buf = torch.empty((T, B), dtype=torch.float32, device=device)
+                rew_buf = torch.empty((T, B), dtype=torch.float32, device=device)
+                done_buf = torch.empty((T, B), dtype=torch.float32, device=device)
+                val_buf = torch.empty(val_shape, dtype=torch.float32, device=device)
+                trunc_buf = torch.zeros_like(val_buf)
+                h0_buf = (
+                    torch.zeros(
+                        (rec_num_chunks_t, 2, B, int(spec.recurrent_hidden_dim)),
+                        dtype=torch.float32,
+                        device=device,
+                    )
+                    if spec.uses_recurrent
+                    else None
                 )
-                if spec.uses_recurrent
-                else None
-            )
+                rollout_buf_key = desired_buf_key
+            else:
+                trunc_buf.zero_()
 
             if spec.is_foundation:
                 max_infer_chunk = 512 if is_foundation_xl else 1024
@@ -1497,7 +1522,10 @@ def main(args=None) -> None:
                 max_train_micro = 16384
             else:
                 max_infer_chunk = 262144
-                max_train_micro = 262144
+                # Cap MLP/ResMLP microbatch to 131072 so large rollouts with HL-Gauss
+                # (bins=51..255) stay comfortably below ~15 GiB reserved on 32 GiB GPUs
+                # while keeping RTX 5090 fwd+bwd throughput within ~2-4% of 262144.
+                max_train_micro = 131072
 
             def _act_foundation_chunked(
                 obs_in: torch.Tensor,
@@ -2067,6 +2095,9 @@ def main(args=None) -> None:
                 # P0 fix: update running observation statistics AFTER PPO epochs so epoch-0 ratio == 1.0
             if update_norm:
                 policy.update_norm(obs_buf.reshape(-1, D))
+            flat_obs = flat_act = flat_logp = flat_adv = flat_ret = flat_ret_target = None
+            adv = ret = adv_s = ret_s = adv_l = ret_l = None
+            seq_obs = seq_act = seq_logp = seq_done = seq_adv = seq_ret = seq_h0 = None
 
             state["steps"] += T * B
             state["rounds"] += 1

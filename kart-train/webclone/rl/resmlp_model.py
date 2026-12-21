@@ -146,23 +146,54 @@ class ResMlpPolicy(nn.Module):
             nn.init.zeros_(self.critic_head.bias)
 
     def update_norm(self, x: torch.Tensor) -> None:
-        x_f = x.float()
-        finite_mask = torch.isfinite(x_f).all(dim=-1)
-        if not bool(finite_mask.all().item()):
-            x_f = x_f[finite_mask]
-        n = x_f.shape[0]
-        if n == 0:
+        if x.ndim == 0 or x.shape[-1] == 0:
             return
-        mean = x_f.mean(0)
-        var = x_f.var(0, unbiased=False)
-        if not (bool(torch.isfinite(mean).all().item()) and bool(torch.isfinite(var).all().item())):
+        x_flat = x.detach().reshape(-1, x.shape[-1])
+        n_rows = int(x_flat.shape[0])
+        if n_rows == 0:
             return
-        total = self.obs_count + n
-        delta = mean - self.obs_mean
-        self.obs_mean += delta * (n / total)
-        m2 = self.obs_var * self.obs_count + var * n + delta.pow(2) * (self.obs_count * n / total)
-        self.obs_var = (m2 / total).clamp(min=1e-4)
-        self.obs_count = total
+        # Chunk over dim 0 to avoid full-tensor torch.isfinite temp spikes on large rollouts
+        # (e.g. +7.5 GiB on 13.6M x 82 float32), accumulating moments in float64 via Chan's update.
+        chunk_size = 262144
+        feat_dim = int(x_flat.shape[-1])
+        with torch.no_grad():
+            b_mean = torch.zeros(feat_dim, dtype=torch.float64, device=x_flat.device)
+            b_m2 = torch.zeros(feat_dim, dtype=torch.float64, device=x_flat.device)
+            b_count = 0
+            for s0 in range(0, n_rows, chunk_size):
+                c = x_flat[s0 : s0 + chunk_size].float()
+                finite_mask = torch.isfinite(c).all(dim=-1)
+                if not bool(finite_mask.all().item()):
+                    c = c[finite_mask]
+                cn = int(c.shape[0])
+                if cn == 0:
+                    continue
+                c64 = c.to(torch.float64)
+                c_mean = c64.mean(dim=0)
+                c_var = c64.var(dim=0, unbiased=False)
+                if not (bool(torch.isfinite(c_mean).all().item()) and bool(torch.isfinite(c_var).all().item())):
+                    continue
+                new_count = b_count + cn
+                if b_count == 0:
+                    b_mean = c_mean
+                    b_m2 = c_var * cn
+                else:
+                    d = c_mean - b_mean
+                    b_mean = b_mean + d * (cn / new_count)
+                    b_m2 = b_m2 + c_var * cn + d.pow(2) * (b_count * cn / new_count)
+                b_count = new_count
+            if b_count == 0:
+                return
+            mean = b_mean.to(self.obs_mean.dtype)
+            var = (b_m2 / b_count).to(self.obs_var.dtype)
+            if not (bool(torch.isfinite(mean).all().item()) and bool(torch.isfinite(var).all().item())):
+                return
+            total = self.obs_count + b_count
+            delta = mean - self.obs_mean
+            self.obs_mean += delta * (b_count / total)
+            m2 = self.obs_var * self.obs_count + var * b_count + delta.pow(2) * (self.obs_count * b_count / total)
+            self.obs_var = (m2 / total).clamp(min=1e-4)
+            self.obs_count = total
 
     def norm(self, x: torch.Tensor) -> torch.Tensor:
         out = ((x - self.obs_mean) / (self.obs_var.sqrt() + 1e-6)).clamp(-8.0, 8.0)
