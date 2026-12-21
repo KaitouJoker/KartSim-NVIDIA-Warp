@@ -330,7 +330,7 @@ function boosterState(status: number): number {
   }
 }
 
-function dualBoosterState(status: number): number {
+function dualMode(status: number): number {
   const nitroEnd = (status & 4096) !== 0, startBoost = (status & 8192) !== 0;
   return nitroEnd === startBoost ? 0 : nitroEnd ? 1 : 3;
 }
@@ -371,6 +371,8 @@ function rowOf(record: readonly Stamp[], time: number, lap: number, distanceM: n
   const stamp = stampAt(record, time);
   const pose = poseOf(stamp);
   const stats = motionAt(record, time);
+  const booster = boosterState(stamp.status);
+  const dual = dualMode(stamp.status);
   const values: Record<string, number> = {
     x: pose.position.x + offset.x * fade,
     y: pose.position.y + offset.y * fade,
@@ -379,21 +381,21 @@ function rowOf(record: readonly Stamp[], time: number, lap: number, distanceM: n
     upX: pose.up.x, upY: pose.up.y, upZ: pose.up.z,
     forwardX: pose.forward.x, forwardY: pose.forward.y, forwardZ: pose.forward.z,
     kmh: stats.speedKmh, distance: distanceM, lap,
-    wall: 0, boost: boosterState(stamp.status) ? 1 : 0,
+    wall: 0, boost: booster ? 1 : 0,
     vx: stats.velocity.x, vy: stats.velocity.y, vz: stats.velocity.z,
     steering: stats.steering, motorcyclePresentation: 0,
     wheel0: 0, wheel1: 0, wheel2: 0, wheel3: 0,
     rawSteer: stats.steering, tireTransient: 0,
-    boosterState: boosterState(stamp.status),
+    boosterState: booster,
     forwardSpeed: stats.speedKmh,
     instantAccelerationActive: (stamp.status & 32768) !== 0 ? 1 : 0,
     landingSequence: 0, collisionSequence: 0, collisionStrength: 0,
-    visualScaleMode: 0, dualMode: 0,
+    visualScaleMode: 0, dualMode: dual,
     scaleX: 1, scaleY: 1, scaleZ: 1,
     draftCharging: 0, draftCharge: 0, draftBurst: 0, draftMultiplier: 1,
     draftCount: 0, draftCooldownMs: 0,
     drifting: (stamp.status & 128) !== 0 ? 1 : 0,
-    dualBoosterState: dualBoosterState(stamp.status),
+    dualBoosterState: booster === 10 ? 5 : dual === 1 && (booster === 3 || booster === 4) ? 6 : 0,
     landingShockStrength: 0,
   };
   return COLUMNS.map(column => finite(values[column] ?? 0, column));
