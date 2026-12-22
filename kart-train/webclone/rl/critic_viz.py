@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import time
 from pathlib import Path
 from typing import Any
 
@@ -192,21 +193,32 @@ def extract_policy_critic_meta(policy: Any) -> dict[str, Any]:
         ):
             mu_t = policy.critic_popart_mean.detach().float().cpu()
             sd_t = policy.critic_popart_std.detach().float().cpu().clamp_min(1e-2)
+            base_sigma = float(meta["critic_sigma"])
             # Twin critic primary display uses V_long (index 1).
             mu_val = float(mu_t[1].item()) if (is_twin and mu_t.numel() >= 2) else float(mu_t.reshape(-1)[0].item())
             sd_val = float(sd_t[1].item()) if (is_twin and sd_t.numel() >= 2) else float(sd_t.reshape(-1)[0].item())
             edges = (mu_val + sd_val * z_edges).tolist()
             centers = (mu_val + sd_val * z_centers).tolist()
-            meta["critic_sigma"] = round(float(meta["critic_sigma"]) * sd_val, 4)
+            meta["critic_sigma"] = round(base_sigma * sd_val, 4)
             meta["critic_z_vmin"] = round(float(z_edges[0].item()), 4)
             meta["critic_z_vmax"] = round(float(z_edges[-1].item()), 4)
             meta["critic_popart_mean"] = _round_list(mu_t.reshape(-1).tolist(), 4) if is_twin else round(mu_val, 4)
             meta["critic_popart_std"] = _round_list(sd_t.reshape(-1).tolist(), 4) if is_twin else round(sd_val, 4)
+            if is_twin and mu_t.numel() >= 2 and sd_t.numel() >= 2:
+                mu_s = float(mu_t[0].item())
+                sd_s = float(sd_t[0].item())
+                meta["critic_vmin_short"] = round(mu_s + sd_s * float(z_edges[0].item()), 4)
+                meta["critic_vmax_short"] = round(mu_s + sd_s * float(z_edges[-1].item()), 4)
+                meta["critic_sigma_short"] = round(base_sigma * sd_s, 4)
             if hasattr(policy, "critic_popart_updates"):
                 meta["critic_popart_updates"] = int(round(float(policy.critic_popart_updates.detach().float().cpu().item())))
         else:
             edges = z_edges.tolist()
             centers = z_centers.tolist()
+            if is_twin and edges:
+                meta["critic_vmin_short"] = round(float(edges[0]), 4)
+                meta["critic_vmax_short"] = round(float(edges[-1]), 4)
+                meta["critic_sigma_short"] = round(float(meta["critic_sigma"]), 4)
         if edges:
             meta["critic_vmin"] = round(float(edges[0]), 4)
             meta["critic_vmax"] = round(float(edges[-1]), 4)
@@ -270,16 +282,28 @@ def build_critic_trace(
     merged_steps: list[dict[str, Any]] = []
     abs_errors: list[float] = []
     abs_errors_short: list[float] = []
+    errors: list[float] = []
+    errors_short: list[float] = []
     stds: list[float] = []
+    stds_short: list[float] = []
+    entropies: list[float] = []
+    tail_errors: list[float] = []
+    tail_errors_short: list[float] = []
+    finite_norm_returns_short: list[float] = []
     for i, rec in enumerate(step_records):
         pose = pose_ticks[i] if i < len(pose_ticks) else {}
         pred_v = float(rec.get("pred_value", 0.0))
         pred_s = float(rec.get("pred_std", 0.0))
+        pred_e = float(rec.get("pred_entropy", 0.0))
         norm_r = float(norm_returns[i])
         if math.isfinite(pred_v) and math.isfinite(norm_r):
-            abs_errors.append(abs(pred_v - norm_r))
+            err = pred_v - norm_r
+            errors.append(err)
+            abs_errors.append(abs(err))
         if math.isfinite(pred_s):
             stds.append(pred_s)
+        if math.isfinite(pred_e):
+            entropies.append(pred_e)
 
         row: dict[str, Any] = {
             "step": i + 1,
@@ -296,20 +320,28 @@ def build_critic_trace(
             "normalized_return": _safe_round(norm_r, 4),
             "pred_value": _safe_round(pred_v, 4),
             "pred_std": _safe_round(pred_s, 4),
-            "pred_entropy": _safe_round(rec.get("pred_entropy", 0.0), 4),
+            "pred_entropy": _safe_round(pred_e, 4),
         }
         if is_twin and raw_returns_short is not None and norm_returns_short is not None:
+            norm_rs = float(norm_returns_short[i])
             row["discounted_return_short"] = _safe_round(raw_returns_short[i], 4)
-            row["normalized_return_short"] = _safe_round(norm_returns_short[i], 4)
+            row["normalized_return_short"] = _safe_round(norm_rs, 4)
+            if math.isfinite(norm_rs):
+                finite_norm_returns_short.append(norm_rs)
         if "pred_value_short" in rec:
             pvs = float(rec["pred_value_short"])
             row["pred_value_short"] = _safe_round(pvs, 4)
             row["pred_value_long"] = _safe_round(rec["pred_value_long"], 4)
             if is_twin and norm_returns_short is not None and math.isfinite(pvs) and math.isfinite(norm_returns_short[i]):
-                abs_errors_short.append(abs(pvs - float(norm_returns_short[i])))
+                err_s = pvs - float(norm_returns_short[i])
+                errors_short.append(err_s)
+                abs_errors_short.append(abs(err_s))
         if "pred_std_short" in rec:
-            row["pred_std_short"] = _safe_round(rec["pred_std_short"], 4)
+            pss = float(rec["pred_std_short"])
+            row["pred_std_short"] = _safe_round(pss, 4)
             row["pred_std_long"] = _safe_round(rec["pred_std_long"], 4)
+            if is_twin and math.isfinite(pss):
+                stds_short.append(pss)
         for axis_key in ("r", "u", "f"):
             vec = pose.get(axis_key)
             if isinstance(vec, list) and len(vec) == 3:
@@ -318,17 +350,103 @@ def build_critic_trace(
             row["probs"] = _sanitize_json(rec["probs"])
         merged_steps.append(row)
 
+    # Finish tail: last 100m by progress_m when outcome=="finished" (if finite progress exists), else last min(200, n) ticks.
+    outcome_str = str(meta.get("outcome") or "").lower()
+    if n > 0 and outcome_str == "finished":
+        finite_progs = [
+            float(s["progress_m"])
+            for s in merged_steps
+            if s.get("progress_m") is not None and math.isfinite(float(s["progress_m"]))
+        ]
+        if finite_progs:
+            prog_cutoff = max(finite_progs) - 100.0
+            tail_indices = [
+                i for i, s in enumerate(merged_steps)
+                if s.get("progress_m") is not None and float(s["progress_m"]) >= prog_cutoff
+            ]
+        else:
+            tail_indices = list(range(max(0, n - 200), n))
+    else:
+        tail_indices = list(range(max(0, n - 200), n))
+
+    for i in tail_indices:
+        rec = step_records[i]
+        pred_v = float(rec.get("pred_value", 0.0))
+        norm_r = float(norm_returns[i])
+        if math.isfinite(pred_v) and math.isfinite(norm_r):
+            tail_errors.append(pred_v - norm_r)
+        if is_twin and norm_returns_short is not None and "pred_value_short" in rec:
+            pvs = float(rec["pred_value_short"])
+            norm_rs = float(norm_returns_short[i])
+            if math.isfinite(pvs) and math.isfinite(norm_rs):
+                tail_errors_short.append(pvs - norm_rs)
+
+    def _z_stats(values: list[float], mu: float | None, sd: float | None, z_lo: float | None, z_hi: float | None) -> tuple[float | None, float | None, float | None, float | None]:
+        if not values or mu is None or sd is None or z_lo is None or z_hi is None:
+            return None, None, None, None
+        if not (math.isfinite(mu) and math.isfinite(sd) and sd > 0.0 and math.isfinite(z_lo) and math.isfinite(z_hi)):
+            return None, None, None, None
+        zs = [(v - mu) / sd for v in values if math.isfinite(v)]
+        if not zs:
+            return None, None, None, None
+        cnt = len(zs)
+        low_pct = 100.0 * sum(1 for z in zs if z < z_lo) / cnt
+        high_pct = 100.0 * sum(1 for z in zs if z > z_hi) / cnt
+        return _safe_round(min(zs), 4), _safe_round(max(zs), 4), _safe_round(low_pct, 4), _safe_round(high_pct, 4)
+
+    def _head_popart(head_idx: int) -> tuple[float | None, float | None]:
+        p_mu = meta.get("critic_popart_mean")
+        p_sd = meta.get("critic_popart_std")
+        if isinstance(p_mu, (list, tuple)) and isinstance(p_sd, (list, tuple)):
+            if len(p_mu) > head_idx and len(p_sd) > head_idx:
+                return float(p_mu[head_idx]), float(p_sd[head_idx])
+            return None, None
+        if head_idx == 0 and isinstance(p_mu, (int, float)) and isinstance(p_sd, (int, float)):
+            return float(p_mu), float(p_sd)
+        return None, None
+
+    z_vmin_meta = meta.get("critic_z_vmin")
+    z_vmax_meta = meta.get("critic_z_vmax")
+    z_lo = float(z_vmin_meta) if isinstance(z_vmin_meta, (int, float)) else None
+    z_hi = float(z_vmax_meta) if isinstance(z_vmax_meta, (int, float)) else None
+    mu_l, sd_l = _head_popart(1 if is_twin else 0)
+
     finite_norm_returns = [x for x in norm_returns if math.isfinite(x)]
-    summary = {
+    z_min, z_max, clip_low_pct, clip_high_pct = _z_stats(finite_norm_returns, mu_l, sd_l, z_lo, z_hi)
+    summary: dict[str, Any] = {
         "steps": n,
         "has_xy": any(s["x"] is not None and s["y"] is not None for s in merged_steps),
-        "mean_abs_error": round(sum(abs_errors) / len(abs_errors), 4) if abs_errors else None,
-        **({"mean_abs_error_short": round(sum(abs_errors_short) / len(abs_errors_short), 4)} if abs_errors_short else {}),
-        "mean_pred_std": round(sum(stds) / len(stds), 4) if stds else None,
-        "max_pred_std": round(max(stds), 4) if stds else None,
-        "min_norm_return": round(min(finite_norm_returns), 4) if finite_norm_returns else None,
-        "max_norm_return": round(max(finite_norm_returns), 4) if finite_norm_returns else None,
+        "mean_abs_error": _safe_round(sum(abs_errors) / len(abs_errors), 4) if abs_errors else None,
+        **({"mean_abs_error_short": _safe_round(sum(abs_errors_short) / len(abs_errors_short), 4)} if abs_errors_short else {}),
+        "mean_pred_std": _safe_round(sum(stds) / len(stds), 4) if stds else None,
+        "max_pred_std": _safe_round(max(stds), 4) if stds else None,
+        "min_norm_return": _safe_round(min(finite_norm_returns), 4) if finite_norm_returns else None,
+        "max_norm_return": _safe_round(max(finite_norm_returns), 4) if finite_norm_returns else None,
+        "mean_bias": _safe_round(sum(errors) / len(errors), 4) if errors else None,
+        "rmse": _safe_round(math.sqrt(sum(e * e for e in errors) / len(errors)), 4) if errors else None,
+        "z_min": z_min,
+        "z_max": z_max,
+        "clip_low_pct": clip_low_pct,
+        "clip_high_pct": clip_high_pct,
+        "mean_pred_entropy": _safe_round(sum(entropies) / len(entropies), 4) if entropies else None,
+        "finish_bias": _safe_round(sum(tail_errors) / len(tail_errors), 4) if tail_errors else None,
     }
+    if is_twin:
+        mu_s, sd_s = _head_popart(0)
+        zs_min, zs_max, clip_low_s, clip_high_s = _z_stats(finite_norm_returns_short, mu_s, sd_s, z_lo, z_hi)
+        summary.update({
+            "mean_bias_short": _safe_round(sum(errors_short) / len(errors_short), 4) if errors_short else None,
+            "rmse_short": _safe_round(math.sqrt(sum(e * e for e in errors_short) / len(errors_short)), 4) if errors_short else None,
+            "mean_pred_std_short": _safe_round(sum(stds_short) / len(stds_short), 4) if stds_short else None,
+            "max_pred_std_short": _safe_round(max(stds_short), 4) if stds_short else None,
+            "min_norm_return_short": _safe_round(min(finite_norm_returns_short), 4) if finite_norm_returns_short else None,
+            "max_norm_return_short": _safe_round(max(finite_norm_returns_short), 4) if finite_norm_returns_short else None,
+            "z_min_short": zs_min,
+            "z_max_short": zs_max,
+            "clip_low_pct_short": clip_low_s,
+            "clip_high_pct_short": clip_high_s,
+            "finish_bias_short": _safe_round(sum(tail_errors_short) / len(tail_errors_short), 4) if tail_errors_short else None,
+        })
 
     return {
         "format": "kart-critic-trace-v1",
@@ -344,6 +462,40 @@ def build_critic_trace(
     }
 
 
+def append_critic_history(
+    history_path: Path,
+    trace: dict[str, Any],
+    *,
+    extra: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Append one compact critic-eval summary record to JSONL and return it."""
+    meta_in = trace.get("meta") if isinstance(trace.get("meta"), dict) else {}
+    summary_in = trace.get("summary") if isinstance(trace.get("summary"), dict) else {}
+    meta_keep = {
+        k: meta_in[k]
+        for k in (
+            "critic_loss", "critic_bins", "twin_critic",
+            "critic_z_vmin", "critic_z_vmax",
+            "critic_popart_mean", "critic_popart_std", "critic_popart_updates",
+            "critic_vmin", "critic_vmax", "critic_sigma",
+            "critic_vmin_short", "critic_vmax_short", "critic_sigma_short",
+            "gamma", "gamma_short", "ret_std",
+            "track", "arch", "outcome", "seconds", "progress_m", "round",
+        )
+        if k in meta_in
+    }
+    rec = _sanitize_json({
+        "ts": time.strftime("%Y-%m-%d %H:%M:%S"),
+        **(extra or {}),
+        "meta": meta_keep,
+        "summary": summary_in,
+    })
+    history_path.parent.mkdir(parents=True, exist_ok=True)
+    with history_path.open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps(rec, ensure_ascii=False, separators=(",", ":"), allow_nan=False) + "\n")
+    return rec
+
+
 def save_critic_trace_and_report(
     trace_path: Path,
     pose_path: Path | None,
@@ -353,6 +505,8 @@ def save_critic_trace_and_report(
     gamma: float = 0.99,
     gamma_short: float = 0.995,
     ret_std: float = 1.0,
+    history_path: Path | None = None,
+    history_extra: dict[str, Any] | None = None,
 ) -> tuple[Path, Path]:
     """Write trace JSON and companion interactive HTML report; returns (json_path, html_path)."""
     trace = build_critic_trace(pose_path, step_records, meta, gamma=gamma, gamma_short=gamma_short, ret_std=ret_std)
@@ -363,6 +517,8 @@ def save_critic_trace_and_report(
 
     html_path = trace_path.with_suffix(".html")
     render_critic_trace_html(trace, html_path)
+    if history_path is not None:
+        append_critic_history(history_path, trace, extra=history_extra)
     return trace_path, html_path
 
 

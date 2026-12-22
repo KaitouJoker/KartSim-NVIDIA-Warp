@@ -226,6 +226,12 @@ async function downloadKeys(button) {
   }
 }
 
+function localTimestamp() {
+  const d = new Date();
+  const p = n => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}_${p(d.getHours())}-${p(d.getMinutes())}-${p(d.getSeconds())}`;
+}
+
 /** Export the latest critic heatmap summary + full per-tick trace JSON for a job in one click. */
 async function downloadCriticData(button, jobOverride = "") {
   const job = jobOverride || button?.dataset?.job || button?.dataset?.jobHmExport || "";
@@ -245,7 +251,7 @@ async function downloadCriticData(button, jobOverride = "") {
     const url = URL.createObjectURL(await response.blob());
     const link = document.createElement("a");
     link.href = url;
-    link.download = response.headers.get("Content-Disposition")?.match(/filename="([^"]+)"/)?.[1] || `${job}-critic-data.json`;
+    link.download = response.headers.get("Content-Disposition")?.match(/filename="([^"]+)"/)?.[1] || `${job}-critic-data-${localTimestamp()}.json`;
     document.body.append(link);
     link.click();
     link.remove();

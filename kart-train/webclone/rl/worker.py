@@ -27,7 +27,7 @@ import zipfile
 from pathlib import Path
 
 UPLOADS = (
-    "log.txt", "progress.csv", "config.json", "cohort_spec.json", "metrics.jsonl", "manifest.json",
+    "log.txt", "progress.csv", "config.json", "cohort_spec.json", "metrics.jsonl", "critic_history.jsonl", "manifest.json",
     "best.pt", "last.pt", "eval.pt", "farthest.pt", "best_lora.pt", "last_lora.pt",
     "best.ksv", "best_fingering.json",
 )
@@ -539,7 +539,7 @@ class Training:
         for base_dir in (run, run / "output"):
             for folder, suffix in (("records", ".ksv"), ("records", ".json")):
                 for path in sorted((base_dir / folder).glob(f"*{suffix}")):
-                    if path.name.startswith("."):
+                    if path.name.startswith(".") or path.name.endswith(".tmp.json"):
                         continue
                     name = f"{folder}/{path.name}"
                     stamp = (path.stat().st_mtime_ns, path.stat().st_size)

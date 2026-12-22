@@ -44,7 +44,7 @@ import race_options
 import virtual_walls
 import warp_backend
 from action_space import HEADS, checkpoint_heads, encode_actions, policy_weights, observation_weights
-from pro_model import POPART_RESET_MODES, resolve_popart_reset
+from pro_model import POPART_RESET_MODES, popart_diagnostics, resolve_popart_reset
 
 HERE = Path(__file__).resolve().parent
 # A packed copy (farm/pack) keeps the bundled env server, tracks and kart parameters next to this file
@@ -1660,6 +1660,14 @@ def main():
             })
 
     csv_path = out / "progress.csv"
+    critic_history_path = out / "critic_history.jsonl"
+    if not args.resume:
+        try:
+            critic_history_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+    run_source = "resume" if args.resume else ("init" if args.init else "fresh")
+    init_name = Path(args.init).name if (not args.resume and args.init) else None
     new_csv = not csv_path.exists()
     csv_file = csv_path.open("a", newline="")
     log = csv.writer(csv_file)
@@ -2096,7 +2104,30 @@ def main():
                     eval_pol = actor if split else policy
                     trace_meta = {"track": args.map, "kart": int(args.kart), "arch": "mlp_82", "round": state["rounds"], "outcome": det[0], "seconds": det[1], "progress_m": det[2], **critic_viz.extract_policy_critic_meta(eval_pol)}
                     latest_json = out / "records" / "latest-critic-trace.json"
-                    j_path, h_path = critic_viz.save_critic_trace_and_report(latest_json, pose_tmp if pose_tmp.is_file() else None, trace_steps, trace_meta, gamma=args.gamma, ret_std=1.0 if is_popart_hl else math.sqrt(max(float(state.get("ret_var", 1.0)), 1e-8)))
+                    _popart_diag = popart_diagnostics(policy, clip_rate=getattr(policy, "_last_popart_clip_rate", None)) if is_popart_hl else None
+                    _h_extra = {
+                        "round": state["rounds"],
+                        "hours": round(hours, 4),
+                        "steps": state["steps"],
+                        "source": run_source,
+                        **({"init": init_name} if init_name else {}),
+                        "outcome": det[0],
+                        "seconds": round(det[1], 3),
+                        "progress_m": round(det[2], 1),
+                        "improved": improved,
+                        "best": state["best"],
+                        **({"popart_batch": _popart_diag} if _popart_diag else {}),
+                    }
+                    j_path, h_path = critic_viz.save_critic_trace_and_report(
+                        latest_json,
+                        pose_tmp if pose_tmp.is_file() else None,
+                        trace_steps,
+                        trace_meta,
+                        gamma=args.gamma,
+                        ret_std=1.0 if is_popart_hl else math.sqrt(max(float(state.get("ret_var", 1.0)), 1e-8)),
+                        history_path=critic_history_path,
+                        history_extra=_h_extra,
+                    )
                     if improved:
                         best_stem = f"{state['rounds']:05d}-{det[1]:.3f}s-critic-trace"
                         shutil.copyfile(j_path, out / "records" / f"{best_stem}.json")

@@ -554,6 +554,14 @@ def job_heatmap_range(name, job=None):
     return cached(("job_heatmap_range", name, str(path)), stamp(path), read)
 
 
+def _finite_float(val):
+    try:
+        out = float(val)
+    except (TypeError, ValueError):
+        return None
+    return out if math.isfinite(out) else None
+
+
 def job_heatmap_summary(name, job=None, include_probs=False):
     """Aggregate the latest *-critic-trace.json of a training job by track section."""
     path = _find_latest_job_critic_trace(name, job=job)
@@ -570,11 +578,36 @@ def job_heatmap_summary(name, job=None, include_probs=False):
     if not steps:
         return None
 
+    z_vmin = _finite_float(meta.get("critic_z_vmin"))
+    z_vmax = _finite_float(meta.get("critic_z_vmax"))
+    popart_updates_raw = meta.get("critic_popart_updates")
+    try:
+        popart_updates = int(popart_updates_raw) if popart_updates_raw is not None else None
+    except (TypeError, ValueError):
+        popart_updates = None
+    popart_mean = meta.get("critic_popart_mean") if isinstance(meta.get("critic_popart_mean"), list) else []
+    popart_std = meta.get("critic_popart_std") if isinstance(meta.get("critic_popart_std"), list) else []
+    pm_short = ps_short = pm_long = ps_long = None
+    if len(popart_mean) >= 2 and len(popart_std) >= 2:
+        pm_short = _finite_float(popart_mean[0])
+        ps_short = _finite_float(popart_std[0])
+        pm_long = _finite_float(popart_mean[1])
+        ps_long = _finite_float(popart_std[1])
+    elif len(popart_mean) == 1 and len(popart_std) == 1:
+        pm_long = _finite_float(popart_mean[0])
+        ps_long = _finite_float(popart_std[0])
+    s_vmin = (pm_short + z_vmin * ps_short) if (pm_short is not None and ps_short is not None and z_vmin is not None) else None
+    s_vmax = (pm_short + z_vmax * ps_short) if (pm_short is not None and ps_short is not None and z_vmax is not None) else None
+
     buckets = {}
     order = []
     tot_v = tot_g = tot_std = tot_err = tot_spd = 0.0
     max_err = 0.0
     tot_walls = 0
+    s_tot_err = s_tot_bias = 0.0
+    s_min_pred = s_max_pred = s_min_ret = s_max_ret = None
+    s_clip_low = s_clip_high = 0
+    short_rows = []
     for s in steps:
         if not isinstance(s, dict):
             continue
@@ -597,6 +630,26 @@ def job_heatmap_summary(name, job=None, include_probs=False):
         tot_spd += float(s.get("speed_kmh") or 0.0)
         if s.get("wall"):
             tot_walls += 1
+        vs = _finite_float(s.get("pred_value_short"))
+        gs = _finite_float(s.get("normalized_return_short"))
+        if vs is not None and gs is not None:
+            diff = vs - gs
+            s_tot_err += abs(diff)
+            s_tot_bias += diff
+            if s_min_pred is None or vs < s_min_pred:
+                s_min_pred = vs
+            if s_max_pred is None or vs > s_max_pred:
+                s_max_pred = vs
+            if s_min_ret is None or gs < s_min_ret:
+                s_min_ret = gs
+            if s_max_ret is None or gs > s_max_ret:
+                s_max_ret = gs
+            if s_vmin is not None and gs <= s_vmin:
+                s_clip_low += 1
+            if s_vmax is not None and gs >= s_vmax:
+                s_clip_high += 1
+            prog = _finite_float(s.get("progress_m"))
+            short_rows.append((prog if prog is not None else 0.0, diff))
 
     total_n = max(1, len(steps))
     sections = []
@@ -606,6 +659,8 @@ def job_heatmap_summary(name, job=None, include_probs=False):
         sv = sg = ss = se = ssp = 0.0
         ms = 0.0
         sw = 0
+        s_se = s_sb = 0.0
+        s_n = 0
         prob_sum = None
         for s in arr:
             v = float(s.get("pred_value") or 0.0)
@@ -620,6 +675,13 @@ def job_heatmap_summary(name, job=None, include_probs=False):
             ssp += float(s.get("speed_kmh") or 0.0)
             if s.get("wall"):
                 sw += 1
+            vs = _finite_float(s.get("pred_value_short"))
+            gs = _finite_float(s.get("normalized_return_short"))
+            if vs is not None and gs is not None:
+                diff = vs - gs
+                s_se += abs(diff)
+                s_sb += diff
+                s_n += 1
             if include_probs and isinstance(s.get("probs"), list) and s["probs"]:
                 if prob_sum is None:
                     prob_sum = [0.0] * len(s["probs"])
@@ -638,6 +700,9 @@ def job_heatmap_summary(name, job=None, include_probs=False):
             "speedKmh": round(ssp / n, 1),
             "walls": sw,
         }
+        if s_n > 0:
+            entry["shortAbsError"] = round(s_se / s_n, 3)
+            entry["shortBias"] = round(s_sb / s_n, 3)
         if include_probs and prob_sum is not None:
             entry["probs"] = [round(p / n, 5) for p in prob_sum]
         sections.append(entry)
@@ -654,7 +719,7 @@ def job_heatmap_summary(name, job=None, include_probs=False):
         round_num = int(round_val) if round_val is not None else None
     except (TypeError, ValueError):
         round_num = None
-    return {
+    out = {
         "traceFile": path.name,
         "mtime": round(path.stat().st_mtime, 3),
         "round": round_num,
@@ -683,6 +748,46 @@ def job_heatmap_summary(name, job=None, include_probs=False):
         "wallSections": wall_secs,
         "sections": sections if include_probs else [compact_row(r) for r in sections],
     }
+    if z_vmin is not None:
+        out["criticZVmin"] = z_vmin
+    if z_vmax is not None:
+        out["criticZVmax"] = z_vmax
+    if popart_updates is not None:
+        out["popartUpdates"] = popart_updates
+    if pm_long is not None:
+        out["popartMeanLong"] = round(pm_long, 4)
+    if ps_long is not None:
+        out["popartStdLong"] = round(ps_long, 4)
+    if short_rows:
+        sn = len(short_rows)
+        if pm_short is not None:
+            out["popartMeanShort"] = round(pm_short, 4)
+        if ps_short is not None:
+            out["popartStdShort"] = round(ps_short, 4)
+        if s_vmin is not None:
+            out["criticVminShort"] = round(s_vmin, 4)
+        if s_vmax is not None:
+            out["criticVmaxShort"] = round(s_vmax, 4)
+        out["shortAbsError"] = round(s_tot_err / sn, 4)
+        out["shortBias"] = round(s_tot_bias / sn, 4)
+        out["shortMinPred"] = round(s_min_pred, 4)
+        out["shortMaxPred"] = round(s_max_pred, 4)
+        out["shortMinReturn"] = round(s_min_ret, 4)
+        out["shortMaxReturn"] = round(s_max_ret, 4)
+        if s_vmin is not None:
+            out["shortClipLowPct"] = round(100.0 * s_clip_low / sn, 2)
+        if s_vmax is not None:
+            out["shortClipHighPct"] = round(100.0 * s_clip_high / sn, 2)
+        outcome_str = str(meta.get("outcome") or "").lower()
+        if outcome_str == "finished":
+            max_prog = max(p for p, _ in short_rows)
+            tail = [diff for p, diff in short_rows if p >= max_prog - 100.0]
+            if not tail:
+                tail = [diff for _, diff in short_rows[-min(200, sn):]]
+        else:
+            tail = [diff for _, diff in short_rows[-min(200, sn):]]
+        out["shortFinishBias"] = round(sum(tail) / len(tail), 4)
+    return out
 
 
 def resolve_critic_trace(rel_path):
@@ -3466,16 +3571,49 @@ def coach():
         return COACH
 
 
-def coach_job_settings(job):
+_COACH_CONFIG_KEYS = {
+    "--critic-loss": "critic_loss",
+    "--critic-bins": "critic_bins",
+    "--critic-vmin": "critic_vmin",
+    "--critic-vmax": "critic_vmax",
+    "--critic-sigma-ratio": "critic_sigma_ratio",
+}
+
+
+def coach_job_settings(job, name=None):
     """({setting: value} a job ran with, the switches it had on), of what the coach may change."""
     continuing = bool(newmap.option(job, "--init"))
+    job_name = name or (job.get("name") if isinstance(job, dict) else "")
+    cfg = {}
+    if job_name:
+        try:
+            cfg_path = model_store.output_path(job_name, "config.json", runs_dir=farm.RUNS)
+            if cfg_path.is_file():
+                loaded = json.loads(cfg_path.read_text("utf-8"))
+                if isinstance(loaded, dict):
+                    cfg = loaded
+        except (OSError, ValueError):
+            cfg = {}
+    critic_loss = str(cfg.get("critic_loss") or newmap.option(job, "--critic-loss", "mse") or "mse")
     settings = {}
     for flag, _, kind, *_ in coach().knobs:
-        standard = newmap.standard(flag, continuing)
+        cfg_key = _COACH_CONFIG_KEYS.get(flag)
+        if cfg_key and cfg.get(cfg_key) is not None:
+            raw = cfg[cfg_key]
+        else:
+            explicit = newmap.option(job, flag, "")
+            if explicit != "":
+                raw = explicit
+            elif critic_loss == "hl_gauss_popart" and flag == "--critic-vmin":
+                raw = -5.0
+            elif critic_loss == "hl_gauss_popart" and flag == "--critic-vmax":
+                raw = 5.0
+            else:
+                raw = newmap.standard(flag, continuing)
         try:
-            settings[flag] = kind(float(newmap.option(job, flag, standard)))
-        except ValueError:
-            settings[flag] = kind(standard)
+            settings[flag] = kind(float(raw))
+        except (TypeError, ValueError):
+            settings[flag] = kind(newmap.standard(flag, continuing))
     return settings, [flag for flag, *_ in coach().switches if flag in job["args"]]
 
 
@@ -3521,7 +3659,7 @@ def coach_gather(name):
             "stage": "처음부터 시작(1단계)" if row["stage"] == 1 else "기존 모델에서 이어서 학습",
             "startedFrom": origin, "status": row["statusText"],
             "trainedHours": row["hours"], "plannedHours": row["planned"]}
-    settings, switches = coach_job_settings(job)
+    settings, switches = coach_job_settings(job, name=name)
 
     def same_setup(other):
         return (other["map"].lower() == row["map"].lower() and other["kart"] == row["kart"]
@@ -3532,7 +3670,7 @@ def coach_gather(name):
                      key=lambda other: data["jobs"][other["name"]].get("submitted", 0))[-COACH_HISTORY:]
     history = []
     for other in earlier:
-        own_settings, own_switches = coach_job_settings(data["jobs"][other["name"]])
+        own_settings, own_switches = coach_job_settings(data["jobs"][other["name"]], name=other["name"])
         history.append({"job": other["name"], "stage": "1단계" if other["stage"] == 1 else "이어서 학습",
                         "criticLoss": newmap.option(data["jobs"][other["name"]], "--critic-loss", "mse"),
                         "startedFrom": other["start"][0] if other.get("start") else None,
@@ -4733,7 +4871,8 @@ class Handler(BaseHTTPRequestHandler):
                 }
                 data = json.dumps(export_payload, ensure_ascii=False, indent=2).encode("utf-8")
                 safe_name = re.sub(r"[^A-Za-z0-9._-]+", "_", job_name).strip("_") or "critic"
-                filename = f"{safe_name}-critic-data.json"
+                ts = time.strftime("%Y-%m-%d_%H-%M-%S", time.localtime())
+                filename = f"{safe_name}-critic-data-{ts}.json"
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json; charset=utf-8")
                 self.send_header("Content-Disposition", f'attachment; filename="{quote(filename, safe="._-")}"')

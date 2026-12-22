@@ -573,10 +573,36 @@ class CohortEnvPool:
             env = slot["env"]
             if self.use_warp:
                 o = env.reset_gpu(force_mode=1)
+                if hasattr(env, "reset_round_stats"):
+                    env.reset_round_stats()
             else:
                 o = torch.from_numpy(env.reset()).to(self.device)
             obs_list.append(o)
         return torch.cat(obs_list, dim=0)
+
+    def drain_round_stats(self) -> dict[str, Any]:
+        """Drain GPU-accumulated episode stats across all active Warp slots once per round."""
+        ep_count = 0
+        outcomes = [0] * 6
+        ep_m_sum = 0.0
+        ep_s_sum = 0.0
+        if self.use_warp:
+            for slot in self.slots:
+                env = slot["env"]
+                if not hasattr(env, "drain_round_stats"):
+                    continue
+                st = env.drain_round_stats()
+                ep_count += int(st["ep_count"])
+                ep_m_sum += float(st["ep_m_sum"])
+                ep_s_sum += float(st["ep_s_sum"])
+                for oi in range(min(6, len(st["outcomes"]))):
+                    outcomes[oi] += int(st["outcomes"][oi])
+        return {
+            "ep_count": ep_count,
+            "outcomes": outcomes,
+            "ep_m_sum": ep_m_sum,
+            "ep_s_sum": ep_s_sum,
+        }
 
     def step_all(self, actions: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, list[dict]]:
         nxt_parts, rew_parts, done_parts, final_parts = [], [], [], []
@@ -636,6 +662,8 @@ def _eval_one_target(
     driver_name: str = "AI",
     round_num: int | None = None,
     ret_std: float = 1.0,
+    history_path: Path | None = None,
+    history_extra: dict[str, Any] | None = None,
 ) -> tuple[str, float, float, str]:
     import train as base
     use_native_obs = (
@@ -742,7 +770,27 @@ def _eval_one_target(
                         t_meta = {"track": entry["track"], "arch": spec.id, "outcome": outcome, "seconds": sec, "progress_m": prog, **({"round": int(round_num)} if round_num is not None else {}), **critic_viz.extract_policy_critic_meta(policy)}
                         eval_gamma = 0.9992 if spec.twin_critic else float(getattr(args, "gamma", 0.997))
                         eval_ret_std = 1.0 if spec.is_foundation else max(float(ret_std), 1e-4)
-                        critic_viz.save_critic_trace_and_report(trace_path, pose_tmp if (pose_tmp is not None and pose_tmp.is_file()) else None, trace_steps, t_meta, gamma=eval_gamma, ret_std=eval_ret_std)
+                        h_extra = None
+                        if history_path is not None:
+                            h_extra = dict(history_extra or {})
+                            h_extra.setdefault("outcome", outcome)
+                            h_extra.setdefault("seconds", round(sec, 3))
+                            h_extra.setdefault("progress_m", round(prog, 1))
+                            if "prev_best" in h_extra:
+                                _pb = h_extra.pop("prev_best")
+                                _imp = outcome == "finished" and (_pb is None or sec < _pb)
+                                h_extra["improved"] = _imp
+                                h_extra["best"] = round(sec, 3) if _imp else _pb
+                        critic_viz.save_critic_trace_and_report(
+                            trace_path,
+                            pose_tmp if (pose_tmp is not None and pose_tmp.is_file()) else None,
+                            trace_steps,
+                            t_meta,
+                            gamma=eval_gamma,
+                            ret_std=eval_ret_std,
+                            history_path=history_path,
+                            history_extra=h_extra,
+                        )
                     except Exception as error:
                         print(f"WARNING critic trace not saved: {error}", flush=True)
                 return outcome, sec, prog, did
@@ -1166,6 +1214,10 @@ def main(args=None) -> None:
                     stale_p.unlink(missing_ok=True)
                 except OSError:
                     pass
+        try:
+            (out_dir / "critic_history.jsonl").unlink(missing_ok=True)
+        except OSError:
+            pass
 
     # Build policy and optionally load base weights + inject LoRA
     policy = model_registry.build_policy(arch, heads=heads, **critic_cfg).to(device)
@@ -1396,6 +1448,16 @@ def main(args=None) -> None:
             "entropy", "kl", "value_loss", "race_outcome", "race_s", "race_m", "best_s",
         ])
     metrics_path = out_dir / "metrics.jsonl"
+    critic_history_path = out_dir / "critic_history.jsonl"
+    if resume_path is not None:
+        run_source = "resume"
+        init_name: str | None = None
+    elif getattr(args, "init", ""):
+        run_source = "init"
+        init_name = Path(str(args.init)).name
+    else:
+        run_source = "fresh"
+        init_name = None
 
     state: dict[str, Any] = {
         "steps": 0,
@@ -2154,9 +2216,20 @@ def main(args=None) -> None:
             round_s = max(1e-6, time.time() - round_start)
             fps = T * B / round_s
             hours = (time.time() - started) / 3600.0
-            mean_ep_m = float(np.mean(ep_m)) if ep_m else 0.0
-            speed = float(np.sum(ep_m) / max(np.sum(ep_s), 1e-6)) if ep_m else 0.0
-            episodes = max(1, len(ep_m))
+            if pool.use_warp:
+                w_stats = pool.drain_round_stats()
+                ep_count = int(w_stats["ep_count"])
+                ep_m_sum = float(w_stats["ep_m_sum"])
+                ep_s_sum = float(w_stats["ep_s_sum"])
+                for oi in range(min(6, len(w_stats["outcomes"]))):
+                    outcomes[oi] += int(w_stats["outcomes"][oi])
+            else:
+                ep_count = len(ep_m)
+                ep_m_sum = float(np.sum(ep_m)) if ep_m else 0.0
+                ep_s_sum = float(np.sum(ep_s)) if ep_s else 0.0
+            mean_ep_m = ep_m_sum / ep_count if ep_count > 0 else 0.0
+            speed = ep_m_sum / max(ep_s_sum, 1e-6) if ep_count > 0 else 0.0
+            episodes = max(1, ep_count)
             avg_ent = float(np.mean(entropies)) if entropies else 0.0
             avg_kl = float(np.mean(kls)) if kls else 0.0
             avg_vl = float(np.mean(v_losses)) if v_losses else 0.0
@@ -2187,10 +2260,24 @@ def main(args=None) -> None:
                     pending_traj = records_path / f".pending-{state['rounds']}-fingering.json"
                     latest_trace = records_path / "latest-critic-trace.json"
                     eval_ret_std = 1.0 if (spec.is_foundation or is_popart_hl) else math.sqrt(max(float(state.get("ret_var", 1.0)), 1e-8))
+                    _popart_diag = popart_diagnostics(policy, clip_rate=locals().get("popart_clip_rate")) if is_popart_hl else None
+                    _h_extra = {
+                        "round": state["rounds"],
+                        "hours": round(hours, 4),
+                        "steps": state["steps"],
+                        "source": run_source,
+                        **({"init": init_name} if init_name else {}),
+                        "mode": train_mode,
+                        "target": entries[0]["key"],
+                        "prev_best": state["best"],
+                        **({"popart_batch": _popart_diag} if _popart_diag else {}),
+                    }
                     outcome, sec, prog, did = _eval_one_target(
                         policy, spec, entries[0], device, args,
                         ksv_path=pending_ksv, traj_path=pending_traj, trace_path=latest_trace, driver_name=f"R{state['rounds']}", round_num=state["rounds"],
                         ret_std=eval_ret_std,
+                        history_path=critic_history_path,
+                        history_extra=_h_extra,
                     )
                     improved = outcome == "finished" and (state["best"] is None or sec < state["best"])
                     if improved:
@@ -2222,7 +2309,6 @@ def main(args=None) -> None:
                     )
                     row += [outcome, f"{sec:.2f}", f"{prog:.0f}", state["best"] or ""]
                     line += f"\nRACE round={state['rounds']} hours={hours:.2f} {outcome} {sec:.2f} s ({prog:.0f} m) {did} | best={state['best']}"
-                    _popart_diag = popart_diagnostics(policy, clip_rate=locals().get("popart_clip_rate")) if is_popart_hl else None
                     with metrics_path.open("a", encoding="utf-8") as mf:
                         mf.write(json.dumps({
                             "round": state["rounds"], "hours": round(hours, 4), "mode": train_mode,

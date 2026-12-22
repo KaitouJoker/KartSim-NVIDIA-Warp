@@ -571,6 +571,38 @@ class WarpKartVecEnv:
             self.tail_t.cpu().numpy().copy(),
         )
 
+    def reset_round_stats(self) -> None:
+        """Zero GPU-accumulated episode outcome/distance/time counters."""
+        if self.torch_device.type == "cuda":
+            torch.cuda.current_stream(self.torch_device).synchronize()
+        else:
+            wp.synchronize()
+        self.rl.stat_ep_count.zero_()
+        self.rl.stat_outcomes.zero_()
+        self.rl.stat_ep_m_sum.zero_()
+        self.rl.stat_ep_s_sum.zero_()
+
+    def drain_round_stats(self) -> dict[str, Any]:
+        """Read and reset GPU-accumulated episode outcome/distance/time counters (call once per round)."""
+        if self.torch_device.type == "cuda":
+            torch.cuda.current_stream(self.torch_device).synchronize()
+        else:
+            wp.synchronize()
+        ep_count = int(self.rl.stat_ep_count.numpy()[0])
+        outcomes = [int(x) for x in self.rl.stat_outcomes.numpy().tolist()]
+        ep_m_sum = float(self.rl.stat_ep_m_sum.numpy()[0])
+        ep_s_sum = float(self.rl.stat_ep_s_sum.numpy()[0])
+        self.rl.stat_ep_count.zero_()
+        self.rl.stat_outcomes.zero_()
+        self.rl.stat_ep_m_sum.zero_()
+        self.rl.stat_ep_s_sum.zero_()
+        return {
+            "ep_count": ep_count,
+            "outcomes": outcomes,
+            "ep_m_sum": ep_m_sum,
+            "ep_s_sum": ep_s_sum,
+        }
+
     def close(self) -> None:
         pass
 
