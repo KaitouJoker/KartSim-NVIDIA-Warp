@@ -3065,7 +3065,7 @@ async function refresh() {
       renderChecks();
       setTimeout(refreshEnvironment, 0);
     }
-    if (S.d) { renderTrain(); renderCustom(); }
+    if (taskSetup && S.d) { renderTrain(); renderCustom(); }
     const selectedTrack = taskSetup ? (o.maps.some(m => m.track === track && m.trainable) ? track : o.maps.find(m => m.trainable)?.track) : null;
     const d = selectedTrack ? await get(`/api/map?track=${encodeURIComponent(selectedTrack)}&kart=${kart}&repeat=${taskRepeatNow()}&${raceQuery}`) : null;
     if (stale()) return;

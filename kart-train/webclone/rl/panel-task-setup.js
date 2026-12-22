@@ -546,7 +546,7 @@ function kartBuilds() {
   }
   return S.kartBuilds;
 }
-const kartBuildAble = id => (S.o?.karts || S.staticCatalog?.karts || []).find(row => row.id === id)?.build || null;
+const kartBuildAble = id => (S.o?.karts?.length ? S.o.karts : S.staticCatalog?.karts || []).find(row => row.id === id)?.build || null;
 const kartBuildOf = id => id ? buildCheck(kartBuilds()[id], kartBuildAble(id)) : "";
 // The build of the selected kart: the fourth race setting of every request ("" for the stock kart).
 const taskBuildNow = () => kartBuildOf(S.kart);
