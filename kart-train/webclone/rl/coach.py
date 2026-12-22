@@ -331,9 +331,64 @@ def apply(advice, settings, switches):
     return settings, sorted(switches)
 
 
+def _strip_think(text):
+    """Remove <think>...</think> blocks (and any unclosed trailing <think>) from reasoning-model output."""
+    cleaned = re.sub(r"<think>.*?</think>", "", text or "", flags=re.DOTALL | re.IGNORECASE)
+    idx = cleaned.lower().find("<think>")
+    if idx >= 0:
+        cleaned = cleaned[:idx]
+    return cleaned.strip()
+
+
+def _extract_content(message):
+    """Return (content_text, reasoning_text) from an OpenAI-compatible chat message dict."""
+    if not isinstance(message, dict):
+        return "", ""
+    raw_content = message.get("content")
+    if isinstance(raw_content, str):
+        content = raw_content
+    elif isinstance(raw_content, list):
+        parts = []
+        for item in raw_content:
+            if isinstance(item, str):
+                parts.append(item)
+            elif (isinstance(item, dict)
+                  and item.get("type") in (None, "text", "output_text")
+                  and isinstance(item.get("text"), str)):
+                parts.append(item["text"])
+        content = "\n".join(parts)
+    else:
+        content = ""
+    raw_reasoning = message.get("reasoning_content")
+    if not raw_reasoning:
+        raw_reasoning = message.get("reasoning")
+    reasoning = raw_reasoning if isinstance(raw_reasoning, str) else ""
+    if "<think>" in content.lower():
+        if not reasoning:
+            match = re.search(r"<think>(.*?)(?:</think>|$)", content, flags=re.DOTALL | re.IGNORECASE)
+            if match:
+                reasoning = match.group(1)
+        content = _strip_think(content)
+    return content, reasoning.strip()
+
+
+def _is_empty_json_object(text):
+    """True when text is blank or parses to an empty JSON object (`{}` / `{ }`)."""
+    stripped = _strip_think(text)
+    if not stripped:
+        return True
+    fenced = re.fullmatch(r"```(?:json)?\s*(.*?)\s*```", stripped, flags=re.DOTALL | re.IGNORECASE)
+    candidate = fenced.group(1).strip() if fenced else stripped
+    try:
+        parsed = json.loads(candidate)
+    except ValueError:
+        return False
+    return isinstance(parsed, dict) and not parsed
+
+
 def parse_json(text):
     """The JSON object in a model's reply, with or without a code fence or a sentence around it."""
-    text = (text or "").strip()
+    text = _strip_think(text)
     start, end = text.find("{"), text.rfind("}")
     if start < 0 or end <= start:
         raise CoachError("AI가 약속된 형식으로 응답하지 않았습니다. 다시 시도해 보시고 계속 반복되면 다른 모델로 변경해 주세요.")
@@ -509,27 +564,48 @@ class Coach:
         names = sorted({str(row.get("id")) for row in rows or [] if isinstance(row, dict) and row.get("id")})
         return [name for name in names if MODEL_NAME.fullmatch(name)][:300]
 
-    def chat(self, system, user, timeout=300):
+    def chat(self, system, user, timeout=300, *, json_mode=True):
         """The model's reply to one question, asked for as a JSON object."""
         settings = self.settings()
-        payload = {"model": settings["model"], "response_format": {"type": "json_object"},
+        payload = {"model": settings["model"],
                    "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]}
+        if json_mode:
+            payload["response_format"] = {"type": "json_object"}
+        used_json_mode = json_mode
         try:
             data = self._call("/chat/completions", payload, timeout)
         except CoachError as error:
             # Some models and relays know no JSON mode; the prompt alone asks for JSON too.
-            if error.status != 400:
+            if not used_json_mode or error.status != 400:
                 raise
-            payload.pop("response_format")
+            payload.pop("response_format", None)
+            used_json_mode = False
             data = self._call("/chat/completions", payload, timeout)
-        try:
-            choice = data["choices"][0]
-            content = choice["message"].get("content") or ""
-        except (KeyError, IndexError, TypeError, AttributeError):
-            raise CoachError("AI 서비스의 응답을 해석할 수 없습니다. API 주소가 OpenAI 호환 인터페이스가 아닐 수 있습니다.") from None
+
+        def _parse_choice(resp_data):
+            try:
+                choice = resp_data["choices"][0]
+                message = choice["message"]
+            except (KeyError, IndexError, TypeError, AttributeError):
+                raise CoachError("AI 서비스의 응답을 해석할 수 없습니다. API 주소가 OpenAI 호환 인터페이스가 아닐 수 있습니다.") from None
+            content, reasoning = _extract_content(message)
+            return choice, content, reasoning
+
+        choice, content, reasoning = _parse_choice(data)
+        # Reasoning/thinking local servers (e.g. basalt) can emit `{ }` with 0 thinking tokens when
+        # response_format=json_object constrains token 0; retry once without response_format.
+        if used_json_mode and _is_empty_json_object(content):
+            payload.pop("response_format", None)
+            data = self._call("/chat/completions", payload, timeout)
+            choice, content, reasoning = _parse_choice(data)
+
         if not content.strip():
             if choice.get("finish_reason") == "length":
+                if reasoning:
+                    raise CoachError("AI가 사고 과정(reasoning)으로 응답 길이 한도를 모두 사용해 최종 답변을 출력하지 못했습니다. 다시 시도해 보시고 계속 반복되면 다른 모델로 변경해 주세요.")
                 raise CoachError("AI 응답이 너무 길어 중간에 잘렸습니다. 다시 시도해 보시고 계속 반복되면 다른 모델로 변경해 주세요.")
+            if reasoning:
+                raise CoachError("AI가 사고 과정(reasoning)만 반환하고 최종 답변을 비워 두었습니다. 다시 시도해 보시고 계속 반복되면 다른 모델로 변경해 주세요.")
             raise CoachError("이번에 AI가 내용을 반환하지 않았습니다. 다시 시도해 주세요.")
         return content
 

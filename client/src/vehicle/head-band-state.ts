@@ -10,10 +10,8 @@
  * records still keep (`Gh0`/`BD` in generated/timeattack.js): 0 none -> `_1`,
  * 1 booster / 2 team booster -> `_2`, 3 instant booster -> `_3`; every other
  * code (7 start booster, 4 play booster, 5 boost pad, 6 jump pad) keeps the
- * model already shown. The release passed the native physics state instead,
- * where 1 is the start booster, 2 the drift instant boost (单喷) and 3 the
- * nitro, so the lightning played at the start and on 单喷 and never on nitro.
- * The native state is converted to the original code first here.
+ * model already shown. Booster-triggered headband effects (`_2` lightning and
+ * `_3` bounce) are disabled here so driving and booster states stay on `_1`.
  */
 
 /** Native physics state -> original booster code, as `Gh0` writes into KSV. */
@@ -36,7 +34,6 @@ function originalBoosterCode(physicsState: number): number {
 /** The headBand model index for `physicsState`, or undefined to keep the current one. */
 export function headBandModelForBoosterState(physicsState: number): number | undefined {
   const code = originalBoosterCode(Math.trunc(physicsState));
-  if (code === 0) return 1;
-  if (code === 1 || code === 2) return 2;
-  if (code === 3) return 3;
+  if (code === 0 || code === 1 || code === 2 || code === 3 || code === 7) return 1;
+  return undefined;
 }
