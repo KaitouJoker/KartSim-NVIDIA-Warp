@@ -19,6 +19,7 @@ export interface FloatingHudPanel {
   showBtn: HTMLButtonElement;
   setHidden(hidden: boolean): void;
   isHidden(): boolean;
+  hasSavedHidden(): boolean;
   getScale(): number;
   dispose(): void;
 }
@@ -38,6 +39,56 @@ const SCALE_MAX = 1.8;
 const SCALE_STEP = 0.1;
 
 let topZIndex = 42;
+const activePanels = new Set<FloatingHudPanel>();
+let backquoteListenerAttached = false;
+
+function isEditableTarget(target: EventTarget | null): boolean {
+  if (!target || typeof target !== "object") return false;
+  const el = target as { tagName?: unknown; isContentEditable?: unknown; closest?: (sel: string) => unknown };
+  if (el.isContentEditable === true) return true;
+  const tag = typeof el.tagName === "string" ? el.tagName.toUpperCase() : "";
+  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return true;
+  if (typeof el.closest === "function") {
+    try {
+      if (el.closest('input, textarea, select, [contenteditable=""], [contenteditable="true"]')) {
+        return true;
+      }
+    } catch { /* ignore */ }
+  }
+  return false;
+}
+
+function onBackquote(e: KeyboardEvent): void {
+  if (e.repeat || e.ctrlKey || e.altKey || e.metaKey) return;
+  if (e.code !== "Backquote" && e.key !== "`") return;
+  if (isEditableTarget(e.target)) return;
+  let hadHidden = false;
+  for (const panel of activePanels) {
+    if (panel.isHidden()) {
+      hadHidden = true;
+      panel.setHidden(false);
+    }
+  }
+  if (hadHidden) {
+    e.preventDefault();
+  }
+}
+
+function registerActivePanel(panel: FloatingHudPanel): void {
+  activePanels.add(panel);
+  if (!backquoteListenerAttached && typeof window !== "undefined") {
+    window.addEventListener("keydown", onBackquote);
+    backquoteListenerAttached = true;
+  }
+}
+
+function unregisterActivePanel(panel: FloatingHudPanel): void {
+  activePanels.delete(panel);
+  if (activePanels.size === 0 && backquoteListenerAttached && typeof window !== "undefined") {
+    window.removeEventListener("keydown", onBackquote);
+    backquoteListenerAttached = false;
+  }
+}
 
 const XHUD_CSS = `
 .ai-xhud, .ai-xhud-pill {
@@ -222,7 +273,11 @@ function finiteOrUndefined(val: unknown): number | undefined {
   return typeof val === "number" && Number.isFinite(val) ? Math.round(val) : undefined;
 }
 
-function loadState(storageKey: string, defaultHidden: boolean): Required<Pick<StoredHudState, "scale" | "pinned" | "hidden">> & Pick<StoredHudState, "left" | "top"> {
+interface LoadedHudState extends Required<Pick<StoredHudState, "scale" | "pinned" | "hidden">>, Pick<StoredHudState, "left" | "top"> {
+  hasSavedHidden: boolean;
+}
+
+function loadState(storageKey: string, defaultHidden: boolean): LoadedHudState {
   try {
     const raw = localStorage.getItem(storageKey);
     if (raw) {
@@ -230,17 +285,19 @@ function loadState(storageKey: string, defaultHidden: boolean): Required<Pick<St
       if (parsed && typeof parsed === "object") {
         const left = finiteOrUndefined(parsed.left);
         const top = finiteOrUndefined(parsed.top);
+        const hasSavedHidden = typeof parsed.hidden === "boolean";
         return {
           left: left !== undefined && top !== undefined ? left : undefined,
           top: left !== undefined && top !== undefined ? top : undefined,
           scale: typeof parsed.scale === "number" && Number.isFinite(parsed.scale) ? clampScale(parsed.scale) : 1,
           pinned: parsed.pinned === true,
-          hidden: typeof parsed.hidden === "boolean" ? parsed.hidden : defaultHidden,
+          hidden: hasSavedHidden ? parsed.hidden! : defaultHidden,
+          hasSavedHidden,
         };
       }
     }
   } catch { /* ignore storage errors */ }
-  return { scale: 1, pinned: false, hidden: defaultHidden };
+  return { scale: 1, pinned: false, hidden: defaultHidden, hasSavedHidden: false };
 }
 
 function saveState(storageKey: string, state: StoredHudState): void {
@@ -393,6 +450,7 @@ export function createFloatingHudPanel(opts: FloatingHudOptions): FloatingHudPan
 
   const setHidden = (hidden: boolean) => {
     state.hidden = hidden;
+    state.hasSavedHidden = true;
     persist();
     applyState();
     if (!hidden) raise();
@@ -495,20 +553,24 @@ export function createFloatingHudPanel(opts: FloatingHudOptions): FloatingHudPan
 
   applyState();
 
-  return {
+  const panel: FloatingHudPanel = {
     root,
     body,
     showBtn,
     setHidden,
     isHidden: () => state.hidden,
+    hasSavedHidden: () => state.hasSavedHidden,
     getScale: () => state.scale,
     dispose() {
       if (disposed) return;
       disposed = true;
+      unregisterActivePanel(panel);
       window.removeEventListener("resize", onResize);
       root.remove();
       showBtn.remove();
       cleanupDockIfEmpty();
     },
   };
+  registerActivePanel(panel);
+  return panel;
 }

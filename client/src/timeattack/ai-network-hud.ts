@@ -1583,11 +1583,11 @@ class AINetworkHudController {
         this.loadObsText(ai.vizBundle.criticObsText, ai.vizBundle.criticObsName ?? "critic-obs.json");
       }
       if (loadedModel) {
-        this.actionPanel.setHidden(false);
-        this.flowPanel.setHidden(false);
+        if (!this.actionPanel.hasSavedHidden()) this.actionPanel.setHidden(false);
+        if (!this.flowPanel.hasSavedHidden()) this.flowPanel.setHidden(false);
       } else if (ai.vizBundle) {
-        this.actionPanel.setHidden(true);
-        this.flowPanel.setHidden(true);
+        if (!this.actionPanel.hasSavedHidden()) this.actionPanel.setHidden(true);
+        if (!this.flowPanel.hasSavedHidden()) this.flowPanel.setHidden(true);
       }
     }
 

@@ -889,6 +889,10 @@ class AILidarHud {
     this.panel.setHidden(hidden);
   }
 
+  hasSavedHidden(): boolean {
+    return this.panel.hasSavedHidden();
+  }
+
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
@@ -922,7 +926,7 @@ export function updateAILidarHud(
   }
   if (!hydratedByAI.has(ai)) {
     hydratedByAI.add(ai);
-    if (ai.vizBundle) hud.setHidden(false);
+    if (ai.vizBundle && !hud.hasSavedHidden()) hud.setHidden(false);
   }
   hud.update(host, effectiveNowMs);
 }

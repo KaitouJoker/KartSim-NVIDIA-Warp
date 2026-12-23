@@ -1189,9 +1189,11 @@ class AICriticHudController {
       if (ai.vizBundle?.criticObsText) {
         const ok = this.loadTraceText(ai.vizBundle.criticObsText, ai.vizBundle.criticObsName ?? "critic-obs.json");
         if (ok && this.trace) {
-          this.longPanel.setHidden(false);
-          this.shortPanel.setHidden(!this.trace.meta.twin_critic);
-          this.summaryPanel.setHidden(false);
+          if (!this.longPanel.hasSavedHidden()) this.longPanel.setHidden(false);
+          if (this.trace.meta.twin_critic && !this.shortPanel.hasSavedHidden()) {
+            this.shortPanel.setHidden(false);
+          }
+          if (!this.summaryPanel.hasSavedHidden()) this.summaryPanel.setHidden(false);
         }
       }
     }
