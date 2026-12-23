@@ -708,10 +708,12 @@ def _eval_one_target(
         previous = raw_obs[0].copy()
         last_charge = last_use = final_500_at = None
         trace_steps = [] if trace_path is not None else None
+        include_obs = bool(getattr(args, "critic_include_obs", False))
         while True:
             critic_step = (
                 critic_viz.extract_critic_step(
-                    policy, obs_t, win_t, is_foundation=spec.is_foundation, hvalid_t=hvalid_t, hidden_t=eval_hidden
+                    policy, obs_t, win_t, is_foundation=spec.is_foundation, hvalid_t=hvalid_t, hidden_t=eval_hidden,
+                    include_obs=include_obs,
                 )
                 if trace_steps is not None else None
             )
@@ -796,6 +798,7 @@ def _eval_one_target(
                             ret_std=eval_ret_std,
                             history_path=history_path,
                             history_extra=h_extra,
+                            include_obs=include_obs,
                         )
                     except Exception as error:
                         print(f"WARNING critic trace not saved: {error}", flush=True)
@@ -1078,6 +1081,7 @@ def main(args=None) -> None:
         ap.add_argument("--trajectory", default="")
         ap.add_argument("--ksv-name", default="AI")
         ap.add_argument("--critic-trace", default="")
+        ap.add_argument("--critic-include-obs", action="store_true")
         ap.add_argument("--steer-choices", type=int, choices=(3, 4), default=4)
         args = ap.parse_args()
 

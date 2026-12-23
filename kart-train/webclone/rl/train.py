@@ -908,7 +908,7 @@ def encode(action):
 OBS_DRIFTING, OBS_WALL, OBS_MINI_BOOST, OBS_BOOSTER, OBS_EXCEEDING = 7, 15, 16, 17, 21
 
 
-def race(policy, env, device, deterministic, repeat, stop_file=None, trace_steps=None):
+def race(policy, env, device, deterministic, repeat, stop_file=None, trace_steps=None, include_obs=False):
     """Interrupt the eval subprocess even if Python is blocked reading its pipe."""
     done = threading.Event()
     interrupted = []
@@ -932,7 +932,7 @@ def race(policy, env, device, deterministic, repeat, stop_file=None, trace_steps
     watchdog = threading.Thread(target=watch, daemon=True)
     watchdog.start()
     try:
-        result = drive_race(policy, env, device, deterministic, repeat, trace_steps=trace_steps)
+        result = drive_race(policy, env, device, deterministic, repeat, trace_steps=trace_steps, include_obs=include_obs)
     except (SystemExit, OSError):
         if not interrupted:
             raise
@@ -945,7 +945,7 @@ def race(policy, env, device, deterministic, repeat, stop_file=None, trace_steps
     return result
 
 
-def drive_race(policy, env, device, deterministic, repeat, trace_steps=None):
+def drive_race(policy, env, device, deterministic, repeat, trace_steps=None, include_obs=False):
     """One full race from the official start. Returns (outcome, seconds, progress m, what the driver did)."""
     obs = env.reset()
     counts = {"boosters": 0, "mini_boosts": 0, "exceeds": 0}
@@ -956,7 +956,7 @@ def drive_race(policy, env, device, deterministic, repeat, trace_steps=None):
     last_charge = last_use = final_500_at = None
     while True:
         obs_t = torch.from_numpy(obs).to(device)
-        critic_step = critic_viz.extract_critic_step(policy, obs_t) if trace_steps is not None else None
+        critic_step = critic_viz.extract_critic_step(policy, obs_t, include_obs=include_obs) if trace_steps is not None else None
         action, _, _ = policy.act(obs_t, deterministic)
         obs, final, tail = env.step(encode(action))
         # VecEnv resets finished karts before returning obs. The terminal decision's
@@ -1144,6 +1144,8 @@ def main():
     ap.add_argument("--ksv-name", default="AI", help="driver name shown on the saved ghost")
     ap.add_argument("--critic-trace", default="",
                     help="optional JSON path to save per-step official eval critic/HL-Gauss trace and HTML heatmap")
+    ap.add_argument("--critic-include-obs", action="store_true",
+                    help="with --critic-trace: include per-step obs vector in saved critic trace JSON")
     ap.add_argument("--evolution", action=argparse.BooleanOptionalAction, default=True,
                     help="keep a KSV of every timed evaluation that beats this run's best (default: on)")
     ap.add_argument("--seed", type=int, default=1)
@@ -1500,10 +1502,11 @@ def main():
             pose_tmp.unlink(missing_ok=True)
             eval_env.close()
             eval_env = make_eval_env(pose_path=pose_tmp)
+        include_obs = bool(getattr(args, "critic_include_obs", False))
         for race_idx, (label, det) in enumerate([("deterministic", True), *[("sampled", False)] * (args.races - 1)]):
             trace_steps = [] if (trace_out is not None and race_idx == 0) else None
             try:
-                outcome, seconds, progress, did = race(policy, eval_env, device, det, args.repeat, trace_steps=trace_steps)
+                outcome, seconds, progress, did = race(policy, eval_env, device, det, args.repeat, trace_steps=trace_steps, include_obs=include_obs)
             except InterruptedError as error:
                 print(f"RESULT map={args.map} laps={args.laps} {label}: outcome=truncated time=unknown progress=unknown {error}", flush=True)
                 if pose_tmp is not None:
@@ -1514,7 +1517,7 @@ def main():
             if trace_steps is not None and trace_out is not None:
                 try:
                     trace_meta = {"track": args.map, "kart": int(args.kart), "arch": "mlp_82", "outcome": outcome, "seconds": seconds, "progress_m": progress, **critic_viz.extract_policy_critic_meta(policy)}
-                    j_path, h_path = critic_viz.save_critic_trace_and_report(trace_out, pose_tmp, trace_steps, trace_meta, gamma=args.gamma, ret_std=1.0 if is_popart_hl else math.sqrt(max(float(state.get("ret_var", 1.0)), 1e-8)))
+                    j_path, h_path = critic_viz.save_critic_trace_and_report(trace_out, pose_tmp, trace_steps, trace_meta, gamma=args.gamma, ret_std=1.0 if is_popart_hl else math.sqrt(max(float(state.get("ret_var", 1.0)), 1e-8)), include_obs=include_obs)
                     print(f"RESULT critic_trace={j_path} critic_report={h_path}", flush=True)
                 finally:
                     if pose_tmp is not None:

@@ -103,6 +103,7 @@ HEATMAP_STYLE = HEATMAP_VIEWER / "style.css"
 HEATMAP_BUNDLE = config.CACHE / "workspace" / "heatmap" / "viewer.js"
 HEATMAP_BUILD_LOCK = threading.Lock()
 CRITIC_TRACE_LOCK = threading.Lock()
+VIZBIN_SUPPORTED_ARCHS = ("resmlp_82_silu", "resmlp_82_twin", "resmlp_obs_twin")
 OWN_ORIGINS = {f"http://127.0.0.1:{PORT}", f"http://localhost:{PORT}"}
 
 
@@ -368,6 +369,138 @@ def list_critic_trace_jobs():
     return result
 
 
+def _safe_export_stem(name, fallback="export"):
+    return re.sub(r"[^A-Za-z0-9._-]+", "_", str(name or "")).strip("_") or fallback
+
+
+def _resolve_checkpoint_path(name, which):
+    if which not in ("best", "last"):
+        raise ValueError("최고 기록 모델(best) 또는 마지막 모델(last)을 선택해 주세요.")
+    if not isinstance(name, str) or not name.strip():
+        raise ValueError("작업 이름이 필요합니다.")
+    name = name.strip()
+    all_jobs = hub_data()["jobs"]
+    if not farm.NAME.fullmatch(name) or name in (".", "..") or name not in all_jobs:
+        raise FileNotFoundError("해당 학습 작업을 찾을 수 없습니다. 패널을 새로고침한 뒤 다시 시도해 주세요.")
+    job = all_jobs[name]
+    path = model_store.weight_path(name, f"{which}.pt", job=job, runs_dir=farm.RUNS).resolve()
+    allowed_roots = [farm.RUNS.resolve(), model_store.current_models_root().resolve()]
+    if not any(path.is_relative_to(root) for root in allowed_roots) or not path.is_file():
+        raise FileNotFoundError("이 모델은 아직 저장되지 않았거나 제어 노드로 동기화되지 않았습니다. 잠시 후 다시 시도해 주세요.")
+    return name, job, path
+
+
+def vizbin_export(name, which="best", dtype="f16"):
+    """Export a ResMlpPolicy checkpoint (.pt) to a `.vizbin` binary bundle for live browser visualization."""
+    if dtype not in ("f16", "f32"):
+        raise ValueError("dtype은 f16 또는 f32만 지원합니다.")
+    name, _job, ckpt_path = _resolve_checkpoint_path(name, which)
+    # Lazy import so panel.py does not import torch at module load time.
+    import export_viz_policy
+
+    config.LOCAL.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="vizbin-export-", dir=config.LOCAL) as scratch:
+        out_path = Path(scratch) / "model.vizbin"
+        try:
+            export_viz_policy.export_resmlp_vizbin(ckpt_path, out_path, dtype=dtype)
+        except ValueError as exc:
+            msg = str(exc)
+            if "unmerged LoRA" in msg:
+                raise ValueError("병합되지 않은 LoRA 어댑터는 .vizbin으로 내보낼 수 없습니다. 병합된 체크포인트를 선택해 주세요.") from None
+            if "Unsupported architecture" in msg:
+                raise ValueError(f"지원하지 않는 아키텍처입니다. (지원: {', '.join(VIZBIN_SUPPORTED_ARCHS)})") from None
+            raise ValueError(msg) from None
+        data = out_path.read_bytes()
+    ts = time.strftime("%Y-%m-%d_%H-%M-%S", time.localtime())
+    filename = f"{_safe_export_stem(name, 'model')}-{which}-{ts}.vizbin"
+    return data, filename
+
+
+def _build_critic_trace_command(name, checkpoint, row, raw_job, trace_path, *, include_obs=False):
+    track = str(row["map"])
+    kart = int(row.get("kart") or 0)
+    repeat = str(row.get("repeat") or newmap.option(raw_job, "--repeat", "2"))
+    command = [
+        sys.executable, "-X", "utf8", "-u", str(HERE / "train.py"),
+        "--race", "--races", "1",
+        "--map", track, "--kart", str(kart),
+        "--init", str(checkpoint),
+        "--name", re.sub(r"[^A-Za-z0-9._-]", "_", name)[:64] or "critic-eval",
+        "--critic-trace", str(trace_path),
+        "--device", "cpu", "--torch-threads", "1", "--inference-threads", "1",
+        "--repeat", repeat,
+        *race_options.cli_args(*row_race(row)),
+    ]
+    if include_obs:
+        command.append("--critic-include-obs")
+    for flag in ("--equal-branch-progress", "--no-finish-drift-guard"):
+        if flag in (raw_job.get("args") or []):
+            command.append(flag)
+    return command
+
+
+def _run_critic_eval_subprocess(name, which, model_bytes, row, raw_job, trace_path, *, include_obs=False):
+    config.LOCAL.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="critic-eval-", dir=config.LOCAL) as scratch:
+        checkpoint = Path(scratch) / f"{which}.pt"
+        checkpoint.write_bytes(model_bytes)
+        command = _build_critic_trace_command(name, checkpoint, row, raw_job, trace_path, include_obs=include_obs)
+        node = ksv_node()
+        env = {**os.environ, "PYTHONIOENCODING": "utf-8", "KART_EVAL_SECONDS": "300"}
+        if node:
+            env["PATH"] = str(Path(node).parent) + os.pathsep + env.get("PATH", "")
+        done = subprocess.run(command, cwd=HERE, capture_output=True, text=True,
+                              encoding="utf-8", errors="replace", timeout=600, env=env)
+        if done.returncode != 0 or not trace_path.is_file():
+            detail = (done.stdout + "\n" + done.stderr).strip()[-1200:]
+            raise RuntimeError("크리틱 트레이스 생성에 실패했습니다." + (f"\n{detail}" if detail else ""))
+
+
+def _trace_has_obs(trace_path):
+    try:
+        doc = json.loads(trace_path.read_text("utf-8"))
+    except Exception:
+        return False
+    steps = doc.get("steps") if isinstance(doc, dict) else None
+    return bool(steps and isinstance(steps[0], dict) and isinstance(steps[0].get("obs"), list) and steps[0]["obs"])
+
+
+def critic_obs_export(name, which="best"):
+    """Return a plain JSON critic trace with per-step `obs` (reuses latest matching trace if present, else runs temp eval)."""
+    if which not in ("best", "last"):
+        raise ValueError("최고 기록 모델(best) 또는 마지막 모델(last)을 선택해 주세요.")
+    name, raw_job, _ckpt_path = _resolve_checkpoint_path(name, which)
+    ts = time.strftime("%Y-%m-%d_%H-%M-%S", time.localtime())
+    filename = f"{_safe_export_stem(name, 'critic')}-critic-obs-{ts}.json"
+
+    existing = _find_latest_job_critic_trace(name, job=raw_job)
+    if existing is not None and _trace_has_obs(existing):
+        name_lower = existing.name.lower()
+        matches_which = (which == "best" and "manual-last-" not in name_lower) or (which == "last" and "manual-last-" in name_lower)
+        if matches_which:
+            return existing.read_bytes(), filename
+
+    model, _ = model_export(name, which)
+    hub = hub_data()
+    row = next((candidate for candidate in jobs(hub) if candidate["name"] == name), None)
+    if row is None:
+        raise FileNotFoundError("해당 학습 작업을 찾을 수 없습니다. 패널을 새로고침한 뒤 다시 시도해 주세요.")
+    raw_job = hub["jobs"].get(name) or raw_job
+    if not CRITIC_TRACE_LOCK.acquire(blocking=False):
+        raise RuntimeError("다른 크리틱 트레이스 평가가 진행 중입니다. 완료된 후 다시 시도해 주세요.")
+    try:
+        config.LOCAL.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="critic-obs-", dir=config.LOCAL) as scratch:
+            trace_path = Path(scratch) / "trace-critic-obs.json"
+            _run_critic_eval_subprocess(name, which, model, row, raw_job, trace_path, include_obs=True)
+            data = trace_path.read_bytes()
+        return data, filename
+    except subprocess.TimeoutExpired:
+        raise RuntimeError("크리틱 트레이스 평가 시간이 초과되었습니다(600초). 잠시 후 다시 시도해 주세요.") from None
+    finally:
+        CRITIC_TRACE_LOCK.release()
+
+
 def evaluate_critic_trace(name, which="best"):
     """Run one deterministic official eval (--race) on a job's checkpoint and save *-critic-trace.json."""
     if not isinstance(name, str) or not name.strip():
@@ -388,38 +521,7 @@ def evaluate_critic_trace(name, which="best"):
         records_dir.mkdir(parents=True, exist_ok=True)
         stamp = time.strftime("%Y%m%d-%H%M%S")
         trace_path = records_dir / f"manual-{which}-{stamp}-critic-trace.json"
-
-        config.LOCAL.mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory(prefix="critic-eval-", dir=config.LOCAL) as scratch:
-            scratch = Path(scratch)
-            checkpoint = scratch / f"{which}.pt"
-            checkpoint.write_bytes(model)
-            track = str(row["map"])
-            kart = int(row.get("kart") or 0)
-            repeat = str(row.get("repeat") or newmap.option(raw_job, "--repeat", "2"))
-            command = [
-                sys.executable, "-X", "utf8", "-u", str(HERE / "train.py"),
-                "--race", "--races", "1",
-                "--map", track, "--kart", str(kart),
-                "--init", str(checkpoint),
-                "--name", re.sub(r"[^A-Za-z0-9._-]", "_", name)[:64] or "critic-eval",
-                "--critic-trace", str(trace_path),
-                "--device", "cpu", "--torch-threads", "1", "--inference-threads", "1",
-                "--repeat", repeat,
-                *race_options.cli_args(*row_race(row)),
-            ]
-            for flag in ("--equal-branch-progress", "--no-finish-drift-guard"):
-                if flag in (raw_job.get("args") or []):
-                    command.append(flag)
-            node = ksv_node()
-            env = {**os.environ, "PYTHONIOENCODING": "utf-8", "KART_EVAL_SECONDS": "300"}
-            if node:
-                env["PATH"] = str(Path(node).parent) + os.pathsep + env.get("PATH", "")
-            done = subprocess.run(command, cwd=HERE, capture_output=True, text=True,
-                                  encoding="utf-8", errors="replace", timeout=600, env=env)
-            if done.returncode != 0 or not trace_path.is_file():
-                detail = (done.stdout + "\n" + done.stderr).strip()[-1200:]
-                raise RuntimeError("크리틱 트레이스 생성에 실패했습니다." + (f"\n{detail}" if detail else ""))
+        _run_critic_eval_subprocess(name, which, model, row, raw_job, trace_path, include_obs=False)
 
         # Build API URL relative to the first matching root in _critic_trace_roots()
         rel = None
@@ -4848,6 +4950,49 @@ class Handler(BaseHTTPRequestHandler):
                 if summary is None:
                     return self.reply(200, {"ok": True, "available": False, "job": job_name})
                 self.reply(200, {"ok": True, "available": True, "job": job_name, "heatmap": summary})
+            elif url.path == "/api/vizbin-export":
+                job_name = (query.get("job") or "").strip()
+                which = (query.get("which") or "best").strip()
+                dtype = (query.get("dtype") or "f16").strip()
+                if not job_name:
+                    return self.reply(400, {"error": "작업 이름이 필요합니다."})
+                try:
+                    data, filename = vizbin_export(job_name, which=which, dtype=dtype)
+                except ValueError as exc:
+                    return self.reply(400, {"error": str(exc)})
+                except FileNotFoundError as exc:
+                    return self.reply(404, {"error": str(exc)})
+                except Exception as exc:
+                    return self.reply(500, {"error": f".vizbin 내보내기 실패: {exc}"})
+                self.send_response(200)
+                self.send_header("Content-Type", "application/octet-stream")
+                self.send_header("Content-Disposition", f'attachment; filename="{quote(filename, safe="._-")}"')
+                self.send_header("Content-Length", str(len(data)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(data)
+            elif url.path == "/api/critic-obs-export":
+                job_name = (query.get("job") or "").strip()
+                which = (query.get("which") or "best").strip()
+                if not job_name:
+                    return self.reply(400, {"error": "작업 이름이 필요합니다."})
+                try:
+                    data, filename = critic_obs_export(job_name, which=which)
+                except ValueError as exc:
+                    return self.reply(400, {"error": str(exc)})
+                except FileNotFoundError as exc:
+                    return self.reply(404, {"error": str(exc)})
+                except RuntimeError as exc:
+                    return self.reply(409, {"error": str(exc)})
+                except Exception as exc:
+                    return self.reply(500, {"error": f"obs 크리틱 JSON 내보내기 실패: {exc}"})
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Content-Disposition", f'attachment; filename="{quote(filename, safe="._-")}"')
+                self.send_header("Content-Length", str(len(data)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(data)
             elif url.path == "/api/critic-export":
                 job_name = (query.get("job") or "").strip()
                 if not job_name:
