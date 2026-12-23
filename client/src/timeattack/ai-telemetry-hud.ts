@@ -1401,25 +1401,25 @@ class AITelemetryHud {
 
     const activeLabels: string[] = [];
     if (flags.drift) activeLabels.push("드리프트 중");
-    if (flags.dual) activeLabels.push("더블부스트 가속");
-    else if (flags.exceed) activeLabels.push("초월 가속");
-    else if (flags.mini) activeLabels.push("순간부스트 발동");
+    if (flags.dual) activeLabels.push("듀얼 부스터 가속");
+    else if (flags.exceed) activeLabels.push("익시드 가속");
+    else if (flags.mini) activeLabels.push("순간부스터 발동");
     else if (flags.boost) activeLabels.push("부스터 가속");
-    if (flags.wall) activeLabels.push("벽 접촉");
+    if (flags.wall) activeLabels.push("벽 충돌");
     this.mechNoteEl.textContent = activeLabels.length > 0 ? activeLabels.join(" · ") : "일반 주행";
 
     if (flags.miniOpportunity) {
       this.mechNextEl.textContent = `순간부스터 입력 가능 (${Math.max(0, this.miniWindowUntilSec - sec).toFixed(2)}초)`;
       this.mechNextEl.classList.add("is-pulse");
     } else if (flags.dualReady) {
-      this.mechNextEl.textContent = "더블부스트 발동 대기 중";
+      this.mechNextEl.textContent = "듀얼 부스터 대기 중";
       this.mechNextEl.classList.add("is-pulse");
     } else {
       this.mechNextEl.classList.remove("is-pulse");
       this.mechNextEl.textContent = phase < 2
         ? "카운트다운 대기 중"
         : phase >= 3
-          ? "완주 완료"
+          ? "완주"
           : `주행 경과 ${Math.max(0, sec).toFixed(2)}초`;
     }
   }
