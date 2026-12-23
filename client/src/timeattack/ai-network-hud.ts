@@ -533,7 +533,17 @@ const FLOW_CANVAS_H = 190;
 const ACTION_CANVAS_H = 116;
 
 class AINetworkHudController {
-  private panel: FloatingHudPanel;
+  private actionPanel: FloatingHudPanel;
+  private flowPanel: FloatingHudPanel;
+
+  // AI 행동 확률 panel elements
+  private actionStatusEl: HTMLDivElement;
+  private actionEmptyEl: HTMLDivElement;
+  private actionNoteEl: HTMLDivElement;
+  private actionSecEl: HTMLDivElement;
+  private actionCanvas: HTMLCanvasElement;
+
+  // AI 신경망 플로우 panel elements
   private modelInput: HTMLInputElement;
   private obsInput: HTMLInputElement;
   private clearBtn: HTMLButtonElement;
@@ -543,46 +553,97 @@ class AINetworkHudController {
   private noteEl: HTMLDivElement;
   private weightSecEl: HTMLDivElement;
   private weightCanvas: HTMLCanvasElement;
-  private liveSecEl: HTMLDivElement;
-  private actionCanvas: HTMLCanvasElement;
+  private flowSecEl: HTMLDivElement;
   private flowCanvas: HTMLCanvasElement;
   private flowSubEl: HTMLSpanElement;
 
+  // Shared model + obs state (single forwardResMlp per frame)
   private model: VizModel | null = null;
   private modelName = "";
   private obsTrace: ObsTraceData | null = null;
   private obsName = "";
   private lastStepIdx = -1;
+  private lastRes: ResMlpForwardResult | null = null;
   private lastDrawAtMs = 0;
-  private lastScale = -1;
-  private lastEffDpr = -1;
+
+  // Per-panel scale / redraw tracking
+  private lastActionScale = -1;
+  private lastActionEffDpr = -1;
+  private lastActionStepIdx = -1;
+  private lastFlowScale = -1;
+  private lastFlowEffDpr = -1;
+  private lastFlowStepIdx = -1;
   private staticDrawn = false;
   private hydratedAI = new WeakSet<AIRaceRequest>();
 
   constructor() {
     ensureStyle();
-    this.panel = createFloatingHudPanel({
-      id: "ai-network",
-      title: "AI 신경망 · 은닉층",
-      storageKey: "kart.aiNetworkHud.v1",
+    this.actionPanel = createFloatingHudPanel({
+      id: "ai-action-probs",
+      title: "AI 행동 확률",
+      storageKey: "kart.aiActionHud.v1",
       defaultCorner: "top-right",
       defaultOffsetX: 16,
-      defaultOffsetY: 360,
-      defaultWidth: 330,
-      showButtonLabel: "신경망",
-      showButtonIndex: 2,
+      defaultOffsetY: 160,
+      defaultWidth: 320,
+      showButtonLabel: "행동 확률",
+      showButtonIndex: 4,
+      defaultHidden: true,
+    });
+    this.flowPanel = createFloatingHudPanel({
+      id: "ai-network-flow",
+      title: "AI 신경망 플로우",
+      storageKey: "kart.aiNetworkFlowHud.v1",
+      defaultCorner: "top-right",
+      defaultOffsetX: 16,
+      defaultOffsetY: 380,
+      defaultWidth: 340,
+      showButtonLabel: "신경망 플로우",
+      showButtonIndex: 5,
       defaultHidden: true,
     });
 
-    const wrap = document.createElement("div");
-    wrap.className = "ai-nhud-wrap";
+    // 1) AI 행동 확률 패널
+    const actionWrap = document.createElement("div");
+    actionWrap.className = "ai-nhud-wrap";
+
+    this.actionStatusEl = document.createElement("div");
+    this.actionStatusEl.className = "ai-nhud-status";
+    this.actionStatusEl.textContent = "모델 미로드";
+
+    this.actionEmptyEl = document.createElement("div");
+    this.actionEmptyEl.className = "ai-nhud-empty";
+    this.actionEmptyEl.textContent =
+      "모델(.vizbin)과 관측(obs) JSON을 '신경망 플로우' 패널 또는 .zip 번들로 불러오면 5개 헤드 행동 확률 이퀄라이저가 표시됩니다.";
+
+    this.actionNoteEl = document.createElement("div");
+    this.actionNoteEl.className = "ai-nhud-note";
+    this.actionNoteEl.style.display = "none";
+
+    this.actionSecEl = document.createElement("div");
+    this.actionSecEl.className = "ai-nhud-card";
+    this.actionSecEl.style.display = "none";
+    const actHead = document.createElement("div");
+    actHead.className = "ai-nhud-head";
+    actHead.innerHTML = `<span class="ai-nhud-title">5개 헤드 행동 확률 이퀄라이저</span><span class="ai-nhud-sub">조향 컴퍼스 · 페달 · 스킬</span>`;
+    this.actionCanvas = document.createElement("canvas");
+    this.actionCanvas.className = "ai-nhud-canvas";
+    this.actionCanvas.style.height = `${ACTION_CANVAS_H}px`;
+    this.actionSecEl.append(actHead, this.actionCanvas);
+
+    actionWrap.append(this.actionStatusEl, this.actionEmptyEl, this.actionNoteEl, this.actionSecEl);
+    this.actionPanel.body.appendChild(actionWrap);
+
+    // 2) AI 신경망 플로우 패널
+    const flowWrap = document.createElement("div");
+    flowWrap.className = "ai-nhud-wrap";
 
     const row = document.createElement("div");
     row.className = "ai-nhud-row";
     const modelBtn = document.createElement("button");
     modelBtn.type = "button";
     modelBtn.className = "ai-nhud-btn";
-    modelBtn.textContent = "모델(.vizbin)";
+    modelBtn.textContent = "모델(.vizbin) 불러오기";
     this.modelInput = document.createElement("input");
     this.modelInput.type = "file";
     this.modelInput.accept = ".vizbin,.bin";
@@ -593,7 +654,7 @@ class AINetworkHudController {
     const obsBtn = document.createElement("button");
     obsBtn.type = "button";
     obsBtn.className = "ai-nhud-btn";
-    obsBtn.textContent = "관측(obs) JSON";
+    obsBtn.textContent = "관측(obs) JSON 불러오기";
     this.obsInput = document.createElement("input");
     this.obsInput.type = "file";
     this.obsInput.accept = ".json,application/json";
@@ -619,7 +680,7 @@ class AINetworkHudController {
 
     this.emptyEl = document.createElement("div");
     this.emptyEl.className = "ai-nhud-empty";
-    this.emptyEl.textContent = ".vizbin 모델을 불러오세요. obs 포함 트레이스 JSON을 추가하면 실시간 행동 이퀄라이저와 은닉층 플로우 히트맵이 작동합니다.";
+    this.emptyEl.textContent = ".vizbin 모델을 불러오세요. obs 포함 트레이스 JSON을 추가하면 실시간 은닉층 플로우 히트맵과 행동 이퀄라이저가 작동합니다.";
 
     this.noteEl = document.createElement("div");
     this.noteEl.className = "ai-nhud-note";
@@ -637,24 +698,10 @@ class AINetworkHudController {
     this.weightCanvas.style.height = "150px";
     this.weightSecEl.append(wHead, this.weightCanvas);
 
-    // 라이브 순전파 그래픽 카드 2개
-    this.liveSecEl = document.createElement("div");
-    this.liveSecEl.style.display = "none";
-    this.liveSecEl.style.flexDirection = "column";
-    this.liveSecEl.style.gap = "5px";
-
-    const actCard = document.createElement("div");
-    actCard.className = "ai-nhud-card";
-    const actHead = document.createElement("div");
-    actHead.className = "ai-nhud-head";
-    actHead.innerHTML = `<span class="ai-nhud-title">행동 확률 (5헤드)</span><span class="ai-nhud-sub">조향 컴퍼스 · 페달 · 스킬</span>`;
-    this.actionCanvas = document.createElement("canvas");
-    this.actionCanvas.className = "ai-nhud-canvas";
-    this.actionCanvas.style.height = "116px";
-    actCard.append(actHead, this.actionCanvas);
-
-    const flowCard = document.createElement("div");
-    flowCard.className = "ai-nhud-card";
+    // 라이브 신경망 플로우 다이어그램 카드
+    this.flowSecEl = document.createElement("div");
+    this.flowSecEl.className = "ai-nhud-card";
+    this.flowSecEl.style.display = "none";
     const flowHead = document.createElement("div");
     flowHead.className = "ai-nhud-head";
     const flowTitle = document.createElement("span");
@@ -666,19 +713,25 @@ class AINetworkHudController {
     this.flowCanvas = document.createElement("canvas");
     this.flowCanvas.className = "ai-nhud-canvas";
     this.flowCanvas.style.height = `${FLOW_CANVAS_H}px`;
-    flowCard.append(flowHead, this.flowCanvas);
+    this.flowSecEl.append(flowHead, this.flowCanvas);
 
-    this.liveSecEl.append(actCard, flowCard);
-    wrap.append(row, this.pillsEl, this.statusEl, this.emptyEl, this.noteEl, this.weightSecEl, this.liveSecEl);
-    this.panel.body.appendChild(wrap);
+    flowWrap.append(row, this.pillsEl, this.statusEl, this.emptyEl, this.noteEl, this.weightSecEl, this.flowSecEl);
+    this.flowPanel.body.appendChild(flowWrap);
+  }
+
+  private resetCachedFrame(): void {
+    this.lastStepIdx = -1;
+    this.lastRes = null;
+    this.lastActionStepIdx = -1;
+    this.lastFlowStepIdx = -1;
+    this.staticDrawn = false;
   }
 
   public loadModelBuffer(buf: ArrayBuffer, name: string): boolean {
     try {
       this.model = parseVizbin(buf);
       this.modelName = name;
-      this.lastStepIdx = -1;
-      this.staticDrawn = false;
+      this.resetCachedFrame();
       this.clearBtn.disabled = false;
       this.syncLayout();
       this.renderPills();
@@ -694,8 +747,7 @@ class AINetworkHudController {
     try {
       this.obsTrace = parseObsTrace(JSON.parse(text));
       this.obsName = name;
-      this.lastStepIdx = -1;
-      this.staticDrawn = false;
+      this.resetCachedFrame();
       this.clearBtn.disabled = false;
       this.syncLayout();
       this.renderPills();
@@ -728,21 +780,28 @@ class AINetworkHudController {
     this.modelName = "";
     this.obsTrace = null;
     this.obsName = "";
-    this.lastStepIdx = -1;
-    this.staticDrawn = false;
+    this.resetCachedFrame();
     this.clearBtn.disabled = true;
     this.pillsEl.innerHTML = "";
     this.syncLayout();
     this.statusEl.classList.remove("is-err");
     this.statusEl.textContent = "모델 미로드";
+    this.actionStatusEl.classList.remove("is-err");
+    this.actionStatusEl.textContent = "모델 미로드";
   }
 
   private renderPills(vShort?: number | null, vLong?: number | null): void {
     if (!this.model) {
       this.pillsEl.innerHTML = "";
       if (this.obsTrace && this.obsName) {
+        const txt = `${this.obsName} (${this.obsTrace.steps.length}) · 모델 대기`;
         this.statusEl.classList.remove("is-err");
-        this.statusEl.textContent = `${this.obsName} (${this.obsTrace.steps.length}) · 모델 대기`;
+        this.statusEl.textContent = txt;
+        this.actionStatusEl.classList.remove("is-err");
+        this.actionStatusEl.textContent = txt;
+      } else {
+        this.actionStatusEl.classList.remove("is-err");
+        this.actionStatusEl.textContent = "모델 미로드";
       }
       return;
     }
@@ -763,66 +822,110 @@ class AINetworkHudController {
       pills.push(`<span class="ai-nhud-pill is-live-l">Vl ${vLong.toFixed(1)}</span>`);
     }
     this.pillsEl.innerHTML = pills.join("");
-    this.statusEl.classList.remove("is-err");
-    this.statusEl.textContent = [this.modelName, this.obsName ? `${this.obsName} (${this.obsTrace?.steps.length ?? 0})` : null]
+    const statusTxt = [this.modelName, this.obsName ? `${this.obsName} (${this.obsTrace?.steps.length ?? 0})` : "obs 대기"]
       .filter(Boolean).join(" · ");
+    this.statusEl.classList.remove("is-err");
+    this.statusEl.textContent = statusTxt;
+    if (this.lastStepIdx < 0) {
+      this.actionStatusEl.classList.remove("is-err");
+      this.actionStatusEl.textContent = statusTxt;
+    }
+  }
+
+  private updateActionLiveStatus(step: ObsTraceStep): void {
+    const total = this.obsTrace?.steps.length ?? 0;
+    this.actionStatusEl.classList.remove("is-err");
+    this.actionStatusEl.textContent = [
+      this.modelName || null,
+      `step ${step.step}/${total}`,
+      `${(step.time_ms / 1000).toFixed(2)}s`,
+    ].filter(Boolean).join(" · ");
   }
 
   private syncLayout(): void {
     if (!this.model) {
+      // flowPanel
       this.emptyEl.style.display = "";
       this.noteEl.style.display = "none";
       this.weightSecEl.style.display = "none";
-      this.liveSecEl.style.display = "none";
+      this.flowSecEl.style.display = "none";
+      // actionPanel
+      this.actionEmptyEl.style.display = "";
+      this.actionEmptyEl.textContent =
+        "모델(.vizbin)과 관측(obs) JSON을 '신경망 플로우' 패널 또는 .zip 번들로 불러오면 5개 헤드 행동 확률 이퀄라이저가 표시됩니다.";
+      this.actionNoteEl.style.display = "none";
+      this.actionSecEl.style.display = "none";
       return;
     }
     this.emptyEl.style.display = "none";
     const h = this.model.header;
     if (!this.obsTrace) {
+      // flowPanel
       this.noteEl.style.display = "";
       this.noteEl.textContent = "관측(obs) JSON을 불러오면 실시간 활성과 행동 확률이 작동합니다.";
       this.weightSecEl.style.display = "flex";
-      this.liveSecEl.style.display = "none";
+      this.flowSecEl.style.display = "none";
+      // actionPanel
+      this.actionEmptyEl.style.display = "";
+      this.actionEmptyEl.textContent =
+        "관측(obs) JSON을 '신경망 플로우' 패널에서 불러오면 실시간 5개 헤드 행동 확률 이퀄라이저가 작동합니다.";
+      this.actionNoteEl.style.display = "none";
+      this.actionSecEl.style.display = "none";
     } else if (this.obsTrace.obsDim !== h.obsDim) {
+      const mismatch = `obs 차원 불일치: 모델 ${h.obsDim} vs 파일 ${this.obsTrace.obsDim}`;
+      // flowPanel
       this.noteEl.style.display = "";
-      this.noteEl.textContent = `obs 차원 불일치: 모델 ${h.obsDim} vs 파일 ${this.obsTrace.obsDim}`;
+      this.noteEl.textContent = mismatch;
       this.weightSecEl.style.display = "flex";
-      this.liveSecEl.style.display = "none";
+      this.flowSecEl.style.display = "none";
+      // actionPanel
+      this.actionEmptyEl.style.display = "none";
+      this.actionNoteEl.style.display = "";
+      this.actionNoteEl.textContent = mismatch;
+      this.actionSecEl.style.display = "none";
     } else {
+      // flowPanel
       this.noteEl.style.display = "none";
       this.weightSecEl.style.display = "none";
-      this.liveSecEl.style.display = "flex";
+      this.flowSecEl.style.display = "flex";
+      // actionPanel
+      this.actionEmptyEl.style.display = "none";
+      this.actionNoteEl.style.display = "none";
+      this.actionSecEl.style.display = "flex";
     }
   }
 
-  private computeEffDpr(): number {
+  private computeEffDpr(panel: FloatingHudPanel): number {
     const baseDpr = typeof window !== "undefined" ? window.devicePixelRatio || 1 : 1;
-    const scale = this.panel.getScale();
+    const scale = panel.getScale();
     return Math.min(4, Math.max(1, baseDpr) * Math.max(1, scale));
   }
 
-  private resizeCanvas(canvas: HTMLCanvasElement, cssH: number): [CanvasRenderingContext2D | null, number, number, number] {
+  private resizeCanvas(
+    canvas: HTMLCanvasElement,
+    cssH: number,
+    effDpr: number,
+  ): [CanvasRenderingContext2D | null, number, number] {
     const cssW = Math.max(120, Math.round(canvas.clientWidth || 306));
-    const effDpr = this.computeEffDpr();
     const w = Math.round(cssW * effDpr);
     const h = Math.round(cssH * effDpr);
     if (canvas.width !== w) canvas.width = w;
     if (canvas.height !== h) canvas.height = h;
     const ctx = canvas.getContext("2d");
-    if (!ctx) return [null, cssW, cssH, effDpr];
+    if (!ctx) return [null, cssW, cssH];
     ctx.setTransform(effDpr, 0, 0, effDpr, 0, 0);
     ctx.textAlign = "left";
     ctx.textBaseline = "alphabetic";
     ctx.clearRect(0, 0, cssW, cssH);
-    return [ctx, cssW, cssH, effDpr];
+    return [ctx, cssW, cssH];
   }
 
-  private drawWeightNorms(model: VizModel): void {
+  private drawWeightNorms(model: VizModel, effDpr: number): void {
     const items = model.layerWeightNorms;
     const rowH = 11;
     const cssH = Math.max(84, Math.min(210, items.length * rowH + 10));
     this.weightCanvas.style.height = `${cssH}px`;
-    const [ctx, w, h] = this.resizeCanvas(this.weightCanvas, cssH);
+    const [ctx, w, h] = this.resizeCanvas(this.weightCanvas, cssH, effDpr);
     if (!ctx) return;
     ctx.fillStyle = "rgba(6,11,20,.9)";
     ctx.fillRect(0, 0, w, h);
@@ -852,8 +955,8 @@ class AINetworkHudController {
   }
 
   /** Graphical 5-head equalizer: mini steering compass + pedal split bar + glowing skill meters. */
-  private drawActionEqualizer(model: VizModel, probs: Float32Array): void {
-    const [ctx, w, h] = this.resizeCanvas(this.actionCanvas, ACTION_CANVAS_H);
+  private drawActionEqualizer(model: VizModel, probs: Float32Array, effDpr: number): void {
+    const [ctx, w, h] = this.resizeCanvas(this.actionCanvas, ACTION_CANVAS_H, effDpr);
     if (!ctx) return;
     ctx.fillStyle = "rgba(6,11,20,.92)";
     ctx.fillRect(0, 0, w, h);
@@ -1040,8 +1143,8 @@ class AINetworkHudController {
   }
 
   /** Neural flow diagram: 관측 입력 -> ResBlock 은닉층 (B0~B3) -> 최종 출력 (행동 / 가치 S·L). */
-  private drawFlowDiagram(model: VizModel, res: ResMlpForwardResult): void {
-    const [ctx, w, h, effDpr] = this.resizeCanvas(this.flowCanvas, FLOW_CANVAS_H);
+  private drawFlowDiagram(model: VizModel, res: ResMlpForwardResult, effDpr: number): void {
+    const [ctx, w, h] = this.resizeCanvas(this.flowCanvas, FLOW_CANVAS_H, effDpr);
     if (!ctx) return;
     ctx.fillStyle = "rgba(6,11,20,.92)";
     ctx.fillRect(0, 0, w, h);
@@ -1480,45 +1583,73 @@ class AINetworkHudController {
         this.loadObsText(ai.vizBundle.criticObsText, ai.vizBundle.criticObsName ?? "critic-obs.json");
       }
       if (loadedModel) {
-        this.panel.setHidden(false);
+        this.actionPanel.setHidden(false);
+        this.flowPanel.setHidden(false);
       } else if (ai.vizBundle) {
-        this.panel.setHidden(true);
+        this.actionPanel.setHidden(true);
+        this.flowPanel.setHidden(true);
       }
     }
-    if (this.panel.isHidden() || !this.model) return;
-    const scale = this.panel.getScale();
-    const effDpr = this.computeEffDpr();
-    const scaleChanged = scale !== this.lastScale || effDpr !== this.lastEffDpr;
+
+    const actionVisible = !this.actionPanel.isHidden();
+    const flowVisible = !this.flowPanel.isHidden();
+    if ((!actionVisible && !flowVisible) || !this.model) return;
+
+    const flowScale = this.flowPanel.getScale();
+    const flowEffDpr = this.computeEffDpr(this.flowPanel);
+    const flowScaleChanged = flowScale !== this.lastFlowScale || flowEffDpr !== this.lastFlowEffDpr;
+
     if (!this.obsTrace || this.obsTrace.obsDim !== this.model.header.obsDim) {
-      if (!this.staticDrawn || scaleChanged) {
-        this.lastScale = scale;
-        this.lastEffDpr = effDpr;
-        this.drawWeightNorms(this.model);
+      if (flowVisible && (!this.staticDrawn || flowScaleChanged)) {
+        this.lastFlowScale = flowScale;
+        this.lastFlowEffDpr = flowEffDpr;
+        this.drawWeightNorms(this.model, flowEffDpr);
         this.staticDrawn = true;
       }
       return;
     }
 
-    if (!scaleChanged && effectiveNowMs - this.lastDrawAtMs < MIN_REDRAW_INTERVAL_MS && this.lastStepIdx >= 0) {
-      return;
-    }
+    const actionScale = this.actionPanel.getScale();
+    const actionEffDpr = this.computeEffDpr(this.actionPanel);
+    const actionScaleChanged = actionScale !== this.lastActionScale || actionEffDpr !== this.lastActionEffDpr;
+
     const raceMs = currentRaceMs(host, effectiveNowMs);
     const idx = findNearestObsIdx(this.obsTrace.steps, raceMs);
-    if (!scaleChanged && idx === this.lastStepIdx) return;
-    this.lastStepIdx = idx;
-    this.lastDrawAtMs = effectiveNowMs;
-    this.lastScale = scale;
-    this.lastEffDpr = effDpr;
+    const needNewStep =
+      this.lastStepIdx < 0 ||
+      this.lastRes === null ||
+      (idx !== this.lastStepIdx && effectiveNowMs - this.lastDrawAtMs >= MIN_REDRAW_INTERVAL_MS);
 
-    const step = this.obsTrace.steps[idx]!;
-    const res = forwardResMlp(this.model, step.obs);
-    this.renderPills(res.vShort, res.vLong);
-    this.drawActionEqualizer(this.model, res.actorProbs);
-    this.drawFlowDiagram(this.model, res);
+    if (needNewStep && (idx !== this.lastStepIdx || this.lastRes === null)) {
+      const step = this.obsTrace.steps[idx]!;
+      this.lastRes = forwardResMlp(this.model, step.obs);
+      this.lastStepIdx = idx;
+      this.lastDrawAtMs = effectiveNowMs;
+      this.renderPills(this.lastRes.vShort, this.lastRes.vLong);
+      this.updateActionLiveStatus(step);
+    }
+
+    const res = this.lastRes;
+    const activeIdx = this.lastStepIdx;
+    if (!res || activeIdx < 0) return;
+
+    if (actionVisible && (actionScaleChanged || this.lastActionStepIdx !== activeIdx)) {
+      this.lastActionScale = actionScale;
+      this.lastActionEffDpr = actionEffDpr;
+      this.lastActionStepIdx = activeIdx;
+      this.drawActionEqualizer(this.model, res.actorProbs, actionEffDpr);
+    }
+    if (flowVisible && (flowScaleChanged || this.lastFlowStepIdx !== activeIdx)) {
+      this.lastFlowScale = flowScale;
+      this.lastFlowEffDpr = flowEffDpr;
+      this.lastFlowStepIdx = activeIdx;
+      this.drawFlowDiagram(this.model, res, flowEffDpr);
+    }
   }
 
   public dispose(): void {
-    this.panel.dispose();
+    this.actionPanel.dispose();
+    this.flowPanel.dispose();
   }
 }
 

@@ -414,18 +414,27 @@ const PAL_SHORT: Palette = {
 };
 
 class AICriticHudController {
-  private panel: FloatingHudPanel;
+  private longPanel: FloatingHudPanel;
+  private shortPanel: FloatingHudPanel;
+  private summaryPanel: FloatingHudPanel;
+
   private fileInput: HTMLInputElement;
   private clearBtn: HTMLButtonElement;
   private pillsEl: HTMLDivElement;
   private statusEl: HTMLDivElement;
-  private emptyEl: HTMLDivElement;
-  private contentEl: HTMLDivElement;
+
+  private longEmptyEl: HTMLDivElement;
+  private longCardEl: HTMLDivElement;
   private longSubEl: HTMLSpanElement;
   private longCanvas: HTMLCanvasElement;
+
+  private shortEmptyEl: HTMLDivElement;
   private shortCardEl: HTMLDivElement;
   private shortSubEl: HTMLSpanElement;
   private shortCanvas: HTMLCanvasElement;
+
+  private summaryEmptyEl: HTMLDivElement;
+  private summaryContentEl: HTMLDivElement;
   private clipEl: HTMLDivElement;
   private clipLabelEl: HTMLSpanElement;
   private clipCanvas: HTMLCanvasElement;
@@ -434,29 +443,104 @@ class AICriticHudController {
 
   private trace: CriticTraceData | null = null;
   private sparkMode: SparkMode = "both";
-  private lastStepIdx = -1;
-  private lastDrawAtMs = 0;
   private lastSparkMode: SparkMode = "both";
-  private lastScale = -1;
+  private lastLongStepIdx = -1;
+  private lastShortStepIdx = -1;
+  private lastSummaryStepIdx = -1;
+  private lastLongDrawAtMs = 0;
+  private lastShortDrawAtMs = 0;
+  private lastSummaryDrawAtMs = 0;
+  private lastLongScale = -1;
+  private lastShortScale = -1;
+  private lastSummaryScale = -1;
   private hydratedAI = new WeakSet<AIRaceRequest>();
 
   constructor() {
     ensureStyle();
-    this.panel = createFloatingHudPanel({
-      id: "ai-critic",
-      title: "AI 크리틱 (장기·단기)",
-      storageKey: "kart.aiCriticHud.v1",
+
+    // 1. 장기 V_long 패널
+    this.longPanel = createFloatingHudPanel({
+      id: "ai-critic-long",
+      title: "AI 크리틱 · 장기 (V_long)",
+      storageKey: "kart.aiCriticLongHud.v1",
       defaultCorner: "top-left",
       defaultOffsetX: 16,
       defaultOffsetY: 160,
-      defaultWidth: 320,
-      showButtonLabel: "크리틱",
+      defaultWidth: 310,
+      showButtonLabel: "크리틱·장기",
       showButtonIndex: 1,
       defaultHidden: true,
     });
+    const longWrap = document.createElement("div");
+    longWrap.className = "ai-chud-wrap";
+    this.longEmptyEl = document.createElement("div");
+    this.longEmptyEl.className = "ai-chud-empty";
+    this.longEmptyEl.textContent = "크리틱 JSON을 불러오면 장기(V_long) 확률 분포를 표시합니다.";
+    this.longCardEl = document.createElement("div");
+    this.longCardEl.className = "ai-chud-card";
+    this.longCardEl.style.display = "none";
+    const longHead = document.createElement("div");
+    longHead.className = "ai-chud-head";
+    longHead.innerHTML = `<span class="ai-chud-title"><span class="ai-chud-dot" style="background:#42d4ff;box-shadow:0 0 6px #42d4ff"></span>장기 V_long</span>`;
+    this.longSubEl = document.createElement("span");
+    this.longSubEl.className = "ai-chud-sub";
+    longHead.appendChild(this.longSubEl);
+    this.longCanvas = document.createElement("canvas");
+    this.longCanvas.className = "ai-chud-canvas";
+    this.longCanvas.style.height = "96px";
+    this.longCardEl.append(longHead, this.longCanvas);
+    longWrap.append(this.longEmptyEl, this.longCardEl);
+    this.longPanel.body.appendChild(longWrap);
 
-    const wrap = document.createElement("div");
-    wrap.className = "ai-chud-wrap";
+    // 2. 단기 V_short 패널
+    this.shortPanel = createFloatingHudPanel({
+      id: "ai-critic-short",
+      title: "AI 크리틱 · 단기 (V_short)",
+      storageKey: "kart.aiCriticShortHud.v1",
+      defaultCorner: "top-left",
+      defaultOffsetX: 16,
+      defaultOffsetY: 315,
+      defaultWidth: 310,
+      showButtonLabel: "크리틱·단기",
+      showButtonIndex: 2,
+      defaultHidden: true,
+    });
+    const shortWrap = document.createElement("div");
+    shortWrap.className = "ai-chud-wrap";
+    this.shortEmptyEl = document.createElement("div");
+    this.shortEmptyEl.className = "ai-chud-empty";
+    this.shortEmptyEl.textContent = "크리틱 JSON을 불러오면 단기(V_short) 분포/게이지를 표시합니다.";
+    this.shortCardEl = document.createElement("div");
+    this.shortCardEl.className = "ai-chud-card";
+    this.shortCardEl.style.display = "none";
+    const shortHead = document.createElement("div");
+    shortHead.className = "ai-chud-head";
+    shortHead.innerHTML = `<span class="ai-chud-title"><span class="ai-chud-dot" style="background:#ff9f43;box-shadow:0 0 6px #ff9f43"></span>단기 V_short</span>`;
+    this.shortSubEl = document.createElement("span");
+    this.shortSubEl.className = "ai-chud-sub";
+    shortHead.appendChild(this.shortSubEl);
+    this.shortCanvas = document.createElement("canvas");
+    this.shortCanvas.className = "ai-chud-canvas";
+    this.shortCanvas.style.height = "76px";
+    this.shortCardEl.append(shortHead, this.shortCanvas);
+    shortWrap.append(this.shortEmptyEl, this.shortCardEl);
+    this.shortPanel.body.appendChild(shortWrap);
+
+    // 3. 타임라인·요약 패널 (파일 컨트롤, 배지, z-클리핑 바, 스파크라인)
+    this.summaryPanel = createFloatingHudPanel({
+      id: "ai-critic-summary",
+      title: "AI 크리틱 · 타임라인",
+      storageKey: "kart.aiCriticSummaryHud.v1",
+      defaultCorner: "top-left",
+      defaultOffsetX: 16,
+      defaultOffsetY: 460,
+      defaultWidth: 310,
+      showButtonLabel: "크리틱·요약",
+      showButtonIndex: 3,
+      defaultHidden: true,
+    });
+    const summaryWrap = document.createElement("div");
+    summaryWrap.className = "ai-chud-wrap";
 
     const topRow = document.createElement("div");
     topRow.className = "ai-chud-row";
@@ -486,42 +570,14 @@ class AICriticHudController {
     this.statusEl.className = "ai-chud-status";
     this.statusEl.textContent = "파일 미로드";
 
-    this.emptyEl = document.createElement("div");
-    this.emptyEl.className = "ai-chud-empty";
-    this.emptyEl.textContent = "*-critic-trace.json 파일을 불러오면 장기·단기 확률 분포, 오차 밴드, 타임라인 그래프를 실시간 표시합니다.";
+    this.summaryEmptyEl = document.createElement("div");
+    this.summaryEmptyEl.className = "ai-chud-empty";
+    this.summaryEmptyEl.textContent = "*-critic-trace.json 파일을 불러오면 클리핑 상태 및 타임라인 그래프를 표시합니다.";
 
-    this.contentEl = document.createElement("div");
-    this.contentEl.style.display = "none";
-    this.contentEl.style.flexDirection = "column";
-    this.contentEl.style.gap = "5px";
-
-    // 장기 크리틱 분포 카드
-    const longCard = document.createElement("div");
-    longCard.className = "ai-chud-card";
-    const longHead = document.createElement("div");
-    longHead.className = "ai-chud-head";
-    longHead.innerHTML = `<span class="ai-chud-title"><span class="ai-chud-dot" style="background:#42d4ff;box-shadow:0 0 6px #42d4ff"></span>장기 V_long</span>`;
-    this.longSubEl = document.createElement("span");
-    this.longSubEl.className = "ai-chud-sub";
-    longHead.appendChild(this.longSubEl);
-    this.longCanvas = document.createElement("canvas");
-    this.longCanvas.className = "ai-chud-canvas";
-    this.longCanvas.style.height = "96px";
-    longCard.append(longHead, this.longCanvas);
-
-    // 단기 크리틱 분포/게이지 카드
-    this.shortCardEl = document.createElement("div");
-    this.shortCardEl.className = "ai-chud-card";
-    const shortHead = document.createElement("div");
-    shortHead.className = "ai-chud-head";
-    shortHead.innerHTML = `<span class="ai-chud-title"><span class="ai-chud-dot" style="background:#ff9f43;box-shadow:0 0 6px #ff9f43"></span>단기 V_short</span>`;
-    this.shortSubEl = document.createElement("span");
-    this.shortSubEl.className = "ai-chud-sub";
-    shortHead.appendChild(this.shortSubEl);
-    this.shortCanvas = document.createElement("canvas");
-    this.shortCanvas.className = "ai-chud-canvas";
-    this.shortCanvas.style.height = "76px";
-    this.shortCardEl.append(shortHead, this.shortCanvas);
+    this.summaryContentEl = document.createElement("div");
+    this.summaryContentEl.style.display = "none";
+    this.summaryContentEl.style.flexDirection = "column";
+    this.summaryContentEl.style.gap = "5px";
 
     // 클리핑 경보 배지 + 시각 z-바
     this.clipEl = document.createElement("div");
@@ -550,7 +606,7 @@ class AICriticHudController {
       btn.addEventListener("click", () => {
         this.sparkMode = mode;
         this.sparkBtns.forEach((b, m) => b.classList.toggle("is-active", m === mode));
-        this.lastStepIdx = -1;
+        this.lastSummaryStepIdx = -1;
       });
       this.sparkBtns.set(mode, btn);
       toggle.appendChild(btn);
@@ -561,18 +617,37 @@ class AICriticHudController {
     this.sparkCanvas.style.height = "84px";
     sparkCard.append(sparkHead, this.sparkCanvas);
 
-    this.contentEl.append(longCard, this.shortCardEl, this.clipEl, sparkCard);
-    wrap.append(topRow, this.pillsEl, this.statusEl, this.emptyEl, this.contentEl);
-    this.panel.body.appendChild(wrap);
+    this.summaryContentEl.append(this.clipEl, sparkCard);
+    summaryWrap.append(topRow, this.pillsEl, this.statusEl, this.summaryEmptyEl, this.summaryContentEl);
+    this.summaryPanel.body.appendChild(summaryWrap);
+  }
+
+  private resetDrawCache(): void {
+    this.lastLongStepIdx = -1;
+    this.lastShortStepIdx = -1;
+    this.lastSummaryStepIdx = -1;
   }
 
   private applyTrace(parsed: CriticTraceData, label: string): void {
     this.trace = parsed;
-    this.lastStepIdx = -1;
+    this.resetDrawCache();
     this.clearBtn.disabled = false;
-    this.emptyEl.style.display = "none";
-    this.contentEl.style.display = "flex";
-    this.shortCardEl.style.display = parsed.meta.twin_critic ? "flex" : "none";
+
+    this.longEmptyEl.style.display = "none";
+    this.longCardEl.style.display = "flex";
+
+    if (parsed.meta.twin_critic) {
+      this.shortEmptyEl.style.display = "none";
+      this.shortCardEl.style.display = "flex";
+    } else {
+      this.shortEmptyEl.textContent = "단일 크리틱 모델(Single)입니다. Twin 크리틱 트레이스에서만 V_short를 표시합니다.";
+      this.shortEmptyEl.style.display = "";
+      this.shortCardEl.style.display = "none";
+    }
+
+    this.summaryEmptyEl.style.display = "none";
+    this.summaryContentEl.style.display = "flex";
+
     const shortBtn = this.sparkBtns.get("short");
     const bothBtn = this.sparkBtns.get("both");
     if (shortBtn) shortBtn.disabled = !parsed.meta.twin_critic;
@@ -616,20 +691,27 @@ class AICriticHudController {
 
   private clearTrace(): void {
     this.trace = null;
-    this.lastStepIdx = -1;
+    this.resetDrawCache();
     this.clearBtn.disabled = true;
     this.pillsEl.innerHTML = "";
-    this.emptyEl.style.display = "";
-    this.contentEl.style.display = "none";
+
+    this.longEmptyEl.style.display = "";
+    this.longCardEl.style.display = "none";
+
+    this.shortEmptyEl.textContent = "크리틱 JSON을 불러오면 단기(V_short) 분포/게이지를 표시합니다.";
+    this.shortEmptyEl.style.display = "";
+    this.shortCardEl.style.display = "none";
+
+    this.summaryEmptyEl.style.display = "";
+    this.summaryContentEl.style.display = "none";
     this.statusEl.classList.remove("is-err");
     this.statusEl.textContent = "파일 미로드";
   }
 
-  private resizeCanvas(canvas: HTMLCanvasElement, cssH: number): [CanvasRenderingContext2D | null, number, number] {
-    const cssW = Math.max(100, Math.round(canvas.clientWidth || 296));
+  private resizeCanvas(canvas: HTMLCanvasElement, cssH: number, panelScale: number): [CanvasRenderingContext2D | null, number, number] {
+    const cssW = Math.max(100, Math.round(canvas.clientWidth || 284));
     const baseDpr = Math.max(1, (typeof window !== "undefined" ? window.devicePixelRatio : 1) || 1);
-    const panelScale = Math.max(1, this.panel.getScale());
-    const effDpr = Math.min(4, baseDpr * panelScale);
+    const effDpr = Math.min(4, baseDpr * Math.max(1, panelScale));
     const w = Math.round(cssW * effDpr);
     const h = Math.round(cssH * effDpr);
     if (canvas.width !== w) canvas.width = w;
@@ -644,6 +726,7 @@ class AICriticHudController {
   private drawDistribution(
     canvas: HTMLCanvasElement,
     cssH: number,
+    panelScale: number,
     probs: number[] | null,
     bounds: [number, number] | null,
     v: number,
@@ -652,7 +735,7 @@ class AICriticHudController {
     pal: Palette,
     isGaugeFallback: boolean,
   ): void {
-    const [ctx, w, h] = this.resizeCanvas(canvas, cssH);
+    const [ctx, w, h] = this.resizeCanvas(canvas, cssH, panelScale);
     if (!ctx) return;
 
     // 배경 그라데이션
@@ -883,8 +966,8 @@ class AICriticHudController {
     ctx.fillText(midTxt, padL + 2, 10);
   }
 
-  private drawClipBar(clip: ZClipInfo): void {
-    const [ctx, w, h] = this.resizeCanvas(this.clipCanvas, 14);
+  private drawClipBar(clip: ZClipInfo, panelScale: number): void {
+    const [ctx, w, h] = this.resizeCanvas(this.clipCanvas, 14, panelScale);
     if (!ctx) return;
     const midY = h / 2;
     const pad = 4;
@@ -1035,8 +1118,8 @@ class AICriticHudController {
     }
   }
 
-  private drawSparkline(trace: CriticTraceData, currentIdx: number): void {
-    const [ctx, w, h] = this.resizeCanvas(this.sparkCanvas, 84);
+  private drawSparkline(trace: CriticTraceData, currentIdx: number, panelScale: number): void {
+    const [ctx, w, h] = this.resizeCanvas(this.sparkCanvas, 84, panelScale);
     if (!ctx) return;
     const steps = trace.steps;
     const n = steps.length;
@@ -1105,61 +1188,117 @@ class AICriticHudController {
       this.hydratedAI.add(ai);
       if (ai.vizBundle?.criticObsText) {
         const ok = this.loadTraceText(ai.vizBundle.criticObsText, ai.vizBundle.criticObsName ?? "critic-obs.json");
-        if (ok) this.panel.setHidden(false);
+        if (ok && this.trace) {
+          this.longPanel.setHidden(false);
+          this.shortPanel.setHidden(!this.trace.meta.twin_critic);
+          this.summaryPanel.setHidden(false);
+        }
       }
     }
-    if (this.panel.isHidden() || !this.trace) return;
-    const curScale = this.panel.getScale();
-    const scaleChanged = Math.abs(curScale - this.lastScale) > 1e-4;
-    if (!scaleChanged && effectiveNowMs - this.lastDrawAtMs < MIN_REDRAW_INTERVAL_MS && this.lastStepIdx >= 0 && this.lastSparkMode === this.sparkMode) {
-      return;
-    }
+    if (!this.trace) return;
+
+    const longVisible = !this.longPanel.isHidden();
+    const shortVisible = !this.shortPanel.isHidden();
+    const summaryVisible = !this.summaryPanel.isHidden();
+    if (!longVisible && !shortVisible && !summaryVisible) return;
+
     const raceMs = currentRaceMs(host, effectiveNowMs);
     const idx = findNearestStepIndex(this.trace.steps, raceMs);
-    if (!scaleChanged && idx === this.lastStepIdx && this.lastSparkMode === this.sparkMode) return;
-    this.lastStepIdx = idx;
-    this.lastSparkMode = this.sparkMode;
-    this.lastScale = curScale;
-    this.lastDrawAtMs = effectiveNowMs;
-
     const step = this.trace.steps[idx]!;
     const meta = this.trace.meta;
-    const vLong = step.pred_value_long ?? step.pred_value;
-    const entLong = step.probs ? computeEntropy(step.probs) : step.pred_entropy;
-    const stdLong = step.pred_std_long ?? step.pred_std;
 
-    this.longSubEl.textContent = `σ ${stdLong.toFixed(1)} · H ${entLong.toFixed(2)}${step.wall > 0 ? " · 벽!" : ""}`;
-    this.drawDistribution(this.longCanvas, 96, step.probs, getLongBounds(meta), vLong, step.normalized_return, stdLong, PAL_LONG, true);
+    // 1. 장기 V_long 패널 독립 갱신
+    if (longVisible) {
+      const longScale = this.longPanel.getScale();
+      const longScaleChanged = Math.abs(longScale - this.lastLongScale) > 1e-4;
+      const shouldDrawLong = longScaleChanged
+        || this.lastLongStepIdx < 0
+        || (idx !== this.lastLongStepIdx && effectiveNowMs - this.lastLongDrawAtMs >= MIN_REDRAW_INTERVAL_MS);
+      if (shouldDrawLong) {
+        this.lastLongStepIdx = idx;
+        this.lastLongScale = longScale;
+        this.lastLongDrawAtMs = effectiveNowMs;
 
-    if (meta.twin_critic) {
-      const hasShortProbs = Boolean(step.probs_short && step.probs_short.length >= 2);
-      const entShort = hasShortProbs ? computeEntropy(step.probs_short!) : null;
-      this.shortSubEl.textContent = hasShortProbs
-        ? `σ ${(step.pred_std_short ?? 0).toFixed(1)} · H ${entShort!.toFixed(2)}`
-        : `게이지 · σ ${(step.pred_std_short ?? 0).toFixed(1)}`;
-      this.drawDistribution(
-        this.shortCanvas,
-        76,
-        hasShortProbs ? step.probs_short : null,
-        getShortBounds(meta),
-        step.pred_value_short ?? 0,
-        step.normalized_return_short,
-        step.pred_std_short,
-        PAL_SHORT,
-        true,
-      );
+        const vLong = step.pred_value_long ?? step.pred_value;
+        const entLong = step.probs ? computeEntropy(step.probs) : step.pred_entropy;
+        const stdLong = step.pred_std_long ?? step.pred_std;
+        this.longSubEl.textContent = `σ ${stdLong.toFixed(1)} · H ${entLong.toFixed(2)}${step.wall > 0 ? " · 벽!" : ""}`;
+        this.drawDistribution(
+          this.longCanvas,
+          96,
+          longScale,
+          step.probs,
+          getLongBounds(meta),
+          vLong,
+          step.normalized_return,
+          stdLong,
+          PAL_LONG,
+          true,
+        );
+      }
     }
 
-    const clip = computeZClipState(step, meta);
-    this.clipEl.className = `ai-chud-clip${clip.level === "ok" ? " is-ok" : clip.level === "warn" ? " is-warn" : clip.level === "clip" ? " is-clip" : ""}`;
-    this.clipLabelEl.textContent = clip.label;
-    this.drawClipBar(clip);
+    // 2. 단기 V_short 패널 독립 갱신
+    if (shortVisible && meta.twin_critic) {
+      const shortScale = this.shortPanel.getScale();
+      const shortScaleChanged = Math.abs(shortScale - this.lastShortScale) > 1e-4;
+      const shouldDrawShort = shortScaleChanged
+        || this.lastShortStepIdx < 0
+        || (idx !== this.lastShortStepIdx && effectiveNowMs - this.lastShortDrawAtMs >= MIN_REDRAW_INTERVAL_MS);
+      if (shouldDrawShort) {
+        this.lastShortStepIdx = idx;
+        this.lastShortScale = shortScale;
+        this.lastShortDrawAtMs = effectiveNowMs;
 
-    this.drawSparkline(this.trace, idx);
+        const hasShortProbs = Boolean(step.probs_short && step.probs_short.length >= 2);
+        const entShort = hasShortProbs ? computeEntropy(step.probs_short!) : null;
+        this.shortSubEl.textContent = hasShortProbs
+          ? `σ ${(step.pred_std_short ?? 0).toFixed(1)} · H ${entShort!.toFixed(2)}`
+          : `게이지 · σ ${(step.pred_std_short ?? 0).toFixed(1)}`;
+        this.drawDistribution(
+          this.shortCanvas,
+          76,
+          shortScale,
+          hasShortProbs ? step.probs_short : null,
+          getShortBounds(meta),
+          step.pred_value_short ?? 0,
+          step.normalized_return_short,
+          step.pred_std_short,
+          PAL_SHORT,
+          true,
+        );
+      }
+    }
+
+    // 3. 타임라인·요약 패널 독립 갱신 (z-클리핑 바 + 스파크라인)
+    if (summaryVisible) {
+      const summaryScale = this.summaryPanel.getScale();
+      const summaryScaleChanged = Math.abs(summaryScale - this.lastSummaryScale) > 1e-4;
+      const sparkModeChanged = this.lastSparkMode !== this.sparkMode;
+      const shouldDrawSummary = summaryScaleChanged
+        || sparkModeChanged
+        || this.lastSummaryStepIdx < 0
+        || (idx !== this.lastSummaryStepIdx && effectiveNowMs - this.lastSummaryDrawAtMs >= MIN_REDRAW_INTERVAL_MS);
+      if (shouldDrawSummary) {
+        this.lastSummaryStepIdx = idx;
+        this.lastSparkMode = this.sparkMode;
+        this.lastSummaryScale = summaryScale;
+        this.lastSummaryDrawAtMs = effectiveNowMs;
+
+        const clip = computeZClipState(step, meta);
+        this.clipEl.className = `ai-chud-clip${clip.level === "ok" ? " is-ok" : clip.level === "warn" ? " is-warn" : clip.level === "clip" ? " is-clip" : ""}`;
+        this.clipLabelEl.textContent = clip.label;
+        this.drawClipBar(clip, summaryScale);
+
+        this.drawSparkline(this.trace, idx, summaryScale);
+      }
+    }
   }
 
   public dispose(): void {
-    this.panel.dispose();
+    this.longPanel.dispose();
+    this.shortPanel.dispose();
+    this.summaryPanel.dispose();
   }
 }
 
