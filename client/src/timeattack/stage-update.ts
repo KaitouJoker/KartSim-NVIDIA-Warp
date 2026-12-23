@@ -10,6 +10,9 @@ import { autopilotOf } from "../ui/autopilot-prank";
 import { formulaOf } from "../formula/formula-runtime";
 import { aiRaceOf } from "./ai-race";
 import { disposeAITelemetryHud, updateAITelemetryHud } from "./ai-telemetry-hud";
+import { disposeAILidarHud, updateAILidarHud } from "./ai-lidar-hud";
+import { disposeAICriticHud, updateAICriticHud } from "./ai-critic-hud";
+import { disposeAINetworkHud, updateAINetworkHud } from "./ai-network-hud";
 
 // Presentation owners still come from the generated client. Their renderer,
 // physics and asset types will be narrowed as those systems are migrated.
@@ -110,7 +113,12 @@ export function updateTimeAttackStage(
     if (host.resourceVersion === "p3553") host.clientFramerate.sample(effectiveNowMs);
     host.workProfiler?.mark("driving", dependencies.nowMs());
     if (!host.shell.started) {
-      if (ai) disposeAITelemetryHud(ai);
+      if (ai) {
+        disposeAITelemetryHud(ai);
+        disposeAILidarHud(ai);
+        disposeAICriticHud();
+        disposeAINetworkHud();
+      }
       stage.released = true;
       return;
     }
@@ -373,7 +381,12 @@ export function updateTimeAttackStage(
     dependencies.worldAxis, dependencies.depthAxis);
   host.workProfiler?.mark("weather", dependencies.nowMs());
   host.updateHud();
-  if (ai) updateAITelemetryHud(ai, host, cameraState, effectiveNowMs);
+  if (ai) {
+    updateAITelemetryHud(ai, host, cameraState, effectiveNowMs);
+    updateAILidarHud(ai, host, cameraState, effectiveNowMs);
+    updateAICriticHud(ai, host, cameraState, effectiveNowMs);
+    updateAINetworkHud(ai, host, cameraState, effectiveNowMs);
+  }
   host.workProfiler?.mark("hud", dependencies.nowMs());
 }
 

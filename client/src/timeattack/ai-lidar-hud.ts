@@ -1,0 +1,913 @@
+import type { AIRaceRequest } from "./ai-race";
+import { createFloatingHudPanel, type FloatingHudPanel } from "./ai-hud-chrome";
+import { sampleRoute, type Vec3 } from "../world/route";
+
+/** Exact 11-ray layout from kart-train/webclone/warp_env/lidar.py (and kartrl.ts). */
+const RAY_DEG = [-90, -60, -40, -25, -12, 0, 12, 25, 40, 60, 90] as const;
+const RAY_COS = RAY_DEG.map(d => Math.cos((d * Math.PI) / 180));
+const RAY_SIN = RAY_DEG.map(d => Math.sin((d * Math.PI) / 180));
+const RAY_RANGE = RAY_DEG.map(d => (Math.abs(d) >= 60 ? 30 : 80));
+const FALL_PROBE_M = 30;
+const WALL_ORIGIN_OFFSET_Y = 0.6;
+const CLIFF_PROBE_DIST_M = 14;
+const CLIFF_CHECK_INDICES = [1, 3, 5, 7, 9] as const; // -60, -25, 0, +25, +60 deg
+
+/** 5 forward centerline/gate samples along the track ahead (metres). */
+const GATE_LOOKAHEAD_M = [12, 24, 38, 55, 75] as const;
+const GATE_HALF_WIDTH_M = 6.5;
+const RANGE_RINGS_M = [10, 20, 40, 80] as const;
+const MAX_OBS_MARKERS = 6;
+const MAX_OBS_DIST_M = 120;
+const THROTTLE_MS = 33; // ~30 Hz
+
+const LIDAR_STYLE_ID = "ai-lidar-hud-style";
+
+const LIDAR_CSS = `
+.ai-xhud[data-hud-id="ai-lidar"] .ai-xhud-body {
+  padding: 4px 5px 5px;
+}
+.ai-lidar-canvas {
+  display: block;
+  width: 100%;
+  height: 222px;
+  border-radius: 6px;
+  background: #060d12;
+  border: 1px solid #ffffff1a;
+}
+.ai-lidar-legend {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  margin-top: 4px;
+  font-size: 9px;
+  line-height: 1.1;
+  color: #8fa6ab;
+  white-space: nowrap;
+}
+.ai-lidar-legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+.ai-lidar-legend i {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 99px;
+}
+.ai-lidar-legend i.is-bar {
+  width: 10px;
+  height: 3px;
+  border-radius: 2px;
+}
+.ai-lidar-legend i.is-diamond {
+  width: 6px;
+  height: 6px;
+  border-radius: 1px;
+  transform: rotate(45deg);
+}
+`;
+
+function ensureLidarStyles(): void {
+  if (typeof document === "undefined") return;
+  const existing = document.getElementById(LIDAR_STYLE_ID);
+  if (existing) {
+    if (existing.textContent !== LIDAR_CSS) existing.textContent = LIDAR_CSS;
+    return;
+  }
+  const style = document.createElement("style");
+  style.id = LIDAR_STYLE_ID;
+  style.textContent = LIDAR_CSS;
+  document.head.appendChild(style);
+}
+
+/** Continuous proximity color: red (<6m) -> amber (14m) -> green (>=28m). */
+function proximityRgb(dist: number): [number, number, number] {
+  if (dist <= 6) {
+    const t = Math.max(0, dist / 6);
+    return [255, Math.round(77 + t * 50), Math.round(79 + t * 20)];
+  }
+  if (dist <= 18) {
+    const t = (dist - 6) / 12;
+    return [255, Math.round(127 + t * 82), Math.round(99 + t * 3)];
+  }
+  const t = Math.min(1, (dist - 18) / 22);
+  return [Math.round(255 - t * 150), Math.round(209 + t * 10), Math.round(102 + t * 22)];
+}
+
+function rgba(rgb: [number, number, number], a: number): string {
+  return `rgba(${rgb[0]},${rgb[1]},${rgb[2]},${a.toFixed(3)})`;
+}
+
+function drawRoundedRect(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  r: number,
+): void {
+  const rr = Math.min(r, w * 0.5, h * 0.5);
+  ctx.beginPath();
+  ctx.moveTo(x + rr, y);
+  ctx.arcTo(x + w, y, x + w, y + h, rr);
+  ctx.arcTo(x + w, y + h, x, y + h, rr);
+  ctx.arcTo(x, y + h, x, y, rr);
+  ctx.arcTo(x, y, x + w, y, rr);
+  ctx.closePath();
+}
+
+interface RadarGate {
+  localRight: number;
+  localFwd: number;
+  dirRight: number;
+  dirFwd: number;
+  distM: number;
+}
+
+interface RadarObstacle {
+  localRight: number;
+  localFwd: number;
+  velRight: number;
+  velFwd: number;
+  radius: number;
+}
+
+interface ObsTrack {
+  x: number;
+  z: number;
+  ms: number;
+  vx: number;
+  vz: number;
+}
+
+interface LidarFrame {
+  dists: Float32Array;
+  drops: Uint8Array;
+  gates: RadarGate[];
+  obstacles: RadarObstacle[];
+  forwardDist: number;
+  minAllDist: number;
+  cliffCount: number;
+  speedKmh: number;
+  nowMs: number;
+  steer: number;
+}
+
+class AILidarHud {
+  private readonly panel: FloatingHudPanel;
+  private readonly canvas: HTMLCanvasElement;
+  private readonly dists = new Float32Array(RAY_DEG.length);
+  private readonly drops = new Uint8Array(RAY_DEG.length);
+  private readonly obsHistory = new WeakMap<object, ObsTrack>();
+  private lastSampleMs = -Infinity;
+  private disposed = false;
+
+  constructor() {
+    ensureLidarStyles();
+    this.panel = createFloatingHudPanel({
+      id: "ai-lidar",
+      title: "AI 라이다 · 전방 게이트",
+      storageKey: "kart.aiLidarHud.v1",
+      defaultCorner: "bottom-left",
+      defaultOffsetX: 16,
+      defaultOffsetY: 220,
+      defaultWidth: 270,
+      showButtonLabel: "라이다",
+      showButtonIndex: 0,
+      defaultHidden: true,
+    });
+
+    this.canvas = document.createElement("canvas");
+    this.canvas.className = "ai-lidar-canvas";
+
+    const legend = document.createElement("div");
+    legend.className = "ai-lidar-legend";
+    legend.innerHTML =
+      `<span><i style="background:linear-gradient(90deg,#ff4d4f,#ffd166,#69db7c);width:16px;border-radius:3px"></i>벽 거리</span>` +
+      `<span><i class="is-bar" style="background:#5ec8ff"></i>게이트</span>` +
+      `<span><i style="background:#ff9f43"></i>장애물</span>` +
+      `<span><i class="is-diamond" style="background:#e599f7"></i>낙하</span>`;
+
+    this.panel.body.append(this.canvas, legend);
+  }
+
+  update(host: any, effectiveNowMs: number): void {
+    if (this.disposed || this.panel.isHidden()) return;
+    if (effectiveNowMs >= this.lastSampleMs && effectiveNowMs - this.lastSampleMs < THROTTLE_MS) {
+      return;
+    }
+    this.lastSampleMs = effectiveNowMs;
+
+    const frame = this.sample(host, effectiveNowMs);
+    if (!frame) {
+      this.drawEmpty();
+      return;
+    }
+    this.draw(frame);
+  }
+
+  private sample(host: any, effectiveNowMs: number): LidarFrame | undefined {
+    const physics = host?.getPhysics?.();
+    const track = host?.getTrack?.();
+    const body = physics?.body;
+    if (!body?.position || !body?.forward || !body?.right || typeof track?.rayQuery !== "function") {
+      return undefined;
+    }
+
+    const p: Vec3 = body.position;
+    const fwd: Vec3 = body.forward;
+    const right: Vec3 = body.right;
+
+    const fh = Math.hypot(fwd.x, fwd.z) || 1;
+    const fx = fwd.x / fh;
+    const fz = fwd.z / fh;
+    const rh = Math.hypot(right.x, right.z) || 1;
+    const rx = right.x / rh;
+    const rz = right.z / rh;
+
+    // 1. Ground probe matching lidar.py: (p.x, p.y + 1.0, p.z) downward 30m
+    let groundY = p.y;
+    try {
+      const groundHit = track.rayQuery(
+        { x: p.x, y: p.y + 1.0, z: p.z },
+        { x: 0, y: -FALL_PROBE_M, z: 0 },
+        false,
+      );
+      if (groundHit && typeof groundHit.fraction === "number" && groundHit.fraction <= 1) {
+        groundY = p.y + 1.0 - FALL_PROBE_M * groundHit.fraction;
+      }
+    } catch { /* fallback to p.y */ }
+
+    const origin: Vec3 = { x: p.x, y: groundY + WALL_ORIGIN_OFFSET_Y, z: p.z };
+    this.drops.fill(0);
+
+    let minAllDist = Number.POSITIVE_INFINITY;
+    let forwardDist = RAY_RANGE[5]!;
+    let cliffCount = 0;
+
+    // 2. 11-ray wall LiDAR (static + moving + dynamic obstacle surfaces)
+    for (let i = 0; i < RAY_DEG.length; i += 1) {
+      const c = RAY_COS[i]!;
+      const s = RAY_SIN[i]!;
+      const dx = fx * c + rx * s;
+      const dz = fz * c + rz * s;
+      const maxRange = RAY_RANGE[i]!;
+      let dist = maxRange;
+      try {
+        const hit = track.rayQuery(
+          origin,
+          { x: dx * maxRange, y: 0, z: dz * maxRange },
+          true,
+        );
+        if (hit && typeof hit.fraction === "number" && hit.fraction >= 0 && hit.fraction <= 1) {
+          dist = maxRange * hit.fraction;
+        }
+      } catch { /* keep maxRange */ }
+      this.dists[i] = dist;
+      if (dist < minAllDist) minAllDist = dist;
+      if (i === 5) forwardDist = dist;
+    }
+
+    // 3. Cheap vertical cliff/drop probes along 5 forward/angled rays (1 grid cell each!)
+    for (const idx of CLIFF_CHECK_INDICES) {
+      const dist = this.dists[idx]!;
+      const probeDist = Math.min(CLIFF_PROBE_DIST_M, dist * 0.85);
+      if (probeDist < 2) continue;
+      const c = RAY_COS[idx]!;
+      const s = RAY_SIN[idx]!;
+      const px = p.x + (fx * c + rx * s) * probeDist;
+      const pz = p.z + (fz * c + rz * s) * probeDist;
+      try {
+        const floorHit = track.rayQuery(
+          { x: px, y: groundY + 3.0, z: pz },
+          { x: 0, y: -7.0, z: 0 },
+          false,
+        );
+        if (!floorHit || !(floorHit.fraction <= 1)) {
+          this.drops[idx] = 1;
+          cliffCount += 1;
+        }
+      } catch { /* ignore */ }
+    }
+
+    // 4. 5 forward gate ribbons via sampleRoute()
+    const gates: RadarGate[] = [];
+    const sections = track.sections;
+    if (Array.isArray(sections) && sections.length > 0 && typeof track.getRouteState === "function") {
+      try {
+        const routeState = track.getRouteState(physics);
+        if (
+          routeState &&
+          typeof routeState.section === "number" &&
+          routeState.section >= 0 &&
+          routeState.section < sections.length
+        ) {
+          for (let g = 0; g < GATE_LOOKAHEAD_M.length; g += 1) {
+            const distM = GATE_LOOKAHEAD_M[g]!;
+            const sample = sampleRoute(sections, routeState, distM);
+            if (sample.sampled) {
+              const relX = sample.point.x - p.x;
+              const relZ = sample.point.z - p.z;
+              const dh = Math.hypot(sample.direction.x, sample.direction.z) || 1;
+              const dfx = sample.direction.x / dh;
+              const dfz = sample.direction.z / dh;
+              gates.push({
+                localRight: relX * rx + relZ * rz,
+                localFwd: relX * fx + relZ * fz,
+                dirRight: dfx * rx + dfz * rz,
+                dirFwd: dfx * fx + dfz * fz,
+                distM,
+              });
+            }
+          }
+        }
+      } catch { /* track may lack outgoing edges near end */ }
+    }
+
+    // 5. Up to 6 nearest dynamic obstacles within 120m with tracked velocity vectors
+    const obstacles: RadarObstacle[] = [];
+    const animators = track.data?.obstacleAnimators;
+    if (Array.isArray(animators) && animators.length > 0) {
+      const candidates: Array<RadarObstacle & { d2: number }> = [];
+      const maxD2 = MAX_OBS_DIST_M * MAX_OBS_DIST_M;
+      for (const anim of animators) {
+        if (!anim || typeof anim !== "object" || typeof anim.registrationCenter !== "function") continue;
+        try {
+          const center: Vec3 = anim.registrationCenter();
+          let vx = 0;
+          let vz = 0;
+          const prev = this.obsHistory.get(anim);
+          if (prev) {
+            const dt = (effectiveNowMs - prev.ms) / 1000;
+            if (dt > 0.01 && dt < 0.5) {
+              const rvx = (center.x - prev.x) / dt;
+              const rvz = (center.z - prev.z) / dt;
+              if (Math.hypot(rvx, rvz) < 80) {
+                vx = prev.vx * 0.45 + rvx * 0.55;
+                vz = prev.vz * 0.45 + rvz * 0.55;
+              }
+            }
+          }
+          this.obsHistory.set(anim, { x: center.x, z: center.z, ms: effectiveNowMs, vx, vz });
+
+          const relX = center.x - p.x;
+          const relZ = center.z - p.z;
+          const d2 = relX * relX + relZ * relZ;
+          if (d2 > maxD2) continue;
+          const radius = typeof anim.modelRadius === "function" ? Math.max(1.2, Number(anim.modelRadius()) || 2) : 2;
+          candidates.push({
+            localRight: relX * rx + relZ * rz,
+            localFwd: relX * fx + relZ * fz,
+            velRight: vx * rx + vz * rz,
+            velFwd: vx * fx + vz * fz,
+            radius,
+            d2,
+          });
+        } catch { /* ignore individual animator error */ }
+      }
+      candidates.sort((a, b) => a.d2 - b.d2);
+      for (let i = 0; i < Math.min(MAX_OBS_MARKERS, candidates.length); i += 1) {
+        const c = candidates[i]!;
+        obstacles.push({
+          localRight: c.localRight,
+          localFwd: c.localFwd,
+          velRight: c.velRight,
+          velFwd: c.velFwd,
+          radius: c.radius,
+        });
+      }
+    }
+
+    const speedKmh = Number(physics?.displaySpeedKmh?.() ?? 0);
+    const steer = Number(physics?.state?.steering ?? 0);
+
+    return {
+      dists: this.dists,
+      drops: this.drops,
+      gates,
+      obstacles,
+      forwardDist,
+      minAllDist: Number.isFinite(minAllDist) ? minAllDist : 30,
+      cliffCount,
+      speedKmh: Number.isFinite(speedKmh) ? speedKmh : 0,
+      nowMs: effectiveNowMs,
+      steer: Number.isFinite(steer) ? Math.max(-1, Math.min(1, steer)) : 0,
+    };
+  }
+
+  private prepareCanvas(): { ctx: CanvasRenderingContext2D; cssW: number; cssH: number } | undefined {
+    const canvas = this.canvas;
+    const cssW = canvas.clientWidth;
+    const cssH = canvas.clientHeight;
+    if (cssW <= 0 || cssH <= 0) return undefined;
+
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const width = Math.round(cssW * dpr);
+    const height = Math.round(cssH * dpr);
+    if (canvas.width !== width) canvas.width = width;
+    if (canvas.height !== height) canvas.height = height;
+
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return undefined;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    return { ctx, cssW, cssH };
+  }
+
+  private drawEmpty(): void {
+    const prep = this.prepareCanvas();
+    if (!prep) return;
+    const { ctx, cssW, cssH } = prep;
+    ctx.clearRect(0, 0, cssW, cssH);
+    ctx.fillStyle = "#081219";
+    ctx.fillRect(0, 0, cssW, cssH);
+    ctx.fillStyle = "#6c868d";
+    ctx.font = "11px 'Malgun Gothic', sans-serif";
+    ctx.textAlign = "center";
+    ctx.fillText("레이스 데이터 대기 중", cssW * 0.5, cssH * 0.5);
+  }
+
+  private draw(frame: LidarFrame): void {
+    const prep = this.prepareCanvas();
+    if (!prep) return;
+    const { ctx, cssW, cssH } = prep;
+
+    // Origin placed near lower center, looking forward (+Y up)
+    const cx = cssW * 0.5;
+    const cy = cssH * 0.87;
+    const maxDisplayM = 80;
+    const pxPerM = (cssH * 0.81) / maxDisplayM;
+
+    // Deep radar backdrop gradient
+    const bg = ctx.createRadialGradient(cx, cy, 8, cx, cy, cssH * 0.92);
+    bg.addColorStop(0, "#112430");
+    bg.addColorStop(0.55, "#08121a");
+    bg.addColorStop(1, "#04090e");
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 0, cssW, cssH);
+
+    // Subtle concentric range rings (10/20/40/80m) + polar grid ticks
+    ctx.textAlign = "left";
+    ctx.font = "8.5px Inter, 'Malgun Gothic', sans-serif";
+    for (const r of RANGE_RINGS_M) {
+      const rp = r * pxPerM;
+      ctx.strokeStyle = r === 20 || r === 40 ? "#7fc8ff22" : "#7fc8ff14";
+      ctx.lineWidth = r === 80 ? 1.1 : 0.8;
+      ctx.setLineDash(r === 10 ? [2, 3] : []);
+      ctx.beginPath();
+      ctx.arc(cx, cy, rp, Math.PI, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      if (r >= 20) {
+        ctx.fillStyle = "#6c8c99aa";
+        ctx.fillText(`${r}m`, cx + rp * 0.707 + 2, cy - rp * 0.707 + 2);
+      } else {
+        ctx.fillStyle = "#6c8c9988";
+        ctx.fillText(`${r}`, cx + rp * 0.707 + 2, cy - rp * 0.707 + 2);
+      }
+    }
+
+    // Subtle radial angle spokes for +/-90, +/-60, +/-30, 0 deg
+    ctx.strokeStyle = "#ffffff0d";
+    ctx.lineWidth = 0.8;
+    for (const deg of [-90, -60, -30, 0, 30, 60, 90]) {
+      const rad = (deg * Math.PI) / 180;
+      const len = (Math.abs(deg) >= 60 ? 30 : 80) * pxPerM;
+      ctx.beginPath();
+      ctx.moveTo(cx, cy);
+      ctx.lineTo(cx + Math.sin(rad) * len, cy - Math.cos(rad) * len);
+      ctx.stroke();
+    }
+
+    // Heading cone behind forward rays (subtle cyan beam)
+    const coneLen = 78 * pxPerM;
+    const coneRad = (14 * Math.PI) / 180;
+    const coneGrad = ctx.createRadialGradient(cx, cy, 4, cx, cy, coneLen);
+    coneGrad.addColorStop(0, "rgba(127, 200, 255, 0.16)");
+    coneGrad.addColorStop(0.5, "rgba(127, 200, 255, 0.05)");
+    coneGrad.addColorStop(1, "rgba(127, 200, 255, 0)");
+    ctx.fillStyle = coneGrad;
+    ctx.beginPath();
+    ctx.moveTo(cx, cy);
+    ctx.arc(cx, cy, coneLen, -Math.PI * 0.5 - coneRad, -Math.PI * 0.5 + coneRad);
+    ctx.closePath();
+    ctx.fill();
+
+    // 1. Color-graded translucent LiDAR danger fan polygon (per-sector radial gradient!)
+    const hitX: number[] = new Array(RAY_DEG.length);
+    const hitY: number[] = new Array(RAY_DEG.length);
+    for (let i = 0; i < RAY_DEG.length; i += 1) {
+      const d = Math.min(maxDisplayM, frame.dists[i]!);
+      hitX[i] = cx + RAY_SIN[i]! * d * pxPerM;
+      hitY[i] = cy - RAY_COS[i]! * d * pxPerM;
+    }
+
+    for (let i = 0; i < RAY_DEG.length - 1; i += 1) {
+      const d0 = frame.dists[i]!;
+      const d1 = frame.dists[i + 1]!;
+      const minD = Math.min(d0, d1);
+      const maxD = Math.min(maxDisplayM, Math.max(d0, d1));
+      const rgb = proximityRgb(minD);
+      const sectorR = Math.max(12, maxD * pxPerM);
+      const grad = ctx.createRadialGradient(cx, cy, 2, cx, cy, sectorR);
+      const alphaNear = minD < 6 ? 0.34 : minD < 18 ? 0.22 : 0.13;
+      const alphaEdge = minD < 6 ? 0.44 : minD < 18 ? 0.28 : 0.16;
+      grad.addColorStop(0, rgba(rgb, 0.03));
+      grad.addColorStop(0.65, rgba(rgb, alphaNear));
+      grad.addColorStop(1, rgba(rgb, alphaEdge));
+
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.moveTo(cx, cy);
+      ctx.lineTo(hitX[i]!, hitY[i]!);
+      ctx.lineTo(hitX[i + 1]!, hitY[i + 1]!);
+      ctx.closePath();
+      ctx.fill();
+    }
+
+    // Glowing wall contour polyline connecting adjacent hit points
+    for (let i = 0; i < RAY_DEG.length - 1; i += 1) {
+      const d0 = frame.dists[i]!;
+      const d1 = frame.dists[i + 1]!;
+      const hit0 = d0 < RAY_RANGE[i]! - 0.15;
+      const hit1 = d1 < RAY_RANGE[i + 1]! - 0.15;
+      if (!hit0 && !hit1) continue;
+      const rgb = proximityRgb(Math.min(d0, d1));
+      ctx.strokeStyle = rgba(rgb, hit0 && hit1 ? 0.85 : 0.35);
+      ctx.lineWidth = Math.min(d0, d1) < 6 ? 2.2 : 1.4;
+      ctx.beginPath();
+      ctx.moveTo(hitX[i]!, hitY[i]!);
+      ctx.lineTo(hitX[i + 1]!, hitY[i + 1]!);
+      ctx.stroke();
+    }
+
+    // 2. Forward 5-gate corridor bars/ribbons + glowing centerline spline
+    if (frame.gates.length > 0) {
+      const pts: Array<{ x: number; y: number; dx: number; dy: number }> = [
+        { x: cx, y: cy, dx: 0, dy: -1 },
+      ];
+      for (const g of frame.gates) {
+        pts.push({
+          x: cx + g.localRight * pxPerM,
+          y: cy - g.localFwd * pxPerM,
+          dx: g.dirRight,
+          dy: -g.dirFwd,
+        });
+      }
+
+      // Soft glow spline
+      ctx.save();
+      ctx.lineCap = "round";
+      ctx.lineJoin = "round";
+      const drawSpline = () => {
+        ctx.beginPath();
+        ctx.moveTo(pts[0]!.x, pts[0]!.y);
+        for (let i = 1; i < pts.length - 1; i += 1) {
+          const midX = (pts[i]!.x + pts[i + 1]!.x) * 0.5;
+          const midY = (pts[i]!.y + pts[i + 1]!.y) * 0.5;
+          ctx.quadraticCurveTo(pts[i]!.x, pts[i]!.y, midX, midY);
+        }
+        const last = pts[pts.length - 1]!;
+        ctx.lineTo(last.x, last.y);
+      };
+      ctx.strokeStyle = "rgba(94, 200, 255, 0.25)";
+      ctx.lineWidth = 6;
+      drawSpline();
+      ctx.stroke();
+
+      ctx.strokeStyle = "rgba(155, 224, 255, 0.9)";
+      ctx.lineWidth = 1.6;
+      ctx.setLineDash([4, 3]);
+      drawSpline();
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.restore();
+
+      // Transverse gate ribbons (perpendicular to route direction)
+      for (let i = 0; i < frame.gates.length; i += 1) {
+        const g = frame.gates[i]!;
+        const gx = cx + g.localRight * pxPerM;
+        const gy = cy - g.localFwd * pxPerM;
+        if (gx < -24 || gx > cssW + 24 || gy < -24 || gy > cssH + 24) continue;
+        const fade = Math.max(0.35, 1 - i * 0.14);
+        const len = Math.hypot(g.dirRight, g.dirFwd) || 1;
+        // Perpendicular unit vector in screen coordinates (where +right=X, -fwd=Y)
+        const perpX = g.dirFwd / len;
+        const perpY = g.dirRight / len;
+        const halfPx = Math.max(7, GATE_HALF_WIDTH_M * pxPerM);
+
+        // Glow ribbon
+        ctx.strokeStyle = `rgba(94, 200, 255, ${(0.28 * fade).toFixed(3)})`;
+        ctx.lineWidth = 6;
+        ctx.beginPath();
+        ctx.moveTo(gx - perpX * halfPx, gy - perpY * halfPx);
+        ctx.lineTo(gx + perpX * halfPx, gy + perpY * halfPx);
+        ctx.stroke();
+
+        // Crisp gate bar
+        ctx.strokeStyle = `rgba(145, 222, 255, ${(0.95 * fade).toFixed(3)})`;
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(gx - perpX * halfPx, gy - perpY * halfPx);
+        ctx.lineTo(gx + perpX * halfPx, gy + perpY * halfPx);
+        ctx.stroke();
+
+        // End cap posts
+        ctx.fillStyle = `rgba(218, 244, 255, ${fade.toFixed(3)})`;
+        for (const s of [-1, 1]) {
+          ctx.beginPath();
+          ctx.arc(gx + perpX * halfPx * s, gy + perpY * halfPx * s, 2.1, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+    }
+
+    // 3. Individual LiDAR rays, perpendicular distance ticks, glowing hit dots & cliff markers
+    for (let i = 0; i < RAY_DEG.length; i += 1) {
+      const d = frame.dists[i]!;
+      const maxRange = RAY_RANGE[i]!;
+      const isHit = d < maxRange - 0.15;
+      const sx = RAY_SIN[i]!;
+      const sy = -RAY_COS[i]!;
+      const ex = hitX[i]!;
+      const ey = hitY[i]!;
+      const rgb = proximityRgb(d);
+
+      ctx.strokeStyle = rgba(rgb, isHit ? (i === 5 ? 0.95 : 0.65) : 0.25);
+      ctx.lineWidth = i === 5 ? 1.8 : 1.05;
+      ctx.beginPath();
+      ctx.moveTo(cx, cy);
+      ctx.lineTo(ex, ey);
+      ctx.stroke();
+
+      // Tiny distance tick marks every 10m along the center forward ray
+      if (i === 5) {
+        ctx.strokeStyle = rgba(rgb, 0.55);
+        ctx.lineWidth = 1;
+        for (let m = 10; m < Math.min(d, maxDisplayM); m += 10) {
+          const ty = cy - m * pxPerM;
+          ctx.beginPath();
+          ctx.moveTo(cx - 2.5, ty);
+          ctx.lineTo(cx + 2.5, ty);
+          ctx.stroke();
+        }
+      }
+
+      if (isHit) {
+        // Outer glow halo
+        const glowR = d < 6 ? 8 : i === 5 ? 6.5 : 5;
+        const g = ctx.createRadialGradient(ex, ey, 0.5, ex, ey, glowR);
+        g.addColorStop(0, rgba(rgb, 0.9));
+        g.addColorStop(0.5, rgba(rgb, 0.32));
+        g.addColorStop(1, rgba(rgb, 0));
+        ctx.fillStyle = g;
+        ctx.beginPath();
+        ctx.arc(ex, ey, glowR, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Crisp dot core + perpendicular wall tick
+        ctx.fillStyle = d < 6 ? "#ffe3e3" : "#ffffff";
+        ctx.beginPath();
+        ctx.arc(ex, ey, i === 5 ? 2.4 : 1.8, 0, Math.PI * 2);
+        ctx.fill();
+      } else if (d >= maxRange - 0.15) {
+        // Faint end cap tick
+        ctx.strokeStyle = rgba(rgb, 0.35);
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(ex - sy * 2.5, ey + sx * 2.5);
+        ctx.lineTo(ex + sy * 2.5, ey - sx * 2.5);
+        ctx.stroke();
+      }
+
+      // Cliff/drop warning diamond + X
+      if (frame.drops[i]) {
+        const pd = Math.min(CLIFF_PROBE_DIST_M, d * 0.85);
+        const px = cx + sx * pd * pxPerM;
+        const py = cy + sy * pd * pxPerM;
+        const pulse = 0.7 + 0.3 * Math.sin(frame.nowMs * 0.012 + i);
+        ctx.strokeStyle = `rgba(229, 153, 247, ${pulse.toFixed(3)})`;
+        ctx.fillStyle = `rgba(229, 153, 247, ${(0.25 * pulse).toFixed(3)})`;
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        ctx.moveTo(px, py - 5);
+        ctx.lineTo(px + 5, py);
+        ctx.lineTo(px, py + 5);
+        ctx.lineTo(px - 5, py);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(px - 2.3, py - 2.3);
+        ctx.lineTo(px + 2.3, py + 2.3);
+        ctx.moveTo(px + 2.3, py - 2.3);
+        ctx.lineTo(px - 2.3, py + 2.3);
+        ctx.stroke();
+      }
+    }
+
+    // 4. Dynamic obstacles: glowing circle + rotating dashed ring + velocity vector arrow
+    const spinRad = (frame.nowMs * 0.002) % (Math.PI * 2);
+    for (const obs of frame.obstacles) {
+      const ox = cx + obs.localRight * pxPerM;
+      const oy = cy - obs.localFwd * pxPerM;
+      if (ox < -20 || ox > cssW + 20 || oy < -20 || oy > cssH + 20) continue;
+      const rad = Math.max(4, Math.min(15, obs.radius * pxPerM));
+
+      // Fill & core ring
+      const og = ctx.createRadialGradient(ox, oy, 1, ox, oy, rad * 1.4);
+      og.addColorStop(0, "rgba(255, 169, 77, 0.65)");
+      og.addColorStop(0.7, "rgba(255, 146, 43, 0.28)");
+      og.addColorStop(1, "rgba(255, 146, 43, 0)");
+      ctx.fillStyle = og;
+      ctx.beginPath();
+      ctx.arc(ox, oy, rad * 1.4, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.strokeStyle = "#ff9f43";
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.arc(ox, oy, rad, 0, Math.PI * 2);
+      ctx.stroke();
+
+      // Animated rotating outer bracket ring
+      ctx.save();
+      ctx.translate(ox, oy);
+      ctx.rotate(spinRad);
+      ctx.strokeStyle = "rgba(255, 208, 128, 0.7)";
+      ctx.lineWidth = 1;
+      ctx.setLineDash([3, 3]);
+      ctx.beginPath();
+      ctx.arc(0, 0, rad + 3, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.restore();
+
+      // Velocity vector arrow (~0.6s projection)
+      const speed = Math.hypot(obs.velRight, obs.velFwd);
+      if (speed > 0.8) {
+        const vxPx = obs.velRight * 0.6 * pxPerM;
+        const vyPx = -obs.velFwd * 0.6 * pxPerM;
+        const vLen = Math.hypot(vxPx, vyPx);
+        const cap = Math.min(28, vLen);
+        const ax = ox + (vxPx / vLen) * cap;
+        const ay = oy + (vyPx / vLen) * cap;
+        const ux = vxPx / vLen;
+        const uy = vyPx / vLen;
+
+        ctx.strokeStyle = "#ffd8a8";
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.moveTo(ox, oy);
+        ctx.lineTo(ax, ay);
+        ctx.stroke();
+
+        ctx.fillStyle = "#ffd8a8";
+        ctx.beginPath();
+        ctx.moveTo(ax, ay);
+        ctx.lineTo(ax - ux * 5 + uy * 3, ay - uy * 5 - ux * 3);
+        ctx.lineTo(ax - ux * 5 - uy * 3, ay - uy * 5 + ux * 3);
+        ctx.closePath();
+        ctx.fill();
+      }
+    }
+
+    // 5. Stylized top-down kart silhouette with headlights & wheels
+    ctx.save();
+    ctx.translate(cx, cy);
+    // Faint steering-tilted nose accent
+    ctx.rotate(frame.steer * 0.14);
+
+    // Subtle headlight beams
+    const hl = ctx.createLinearGradient(0, -5, 0, -24);
+    hl.addColorStop(0, "rgba(220, 245, 255, 0.45)");
+    hl.addColorStop(1, "rgba(220, 245, 255, 0)");
+    ctx.fillStyle = hl;
+    ctx.beginPath();
+    ctx.moveTo(-4, -6);
+    ctx.lineTo(-10, -24);
+    ctx.lineTo(10, -24);
+    ctx.lineTo(4, -6);
+    ctx.closePath();
+    ctx.fill();
+
+    // 4 wheels
+    ctx.fillStyle = "#1a2832";
+    ctx.strokeStyle = "#9fb7c0";
+    ctx.lineWidth = 0.7;
+    for (const [wx, wy, ww, wh] of [
+      [-6.5, -6, 3, 4.5],
+      [3.5, -6, 3, 4.5],
+      [-7, 2.5, 3.2, 5],
+      [3.8, 2.5, 3.2, 5],
+    ] as const) {
+      ctx.fillRect(wx, wy, ww, wh);
+      ctx.strokeRect(wx, wy, ww, wh);
+    }
+
+    // Chassis silhouette
+    ctx.fillStyle = "#e8f6ff";
+    ctx.strokeStyle = "#08121a";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(0, -9);
+    ctx.lineTo(4.5, -3);
+    ctx.lineTo(5, 6);
+    ctx.lineTo(2.5, 8);
+    ctx.lineTo(-2.5, 8);
+    ctx.lineTo(-5, 6);
+    ctx.lineTo(-4.5, -3);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // Cockpit visor
+    ctx.fillStyle = "#3ba4e6";
+    ctx.beginPath();
+    ctx.arc(0, 0.5, 2.3, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+
+    // 6. Ultra-compact corner overlay badges (minimal text!)
+    this.drawBadge(ctx, 6, 6, `전방 ${frame.forwardDist.toFixed(0)}m`, proximityRgb(frame.forwardDist), "left");
+    this.drawBadge(ctx, cssW - 6, 6, `최소 ${frame.minAllDist.toFixed(1)}m`, proximityRgb(frame.minAllDist), "right");
+    if (frame.cliffCount > 0) {
+      this.drawBadge(ctx, cssW - 6, 26, `낙하 ${frame.cliffCount}`, [229, 153, 247], "right");
+    }
+  }
+
+  private drawBadge(
+    ctx: CanvasRenderingContext2D,
+    anchorX: number,
+    y: number,
+    text: string,
+    rgb: [number, number, number],
+    align: "left" | "right",
+  ): void {
+    ctx.font = "700 9.5px Inter, 'Malgun Gothic', sans-serif";
+    const tw = ctx.measureText(text).width;
+    const w = Math.ceil(tw + 11);
+    const h = 16;
+    const x = align === "left" ? anchorX : anchorX - w;
+
+    drawRoundedRect(ctx, x, y, w, h, 4);
+    ctx.fillStyle = "rgba(6, 13, 18, 0.82)";
+    ctx.fill();
+    ctx.strokeStyle = rgba(rgb, 0.72);
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    ctx.fillStyle = rgba(rgb, 0.98);
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(text, x + w * 0.5, y + h * 0.5 + 0.5);
+    ctx.textBaseline = "alphabetic";
+  }
+
+  dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    this.panel.dispose();
+  }
+}
+
+const hudByAI = new WeakMap<AIRaceRequest, AILidarHud>();
+let activeHud: AILidarHud | undefined;
+
+export function updateAILidarHud(
+  ai: AIRaceRequest,
+  host: any,
+  _cameraState: any,
+  effectiveNowMs: number,
+): void {
+  if (typeof document === "undefined") return;
+  let hud = hudByAI.get(ai);
+  if (!hud) {
+    activeHud?.dispose();
+    hud = new AILidarHud();
+    hudByAI.set(ai, hud);
+    activeHud = hud;
+
+    const originalRestore = ai.restore.bind(ai);
+    ai.restore = () => {
+      disposeAILidarHud(ai);
+      originalRestore();
+    };
+  }
+  hud.update(host, effectiveNowMs);
+}
+
+export function disposeAILidarHud(ai?: AIRaceRequest): void {
+  if (ai) {
+    const hud = hudByAI.get(ai);
+    if (hud) {
+      hud.dispose();
+      hudByAI.delete(ai);
+      if (activeHud === hud) activeHud = undefined;
+    }
+    return;
+  }
+  activeHud?.dispose();
+  activeHud = undefined;
+}

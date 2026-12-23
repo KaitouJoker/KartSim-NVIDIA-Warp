@@ -57,6 +57,7 @@ def extract_critic_step(
     is_foundation: bool = False,
     hvalid_t: Any = None,
     hidden_t: Any = None,
+    include_obs: bool = False,
 ) -> dict[str, Any]:
     """Evaluate policy critic at the current step (batch size 1) without gradients.
 
@@ -74,6 +75,16 @@ def extract_critic_step(
         "pred_entropy": 0.0,
         "probs": None,
     }
+    if include_obs and obs_t is not None:
+        try:
+            obs_row = obs_t.detach().float()
+            if obs_row.ndim >= 2:
+                obs_row = obs_row[0]
+            obs_vals = _round_list(obs_row.reshape(-1).cpu().tolist(), 5)
+            if obs_vals is not None:
+                out["obs"] = obs_vals
+        except Exception:
+            pass
     try:
         with torch.no_grad():
             critic_loss = str(getattr(policy, "critic_loss", "mse") or "mse")
@@ -234,6 +245,7 @@ def build_critic_trace(
     gamma: float = 0.99,
     gamma_short: float = 0.995,
     ret_std: float = 1.0,
+    include_obs: bool = False,
 ) -> dict[str, Any]:
     """Merge node eval pose telemetry with per-step critic predictions and discounted returns."""
     pose_ticks: list[dict[str, Any]] = []
@@ -348,6 +360,24 @@ def build_critic_trace(
                 row[axis_key] = [_safe_round(vec[0], 4), _safe_round(vec[1], 4), _safe_round(vec[2], 4)]
         if rec.get("probs") is not None:
             row["probs"] = _sanitize_json(rec["probs"])
+        if is_twin and rec.get("probs_short") is not None:
+            ps = rec["probs_short"]
+            if isinstance(ps, (list, tuple)):
+                rounded_ps = _round_list(ps, 4)
+                if rounded_ps is not None:
+                    row["probs_short"] = rounded_ps
+            else:
+                row["probs_short"] = _sanitize_json(ps)
+        if include_obs and rec.get("obs") is not None:
+            obs_rec = rec["obs"]
+            if isinstance(obs_rec, (list, tuple)):
+                rounded_obs = _round_list(obs_rec, 5)
+                if rounded_obs is not None:
+                    row["obs"] = rounded_obs
+            else:
+                row["obs"] = _sanitize_json(obs_rec)
+        if include_obs and rec.get("action_probs") is not None:
+            row["action_probs"] = _sanitize_json(rec["action_probs"])
         merged_steps.append(row)
 
     # Finish tail: last 100m by progress_m when outcome=="finished" (if finite progress exists), else last min(200, n) ticks.
@@ -507,9 +537,18 @@ def save_critic_trace_and_report(
     ret_std: float = 1.0,
     history_path: Path | None = None,
     history_extra: dict[str, Any] | None = None,
+    include_obs: bool = False,
 ) -> tuple[Path, Path]:
     """Write trace JSON and companion interactive HTML report; returns (json_path, html_path)."""
-    trace = build_critic_trace(pose_path, step_records, meta, gamma=gamma, gamma_short=gamma_short, ret_std=ret_std)
+    trace = build_critic_trace(
+        pose_path,
+        step_records,
+        meta,
+        gamma=gamma,
+        gamma_short=gamma_short,
+        ret_std=ret_std,
+        include_obs=include_obs,
+    )
     trace_path.parent.mkdir(parents=True, exist_ok=True)
     tmp_json = trace_path.with_suffix(trace_path.suffix + ".tmp")
     tmp_json.write_text(json.dumps(_sanitize_json(trace), ensure_ascii=False, separators=(",", ":"), allow_nan=False), "utf-8")

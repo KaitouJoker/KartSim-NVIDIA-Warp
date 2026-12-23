@@ -1,0 +1,1106 @@
+import type { AIRaceRequest } from "./ai-race";
+import { createFloatingHudPanel, type FloatingHudPanel } from "./ai-hud-chrome";
+
+const STYLE_ID = "kartsim-ai-critic-hud-style";
+const MIN_REDRAW_INTERVAL_MS = 32;
+
+export interface CriticTraceMeta {
+  track_id?: string;
+  critic_loss: string;
+  critic_bins: number;
+  critic_vmin: number | null;
+  critic_vmax: number | null;
+  critic_sigma: number;
+  bin_centers: number[] | null;
+  twin_critic: boolean;
+  critic_z_vmin: number | null;
+  critic_z_vmax: number | null;
+  critic_popart_mean: number[] | number | null;
+  critic_popart_std: number[] | number | null;
+  critic_popart_updates: number | null;
+  critic_vmin_short: number | null;
+  critic_vmax_short: number | null;
+  critic_sigma_short: number | null;
+  gamma?: number;
+  gamma_short?: number;
+}
+
+export interface CriticTraceStep {
+  step: number;
+  time_ms: number;
+  progress_m: number;
+  speed_kmh: number;
+  wall: number;
+  reward: number;
+  normalized_return: number | null;
+  normalized_return_short: number | null;
+  pred_value: number;
+  pred_value_short: number | null;
+  pred_value_long: number | null;
+  pred_std: number;
+  pred_std_short: number | null;
+  pred_std_long: number | null;
+  pred_entropy: number;
+  probs: number[] | null;
+  probs_short: number[] | null;
+}
+
+export interface CriticTraceData {
+  format: string;
+  meta: CriticTraceMeta;
+  steps: CriticTraceStep[];
+  hasProbsShort: boolean;
+  zMinLong: number | null;
+  zMaxLong: number | null;
+}
+
+export interface ZClipInfo {
+  zLong: number | null;
+  zShort: number | null;
+  zLongReturn: number | null;
+  zShortReturn: number | null;
+  zLo: number | null;
+  zHi: number | null;
+  level: "ok" | "warn" | "clip" | "na";
+  label: string;
+}
+
+type SparkMode = "long" | "short" | "both";
+
+function toFiniteOrNull(v: unknown): number | null {
+  if (typeof v !== "number") return null;
+  return Number.isFinite(v) ? v : null;
+}
+
+function toFiniteOrZero(v: unknown): number {
+  return typeof v === "number" && Number.isFinite(v) ? v : 0;
+}
+
+function toNumArrayOrNull(v: unknown): number[] | null {
+  if (!Array.isArray(v) || v.length === 0) return null;
+  const out = new Array<number>(v.length);
+  for (let i = 0; i < v.length; i += 1) {
+    const n = Number(v[i]);
+    if (!Number.isFinite(n)) return null;
+    out[i] = n;
+  }
+  return out;
+}
+
+function headPopart(meta: CriticTraceMeta, headIndex: number): [number, number] | null {
+  const mu = meta.critic_popart_mean;
+  const sd = meta.critic_popart_std;
+  if (Array.isArray(mu) && Array.isArray(sd)) {
+    const m = mu[headIndex];
+    const s = sd[headIndex];
+    if (typeof m === "number" && Number.isFinite(m) && typeof s === "number" && Number.isFinite(s) && s > 0) {
+      return [m, s];
+    }
+    return null;
+  }
+  if (headIndex === 0 && typeof mu === "number" && Number.isFinite(mu) && typeof sd === "number" && Number.isFinite(sd) && sd > 0) {
+    return [mu, sd];
+  }
+  return null;
+}
+
+export function getShortBounds(meta: CriticTraceMeta): [number, number] | null {
+  if (meta.critic_vmin_short !== null && meta.critic_vmax_short !== null && meta.critic_vmax_short > meta.critic_vmin_short) {
+    return [meta.critic_vmin_short, meta.critic_vmax_short];
+  }
+  const pop = headPopart(meta, 0);
+  if (pop && meta.critic_z_vmin !== null && meta.critic_z_vmax !== null) {
+    const lo = pop[0] + meta.critic_z_vmin * pop[1];
+    const hi = pop[0] + meta.critic_z_vmax * pop[1];
+    if (Number.isFinite(lo) && Number.isFinite(hi) && hi > lo) return [lo, hi];
+  }
+  if (meta.critic_vmin !== null && meta.critic_vmax !== null && meta.critic_vmax > meta.critic_vmin) {
+    return [meta.critic_vmin, meta.critic_vmax];
+  }
+  return null;
+}
+
+export function getLongBounds(meta: CriticTraceMeta): [number, number] | null {
+  if (meta.bin_centers && meta.bin_centers.length >= 2) {
+    const lo = meta.bin_centers[0]!;
+    const hi = meta.bin_centers[meta.bin_centers.length - 1]!;
+    if (Number.isFinite(lo) && Number.isFinite(hi) && hi > lo) return [lo, hi];
+  }
+  if (meta.critic_vmin !== null && meta.critic_vmax !== null && meta.critic_vmax > meta.critic_vmin) {
+    return [meta.critic_vmin, meta.critic_vmax];
+  }
+  return null;
+}
+
+export function parseCriticTrace(raw: unknown): CriticTraceData {
+  if (!raw || typeof raw !== "object") {
+    throw new Error("유효한 JSON 객체가 아닙니다.");
+  }
+  const doc = raw as Record<string, unknown>;
+  if (doc.format !== undefined && doc.format !== "kart-critic-trace-v1") {
+    throw new Error(`지원하지 않는 형식입니다: ${String(doc.format)}`);
+  }
+  if (!Array.isArray(doc.steps) || doc.steps.length === 0) {
+    throw new Error("steps 배열이 비어 있거나 존재하지 않습니다.");
+  }
+  const rawMeta = (doc.meta && typeof doc.meta === "object") ? doc.meta as Record<string, unknown> : {};
+  const popMeanRaw = rawMeta.critic_popart_mean;
+  const popStdRaw = rawMeta.critic_popart_std;
+  const critic_popart_mean = Array.isArray(popMeanRaw)
+    ? toNumArrayOrNull(popMeanRaw)
+    : toFiniteOrNull(popMeanRaw);
+  const critic_popart_std = Array.isArray(popStdRaw)
+    ? toNumArrayOrNull(popStdRaw)
+    : toFiniteOrNull(popStdRaw);
+
+  const meta: CriticTraceMeta = {
+    track_id: typeof rawMeta.track_id === "string" ? rawMeta.track_id : undefined,
+    critic_loss: typeof rawMeta.critic_loss === "string" ? rawMeta.critic_loss : "mse",
+    critic_bins: typeof rawMeta.critic_bins === "number" && Number.isFinite(rawMeta.critic_bins) ? Math.max(1, Math.round(rawMeta.critic_bins)) : 1,
+    critic_vmin: toFiniteOrNull(rawMeta.critic_vmin),
+    critic_vmax: toFiniteOrNull(rawMeta.critic_vmax),
+    critic_sigma: toFiniteOrZero(rawMeta.critic_sigma),
+    bin_centers: toNumArrayOrNull(rawMeta.bin_centers),
+    twin_critic: Boolean(rawMeta.twin_critic),
+    critic_z_vmin: toFiniteOrNull(rawMeta.critic_z_vmin),
+    critic_z_vmax: toFiniteOrNull(rawMeta.critic_z_vmax),
+    critic_popart_mean,
+    critic_popart_std,
+    critic_popart_updates: toFiniteOrNull(rawMeta.critic_popart_updates),
+    critic_vmin_short: toFiniteOrNull(rawMeta.critic_vmin_short),
+    critic_vmax_short: toFiniteOrNull(rawMeta.critic_vmax_short),
+    critic_sigma_short: toFiniteOrNull(rawMeta.critic_sigma_short),
+    gamma: toFiniteOrNull(rawMeta.gamma) ?? undefined,
+    gamma_short: toFiniteOrNull(rawMeta.gamma_short) ?? undefined,
+  };
+
+  let hasProbsShort = false;
+  let zMinLong: number | null = null;
+  let zMaxLong: number | null = null;
+  const popLong = headPopart(meta, meta.twin_critic ? 1 : 0);
+
+  const steps: CriticTraceStep[] = [];
+  for (let i = 0; i < doc.steps.length; i += 1) {
+    const s = doc.steps[i] as Record<string, unknown> | null;
+    if (!s || typeof s !== "object") continue;
+    const probs = toNumArrayOrNull(s.probs);
+    const probs_short = toNumArrayOrNull(s.probs_short);
+    if (probs_short && probs_short.length >= 2) hasProbsShort = true;
+    const pred_value = toFiniteOrZero(s.pred_value_long ?? s.pred_value);
+    const pred_value_short = toFiniteOrNull(s.pred_value_short);
+    const pred_value_long = toFiniteOrNull(s.pred_value_long);
+    const normalized_return = toFiniteOrNull(s.normalized_return);
+    const normalized_return_short = toFiniteOrNull(s.normalized_return_short);
+    if (popLong && normalized_return !== null) {
+      const z = (normalized_return - popLong[0]) / popLong[1];
+      if (zMinLong === null || z < zMinLong) zMinLong = z;
+      if (zMaxLong === null || z > zMaxLong) zMaxLong = z;
+    }
+    steps.push({
+      step: typeof s.step === "number" && Number.isFinite(s.step) ? s.step : i + 1,
+      time_ms: toFiniteOrZero(s.time_ms),
+      progress_m: toFiniteOrZero(s.progress_m),
+      speed_kmh: toFiniteOrZero(s.speed_kmh),
+      wall: typeof s.wall === "number" && Number.isFinite(s.wall) ? Math.round(s.wall) : 0,
+      reward: toFiniteOrZero(s.reward),
+      normalized_return,
+      normalized_return_short,
+      pred_value,
+      pred_value_short,
+      pred_value_long,
+      pred_std: toFiniteOrZero(s.pred_std_long ?? s.pred_std),
+      pred_std_short: toFiniteOrNull(s.pred_std_short),
+      pred_std_long: toFiniteOrNull(s.pred_std_long),
+      pred_entropy: toFiniteOrZero(s.pred_entropy),
+      probs,
+      probs_short,
+    });
+  }
+
+  if (steps.length === 0) {
+    throw new Error("유효한 step 데이터가 없습니다.");
+  }
+
+  return {
+    format: typeof doc.format === "string" ? doc.format : "kart-critic-trace-v1",
+    meta,
+    steps,
+    hasProbsShort,
+    zMinLong,
+    zMaxLong,
+  };
+}
+
+/** Binary search for nearest step index matching targetTimeMs. */
+export function findNearestStepIndex(steps: ReadonlyArray<{ time_ms: number }>, targetTimeMs: number): number {
+  const n = steps.length;
+  if (n <= 1) return 0;
+  if (targetTimeMs <= steps[0]!.time_ms) return 0;
+  if (targetTimeMs >= steps[n - 1]!.time_ms) return n - 1;
+  let lo = 0;
+  let hi = n - 1;
+  while (lo + 1 < hi) {
+    const mid = (lo + hi) >> 1;
+    if (steps[mid]!.time_ms <= targetTimeMs) lo = mid;
+    else hi = mid;
+  }
+  const dLo = Math.abs(steps[lo]!.time_ms - targetTimeMs);
+  const dHi = Math.abs(steps[hi]!.time_ms - targetTimeMs);
+  return dLo <= dHi ? lo : hi;
+}
+
+export function computeEntropy(probs: ReadonlyArray<number>): number {
+  let h = 0;
+  for (let i = 0; i < probs.length; i += 1) {
+    const p = probs[i]!;
+    if (p > 1e-12) h -= p * Math.log(p);
+  }
+  return h;
+}
+
+export function computeZClipState(step: CriticTraceStep, meta: CriticTraceMeta): ZClipInfo {
+  const zLo = meta.critic_z_vmin;
+  const zHi = meta.critic_z_vmax;
+  const popLong = headPopart(meta, meta.twin_critic ? 1 : 0);
+  const popShort = meta.twin_critic ? headPopart(meta, 0) : null;
+
+  const vLong = step.pred_value_long ?? step.pred_value;
+  const zLong = popLong ? (vLong - popLong[0]) / popLong[1] : null;
+  const zLongReturn = popLong && step.normalized_return !== null ? (step.normalized_return - popLong[0]) / popLong[1] : null;
+  const zShort = popShort && step.pred_value_short !== null ? (step.pred_value_short - popShort[0]) / popShort[1] : null;
+  const zShortReturn = popShort && step.normalized_return_short !== null ? (step.normalized_return_short - popShort[0]) / popShort[1] : null;
+
+  if (zLo === null || zHi === null || (zLong === null && zShort === null && zLongReturn === null && zShortReturn === null)) {
+    return { zLong, zShort, zLongReturn, zShortReturn, zLo, zHi, level: "na", label: "σ 정보 없음" };
+  }
+
+  const candidates = [zLong, zShort, zLongReturn, zShortReturn].filter((v): v is number => v !== null && Number.isFinite(v));
+  const warnMargin = Math.min(0.6, Math.max(0.25, (zHi - zLo) * 0.08));
+  let level: ZClipInfo["level"] = "ok";
+  for (const z of candidates) {
+    if (z <= zLo || z >= zHi) {
+      level = "clip";
+      break;
+    }
+    if (z <= zLo + warnMargin || z >= zHi - warnMargin) {
+      level = "warn";
+    }
+  }
+  const label = level === "clip"
+    ? "클리핑 초과"
+    : level === "warn"
+      ? "경계 접근"
+      : "정상";
+  return { zLong, zShort, zLongReturn, zShortReturn, zLo, zHi, level, label };
+}
+
+function currentRaceMs(host: any, effectiveNowMs: number): number {
+  const lifecycle = host?.session?.lifecycle;
+  const phase = Number(lifecycle?.phase ?? 0);
+  const startAtMs = Number(lifecycle?.startAtMs ?? 0);
+  if (phase >= 2 && startAtMs > 0) return Math.max(0, effectiveNowMs - startAtMs);
+  if (typeof lifecycle?.elapsedMs === "number" && Number.isFinite(lifecycle.elapsedMs)) {
+    return Math.max(0, lifecycle.elapsedMs);
+  }
+  return 0;
+}
+
+function ensureStyle(): void {
+  if (typeof document === "undefined" || document.getElementById(STYLE_ID)) return;
+  const style = document.createElement("style");
+  style.id = STYLE_ID;
+  style.textContent = `
+@keyframes ai-chud-pulse-warn {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(255,193,7,.35); }
+  50% { box-shadow: 0 0 10px 1px rgba(255,193,7,.55); }
+}
+@keyframes ai-chud-pulse-clip {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(255,82,82,.45); }
+  50% { box-shadow: 0 0 12px 2px rgba(255,82,82,.72); }
+}
+.ai-chud-wrap { display:flex; flex-direction:column; gap:5px; font-size:10.5px; color:#e6eef9; }
+.ai-chud-row { display:flex; align-items:center; gap:4px; flex-wrap:wrap; }
+.ai-chud-btn {
+  appearance:none; border:1px solid rgba(130,170,220,.32); background:rgba(24,38,60,.85);
+  color:#e6eef9; border-radius:6px; padding:2px 7px; font-size:10px; font-weight:600;
+  cursor:pointer; line-height:1.35;
+}
+.ai-chud-btn:hover:not(:disabled) { background:rgba(46,74,114,.95); border-color:rgba(120,200,255,.6); }
+.ai-chud-btn:disabled { opacity:.4; cursor:default; }
+.ai-chud-btn.is-active { background:rgba(56,148,218,.38); border-color:#5bc8ff; color:#d8f3ff; }
+.ai-chud-pills { display:flex; gap:3px; flex-wrap:wrap; align-items:center; }
+.ai-chud-pill {
+  font-size:9px; padding:1px 5px; border-radius:99px; font-variant-numeric:tabular-nums;
+  background:rgba(255,255,255,.06); color:#a8bed8; border:1px solid rgba(140,175,220,.18);
+}
+.ai-chud-status { font-size:9.5px; color:#9eb2cc; line-height:1.3; word-break:break-all; }
+.ai-chud-status.is-err { color:#ff8a80; }
+.ai-chud-empty {
+  border:1px dashed rgba(130,170,220,.3); border-radius:8px; padding:10px;
+  color:#a8bbd4; line-height:1.45; background:rgba(8,14,24,.5); font-size:10.5px; text-align:center;
+}
+.ai-chud-card {
+  border:1px solid rgba(120,160,210,.2); border-radius:8px; padding:4px;
+  background:rgba(6,11,20,.68); display:flex; flex-direction:column; gap:2px;
+}
+.ai-chud-head { display:flex; justify-content:space-between; align-items:center; padding:0 3px; font-size:10px; }
+.ai-chud-title { font-weight:700; display:flex; align-items:center; gap:5px; }
+.ai-chud-dot { width:6px; height:6px; border-radius:50%; display:inline-block; }
+.ai-chud-sub { font-size:9px; color:#8ba1bd; font-variant-numeric:tabular-nums; }
+.ai-chud-canvas { width:100%; display:block; border-radius:5px; }
+.ai-chud-clip {
+  display:flex; align-items:center; gap:6px; border-radius:7px; padding:3px 6px;
+  border:1px solid rgba(120,160,210,.22); background:rgba(16,26,42,.7); font-size:9.5px;
+}
+.ai-chud-clip.is-ok { border-color:rgba(73,209,125,.38); background:rgba(16,52,32,.48); color:#9cf0b8; }
+.ai-chud-clip.is-warn {
+  border-color:rgba(255,193,7,.7); background:rgba(86,58,6,.55); color:#ffe082;
+  animation: ai-chud-pulse-warn 1.8s ease-in-out infinite;
+}
+.ai-chud-clip.is-clip {
+  border-color:rgba(255,82,82,.85); background:rgba(98,18,22,.68); color:#ffc2bd; font-weight:700;
+  animation: ai-chud-pulse-clip 1.0s ease-in-out infinite;
+}
+.ai-chud-clip-canvas { flex:1; height:14px; display:block; }
+.ai-chud-toggle { display:flex; gap:2px; }
+.ai-chud-toggle .ai-chud-btn { padding:1px 5px; font-size:9px; border-radius:5px; }
+`;
+  document.head.appendChild(style);
+}
+
+interface Palette {
+  stroke: string;
+  fillTop: string;
+  fillBot: string;
+  errFill: string;
+  glow: string;
+}
+
+const PAL_LONG: Palette = {
+  stroke: "#42d4ff",
+  fillTop: "rgba(66,212,255,.46)",
+  fillBot: "rgba(24,100,190,.06)",
+  errFill: "rgba(255,209,102,.18)",
+  glow: "rgba(66,212,255,.65)",
+};
+
+const PAL_SHORT: Palette = {
+  stroke: "#ff9f43",
+  fillTop: "rgba(255,159,67,.48)",
+  fillBot: "rgba(255,95,60,.06)",
+  errFill: "rgba(255,112,67,.22)",
+  glow: "rgba(255,159,67,.65)",
+};
+
+class AICriticHudController {
+  private panel: FloatingHudPanel;
+  private fileInput: HTMLInputElement;
+  private clearBtn: HTMLButtonElement;
+  private pillsEl: HTMLDivElement;
+  private statusEl: HTMLDivElement;
+  private emptyEl: HTMLDivElement;
+  private contentEl: HTMLDivElement;
+  private longSubEl: HTMLSpanElement;
+  private longCanvas: HTMLCanvasElement;
+  private shortCardEl: HTMLDivElement;
+  private shortSubEl: HTMLSpanElement;
+  private shortCanvas: HTMLCanvasElement;
+  private clipEl: HTMLDivElement;
+  private clipLabelEl: HTMLSpanElement;
+  private clipCanvas: HTMLCanvasElement;
+  private sparkCanvas: HTMLCanvasElement;
+  private sparkBtns: Map<SparkMode, HTMLButtonElement> = new Map();
+
+  private trace: CriticTraceData | null = null;
+  private sparkMode: SparkMode = "both";
+  private lastStepIdx = -1;
+  private lastDrawAtMs = 0;
+  private lastSparkMode: SparkMode = "both";
+
+  constructor() {
+    ensureStyle();
+    this.panel = createFloatingHudPanel({
+      id: "ai-critic",
+      title: "AI 크리틱 (장기·단기)",
+      storageKey: "kart.aiCriticHud.v1",
+      defaultCorner: "top-left",
+      defaultOffsetX: 16,
+      defaultOffsetY: 160,
+      defaultWidth: 320,
+      showButtonLabel: "크리틱",
+      showButtonIndex: 1,
+      defaultHidden: true,
+    });
+
+    const wrap = document.createElement("div");
+    wrap.className = "ai-chud-wrap";
+
+    const topRow = document.createElement("div");
+    topRow.className = "ai-chud-row";
+    const loadBtn = document.createElement("button");
+    loadBtn.type = "button";
+    loadBtn.className = "ai-chud-btn";
+    loadBtn.textContent = "크리틱 JSON 불러오기";
+    this.fileInput = document.createElement("input");
+    this.fileInput.type = "file";
+    this.fileInput.accept = ".json,application/json";
+    this.fileInput.hidden = true;
+    loadBtn.addEventListener("click", () => this.fileInput.click());
+    this.fileInput.addEventListener("change", () => void this.handleFilePicked());
+
+    this.clearBtn = document.createElement("button");
+    this.clearBtn.type = "button";
+    this.clearBtn.className = "ai-chud-btn";
+    this.clearBtn.textContent = "해제";
+    this.clearBtn.disabled = true;
+    this.clearBtn.addEventListener("click", () => this.clearTrace());
+    topRow.append(loadBtn, this.clearBtn, this.fileInput);
+
+    this.pillsEl = document.createElement("div");
+    this.pillsEl.className = "ai-chud-pills";
+
+    this.statusEl = document.createElement("div");
+    this.statusEl.className = "ai-chud-status";
+    this.statusEl.textContent = "파일 미로드";
+
+    this.emptyEl = document.createElement("div");
+    this.emptyEl.className = "ai-chud-empty";
+    this.emptyEl.textContent = "*-critic-trace.json 파일을 불러오면 장기·단기 확률 분포, 오차 밴드, 타임라인 그래프를 실시간 표시합니다.";
+
+    this.contentEl = document.createElement("div");
+    this.contentEl.style.display = "none";
+    this.contentEl.style.flexDirection = "column";
+    this.contentEl.style.gap = "5px";
+
+    // 장기 크리틱 분포 카드
+    const longCard = document.createElement("div");
+    longCard.className = "ai-chud-card";
+    const longHead = document.createElement("div");
+    longHead.className = "ai-chud-head";
+    longHead.innerHTML = `<span class="ai-chud-title"><span class="ai-chud-dot" style="background:#42d4ff;box-shadow:0 0 6px #42d4ff"></span>장기 V_long</span>`;
+    this.longSubEl = document.createElement("span");
+    this.longSubEl.className = "ai-chud-sub";
+    longHead.appendChild(this.longSubEl);
+    this.longCanvas = document.createElement("canvas");
+    this.longCanvas.className = "ai-chud-canvas";
+    this.longCanvas.style.height = "92px";
+    longCard.append(longHead, this.longCanvas);
+
+    // 단기 크리틱 분포/게이지 카드
+    this.shortCardEl = document.createElement("div");
+    this.shortCardEl.className = "ai-chud-card";
+    const shortHead = document.createElement("div");
+    shortHead.className = "ai-chud-head";
+    shortHead.innerHTML = `<span class="ai-chud-title"><span class="ai-chud-dot" style="background:#ff9f43;box-shadow:0 0 6px #ff9f43"></span>단기 V_short</span>`;
+    this.shortSubEl = document.createElement("span");
+    this.shortSubEl.className = "ai-chud-sub";
+    shortHead.appendChild(this.shortSubEl);
+    this.shortCanvas = document.createElement("canvas");
+    this.shortCanvas.className = "ai-chud-canvas";
+    this.shortCanvas.style.height = "70px";
+    this.shortCardEl.append(shortHead, this.shortCanvas);
+
+    // 클리핑 경보 배지 + 시각 z-바
+    this.clipEl = document.createElement("div");
+    this.clipEl.className = "ai-chud-clip";
+    this.clipLabelEl = document.createElement("span");
+    this.clipCanvas = document.createElement("canvas");
+    this.clipCanvas.className = "ai-chud-clip-canvas";
+    this.clipEl.append(this.clipLabelEl, this.clipCanvas);
+
+    // 타임라인 스파크라인 카드
+    const sparkCard = document.createElement("div");
+    sparkCard.className = "ai-chud-card";
+    const sparkHead = document.createElement("div");
+    sparkHead.className = "ai-chud-head";
+    const sparkTitle = document.createElement("span");
+    sparkTitle.className = "ai-chud-title";
+    sparkTitle.textContent = "타임라인 (V · G)";
+    const toggle = document.createElement("div");
+    toggle.className = "ai-chud-toggle";
+    (["both", "long", "short"] as SparkMode[]).forEach(mode => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = `ai-chud-btn${mode === this.sparkMode ? " is-active" : ""}`;
+      btn.textContent = mode === "both" ? "함께" : mode === "long" ? "장기" : "단기";
+      btn.addEventListener("click", () => {
+        this.sparkMode = mode;
+        this.sparkBtns.forEach((b, m) => b.classList.toggle("is-active", m === mode));
+        this.lastStepIdx = -1;
+      });
+      this.sparkBtns.set(mode, btn);
+      toggle.appendChild(btn);
+    });
+    sparkHead.append(sparkTitle, toggle);
+    this.sparkCanvas = document.createElement("canvas");
+    this.sparkCanvas.className = "ai-chud-canvas";
+    this.sparkCanvas.style.height = "84px";
+    sparkCard.append(sparkHead, this.sparkCanvas);
+
+    this.contentEl.append(longCard, this.shortCardEl, this.clipEl, sparkCard);
+    wrap.append(topRow, this.pillsEl, this.statusEl, this.emptyEl, this.contentEl);
+    this.panel.body.appendChild(wrap);
+  }
+
+  private async handleFilePicked(): Promise<void> {
+    const file = this.fileInput.files?.[0];
+    this.fileInput.value = "";
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const parsed = parseCriticTrace(JSON.parse(text));
+      this.trace = parsed;
+      this.lastStepIdx = -1;
+      this.clearBtn.disabled = false;
+      this.emptyEl.style.display = "none";
+      this.contentEl.style.display = "flex";
+      this.shortCardEl.style.display = parsed.meta.twin_critic ? "flex" : "none";
+      const shortBtn = this.sparkBtns.get("short");
+      const bothBtn = this.sparkBtns.get("both");
+      if (shortBtn) shortBtn.disabled = !parsed.meta.twin_critic;
+      if (bothBtn) bothBtn.disabled = !parsed.meta.twin_critic;
+      this.sparkMode = parsed.meta.twin_critic ? "both" : "long";
+      this.sparkBtns.forEach((b, m) => b.classList.toggle("is-active", m === this.sparkMode));
+
+      const tags: string[] = [
+        `${parsed.meta.critic_bins}b`,
+        parsed.meta.twin_critic ? "Twin" : "Single",
+      ];
+      if (parsed.meta.critic_z_vmin !== null && parsed.meta.critic_z_vmax !== null) {
+        tags.push(`±${Math.max(Math.abs(parsed.meta.critic_z_vmin), Math.abs(parsed.meta.critic_z_vmax)).toFixed(0)}σ`);
+      }
+      if (parsed.meta.critic_popart_updates !== null) tags.push(`pop ${parsed.meta.critic_popart_updates}`);
+      this.pillsEl.innerHTML = tags.map(t => `<span class="ai-chud-pill">${t}</span>`).join("");
+
+      this.statusEl.classList.remove("is-err");
+      this.statusEl.textContent = `${file.name} · ${parsed.steps.length}스텝`;
+    } catch (err) {
+      this.statusEl.classList.add("is-err");
+      this.statusEl.textContent = `로드 실패: ${err instanceof Error ? err.message : String(err)}`;
+    }
+  }
+
+  private clearTrace(): void {
+    this.trace = null;
+    this.lastStepIdx = -1;
+    this.clearBtn.disabled = true;
+    this.pillsEl.innerHTML = "";
+    this.emptyEl.style.display = "";
+    this.contentEl.style.display = "none";
+    this.statusEl.classList.remove("is-err");
+    this.statusEl.textContent = "파일 미로드";
+  }
+
+  private resizeCanvas(canvas: HTMLCanvasElement, cssH: number): [CanvasRenderingContext2D | null, number, number] {
+    const cssW = Math.max(100, Math.round(canvas.clientWidth || 296));
+    const dpr = Math.min(2, (typeof window !== "undefined" ? window.devicePixelRatio : 1) || 1);
+    const w = Math.round(cssW * dpr);
+    const h = Math.round(cssH * dpr);
+    if (canvas.width !== w) canvas.width = w;
+    if (canvas.height !== h) canvas.height = h;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return [null, cssW, cssH];
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, cssW, cssH);
+    return [ctx, cssW, cssH];
+  }
+
+  private drawDistribution(
+    canvas: HTMLCanvasElement,
+    cssH: number,
+    probs: number[] | null,
+    bounds: [number, number] | null,
+    v: number,
+    g: number | null,
+    std: number | null,
+    pal: Palette,
+    isGaugeFallback: boolean,
+  ): void {
+    const [ctx, w, h] = this.resizeCanvas(canvas, cssH);
+    if (!ctx) return;
+
+    // 배경 그라데이션
+    const bg = ctx.createLinearGradient(0, 0, 0, h);
+    bg.addColorStop(0, "rgba(8,14,24,.88)");
+    bg.addColorStop(1, "rgba(4,8,14,.95)");
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 0, w, h);
+
+    if (!bounds) {
+      ctx.fillStyle = "#7e95b3";
+      ctx.font = "10px system-ui, sans-serif";
+      ctx.fillText("범위 정보 없음", 10, h / 2 + 3);
+      return;
+    }
+
+    const padL = 8;
+    const padR = 8;
+    const padT = 16;
+    const padB = 14;
+    const plotW = w - padL - padR;
+    const plotH = h - padT - padB;
+    const [lo, hi] = bounds;
+    const span = Math.max(1e-6, hi - lo);
+    const toX = (val: number) => padL + Math.max(0, Math.min(1, (val - lo) / span)) * plotW;
+
+    // 양끝 ±σ 클리핑 위험 구역 음영
+    const edgeW = plotW * 0.08;
+    const leftDanger = ctx.createLinearGradient(padL, 0, padL + edgeW, 0);
+    leftDanger.addColorStop(0, "rgba(255,82,82,.26)");
+    leftDanger.addColorStop(1, "rgba(255,82,82,0)");
+    ctx.fillStyle = leftDanger;
+    ctx.fillRect(padL, padT, edgeW, plotH);
+
+    const rightDanger = ctx.createLinearGradient(padL + plotW - edgeW, 0, padL + plotW, 0);
+    rightDanger.addColorStop(0, "rgba(255,82,82,0)");
+    rightDanger.addColorStop(1, "rgba(255,82,82,.26)");
+    ctx.fillStyle = rightDanger;
+    ctx.fillRect(padL + plotW - edgeW, padT, edgeW, plotH);
+
+    // 미세 수평 그리드
+    ctx.strokeStyle = "rgba(140,175,220,.1)";
+    ctx.lineWidth = 1;
+    for (let k = 1; k <= 3; k += 1) {
+      const gy = padT + (plotH * k) / 4;
+      ctx.beginPath();
+      ctx.moveTo(padL, gy);
+      ctx.lineTo(w - padR, gy);
+      ctx.stroke();
+    }
+
+    // V <-> G 오차 음영 스팬
+    if (g !== null && Number.isFinite(g) && Number.isFinite(v)) {
+      const x0 = Math.min(toX(v), toX(g));
+      const x1 = Math.max(toX(v), toX(g));
+      if (x1 - x0 >= 1) {
+        ctx.fillStyle = pal.errFill;
+        ctx.fillRect(x0, padT, x1 - x0, plotH);
+      }
+    }
+
+    if (probs && probs.length >= 2) {
+      let maxP = 0.005;
+      for (let i = 0; i < probs.length; i += 1) {
+        const pv = probs[i]!;
+        if (pv > maxP) maxP = pv;
+      }
+
+      const areaGrad = ctx.createLinearGradient(0, padT, 0, padT + plotH);
+      areaGrad.addColorStop(0, pal.fillTop);
+      areaGrad.addColorStop(1, pal.fillBot);
+
+      ctx.beginPath();
+      ctx.moveTo(padL, padT + plotH);
+      for (let i = 0; i < probs.length; i += 1) {
+        const x = padL + (i / (probs.length - 1)) * plotW;
+        const y = padT + plotH - (probs[i]! / maxP) * (plotH - 2);
+        ctx.lineTo(x, y);
+      }
+      ctx.lineTo(padL + plotW, padT + plotH);
+      ctx.closePath();
+      ctx.fillStyle = areaGrad;
+      ctx.fill();
+
+      ctx.save();
+      ctx.beginPath();
+      for (let i = 0; i < probs.length; i += 1) {
+        const x = padL + (i / (probs.length - 1)) * plotW;
+        const y = padT + plotH - (probs[i]! / maxP) * (plotH - 2);
+        if (i === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      }
+      ctx.strokeStyle = pal.stroke;
+      ctx.lineWidth = 1.7;
+      ctx.shadowColor = pal.glow;
+      ctx.shadowBlur = 6;
+      ctx.stroke();
+      ctx.restore();
+    } else if (isGaugeFallback) {
+      // probs_short 미포함 트레이스용 글로우 가로 게이지 바
+      const barY = padT + Math.round(plotH * 0.42);
+      const barH = 12;
+      ctx.fillStyle = "rgba(120,160,210,.15)";
+      ctx.beginPath();
+      ctx.roundRect(padL, barY, plotW, barH, 6);
+      ctx.fill();
+
+      // 양끝 위험 존 표시
+      ctx.fillStyle = "rgba(255,107,107,.35)";
+      ctx.beginPath();
+      ctx.roundRect(padL, barY, edgeW, barH, [6, 0, 0, 6]);
+      ctx.roundRect(padL + plotW - edgeW, barY, edgeW, barH, [0, 6, 6, 0]);
+      ctx.fill();
+
+      // ±1σ 리본
+      if (std !== null && std > 0) {
+        const sx0 = toX(v - std);
+        const sx1 = toX(v + std);
+        const rg = ctx.createLinearGradient(sx0, 0, sx1, 0);
+        rg.addColorStop(0, "rgba(255,159,67,.12)");
+        rg.addColorStop(0.5, "rgba(255,159,67,.58)");
+        rg.addColorStop(1, "rgba(255,159,67,.12)");
+        ctx.fillStyle = rg;
+        ctx.beginPath();
+        ctx.roundRect(sx0, barY - 3, Math.max(4, sx1 - sx0), barH + 6, 4);
+        ctx.fill();
+      }
+      ctx.strokeStyle = "rgba(255,255,255,.16)";
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.roundRect(padL, barY, plotW, barH, 6);
+      ctx.stroke();
+    }
+
+    // 기준 바닥선
+    ctx.strokeStyle = "rgba(160,195,240,.28)";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(padL, padT + plotH);
+    ctx.lineTo(w - padR, padT + plotH);
+    ctx.stroke();
+
+    // G 글로우 니들 (점선 + 원형 헤드)
+    if (g !== null && Number.isFinite(g)) {
+      const gx = toX(g);
+      ctx.save();
+      ctx.strokeStyle = "#ffd166";
+      ctx.lineWidth = 1.4;
+      ctx.setLineDash([3, 2]);
+      ctx.beginPath();
+      ctx.moveTo(gx, padT - 2);
+      ctx.lineTo(gx, padT + plotH);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.fillStyle = "#ffd166";
+      ctx.shadowColor = "rgba(255,209,102,.85)";
+      ctx.shadowBlur = 5;
+      ctx.beginPath();
+      ctx.arc(gx, padT - 4, 3.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // V 글로우 니들 (실선 + 다이아몬드 헤드)
+    if (Number.isFinite(v)) {
+      const vx = toX(v);
+      ctx.save();
+      ctx.strokeStyle = pal.stroke;
+      ctx.lineWidth = 2;
+      ctx.shadowColor = pal.glow;
+      ctx.shadowBlur = 6;
+      ctx.beginPath();
+      ctx.moveTo(vx, padT - 2);
+      ctx.lineTo(vx, padT + plotH);
+      ctx.stroke();
+      ctx.fillStyle = "#ffffff";
+      ctx.beginPath();
+      ctx.moveTo(vx, padT - 9);
+      ctx.lineTo(vx + 4, padT - 4);
+      ctx.lineTo(vx, padT + 1);
+      ctx.lineTo(vx - 4, padT - 4);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // 최소/최대 축 라벨 (초간결 숫자)
+    ctx.fillStyle = "#8ba1bd";
+    ctx.font = "8.5px ui-monospace, Consolas, monospace";
+    ctx.fillText(lo.toFixed(0), padL, h - 3);
+    const maxTxt = hi.toFixed(0);
+    ctx.fillText(maxTxt, w - padR - ctx.measureText(maxTxt).width, h - 3);
+
+    // 우상단 초간결 인라인 범례 숫자
+    const midTxt = g !== null ? `V ${v.toFixed(1)} · G ${g.toFixed(1)} · Δ${(v - g >= 0 ? "+" : "")}${(v - g).toFixed(1)}` : `V ${v.toFixed(1)}`;
+    ctx.fillStyle = "rgba(220,235,255,.85)";
+    ctx.font = "bold 9px ui-monospace, Consolas, monospace";
+    ctx.fillText(midTxt, padL + 2, 10);
+  }
+
+  private drawClipBar(clip: ZClipInfo): void {
+    const [ctx, w, h] = this.resizeCanvas(this.clipCanvas, 14);
+    if (!ctx) return;
+    const midY = h / 2;
+    const pad = 4;
+    const barW = w - pad * 2;
+    ctx.fillStyle = "rgba(255,255,255,.08)";
+    ctx.beginPath();
+    ctx.roundRect(pad, midY - 3, barW, 6, 3);
+    ctx.fill();
+
+    if (clip.zLo === null || clip.zHi === null) return;
+    const zSpan = Math.max(1e-3, clip.zHi - clip.zLo);
+    const toX = (z: number) => pad + Math.max(0, Math.min(1, (z - clip.zLo!) / zSpan)) * barW;
+
+    // 중앙 0σ 눈금
+    const zx0 = toX(0);
+    ctx.strokeStyle = "rgba(255,255,255,.28)";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(zx0, 1);
+    ctx.lineTo(zx0, h - 1);
+    ctx.stroke();
+
+    // 경계 위험 구역
+    const edge = barW * 0.08;
+    ctx.fillStyle = "rgba(255,107,107,.4)";
+    ctx.fillRect(pad, midY - 3, edge, 6);
+    ctx.fillRect(pad + barW - edge, midY - 3, edge, 6);
+
+    const drawDot = (z: number | null, color: string) => {
+      if (z === null || !Number.isFinite(z)) return;
+      const x = toX(z);
+      ctx.save();
+      ctx.fillStyle = color;
+      ctx.shadowColor = color;
+      ctx.shadowBlur = 5;
+      ctx.beginPath();
+      ctx.arc(x, midY, 3.6, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    };
+    drawDot(clip.zLong, "#42d4ff");
+    drawDot(clip.zShort, "#ff9f43");
+  }
+
+  private drawSparkTrack(
+    ctx: CanvasRenderingContext2D,
+    steps: CriticTraceStep[],
+    stride: number,
+    currentIdx: number,
+    top: number,
+    height: number,
+    w: number,
+    getV: (s: CriticTraceStep) => number | null,
+    getG: (s: CriticTraceStep) => number | null,
+    vColor: string,
+    gColor: string,
+    errColor: string,
+    tag: string,
+  ): void {
+    const n = steps.length;
+    const padL = 6;
+    const padR = 6;
+    const plotW = w - padL - padR;
+
+    let minY = Infinity;
+    let maxY = -Infinity;
+    for (let i = 0; i < n; i += stride) {
+      const s = steps[i]!;
+      const v = getV(s);
+      const g = getG(s);
+      if (v !== null && Number.isFinite(v)) { minY = Math.min(minY, v); maxY = Math.max(maxY, v); }
+      if (g !== null && Number.isFinite(g)) { minY = Math.min(minY, g); maxY = Math.max(maxY, g); }
+    }
+    if (!Number.isFinite(minY) || !Number.isFinite(maxY)) return;
+    if (maxY - minY < 1e-3) { minY -= 0.5; maxY += 0.5; }
+    const spanY = maxY - minY;
+    const toX = (i: number) => padL + (i / (n - 1)) * plotW;
+    const toY = (val: number) => top + 4 + (height - 8) * (1 - (val - minY) / spanY);
+
+    // 반투명 오차 채우기 폴리곤 (V <-> G)
+    const pts: Array<{ x: number; vy: number; gy: number }> = [];
+    for (let i = 0; i < n; i += stride) {
+      const s = steps[i]!;
+      const v = getV(s);
+      const g = getG(s);
+      if (v !== null && g !== null && Number.isFinite(v) && Number.isFinite(g)) {
+        pts.push({ x: toX(i), vy: toY(v), gy: toY(g) });
+      }
+    }
+    if (pts.length >= 2) {
+      ctx.beginPath();
+      ctx.moveTo(pts[0]!.x, pts[0]!.vy);
+      for (let i = 1; i < pts.length; i += 1) ctx.lineTo(pts[i]!.x, pts[i]!.vy);
+      for (let i = pts.length - 1; i >= 0; i -= 1) ctx.lineTo(pts[i]!.x, pts[i]!.gy);
+      ctx.closePath();
+      ctx.fillStyle = errColor;
+      ctx.fill();
+    }
+
+    const strokeSeries = (getter: (s: CriticTraceStep) => number | null, color: string, lw: number, dash: number[]) => {
+      ctx.strokeStyle = color;
+      ctx.lineWidth = lw;
+      ctx.setLineDash(dash);
+      ctx.beginPath();
+      let started = false;
+      for (let i = 0; i < n; i += stride) {
+        const val = getter(steps[i]!);
+        if (val === null || !Number.isFinite(val)) continue;
+        const x = toX(i);
+        const y = toY(val);
+        if (!started) { ctx.moveTo(x, y); started = true; } else ctx.lineTo(x, y);
+      }
+      ctx.stroke();
+      ctx.setLineDash([]);
+    };
+
+    strokeSeries(getG, gColor, 1.0, [2, 2]);
+    strokeSeries(getV, vColor, 1.4, []);
+
+    // 좌상단 트랙 라벨
+    ctx.fillStyle = vColor;
+    ctx.font = "bold 8.5px ui-monospace, Consolas, monospace";
+    ctx.fillText(tag, padL + 2, top + 10);
+
+    // 현재 시점 도트 마커
+    const cx = toX(currentIdx);
+    const curStep = steps[currentIdx]!;
+    const curV = getV(curStep);
+    const curG = getG(curStep);
+    if (curG !== null && Number.isFinite(curG)) {
+      ctx.fillStyle = gColor;
+      ctx.beginPath();
+      ctx.arc(cx, toY(curG), 2.8, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    if (curV !== null && Number.isFinite(curV)) {
+      ctx.save();
+      ctx.fillStyle = "#ffffff";
+      ctx.strokeStyle = vColor;
+      ctx.lineWidth = 1.6;
+      ctx.shadowColor = vColor;
+      ctx.shadowBlur = 5;
+      ctx.beginPath();
+      ctx.arc(cx, toY(curV), 3.3, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  private drawSparkline(trace: CriticTraceData, currentIdx: number): void {
+    const [ctx, w, h] = this.resizeCanvas(this.sparkCanvas, 84);
+    if (!ctx) return;
+    const steps = trace.steps;
+    const n = steps.length;
+    if (n < 2) return;
+
+    ctx.fillStyle = "rgba(6,11,20,.9)";
+    ctx.fillRect(0, 0, w, h);
+
+    const stride = Math.max(1, Math.floor(n / 240));
+    const showDual = this.sparkMode === "both" && trace.meta.twin_critic;
+
+    if (showDual) {
+      const half = Math.floor(h / 2);
+      ctx.strokeStyle = "rgba(130,170,220,.16)";
+      ctx.beginPath();
+      ctx.moveTo(0, half);
+      ctx.lineTo(w, half);
+      ctx.stroke();
+
+      this.drawSparkTrack(
+        ctx, steps, stride, currentIdx, 0, half, w,
+        s => s.pred_value_long ?? s.pred_value,
+        s => s.normalized_return,
+        "#42d4ff", "#ffd166", "rgba(66,212,255,.14)", "L",
+      );
+      this.drawSparkTrack(
+        ctx, steps, stride, currentIdx, half, h - half, w,
+        s => s.pred_value_short,
+        s => s.normalized_return_short,
+        "#ff9f43", "#ffe4a8", "rgba(255,159,67,.16)", "S",
+      );
+    } else if (this.sparkMode === "short" && trace.meta.twin_critic) {
+      this.drawSparkTrack(
+        ctx, steps, stride, currentIdx, 0, h, w,
+        s => s.pred_value_short,
+        s => s.normalized_return_short,
+        "#ff9f43", "#ffe4a8", "rgba(255,159,67,.18)", "V_S",
+      );
+    } else {
+      this.drawSparkTrack(
+        ctx, steps, stride, currentIdx, 0, h, w,
+        s => s.pred_value_long ?? s.pred_value,
+        s => s.normalized_return,
+        "#42d4ff", "#ffd166", "rgba(66,212,255,.16)", "V_L",
+      );
+    }
+
+    // 전체 수직 재생 커서
+    const cx = 6 + (currentIdx / (n - 1)) * (w - 12);
+    ctx.save();
+    ctx.strokeStyle = "rgba(255,255,255,.85)";
+    ctx.lineWidth = 1.2;
+    ctx.shadowColor = "rgba(255,255,255,.55)";
+    ctx.shadowBlur = 4;
+    ctx.beginPath();
+    ctx.moveTo(cx, 0);
+    ctx.lineTo(cx, h);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  public update(_ai: AIRaceRequest, host: any, _cameraState: any, effectiveNowMs: number): void {
+    if (this.panel.isHidden() || !this.trace) return;
+    if (effectiveNowMs - this.lastDrawAtMs < MIN_REDRAW_INTERVAL_MS && this.lastStepIdx >= 0 && this.lastSparkMode === this.sparkMode) {
+      return;
+    }
+    const raceMs = currentRaceMs(host, effectiveNowMs);
+    const idx = findNearestStepIndex(this.trace.steps, raceMs);
+    if (idx === this.lastStepIdx && this.lastSparkMode === this.sparkMode) return;
+    this.lastStepIdx = idx;
+    this.lastSparkMode = this.sparkMode;
+    this.lastDrawAtMs = effectiveNowMs;
+
+    const step = this.trace.steps[idx]!;
+    const meta = this.trace.meta;
+    const vLong = step.pred_value_long ?? step.pred_value;
+    const entLong = step.probs ? computeEntropy(step.probs) : step.pred_entropy;
+    const stdLong = step.pred_std_long ?? step.pred_std;
+
+    this.longSubEl.textContent = `σ ${stdLong.toFixed(1)} · H ${entLong.toFixed(2)}${step.wall > 0 ? " · 벽!" : ""}`;
+    this.drawDistribution(this.longCanvas, 92, step.probs, getLongBounds(meta), vLong, step.normalized_return, stdLong, PAL_LONG, true);
+
+    if (meta.twin_critic) {
+      const hasShortProbs = Boolean(step.probs_short && step.probs_short.length >= 2);
+      const entShort = hasShortProbs ? computeEntropy(step.probs_short!) : null;
+      this.shortSubEl.textContent = hasShortProbs
+        ? `σ ${(step.pred_std_short ?? 0).toFixed(1)} · H ${entShort!.toFixed(2)}`
+        : `게이지 · σ ${(step.pred_std_short ?? 0).toFixed(1)}`;
+      this.drawDistribution(
+        this.shortCanvas,
+        70,
+        hasShortProbs ? step.probs_short : null,
+        getShortBounds(meta),
+        step.pred_value_short ?? 0,
+        step.normalized_return_short,
+        step.pred_std_short,
+        PAL_SHORT,
+        true,
+      );
+    }
+
+    const clip = computeZClipState(step, meta);
+    this.clipEl.className = `ai-chud-clip${clip.level === "ok" ? " is-ok" : clip.level === "warn" ? " is-warn" : clip.level === "clip" ? " is-clip" : ""}`;
+    this.clipLabelEl.textContent = clip.label;
+    this.drawClipBar(clip);
+
+    this.drawSparkline(this.trace, idx);
+  }
+
+  public dispose(): void {
+    this.panel.dispose();
+  }
+}
+
+let activeController: AICriticHudController | null = null;
+
+export function updateAICriticHud(
+  ai: AIRaceRequest,
+  host: any,
+  cameraState: any,
+  effectiveNowMs: number,
+): void {
+  if (typeof document === "undefined") return;
+  if (!activeController) activeController = new AICriticHudController();
+  activeController.update(ai, host, cameraState, effectiveNowMs);
+}
+
+export function disposeAICriticHud(): void {
+  if (activeController) {
+    activeController.dispose();
+    activeController = null;
+  }
+}
