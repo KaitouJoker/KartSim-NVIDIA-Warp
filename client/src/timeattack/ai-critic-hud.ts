@@ -249,6 +249,23 @@ export function findNearestStepIndex(steps: ReadonlyArray<{ time_ms: number }>, 
   return dLo <= dHi ? lo : hi;
 }
 
+export function formatAxisVal(v: number): string {
+  if (!Number.isFinite(v)) return "0";
+  const r = Math.abs(v) < 0.05 ? 0 : Math.round(v);
+  return r === 0 ? "0" : String(r);
+}
+
+export function computeAxisTicks(vmin: number, vmax: number): [number, number, number, number, number] {
+  const span = vmax - vmin;
+  return [
+    vmin,
+    vmin + 0.25 * span,
+    0.5 * (vmin + vmax),
+    vmin + 0.75 * span,
+    vmax,
+  ];
+}
+
 export function computeEntropy(probs: ReadonlyArray<number>): number {
   let h = 0;
   for (let i = 0; i < probs.length; i += 1) {
@@ -351,6 +368,10 @@ function ensureStyle(): void {
 .ai-chud-clip {
   display:flex; align-items:center; gap:6px; border-radius:7px; padding:3px 6px;
   border:1px solid rgba(120,160,210,.22); background:rgba(16,26,42,.7); font-size:9.5px;
+  height:22px; line-height:14px;
+}
+.ai-chud-clip-label {
+  white-space:nowrap; flex:0 0 auto; min-width:58px; line-height:14px;
 }
 .ai-chud-clip.is-ok { border-color:rgba(73,209,125,.38); background:rgba(16,52,32,.48); color:#9cf0b8; }
 .ai-chud-clip.is-warn {
@@ -361,7 +382,7 @@ function ensureStyle(): void {
   border-color:rgba(255,82,82,.85); background:rgba(98,18,22,.68); color:#ffc2bd; font-weight:700;
   animation: ai-chud-pulse-clip 1.0s ease-in-out infinite;
 }
-.ai-chud-clip-canvas { flex:1; height:14px; display:block; }
+.ai-chud-clip-canvas { flex:1; min-width:0; height:14px; display:block; }
 .ai-chud-toggle { display:flex; gap:2px; }
 .ai-chud-toggle .ai-chud-btn { padding:1px 5px; font-size:9px; border-radius:5px; }
 `;
@@ -416,6 +437,7 @@ class AICriticHudController {
   private lastStepIdx = -1;
   private lastDrawAtMs = 0;
   private lastSparkMode: SparkMode = "both";
+  private lastScale = -1;
   private hydratedAI = new WeakSet<AIRaceRequest>();
 
   constructor() {
@@ -484,7 +506,7 @@ class AICriticHudController {
     longHead.appendChild(this.longSubEl);
     this.longCanvas = document.createElement("canvas");
     this.longCanvas.className = "ai-chud-canvas";
-    this.longCanvas.style.height = "92px";
+    this.longCanvas.style.height = "96px";
     longCard.append(longHead, this.longCanvas);
 
     // 단기 크리틱 분포/게이지 카드
@@ -498,13 +520,14 @@ class AICriticHudController {
     shortHead.appendChild(this.shortSubEl);
     this.shortCanvas = document.createElement("canvas");
     this.shortCanvas.className = "ai-chud-canvas";
-    this.shortCanvas.style.height = "70px";
+    this.shortCanvas.style.height = "76px";
     this.shortCardEl.append(shortHead, this.shortCanvas);
 
     // 클리핑 경보 배지 + 시각 z-바
     this.clipEl = document.createElement("div");
     this.clipEl.className = "ai-chud-clip";
     this.clipLabelEl = document.createElement("span");
+    this.clipLabelEl.className = "ai-chud-clip-label";
     this.clipCanvas = document.createElement("canvas");
     this.clipCanvas.className = "ai-chud-clip-canvas";
     this.clipEl.append(this.clipLabelEl, this.clipCanvas);
@@ -604,14 +627,16 @@ class AICriticHudController {
 
   private resizeCanvas(canvas: HTMLCanvasElement, cssH: number): [CanvasRenderingContext2D | null, number, number] {
     const cssW = Math.max(100, Math.round(canvas.clientWidth || 296));
-    const dpr = Math.min(2, (typeof window !== "undefined" ? window.devicePixelRatio : 1) || 1);
-    const w = Math.round(cssW * dpr);
-    const h = Math.round(cssH * dpr);
+    const baseDpr = Math.max(1, (typeof window !== "undefined" ? window.devicePixelRatio : 1) || 1);
+    const panelScale = Math.max(1, this.panel.getScale());
+    const effDpr = Math.min(4, baseDpr * panelScale);
+    const w = Math.round(cssW * effDpr);
+    const h = Math.round(cssH * effDpr);
     if (canvas.width !== w) canvas.width = w;
     if (canvas.height !== h) canvas.height = h;
     const ctx = canvas.getContext("2d");
     if (!ctx) return [null, cssW, cssH];
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.setTransform(effDpr, 0, 0, effDpr, 0, 0);
     ctx.clearRect(0, 0, cssW, cssH);
     return [ctx, cssW, cssH];
   }
@@ -646,13 +671,14 @@ class AICriticHudController {
 
     const padL = 8;
     const padR = 8;
-    const padT = 16;
-    const padB = 14;
+    const padT = 22;
+    const padB = 16;
     const plotW = w - padL - padR;
     const plotH = h - padT - padB;
     const [lo, hi] = bounds;
     const span = Math.max(1e-6, hi - lo);
     const toX = (val: number) => padL + Math.max(0, Math.min(1, (val - lo) / span)) * plotW;
+    const baseY = Math.round(padT + plotH) + 0.5;
 
     // 양끝 ±σ 클리핑 위험 구역 음영
     const edgeW = plotW * 0.08;
@@ -668,14 +694,24 @@ class AICriticHudController {
     ctx.fillStyle = rightDanger;
     ctx.fillRect(padL + plotW - edgeW, padT, edgeW, plotH);
 
-    // 미세 수평 그리드
+    // 미세 수평 그리드 (픽셀 정렬)
     ctx.strokeStyle = "rgba(140,175,220,.1)";
     ctx.lineWidth = 1;
     for (let k = 1; k <= 3; k += 1) {
-      const gy = padT + (plotH * k) / 4;
+      const gy = Math.round(padT + (plotH * k) / 4) + 0.5;
       ctx.beginPath();
       ctx.moveTo(padL, gy);
       ctx.lineTo(w - padR, gy);
+      ctx.stroke();
+    }
+
+    // 5등분 수직 그리드 (25%, 50%, 75%)
+    for (let k = 1; k <= 3; k += 1) {
+      const gx = Math.round(padL + (plotW * k) / 4) + 0.5;
+      ctx.strokeStyle = k === 2 ? "rgba(140,175,220,.18)" : "rgba(140,175,220,.09)";
+      ctx.beginPath();
+      ctx.moveTo(gx, padT);
+      ctx.lineTo(gx, baseY);
       ctx.stroke();
     }
 
@@ -762,12 +798,12 @@ class AICriticHudController {
       ctx.stroke();
     }
 
-    // 기준 바닥선
+    // 기준 바닥선 (픽셀 정렬)
     ctx.strokeStyle = "rgba(160,195,240,.28)";
     ctx.lineWidth = 1;
     ctx.beginPath();
-    ctx.moveTo(padL, padT + plotH);
-    ctx.lineTo(w - padR, padT + plotH);
+    ctx.moveTo(padL, baseY);
+    ctx.lineTo(w - padR, baseY);
     ctx.stroke();
 
     // G 글로우 니들 (점선 + 원형 헤드)
@@ -778,7 +814,7 @@ class AICriticHudController {
       ctx.lineWidth = 1.4;
       ctx.setLineDash([3, 2]);
       ctx.beginPath();
-      ctx.moveTo(gx, padT - 2);
+      ctx.moveTo(gx, padT - 1);
       ctx.lineTo(gx, padT + plotH);
       ctx.stroke();
       ctx.setLineDash([]);
@@ -786,7 +822,7 @@ class AICriticHudController {
       ctx.shadowColor = "rgba(255,209,102,.85)";
       ctx.shadowBlur = 5;
       ctx.beginPath();
-      ctx.arc(gx, padT - 4, 3.2, 0, Math.PI * 2);
+      ctx.arc(gx, padT - 4, 3.0, 0, Math.PI * 2);
       ctx.fill();
       ctx.restore();
     }
@@ -800,31 +836,50 @@ class AICriticHudController {
       ctx.shadowColor = pal.glow;
       ctx.shadowBlur = 6;
       ctx.beginPath();
-      ctx.moveTo(vx, padT - 2);
+      ctx.moveTo(vx, padT - 1);
       ctx.lineTo(vx, padT + plotH);
       ctx.stroke();
       ctx.fillStyle = "#ffffff";
       ctx.beginPath();
-      ctx.moveTo(vx, padT - 9);
-      ctx.lineTo(vx + 4, padT - 4);
-      ctx.lineTo(vx, padT + 1);
-      ctx.lineTo(vx - 4, padT - 4);
+      ctx.moveTo(vx, padT - 8);
+      ctx.lineTo(vx + 3.8, padT - 4);
+      ctx.lineTo(vx, padT);
+      ctx.lineTo(vx - 3.8, padT - 4);
       ctx.closePath();
       ctx.fill();
       ctx.restore();
     }
 
-    // 최소/최대 축 라벨 (초간결 숫자)
+    // 5등분 x축 눈금 및 라벨 (0%, 25%, 50%, 75%, 100%)
+    const ticks = computeAxisTicks(lo, hi);
+    ctx.save();
     ctx.fillStyle = "#8ba1bd";
     ctx.font = "8.5px ui-monospace, Consolas, monospace";
-    ctx.fillText(lo.toFixed(0), padL, h - 3);
-    const maxTxt = hi.toFixed(0);
-    ctx.fillText(maxTxt, w - padR - ctx.measureText(maxTxt).width, h - 3);
+    ctx.textBaseline = "bottom";
+    ctx.strokeStyle = "rgba(160,195,240,.38)";
+    ctx.lineWidth = 1;
+    for (let i = 0; i < 5; i += 1) {
+      const tx = padL + (plotW * i) / 4;
+      const tickX = Math.round(tx) + 0.5;
+      ctx.beginPath();
+      ctx.moveTo(tickX, baseY);
+      ctx.lineTo(tickX, baseY + 3);
+      ctx.stroke();
+      ctx.textAlign = i === 0 ? "left" : i === 4 ? "right" : "center";
+      ctx.fillText(formatAxisVal(ticks[i]!), tx, h - 1.5);
+    }
+    ctx.restore();
 
-    // 우상단 초간결 인라인 범례 숫자
-    const midTxt = g !== null ? `V ${v.toFixed(1)} · G ${g.toFixed(1)} · Δ${(v - g >= 0 ? "+" : "")}${(v - g).toFixed(1)}` : `V ${v.toFixed(1)}`;
-    ctx.fillStyle = "rgba(220,235,255,.85)";
+    // 좌상단 초간결 인라인 범례 숫자 (다이아몬드/원형 마커 위쪽 분리)
+    const rawDelta = g !== null ? v - g : 0;
+    const normDelta = Math.abs(rawDelta) < 0.05 ? 0 : rawDelta;
+    const midTxt = g !== null
+      ? `V ${v.toFixed(1)} · G ${g.toFixed(1)} · Δ${normDelta >= 0 ? "+" : ""}${normDelta.toFixed(1)}`
+      : `V ${v.toFixed(1)}`;
+    ctx.fillStyle = "rgba(220,235,255,.88)";
     ctx.font = "bold 9px ui-monospace, Consolas, monospace";
+    ctx.textAlign = "left";
+    ctx.textBaseline = "alphabetic";
     ctx.fillText(midTxt, padL + 2, 10);
   }
 
@@ -843,8 +898,8 @@ class AICriticHudController {
     const zSpan = Math.max(1e-3, clip.zHi - clip.zLo);
     const toX = (z: number) => pad + Math.max(0, Math.min(1, (z - clip.zLo!) / zSpan)) * barW;
 
-    // 중앙 0σ 눈금
-    const zx0 = toX(0);
+    // 중앙 0σ 눈금 (픽셀 정렬)
+    const zx0 = Math.round(toX(0)) + 0.5;
     ctx.strokeStyle = "rgba(255,255,255,.28)";
     ctx.lineWidth = 1;
     ctx.beginPath();
@@ -995,10 +1050,12 @@ class AICriticHudController {
 
     if (showDual) {
       const half = Math.floor(h / 2);
+      const halfY = Math.round(half) + 0.5;
       ctx.strokeStyle = "rgba(130,170,220,.16)";
+      ctx.lineWidth = 1;
       ctx.beginPath();
-      ctx.moveTo(0, half);
-      ctx.lineTo(w, half);
+      ctx.moveTo(0, halfY);
+      ctx.lineTo(w, halfY);
       ctx.stroke();
 
       this.drawSparkTrack(
@@ -1052,14 +1109,17 @@ class AICriticHudController {
       }
     }
     if (this.panel.isHidden() || !this.trace) return;
-    if (effectiveNowMs - this.lastDrawAtMs < MIN_REDRAW_INTERVAL_MS && this.lastStepIdx >= 0 && this.lastSparkMode === this.sparkMode) {
+    const curScale = this.panel.getScale();
+    const scaleChanged = Math.abs(curScale - this.lastScale) > 1e-4;
+    if (!scaleChanged && effectiveNowMs - this.lastDrawAtMs < MIN_REDRAW_INTERVAL_MS && this.lastStepIdx >= 0 && this.lastSparkMode === this.sparkMode) {
       return;
     }
     const raceMs = currentRaceMs(host, effectiveNowMs);
     const idx = findNearestStepIndex(this.trace.steps, raceMs);
-    if (idx === this.lastStepIdx && this.lastSparkMode === this.sparkMode) return;
+    if (!scaleChanged && idx === this.lastStepIdx && this.lastSparkMode === this.sparkMode) return;
     this.lastStepIdx = idx;
     this.lastSparkMode = this.sparkMode;
+    this.lastScale = curScale;
     this.lastDrawAtMs = effectiveNowMs;
 
     const step = this.trace.steps[idx]!;
@@ -1069,7 +1129,7 @@ class AICriticHudController {
     const stdLong = step.pred_std_long ?? step.pred_std;
 
     this.longSubEl.textContent = `σ ${stdLong.toFixed(1)} · H ${entLong.toFixed(2)}${step.wall > 0 ? " · 벽!" : ""}`;
-    this.drawDistribution(this.longCanvas, 92, step.probs, getLongBounds(meta), vLong, step.normalized_return, stdLong, PAL_LONG, true);
+    this.drawDistribution(this.longCanvas, 96, step.probs, getLongBounds(meta), vLong, step.normalized_return, stdLong, PAL_LONG, true);
 
     if (meta.twin_critic) {
       const hasShortProbs = Boolean(step.probs_short && step.probs_short.length >= 2);
@@ -1079,7 +1139,7 @@ class AICriticHudController {
         : `게이지 · σ ${(step.pred_std_short ?? 0).toFixed(1)}`;
       this.drawDistribution(
         this.shortCanvas,
-        70,
+        76,
         hasShortProbs ? step.probs_short : null,
         getShortBounds(meta),
         step.pred_value_short ?? 0,

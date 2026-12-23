@@ -162,6 +162,8 @@ class AILidarHud {
   private readonly drops = new Uint8Array(RAY_DEG.length);
   private readonly obsHistory = new WeakMap<object, ObsTrack>();
   private lastSampleMs = -Infinity;
+  private lastScale = -1;
+  private lastEffDpr = -1;
   private disposed = false;
 
   constructor() {
@@ -193,11 +195,22 @@ class AILidarHud {
     this.panel.body.append(this.canvas, legend);
   }
 
+  private computeEffDpr(): number {
+    const baseDpr = typeof window !== "undefined" ? window.devicePixelRatio || 1 : 1;
+    const scale = this.panel.getScale();
+    return Math.min(4, Math.max(1, baseDpr) * Math.max(1, scale));
+  }
+
   update(host: any, effectiveNowMs: number): void {
     if (this.disposed || this.panel.isHidden()) return;
-    if (effectiveNowMs >= this.lastSampleMs && effectiveNowMs - this.lastSampleMs < THROTTLE_MS) {
+    const scale = this.panel.getScale();
+    const effDpr = this.computeEffDpr();
+    const scaleChanged = scale !== this.lastScale || effDpr !== this.lastEffDpr;
+    if (!scaleChanged && effectiveNowMs >= this.lastSampleMs && effectiveNowMs - this.lastSampleMs < THROTTLE_MS) {
       return;
     }
+    this.lastScale = scale;
+    this.lastEffDpr = effDpr;
     this.lastSampleMs = effectiveNowMs;
 
     const frame = this.sample(host, effectiveNowMs);
@@ -397,22 +410,24 @@ class AILidarHud {
     };
   }
 
-  private prepareCanvas(): { ctx: CanvasRenderingContext2D; cssW: number; cssH: number } | undefined {
+  private prepareCanvas(): { ctx: CanvasRenderingContext2D; cssW: number; cssH: number; effDpr: number } | undefined {
     const canvas = this.canvas;
     const cssW = canvas.clientWidth;
     const cssH = canvas.clientHeight;
     if (cssW <= 0 || cssH <= 0) return undefined;
 
-    const dpr = Math.min(2, window.devicePixelRatio || 1);
-    const width = Math.round(cssW * dpr);
-    const height = Math.round(cssH * dpr);
+    const effDpr = this.computeEffDpr();
+    const width = Math.round(cssW * effDpr);
+    const height = Math.round(cssH * effDpr);
     if (canvas.width !== width) canvas.width = width;
     if (canvas.height !== height) canvas.height = height;
 
     const ctx = canvas.getContext("2d");
     if (!ctx) return undefined;
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    return { ctx, cssW, cssH };
+    ctx.setTransform(effDpr, 0, 0, effDpr, 0, 0);
+    ctx.textAlign = "left";
+    ctx.textBaseline = "alphabetic";
+    return { ctx, cssW, cssH, effDpr };
   }
 
   private drawEmpty(): void {
@@ -425,7 +440,9 @@ class AILidarHud {
     ctx.fillStyle = "#6c868d";
     ctx.font = "11px 'Malgun Gothic', sans-serif";
     ctx.textAlign = "center";
-    ctx.fillText("레이스 데이터 대기 중", cssW * 0.5, cssH * 0.5);
+    ctx.textBaseline = "middle";
+    ctx.fillText("레이스 데이터 대기 중", Math.round(cssW * 0.5), Math.round(cssH * 0.5));
+    ctx.textBaseline = "alphabetic";
   }
 
   private draw(frame: LidarFrame): void {
@@ -645,11 +662,12 @@ class AILidarHud {
       if (i === 5) {
         ctx.strokeStyle = rgba(rgb, 0.55);
         ctx.lineWidth = 1;
+        const cxAligned = Math.round(cx);
         for (let m = 10; m < Math.min(d, maxDisplayM); m += 10) {
-          const ty = cy - m * pxPerM;
+          const ty = Math.round(cy - m * pxPerM) + 0.5;
           ctx.beginPath();
-          ctx.moveTo(cx - 2.5, ty);
-          ctx.lineTo(cx + 2.5, ty);
+          ctx.moveTo(cxAligned - 2.5, ty);
+          ctx.lineTo(cxAligned + 2.5, ty);
           ctx.stroke();
         }
       }
@@ -849,9 +867,10 @@ class AILidarHud {
     const tw = ctx.measureText(text).width;
     const w = Math.ceil(tw + 11);
     const h = 16;
-    const x = align === "left" ? anchorX : anchorX - w;
+    const x = Math.round(align === "left" ? anchorX : anchorX - w);
+    const ry = Math.round(y);
 
-    drawRoundedRect(ctx, x, y, w, h, 4);
+    drawRoundedRect(ctx, x + 0.5, ry + 0.5, w - 1, h - 1, 4);
     ctx.fillStyle = "rgba(6, 13, 18, 0.82)";
     ctx.fill();
     ctx.strokeStyle = rgba(rgb, 0.72);
@@ -861,7 +880,7 @@ class AILidarHud {
     ctx.fillStyle = rgba(rgb, 0.98);
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
-    ctx.fillText(text, x + w * 0.5, y + h * 0.5 + 0.5);
+    ctx.fillText(text, Math.round(x + w * 0.5), Math.round(ry + h * 0.5) + 0.5);
     ctx.textBaseline = "alphabetic";
   }
 

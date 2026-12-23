@@ -529,6 +529,9 @@ function ensureStyle(): void {
   document.head.appendChild(style);
 }
 
+const FLOW_CANVAS_H = 190;
+const ACTION_CANVAS_H = 116;
+
 class AINetworkHudController {
   private panel: FloatingHudPanel;
   private modelInput: HTMLInputElement;
@@ -551,6 +554,8 @@ class AINetworkHudController {
   private obsName = "";
   private lastStepIdx = -1;
   private lastDrawAtMs = 0;
+  private lastScale = -1;
+  private lastEffDpr = -1;
   private staticDrawn = false;
   private hydratedAI = new WeakSet<AIRaceRequest>();
 
@@ -660,7 +665,7 @@ class AINetworkHudController {
     flowHead.append(flowTitle, this.flowSubEl);
     this.flowCanvas = document.createElement("canvas");
     this.flowCanvas.className = "ai-nhud-canvas";
-    this.flowCanvas.style.height = "146px";
+    this.flowCanvas.style.height = `${FLOW_CANVAS_H}px`;
     flowCard.append(flowHead, this.flowCanvas);
 
     this.liveSecEl.append(actCard, flowCard);
@@ -790,18 +795,26 @@ class AINetworkHudController {
     }
   }
 
-  private resizeCanvas(canvas: HTMLCanvasElement, cssH: number): [CanvasRenderingContext2D | null, number, number] {
+  private computeEffDpr(): number {
+    const baseDpr = typeof window !== "undefined" ? window.devicePixelRatio || 1 : 1;
+    const scale = this.panel.getScale();
+    return Math.min(4, Math.max(1, baseDpr) * Math.max(1, scale));
+  }
+
+  private resizeCanvas(canvas: HTMLCanvasElement, cssH: number): [CanvasRenderingContext2D | null, number, number, number] {
     const cssW = Math.max(120, Math.round(canvas.clientWidth || 306));
-    const dpr = Math.min(2, (typeof window !== "undefined" ? window.devicePixelRatio : 1) || 1);
-    const w = Math.round(cssW * dpr);
-    const h = Math.round(cssH * dpr);
+    const effDpr = this.computeEffDpr();
+    const w = Math.round(cssW * effDpr);
+    const h = Math.round(cssH * effDpr);
     if (canvas.width !== w) canvas.width = w;
     if (canvas.height !== h) canvas.height = h;
     const ctx = canvas.getContext("2d");
-    if (!ctx) return [null, cssW, cssH];
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    if (!ctx) return [null, cssW, cssH, effDpr];
+    ctx.setTransform(effDpr, 0, 0, effDpr, 0, 0);
+    ctx.textAlign = "left";
+    ctx.textBaseline = "alphabetic";
     ctx.clearRect(0, 0, cssW, cssH);
-    return [ctx, cssW, cssH];
+    return [ctx, cssW, cssH, effDpr];
   }
 
   private drawWeightNorms(model: VizModel): void {
@@ -823,7 +836,7 @@ class AINetworkHudController {
       const y = 5 + idx * rowH;
       if (y + rowH > h) return;
       ctx.fillStyle = "#96adc8";
-      ctx.fillText(item.name.slice(0, 19), 5, y + 7.5);
+      ctx.fillText(item.name.slice(0, 19), 5, Math.round(y + 7.5));
       const bw = Math.max(2, (item.norm / maxNorm) * barMaxW);
       const isActor = item.name.startsWith("actor");
       const g = ctx.createLinearGradient(labelW, 0, labelW + bw, 0);
@@ -834,13 +847,13 @@ class AINetworkHudController {
       ctx.roundRect(labelW, y + 2, bw, 6, 3);
       ctx.fill();
       ctx.fillStyle = "#d8e6f8";
-      ctx.fillText(item.norm.toFixed(1), labelW + barMaxW + 5, y + 7.5);
+      ctx.fillText(item.norm.toFixed(1), labelW + barMaxW + 5, Math.round(y + 7.5));
     });
   }
 
   /** Graphical 5-head equalizer: mini steering compass + pedal split bar + glowing skill meters. */
   private drawActionEqualizer(model: VizModel, probs: Float32Array): void {
-    const [ctx, w, h] = this.resizeCanvas(this.actionCanvas, 116);
+    const [ctx, w, h] = this.resizeCanvas(this.actionCanvas, ACTION_CANVAS_H);
     if (!ctx) return;
     ctx.fillStyle = "rgba(6,11,20,.92)";
     ctx.fillRect(0, 0, w, h);
@@ -1026,46 +1039,256 @@ class AINetworkHudController {
     });
   }
 
-  /** Neural flow diagram: Input -> Stem -> B0..B3 heat-grid strips w/ L2 & Δh gauges -> Output! */
-  private drawFlowDiagram(res: ResMlpForwardResult): void {
-    const [ctx, w, h] = this.resizeCanvas(this.flowCanvas, 146);
+  /** Neural flow diagram: 관측 입력 -> ResBlock 은닉층 (B0~B3) -> 최종 출력 (행동 / 가치 S·L). */
+  private drawFlowDiagram(model: VizModel, res: ResMlpForwardResult): void {
+    const [ctx, w, h, effDpr] = this.resizeCanvas(this.flowCanvas, FLOW_CANVAS_H);
     if (!ctx) return;
     ctx.fillStyle = "rgba(6,11,20,.92)";
     ctx.fillRect(0, 0, w, h);
+
+    const krFont = "'Pretendard', 'Malgun Gothic', system-ui, sans-serif";
+    const monoFont = "ui-monospace, Consolas, monospace";
+    const snap = (v: number) => Math.round(v * effDpr) / effDpr;
+    const snapLine = (v: number) => Math.round(v) + 0.5;
 
     const nA = res.actorBlocks.length;
     const nC = res.criticBlocks.length;
     const maxBlocks = Math.max(1, nA, nC);
 
+    const padX = 6;
+    const inW = 42;
+    const outW = 44;
+    const colGap = 6;
+    const blkGap = 6;
+    const leftX = padX;
+    const blocksX = leftX + inW + colGap;
+    const availW = Math.max(80, w - blocksX - outW - colGap - padX);
+    const blkW = Math.max(24, (availW - blkGap * (maxBlocks - 1)) / maxBlocks);
+    const outX = blocksX + availW + colGap;
+    const heatH = 28;
+
+    // 상단 컬럼 헤더 (각 단계 의미 표시)
+    ctx.fillStyle = "rgba(130,170,220,.08)";
+    ctx.fillRect(0, 0, w, 16);
+    ctx.strokeStyle = "rgba(130,170,220,.18)";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(0, snapLine(16));
+    ctx.lineTo(w, snapLine(16));
+    ctx.stroke();
+
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.font = `bold 7.5px ${krFont}`;
+    ctx.fillStyle = "#9ab2cf";
+    ctx.fillText("관측 입력", Math.round(leftX + inW * 0.5), 8.5);
+    ctx.fillStyle = "#b8cee8";
+    const blockRangeLabel = maxBlocks > 1 ? `ResBlock 은닉층 (B0~B${maxBlocks - 1})` : "ResBlock 은닉층 (B0)";
+    ctx.fillText(blockRangeLabel, Math.round(blocksX + availW * 0.5), 8.5);
+    ctx.fillStyle = "#9ab2cf";
+    ctx.fillText("최종 출력", Math.round(outX + outW * 0.5), 8.5);
+
+    const drawArrow = (x0: number, x1: number, ay: number, accent: string) => {
+      const y = snapLine(ay);
+      ctx.save();
+      ctx.strokeStyle = accent;
+      ctx.fillStyle = accent;
+      ctx.globalAlpha = 0.7;
+      ctx.lineWidth = 1.1;
+      ctx.beginPath();
+      ctx.moveTo(x0, y);
+      ctx.lineTo(x1 - 2.5, y);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(x1, y);
+      ctx.lineTo(x1 - 3.5, y - 2.2);
+      ctx.lineTo(x1 - 3.5, y + 2.2);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+    };
+
+    const drawActorOutput = (oy: number) => {
+      const heads = model.header.heads;
+      const probs = res.actorProbs;
+      const numBars = Math.min(5, heads.length);
+      if (numBars <= 0) return;
+      const innerX = outX + 4;
+      const innerW = outW - 8;
+      const innerY = oy + 4;
+      const innerH = heatH - 8;
+      const barGap = 2;
+      const barW = (innerW - barGap * (numBars - 1)) / numBars;
+      const barColors = ["#42d4ff", "#49d17d", "#ffd166", "#ff9f43", "#c792ea"];
+
+      let off = 0;
+      for (let i = 0; i < numBars; i += 1) {
+        const hLen = heads[i] ?? 2;
+        let val = 0;
+        let color = barColors[i] ?? "#42d4ff";
+        if (i === 0) {
+          // 조향: 비-중립(좌/우/동시) 확률 합
+          val = Math.max(0, Math.min(1, 1 - (probs[off] ?? 0)));
+        } else if (i === 1) {
+          // 가속/브레이크
+          const pUp = probs[off + 1] ?? 0;
+          const pDown = probs[off + 2] ?? 0;
+          val = Math.max(pUp, pDown);
+          if (pDown > pUp) color = "#ff6b6b";
+        } else {
+          val = probs[off + 1] ?? 0;
+        }
+        off += hLen;
+
+        const bx = innerX + i * (barW + barGap);
+        ctx.fillStyle = "rgba(255,255,255,.09)";
+        ctx.beginPath();
+        ctx.roundRect(bx, innerY, barW, innerH, 1.5);
+        ctx.fill();
+
+        const fh = Math.max(val > 0.02 ? 2 : 0, val * innerH);
+        if (fh > 0) {
+          ctx.fillStyle = color;
+          ctx.beginPath();
+          ctx.roundRect(bx, innerY + innerH - fh, barW, fh, 1.5);
+          ctx.fill();
+        }
+      }
+    };
+
+    const drawCriticDist = (
+      oy: number,
+      probs: Float32Array,
+      color: string,
+      fillRgba: string,
+    ) => {
+      const n = probs.length;
+      if (n < 2) return;
+      const innerX = outX + 3;
+      const innerW = outW - 6;
+      const innerTop = oy + 4;
+      const innerBottom = oy + heatH - 3;
+      const innerH = innerBottom - innerTop;
+
+      // Max-pool into 20 visual buckets so narrow HL-Gauss peaks never vanish to a 1px sliver.
+      const buckets = Math.min(20, n);
+      const vals = new Float32Array(buckets);
+      let maxV = 1e-4;
+      let expSum = 0;
+      let probSum = 0;
+      for (let i = 0; i < n; i += 1) {
+        const p = probs[i]!;
+        probSum += p;
+        expSum += p * (i / (n - 1));
+        const b = Math.min(buckets - 1, Math.floor((i / n) * buckets));
+        if (p > vals[b]!) vals[b] = p;
+      }
+      for (let b = 0; b < buckets; b += 1) if (vals[b]! > maxV) maxV = vals[b]!;
+      const meanFrac = probSum > 0 ? Math.max(0, Math.min(1, expSum / probSum)) : 0.5;
+
+      // Soft peak curve
+      ctx.beginPath();
+      ctx.moveTo(innerX, innerBottom);
+      for (let b = 0; b < buckets; b += 1) {
+        const px = innerX + (b / (buckets - 1)) * innerW;
+        const py = innerBottom - (vals[b]! / maxV) * (innerH - 2);
+        ctx.lineTo(px, py);
+      }
+      ctx.lineTo(innerX + innerW, innerBottom);
+      ctx.closePath();
+      ctx.fillStyle = fillRgba;
+      ctx.fill();
+
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      for (let b = 0; b < buckets; b += 1) {
+        const px = innerX + (b / (buckets - 1)) * innerW;
+        const py = innerBottom - (vals[b]! / maxV) * (innerH - 2);
+        if (b === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      }
+      ctx.stroke();
+
+      // Glowing expectation marker
+      const mx = innerX + meanFrac * innerW;
+      ctx.save();
+      ctx.strokeStyle = color;
+      ctx.fillStyle = color;
+      ctx.shadowColor = color;
+      ctx.shadowBlur = 5;
+      ctx.lineWidth = 1.1;
+      ctx.beginPath();
+      ctx.moveTo(mx, innerTop + 1);
+      ctx.lineTo(mx, innerBottom);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(mx, innerTop + 2.5, 2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    };
+
+    const drawCriticOutput = (oy: number) => {
+      // Subtle grid guides inside box
+      ctx.strokeStyle = "rgba(255,255,255,.1)";
+      ctx.lineWidth = 0.8;
+      for (const f of [0.25, 0.5, 0.75]) {
+        const gx = snapLine(outX + 3 + (outW - 6) * f);
+        ctx.beginPath();
+        ctx.moveTo(gx, oy + 4);
+        ctx.lineTo(gx, oy + heatH - 3);
+        ctx.stroke();
+      }
+      if (res.criticProbsShort && res.criticProbsShort.length >= 2) {
+        drawCriticDist(oy, res.criticProbsShort, "#ff9f43", "rgba(255,159,67,.28)");
+      }
+      if (res.criticProbsLong && res.criticProbsLong.length >= 2) {
+        drawCriticDist(oy, res.criticProbsLong, "#42d4ff", "rgba(66,212,255,.26)");
+      }
+      if ((!res.criticProbsShort || res.criticProbsShort.length < 2) && (!res.criticProbsLong || res.criticProbsLong.length < 2)) {
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.font = `bold 8px ${monoFont}`;
+        ctx.fillStyle = "#ff9f43";
+        ctx.fillText(res.vLong.toFixed(1), Math.round(outX + outW * 0.5), Math.round(oy + heatH * 0.5));
+      }
+    };
+
     const drawStream = (
       blocks: BlockTrace[],
       topY: number,
-      rowH: number,
       accent: string,
-      tag: string,
-      outLabel: string,
-      miniProbs: Float32Array | null,
+      inputLine1: string,
+      inputLine2: string,
+      outCaption: string,
+      isActor: boolean,
     ) => {
-      const leftX = 6;
-      const inW = 24;
-      const outW = 36;
-      const gap = 7;
-      const blocksX = leftX + inW + gap;
-      const availW = w - blocksX - outW - gap - 6;
-      const blkW = Math.max(26, (availW - gap * (maxBlocks - 1)) / maxBlocks);
-      const heatH = 26;
+      const boxY = topY + 13;
+      const midY = boxY + heatH * 0.5;
 
-      // 입력 노드
-      ctx.fillStyle = "rgba(120,160,210,.14)";
-      ctx.strokeStyle = "rgba(140,180,230,.3)";
+      // 입력 노드 (두 줄 라벨: 입력 / 액터(A) 또는 입력 / 크리틱(C))
+      ctx.fillStyle = "rgba(120,160,210,.12)";
+      ctx.strokeStyle = isActor ? "rgba(66,212,255,.45)" : "rgba(255,159,67,.45)";
       ctx.lineWidth = 1;
       ctx.beginPath();
-      ctx.roundRect(leftX, topY + 6, inW, heatH, 4);
+      ctx.roundRect(snap(leftX) + 0.5 / effDpr, snap(boxY) + 0.5 / effDpr, inW, heatH, 4);
       ctx.fill();
       ctx.stroke();
+
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.font = `600 7px ${krFont}`;
+      ctx.fillStyle = "#9ab2cf";
+      ctx.fillText(inputLine1, Math.round(leftX + inW * 0.5), Math.round(boxY + 9));
+      ctx.font = `bold 8px ${krFont}`;
       ctx.fillStyle = accent;
-      ctx.font = "bold 8.5px ui-monospace, Consolas, monospace";
-      ctx.fillText(tag, leftX + 4, topY + 22);
+      ctx.fillText(inputLine2, Math.round(leftX + inW * 0.5), Math.round(boxY + 20));
+
+      // 입력 하단 차원 표기
+      ctx.textBaseline = "alphabetic";
+      ctx.font = `7px ${krFont}`;
+      ctx.fillStyle = "#7e97b5";
+      ctx.fillText(`${model.header.obsDim}차원`, Math.round(leftX + inW * 0.5), boxY + heatH + 19.5);
 
       let maxOutNorm = 1e-3;
       let maxDeltaNorm = 1e-3;
@@ -1074,25 +1297,20 @@ class AINetworkHudController {
         if (b.deltaNorm > maxDeltaNorm) maxDeltaNorm = b.deltaNorm;
       }
 
-      // 화살표 연결선 헬퍼
-      const drawArrow = (x0: number, x1: number, ay: number) => {
-        ctx.strokeStyle = accent;
-        ctx.globalAlpha = 0.55;
-        ctx.lineWidth = 1.2;
-        ctx.beginPath();
-        ctx.moveTo(x0, ay);
-        ctx.lineTo(x1, ay);
-        ctx.stroke();
-        ctx.globalAlpha = 1;
-      };
-
-      const midY = topY + 6 + heatH / 2;
-      drawArrow(leftX + inW, blocksX, midY);
+      drawArrow(leftX + inW + 1, blocksX - 1, midY, accent);
 
       blocks.forEach((blk, bi) => {
-        const bx = blocksX + bi * (blkW + gap);
-        const by = topY + 6;
-        // 블록 히트맵 스트립 (2D grid: 4 rows × cols)
+        const bx = blocksX + bi * (blkW + blkGap);
+        const by = boxY;
+
+        // 블록 번호 라벨 (첫 블록은 "은닉 B0")
+        ctx.textAlign = "center";
+        ctx.textBaseline = "alphabetic";
+        ctx.fillStyle = "rgba(225,238,255,.9)";
+        ctx.font = `bold 7.5px ${krFont}`;
+        ctx.fillText(bi === 0 ? `은닉 B${bi}` : `B${bi}`, Math.round(bx + blkW * 0.5), by - 3.5);
+
+        // 2D 히트맵 스트립 (pixel-snapped, smoothing disabled)
         const rows = 4;
         const cols = Math.max(8, Math.floor(blkW / 3));
         const cellW = blkW / cols;
@@ -1101,106 +1319,152 @@ class AINetworkHudController {
         const d = blk.out;
         const chunk = d.length / totalCells;
 
+        ctx.imageSmoothingEnabled = false;
         for (let rr = 0; rr < rows; rr += 1) {
+          const y0 = snap(by + rr * cellH);
+          const y1 = snap(by + (rr + 1) * cellH);
           for (let cc = 0; cc < cols; cc += 1) {
+            const x0 = snap(bx + cc * cellW);
+            const x1 = snap(bx + (cc + 1) * cellW);
             const idx = rr * cols + cc;
             const s0 = Math.floor(idx * chunk);
             const s1 = Math.max(s0 + 1, Math.floor((idx + 1) * chunk));
             let sum = 0;
             for (let k = s0; k < s1 && k < d.length; k += 1) sum += d[k]!;
             ctx.fillStyle = divergingColor(sum / (s1 - s0), 2.5);
-            ctx.fillRect(bx + cc * cellW, by + rr * cellH, Math.ceil(cellW), Math.ceil(cellH));
+            ctx.fillRect(x0, y0, Math.max(1 / effDpr, x1 - x0), Math.max(1 / effDpr, y1 - y0));
           }
         }
-        ctx.strokeStyle = "rgba(255,255,255,.18)";
-        ctx.strokeRect(bx, by, blkW, heatH);
+        ctx.strokeStyle = "rgba(255,255,255,.22)";
+        ctx.lineWidth = 1;
+        ctx.strokeRect(Math.round(bx) + 0.5, Math.round(by) + 0.5, Math.round(blkW) - 1, Math.round(heatH) - 1);
 
-        // 블록 번호 라벨
-        ctx.fillStyle = "rgba(235,244,255,.85)";
-        ctx.font = "bold 7.5px ui-monospace, Consolas, monospace";
-        ctx.fillText(`B${bi}`, bx + 2, by - 1.5);
-
-        // L2 노름 바 게이지 (위) + 잔차 Δh 바 게이지 (아래)
+        // L2 노름 바 게이지 (위: 활성 크기 ‖h‖) + 잔차 Δh 바 게이지 (아래)
         const gTop = by + heatH + 3;
         ctx.fillStyle = "rgba(255,255,255,.08)";
-        ctx.fillRect(bx, gTop, blkW, 3.5);
+        ctx.fillRect(Math.round(bx), Math.round(gTop), Math.round(blkW), 3.5);
         ctx.fillStyle = accent;
-        ctx.fillRect(bx, gTop, blkW * (blk.outNorm / maxOutNorm), 3.5);
+        ctx.fillRect(Math.round(bx), Math.round(gTop), Math.round(blkW * (blk.outNorm / maxOutNorm)), 3.5);
 
         ctx.fillStyle = "rgba(255,255,255,.08)";
-        ctx.fillRect(bx, gTop + 5.5, blkW, 3.5);
+        ctx.fillRect(Math.round(bx), Math.round(gTop + 5.5), Math.round(blkW), 3.5);
         ctx.fillStyle = "#ffd166";
-        ctx.fillRect(bx, gTop + 5.5, blkW * (blk.deltaNorm / maxDeltaNorm), 3.5);
+        ctx.fillRect(Math.round(bx), Math.round(gTop + 5.5), Math.round(blkW * (blk.deltaNorm / maxDeltaNorm)), 3.5);
 
+        ctx.textAlign = "center";
+        ctx.textBaseline = "alphabetic";
         ctx.fillStyle = "#8aa2bf";
-        ctx.font = "7.5px ui-monospace, Consolas, monospace";
-        ctx.fillText(`${blk.outNorm.toFixed(0)}/${blk.deltaNorm.toFixed(1)}`, bx, gTop + 16);
+        ctx.font = `7.5px ${monoFont}`;
+        ctx.fillText(`${blk.outNorm.toFixed(0)}/${blk.deltaNorm.toFixed(1)}`, Math.round(bx + blkW * 0.5), gTop + 16.5);
 
-        if (bi < blocks.length - 1) drawArrow(bx + blkW, bx + blkW + gap, midY);
+        if (bi < blocks.length - 1) drawArrow(bx + blkW + 1, bx + blkW + blkGap - 1, midY, accent);
       });
 
-      const outX = blocksX + blocks.length * (blkW + gap);
-      drawArrow(outX - gap, outX, midY);
+      const lastBlockEnd = blocksX + Math.max(0, blocks.length - 1) * (blkW + blkGap) + (blocks.length > 0 ? blkW : 0);
+      drawArrow(lastBlockEnd + 1, outX - 1, midY, accent);
 
-      // 출력 노드 (Critic은 미니 분포 스파크 포함!)
-      const oy = topY + 6;
-      ctx.fillStyle = "rgba(255,255,255,.06)";
+      // 출력 박스 상단 라벨 (겹침 방지: 박스 바깥 상단에 단일 라인으로 배치!)
+      ctx.textAlign = "center";
+      ctx.textBaseline = "alphabetic";
+      ctx.font = `bold 7.5px ${krFont}`;
+      ctx.fillStyle = accent;
+      ctx.fillText(outCaption, Math.round(outX + outW * 0.5), boxY - 3.5);
+
+      // 출력 박스 본체 (내부에는 텍스트 없이 그래픽만!)
+      ctx.fillStyle = "rgba(255,255,255,.05)";
       ctx.strokeStyle = accent;
       ctx.lineWidth = 1;
       ctx.beginPath();
-      ctx.roundRect(outX, oy, outW, heatH, 4);
+      ctx.roundRect(snap(outX) + 0.5 / effDpr, snap(boxY) + 0.5 / effDpr, outW, heatH, 4);
       ctx.fill();
       ctx.stroke();
 
-      if (miniProbs && miniProbs.length >= 2) {
-        let mp = 0.01;
-        for (let i = 0; i < miniProbs.length; i += 1) {
-          const v = miniProbs[i]!;
-          if (v > mp) mp = v;
-        }
-        ctx.beginPath();
-        ctx.moveTo(outX + 2, oy + heatH - 2);
-        for (let i = 0; i < miniProbs.length; i += 1) {
-          const px = outX + 2 + (i / (miniProbs.length - 1)) * (outW - 4);
-          const py = oy + heatH - 2 - (miniProbs[i]! / mp) * (heatH - 6);
-          ctx.lineTo(px, py);
-        }
-        ctx.lineTo(outX + outW - 2, oy + heatH - 2);
-        ctx.closePath();
-        ctx.fillStyle = accent === "#42d4ff" ? "rgba(66,212,255,.45)" : "rgba(255,159,67,.48)";
-        ctx.fill();
+      if (isActor) {
+        drawActorOutput(boxY);
+        ctx.textAlign = "center";
+        ctx.textBaseline = "alphabetic";
+        ctx.font = `7px ${krFont}`;
+        ctx.fillStyle = "#7e97b5";
+        ctx.fillText(`${model.header.heads.length}헤드`, Math.round(outX + outW * 0.5), boxY + heatH + 19.5);
       } else {
-        ctx.fillStyle = accent;
-        ctx.font = "bold 8px ui-monospace, Consolas, monospace";
-        ctx.fillText(outLabel, outX + 4, oy + 16);
+        drawCriticOutput(boxY);
+        const outSubY = boxY + heatH + 19.5;
+        ctx.textAlign = "center";
+        ctx.textBaseline = "alphabetic";
+        ctx.font = `bold 7px ${monoFont}`;
+        if (res.criticProbsShort) {
+          ctx.fillStyle = "#ff9f43";
+          ctx.fillText("S", Math.round(outX + outW * 0.34), outSubY);
+          ctx.fillStyle = "#5c738f";
+          ctx.fillText("·", Math.round(outX + outW * 0.5), outSubY);
+          ctx.fillStyle = "#42d4ff";
+          ctx.fillText("L", Math.round(outX + outW * 0.66), outSubY);
+        } else {
+          ctx.fillStyle = "#42d4ff";
+          ctx.fillText("V", Math.round(outX + outW * 0.5), outSubY);
+        }
       }
-
-      // 다음 스트림과의 간격 유지용 주석 없음
-      void rowH;
     };
 
-    drawStream(res.actorBlocks, 6, 62, "#42d4ff", "A", "행동", null);
-    drawStream(res.criticBlocks, 68, 62, "#ff9f43", "C", "V", res.criticProbsLong);
+    drawStream(res.actorBlocks, 21, "#42d4ff", "입력", "액터(A)", "행동 출력", true);
 
-    // 하단 미니 컬러 스케일 & 바 범례
-    const ly = h - 12;
-    const scaleGrad = ctx.createLinearGradient(8, 0, 88, 0);
+    // 액터 / 크리틱 구분선
+    ctx.strokeStyle = "rgba(130,170,220,.12)";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(6, snapLine(86));
+    ctx.lineTo(w - 6, snapLine(86));
+    ctx.stroke();
+
+    drawStream(res.criticBlocks, 91, "#ff9f43", "입력", "크리틱(C)", "가치(S/L)", false);
+
+    // 하단 범례 영역 (2줄 구성으로 100% / 150% 어디서도 겹침 없음!)
+    ctx.strokeStyle = "rgba(130,170,220,.18)";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(0, snapLine(156));
+    ctx.lineTo(w, snapLine(156));
+    ctx.stroke();
+
+    // Row 1: 활성값 컬러 스케일
+    const ly1 = 162;
+    const gradW = Math.min(112, Math.max(76, w * 0.36));
+    const scaleGrad = ctx.createLinearGradient(8, 0, 8 + gradW, 0);
     scaleGrad.addColorStop(0, "#2f88ff");
     scaleGrad.addColorStop(0.5, "#0e1520");
     scaleGrad.addColorStop(1, "#ffb020");
     ctx.fillStyle = scaleGrad;
-    ctx.fillRect(8, ly, 80, 6);
-    ctx.fillStyle = "#8aa2bf";
-    ctx.font = "7.5px ui-monospace, Consolas, monospace";
-    ctx.fillText("-2.5  0  +2.5", 93, ly + 6);
+    ctx.fillRect(8, ly1, gradW, 6);
+    ctx.strokeStyle = "rgba(255,255,255,.18)";
+    ctx.lineWidth = 1;
+    ctx.strokeRect(8.5, ly1 + 0.5, Math.round(gradW) - 1, 5);
+
+    ctx.textAlign = "left";
+    ctx.textBaseline = "middle";
+    ctx.font = `600 7.5px ${krFont}`;
+    ctx.fillStyle = "#9ab2cf";
+    ctx.fillText("활성값 -2.5 ~ +2.5", Math.round(14 + gradW), ly1 + 3.5);
+
+    // Row 2: 게이지 바 범례 (‖h‖ 활성 크기, Δh 잔차 변화)
+    const ly2 = 179;
     ctx.fillStyle = "#42d4ff";
-    ctx.fillRect(w - 110, ly + 1, 7, 4);
-    ctx.fillStyle = "#9ab2cf";
-    ctx.fillText("‖h‖", w - 100, ly + 6);
+    ctx.fillRect(8, ly2 - 2.5, 5, 4);
+    ctx.fillStyle = "#ff9f43";
+    ctx.fillRect(14, ly2 - 2.5, 5, 4);
+    ctx.fillStyle = "#b8cee8";
+    ctx.font = `600 7.5px ${krFont}`;
+    ctx.fillText("‖h‖ 활성 크기", 23, ly2);
+
+    const deltaLegendX = 94;
     ctx.fillStyle = "#ffd166";
-    ctx.fillRect(w - 64, ly + 1, 7, 4);
-    ctx.fillStyle = "#9ab2cf";
-    ctx.fillText("Δh", w - 54, ly + 6);
+    ctx.fillRect(deltaLegendX, ly2 - 2.5, 10, 4);
+    ctx.fillStyle = "#b8cee8";
+    ctx.fillText("Δh 잔차 변화", deltaLegendX + 14, ly2);
+
+    ctx.textAlign = "right";
+    ctx.fillStyle = "#7e97b5";
+    ctx.font = `7px ${krFont}`;
+    ctx.fillText("하단 숫자: ‖h‖ / Δh", w - 8, ly2);
 
     this.flowSubEl.textContent = `A ${res.actorBlocks.length}×${res.actorBlocks[0]?.out.length ?? 0} · C ${res.criticBlocks.length}×${res.criticBlocks[0]?.out.length ?? 0}`;
   }
@@ -1222,28 +1486,35 @@ class AINetworkHudController {
       }
     }
     if (this.panel.isHidden() || !this.model) return;
+    const scale = this.panel.getScale();
+    const effDpr = this.computeEffDpr();
+    const scaleChanged = scale !== this.lastScale || effDpr !== this.lastEffDpr;
     if (!this.obsTrace || this.obsTrace.obsDim !== this.model.header.obsDim) {
-      if (!this.staticDrawn) {
+      if (!this.staticDrawn || scaleChanged) {
+        this.lastScale = scale;
+        this.lastEffDpr = effDpr;
         this.drawWeightNorms(this.model);
         this.staticDrawn = true;
       }
       return;
     }
 
-    if (effectiveNowMs - this.lastDrawAtMs < MIN_REDRAW_INTERVAL_MS && this.lastStepIdx >= 0) {
+    if (!scaleChanged && effectiveNowMs - this.lastDrawAtMs < MIN_REDRAW_INTERVAL_MS && this.lastStepIdx >= 0) {
       return;
     }
     const raceMs = currentRaceMs(host, effectiveNowMs);
     const idx = findNearestObsIdx(this.obsTrace.steps, raceMs);
-    if (idx === this.lastStepIdx) return;
+    if (!scaleChanged && idx === this.lastStepIdx) return;
     this.lastStepIdx = idx;
     this.lastDrawAtMs = effectiveNowMs;
+    this.lastScale = scale;
+    this.lastEffDpr = effDpr;
 
     const step = this.obsTrace.steps[idx]!;
     const res = forwardResMlp(this.model, step.obs);
     this.renderPills(res.vShort, res.vLong);
     this.drawActionEqualizer(this.model, res.actorProbs);
-    this.drawFlowDiagram(res);
+    this.drawFlowDiagram(this.model, res);
   }
 
   public dispose(): void {
