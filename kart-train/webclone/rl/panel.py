@@ -25,6 +25,7 @@ import tempfile
 import threading
 from concurrent.futures import ThreadPoolExecutor
 import time
+import zipfile
 import webbrowser
 import urllib.error
 import urllib.request
@@ -416,7 +417,7 @@ def vizbin_export(name, which="best", dtype="f16"):
     return data, filename
 
 
-def _build_critic_trace_command(name, checkpoint, row, raw_job, trace_path, *, include_obs=False):
+def _build_critic_trace_command(name, checkpoint, row, raw_job, trace_path, *, include_obs=False, traj_path=None):
     track = str(row["map"])
     kart = int(row.get("kart") or 0)
     repeat = str(row.get("repeat") or newmap.option(raw_job, "--repeat", "2"))
@@ -431,6 +432,8 @@ def _build_critic_trace_command(name, checkpoint, row, raw_job, trace_path, *, i
         "--repeat", repeat,
         *race_options.cli_args(*row_race(row)),
     ]
+    if traj_path is not None:
+        command.extend(["--trajectory", str(traj_path)])
     if include_obs:
         command.append("--critic-include-obs")
     for flag in ("--equal-branch-progress", "--no-finish-drift-guard"):
@@ -439,14 +442,19 @@ def _build_critic_trace_command(name, checkpoint, row, raw_job, trace_path, *, i
     return command
 
 
-def _run_critic_eval_subprocess(name, which, model_bytes, row, raw_job, trace_path, *, include_obs=False):
+def _run_critic_eval_subprocess(name, which, model_bytes, row, raw_job, trace_path, *, include_obs=False, traj_path=None):
     config.LOCAL.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="critic-eval-", dir=config.LOCAL) as scratch:
         checkpoint = Path(scratch) / f"{which}.pt"
         checkpoint.write_bytes(model_bytes)
-        command = _build_critic_trace_command(name, checkpoint, row, raw_job, trace_path, include_obs=include_obs)
+        command = _build_critic_trace_command(
+            name, checkpoint, row, raw_job, trace_path, include_obs=include_obs, traj_path=traj_path
+        )
         node = ksv_node()
         env = {**os.environ, "PYTHONIOENCODING": "utf-8", "KART_EVAL_SECONDS": "300"}
+        if traj_path is not None:
+            env["KART_TRAJECTORY"] = str(Path(traj_path).resolve())
+            env["KART_TRAJECTORY_PARTIAL"] = "1"
         if node:
             env["PATH"] = str(Path(node).parent) + os.pathsep + env.get("PATH", "")
         done = subprocess.run(command, cwd=HERE, capture_output=True, text=True,
@@ -497,6 +505,92 @@ def critic_obs_export(name, which="best"):
         return data, filename
     except subprocess.TimeoutExpired:
         raise RuntimeError("크리틱 트레이스 평가 시간이 초과되었습니다(600초). 잠시 후 다시 시도해 주세요.") from None
+    finally:
+        CRITIC_TRACE_LOCK.release()
+
+
+def ai_bundle_export(name, which="best", dtype="f16"):
+    """Export a single tick-synchronized `.zip` bundle: manifest.json, keys.json, critic-obs.json, and optional model.vizbin."""
+    if dtype not in ("f16", "f32"):
+        raise ValueError("dtype은 f16 또는 f32만 지원합니다.")
+    name, raw_job, ckpt_path = _resolve_checkpoint_path(name, which)
+    hub = hub_data()
+    row = next((candidate for candidate in jobs(hub) if candidate["name"] == name), None)
+    if row is None:
+        raise FileNotFoundError("해당 학습 작업을 찾을 수 없습니다. 패널을 새로고침한 뒤 다시 시도해 주세요.")
+    raw_job = hub["jobs"].get(name) or raw_job
+    arch = str(row.get("arch") or "mlp_82").strip() or "mlp_82"
+    if not CRITIC_TRACE_LOCK.acquire(blocking=False):
+        raise RuntimeError("다른 크리틱 트레이스 평가가 진행 중입니다. 완료된 후 다시 시도해 주세요.")
+    try:
+        model_bytes = ckpt_path.read_bytes()
+        config.LOCAL.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="ai-bundle-", dir=config.LOCAL) as scratch:
+            scratch_dir = Path(scratch)
+            keys_path = scratch_dir / "keys.json"
+            trace_path = scratch_dir / "critic-obs.json"
+            _run_critic_eval_subprocess(
+                name, which, model_bytes, row, raw_job, trace_path,
+                include_obs=True, traj_path=keys_path,
+            )
+            if not keys_path.is_file() or keys_path.stat().st_size == 0:
+                cached_fg = model_store.output_path(name, "best_fingering.json", job=raw_job, runs_dir=farm.RUNS)
+                if which == "best" and cached_fg.is_file():
+                    keys_path = cached_fg
+                else:
+                    raise RuntimeError("동기화된 키 입력(keys.json) 생성에 실패했습니다.")
+
+            vizbin_path = scratch_dir / "model.vizbin"
+            has_vizbin = False
+            if arch in VIZBIN_SUPPORTED_ARCHS:
+                # Lazy import so panel.py does not import torch at module load time.
+                import export_viz_policy
+                snap_ckpt = scratch_dir / f"{which}.pt"
+                snap_ckpt.write_bytes(model_bytes)
+                try:
+                    export_viz_policy.export_resmlp_vizbin(snap_ckpt, vizbin_path, dtype=dtype)
+                    has_vizbin = vizbin_path.is_file() and vizbin_path.stat().st_size > 0
+                except ValueError as exc:
+                    msg = str(exc)
+                    if "unmerged LoRA" in msg:
+                        raise ValueError("병합되지 않은 LoRA 어댑터는 .vizbin으로 내보낼 수 없습니다. 병합된 체크포인트를 선택해 주세요.") from None
+                    if "Unsupported architecture" in msg:
+                        has_vizbin = False
+                    else:
+                        raise ValueError(msg) from None
+
+            files = {
+                "keys": "keys.json",
+                "criticObs": "critic-obs.json",
+            }
+            if has_vizbin:
+                files["vizbin"] = "model.vizbin"
+            manifest = {
+                "format": "kart-ai-bundle-v1",
+                "job": name,
+                "which": which,
+                "arch": arch,
+                "exportedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                "hasCriticObs": True,
+                "hasVizbin": has_vizbin,
+                "files": files,
+            }
+            manifest_path = scratch_dir / "manifest.json"
+            manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
+
+            zip_path = scratch_dir / "bundle.zip"
+            with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
+                zf.write(manifest_path, arcname="manifest.json")
+                zf.write(keys_path, arcname="keys.json")
+                zf.write(trace_path, arcname="critic-obs.json")
+                if has_vizbin:
+                    zf.write(vizbin_path, arcname="model.vizbin")
+            data = zip_path.read_bytes()
+        ts = time.strftime("%Y-%m-%d_%H-%M-%S", time.localtime())
+        filename = f"{_safe_export_stem(name, 'bundle')}-ai-bundle-{which}-{ts}.zip"
+        return data, filename
+    except subprocess.TimeoutExpired:
+        raise RuntimeError("AI 패키지 평가 시간이 초과되었습니다(600초). 잠시 후 다시 시도해 주세요.") from None
     finally:
         CRITIC_TRACE_LOCK.release()
 
@@ -4988,6 +5082,29 @@ class Handler(BaseHTTPRequestHandler):
                     return self.reply(500, {"error": f"obs 크리틱 JSON 내보내기 실패: {exc}"})
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Content-Disposition", f'attachment; filename="{quote(filename, safe="._-")}"')
+                self.send_header("Content-Length", str(len(data)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(data)
+            elif url.path == "/api/ai-bundle-export":
+                job_name = (query.get("job") or "").strip()
+                which = (query.get("which") or "best").strip()
+                dtype = (query.get("dtype") or "f16").strip()
+                if not job_name:
+                    return self.reply(400, {"error": "작업 이름이 필요합니다."})
+                try:
+                    data, filename = ai_bundle_export(job_name, which=which, dtype=dtype)
+                except ValueError as exc:
+                    return self.reply(400, {"error": str(exc)})
+                except FileNotFoundError as exc:
+                    return self.reply(404, {"error": str(exc)})
+                except RuntimeError as exc:
+                    return self.reply(409, {"error": str(exc)})
+                except Exception as exc:
+                    return self.reply(500, {"error": f"AI 패키지(.zip) 내보내기 실패: {exc}"})
+                self.send_response(200)
+                self.send_header("Content-Type", "application/zip")
                 self.send_header("Content-Disposition", f'attachment; filename="{quote(filename, safe="._-")}"')
                 self.send_header("Content-Length", str(len(data)))
                 self.send_header("Cache-Control", "no-store")

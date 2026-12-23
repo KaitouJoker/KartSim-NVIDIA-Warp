@@ -15,6 +15,7 @@ import type { BmlLibrary } from "../ui/bml-kit";
 import { defaultLocalProfile } from "../ui/local-profile";
 import { openReadyHome, type ReadyHomeController } from "./ready-home";
 import type { ReadyTrack, TrackChoice } from "./ready-flow";
+import { MAX_AI_BUNDLE_BYTES, isZipBytes, parseAiBundleZip, type AIBundleAssets } from "./ai-bundle";
 import { AIFrameClock, MAX_AI_FILE_BYTES, parseAIInput, type AIInputRecording } from "./ai-input-file";
 import type { AIRaceRequest } from "./ai-race";
 import { AI_RUN_DUPLICATE, AIRunError, deleteAIRun, downloadAIFile, listAIRuns, saveAIResult, uploadAIInput, type AISelection, type AIRunResult, type AIRunRow } from "./ai-runs-api";
@@ -23,7 +24,7 @@ import { startAIVersus } from "./ai-versus";
 import { downloadReplayFile } from "./replay-file";
 import type { RankingRow } from "./timeattack-api";
 
-interface Prepared { file: File; input: AIInputRecording; track: ReadyTrack; kart: AIKart; requestId: string }
+interface Prepared { file: File; input: AIInputRecording; track: ReadyTrack; kart: AIKart; requestId: string; vizBundle?: AIBundleAssets }
 interface State {
   track: ReadyTrack; kart: AIKart; laps: number; settings: RankingSettings;
   window?: RankingReadyWindow; records?: AIRankingWindow; prepared?: Prepared;
@@ -61,7 +62,7 @@ async function identify(controller: ReadyHomeController, bytes: Uint8Array, sele
 }
 function chooseFile(root: HTMLElement): Promise<File | undefined> {
   return new Promise(resolve => {
-    const input = document.createElement("input"); input.type = "file"; input.accept = ".json,application/json"; input.hidden = true;
+    const input = document.createElement("input"); input.type = "file"; input.accept = ".json,.zip,application/json,application/zip"; input.hidden = true;
     const done = (file?: File) => { input.remove(); resolve(file); };
     input.onchange = () => done(input.files?.[0]); input.oncancel = () => done();
     root.append(input); input.click();
@@ -126,7 +127,7 @@ class ViewClock extends AIFrameClock {
   override advance(...frame: Parameters<AIFrameClock["advance"]>): void { super.advance(...frame); this.onFrame(); }
 }
 /** `view`: 查看跑法. The run's 指法 drives the race with its keys on screen; nothing is saved or uploaded. */
-async function start(controller: ReadyHomeController, state: State, prepared: Pick<Prepared, "input" | "track" | "kart">, id: number,
+async function start(controller: ReadyHomeController, state: State, prepared: Pick<Prepared, "input" | "track" | "kart" | "vizBundle">, id: number,
   view?: AIRunRow): Promise<void> {
   sessionFor(state);
   const host = controller.host, previous = host.getSelection(), previousOptions = host.getReadyOptions();
@@ -142,7 +143,9 @@ async function start(controller: ReadyHomeController, state: State, prepared: Pi
     ? null
     : (matchingRuns.length ? Math.min(...matchingRuns.map(run => run.elapsedMs)) : null);
   const ai: AIRaceRequest = {
-    id, input, cursor: 0, previousBestMs, clock: view ? new ViewClock(() => keys?.update()) : new AIFrameClock(),
+    id, input, cursor: 0, previousBestMs,
+    ...(prepared.vizBundle ? { vizBundle: prepared.vizBundle } : {}),
+    clock: view ? new ViewClock(() => keys?.update()) : new AIFrameClock(),
     restore() {
       keys?.dispose(); keys = undefined;
       host.setSelection(previous); host.setReadyOptions(previousOptions);
@@ -425,8 +428,17 @@ async function buildReadyAIRanking(controller: ReadyHomeController): Promise<voi
       onStart: () => { void execute(s, async () => {
         if (!s.prepared) {
           const file = await chooseFile(controller.host.root); if (!file || window.closed) return;
-          if (file.size > MAX_AI_FILE_BYTES) throw new Error("指法 JSON 不能超过 8 MB。");
-          s.prepared = { file, ...await identify(controller, new Uint8Array(await file.arrayBuffer()), config(s)), requestId: newRequestId() };
+          if (file.size > MAX_AI_BUNDLE_BYTES) throw new Error("AI 번들(.zip) 크기는 128 MB를 초과할 수 없습니다.");
+          const bytes = new Uint8Array(await file.arrayBuffer());
+          if (isZipBytes(bytes, file.name)) {
+            const vizBundle = parseAiBundleZip(bytes);
+            const jsonName = /\.zip$/i.test(file.name) ? file.name.replace(/\.zip$/i, ".json") : `${file.name}.json`;
+            const uploadFile = new File([Uint8Array.from(vizBundle.keysBytes)], jsonName, { type: "application/json" });
+            s.prepared = { file: uploadFile, ...await identify(controller, vizBundle.keysBytes, config(s)), requestId: newRequestId(), vizBundle };
+          } else {
+            if (file.size > MAX_AI_FILE_BYTES) throw new Error("指法 JSON 不能超过 8 MB。");
+            s.prepared = { file, ...await identify(controller, bytes, config(s)), requestId: newRequestId() };
+          }
         }
         if (window.closed) return;
         const prepared = s.prepared;

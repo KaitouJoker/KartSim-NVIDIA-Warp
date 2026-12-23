@@ -865,6 +865,11 @@ class AILidarHud {
     ctx.textBaseline = "alphabetic";
   }
 
+  setHidden(hidden: boolean): void {
+    if (this.disposed) return;
+    this.panel.setHidden(hidden);
+  }
+
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
@@ -873,6 +878,7 @@ class AILidarHud {
 }
 
 const hudByAI = new WeakMap<AIRaceRequest, AILidarHud>();
+const hydratedByAI = new WeakSet<AIRaceRequest>();
 let activeHud: AILidarHud | undefined;
 
 export function updateAILidarHud(
@@ -894,6 +900,10 @@ export function updateAILidarHud(
       disposeAILidarHud(ai);
       originalRestore();
     };
+  }
+  if (!hydratedByAI.has(ai)) {
+    hydratedByAI.add(ai);
+    if (ai.vizBundle) hud.setHidden(false);
   }
   hud.update(host, effectiveNowMs);
 }

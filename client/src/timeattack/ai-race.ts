@@ -1,3 +1,4 @@
+import type { AIBundleAssets } from "./ai-bundle";
 import type { AIFrameClock, AIInputRecording } from "./ai-input-file";
 import type { AIRunResult } from "./ai-runs-api";
 import { encodeRunReplay } from "./ranked-race";
@@ -11,6 +12,7 @@ export interface AIRaceRequest {
   clock: AIFrameClock;
   cursor: number;
   previousBestMs?: number | null;
+  vizBundle?: AIBundleAssets;
   result?: AIRunResult;
   replay?: Uint8Array;
   error?: string;

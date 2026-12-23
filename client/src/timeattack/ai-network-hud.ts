@@ -552,6 +552,7 @@ class AINetworkHudController {
   private lastStepIdx = -1;
   private lastDrawAtMs = 0;
   private staticDrawn = false;
+  private hydratedAI = new WeakSet<AIRaceRequest>();
 
   constructor() {
     ensureStyle();
@@ -667,42 +668,54 @@ class AINetworkHudController {
     this.panel.body.appendChild(wrap);
   }
 
-  private async handleModelFile(): Promise<void> {
-    const file = this.modelInput.files?.[0];
-    this.modelInput.value = "";
-    if (!file) return;
+  public loadModelBuffer(buf: ArrayBuffer, name: string): boolean {
     try {
-      const buf = await file.arrayBuffer();
       this.model = parseVizbin(buf);
-      this.modelName = file.name;
+      this.modelName = name;
       this.lastStepIdx = -1;
       this.staticDrawn = false;
       this.clearBtn.disabled = false;
       this.syncLayout();
       this.renderPills();
+      return true;
     } catch (err) {
       this.statusEl.classList.add("is-err");
       this.statusEl.textContent = `모델 로드 실패: ${err instanceof Error ? err.message : String(err)}`;
+      return false;
     }
+  }
+
+  public loadObsText(text: string, name: string): boolean {
+    try {
+      this.obsTrace = parseObsTrace(JSON.parse(text));
+      this.obsName = name;
+      this.lastStepIdx = -1;
+      this.staticDrawn = false;
+      this.clearBtn.disabled = false;
+      this.syncLayout();
+      this.renderPills();
+      return true;
+    } catch (err) {
+      this.statusEl.classList.add("is-err");
+      this.statusEl.textContent = `관측 JSON 로드 실패: ${err instanceof Error ? err.message : String(err)}`;
+      return false;
+    }
+  }
+
+  private async handleModelFile(): Promise<void> {
+    const file = this.modelInput.files?.[0];
+    this.modelInput.value = "";
+    if (!file) return;
+    const buf = await file.arrayBuffer();
+    this.loadModelBuffer(buf, file.name);
   }
 
   private async handleObsFile(): Promise<void> {
     const file = this.obsInput.files?.[0];
     this.obsInput.value = "";
     if (!file) return;
-    try {
-      const text = await file.text();
-      this.obsTrace = parseObsTrace(JSON.parse(text));
-      this.obsName = file.name;
-      this.lastStepIdx = -1;
-      this.staticDrawn = false;
-      this.clearBtn.disabled = false;
-      this.syncLayout();
-      this.renderPills();
-    } catch (err) {
-      this.statusEl.classList.add("is-err");
-      this.statusEl.textContent = `관측 JSON 로드 실패: ${err instanceof Error ? err.message : String(err)}`;
-    }
+    const text = await file.text();
+    this.loadObsText(text, file.name);
   }
 
   private clearAll(): void {
@@ -722,6 +735,10 @@ class AINetworkHudController {
   private renderPills(vShort?: number | null, vLong?: number | null): void {
     if (!this.model) {
       this.pillsEl.innerHTML = "";
+      if (this.obsTrace && this.obsName) {
+        this.statusEl.classList.remove("is-err");
+        this.statusEl.textContent = `${this.obsName} (${this.obsTrace.steps.length}) · 모델 대기`;
+      }
       return;
     }
     const h = this.model.header;
@@ -1188,7 +1205,22 @@ class AINetworkHudController {
     this.flowSubEl.textContent = `A ${res.actorBlocks.length}×${res.actorBlocks[0]?.out.length ?? 0} · C ${res.criticBlocks.length}×${res.criticBlocks[0]?.out.length ?? 0}`;
   }
 
-  public update(_ai: AIRaceRequest, host: any, _cameraState: any, effectiveNowMs: number): void {
+  public update(ai: AIRaceRequest, host: any, _cameraState: any, effectiveNowMs: number): void {
+    if (!this.hydratedAI.has(ai)) {
+      this.hydratedAI.add(ai);
+      let loadedModel = false;
+      if (ai.vizBundle?.vizbinBytes) {
+        loadedModel = this.loadModelBuffer(ai.vizBundle.vizbinBytes, ai.vizBundle.vizbinName ?? "model.vizbin");
+      }
+      if (ai.vizBundle?.criticObsText) {
+        this.loadObsText(ai.vizBundle.criticObsText, ai.vizBundle.criticObsName ?? "critic-obs.json");
+      }
+      if (loadedModel) {
+        this.panel.setHidden(false);
+      } else if (ai.vizBundle) {
+        this.panel.setHidden(true);
+      }
+    }
     if (this.panel.isHidden() || !this.model) return;
     if (!this.obsTrace || this.obsTrace.obsDim !== this.model.header.obsDim) {
       if (!this.staticDrawn) {
@@ -1220,6 +1252,7 @@ class AINetworkHudController {
 }
 
 let activeController: AINetworkHudController | null = null;
+const restoreWrappedAI = new WeakSet<AIRaceRequest>();
 
 export function updateAINetworkHud(
   ai: AIRaceRequest,
@@ -1229,6 +1262,15 @@ export function updateAINetworkHud(
 ): void {
   if (typeof document === "undefined") return;
   if (!activeController) activeController = new AINetworkHudController();
+  if (!restoreWrappedAI.has(ai)) {
+    restoreWrappedAI.add(ai);
+    const controller = activeController;
+    const originalRestore = ai.restore.bind(ai);
+    ai.restore = () => {
+      if (activeController === controller) disposeAINetworkHud();
+      originalRestore();
+    };
+  }
   activeController.update(ai, host, cameraState, effectiveNowMs);
 }
 

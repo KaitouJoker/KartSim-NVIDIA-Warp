@@ -416,6 +416,7 @@ class AICriticHudController {
   private lastStepIdx = -1;
   private lastDrawAtMs = 0;
   private lastSparkMode: SparkMode = "both";
+  private hydratedAI = new WeakSet<AIRaceRequest>();
 
   constructor() {
     ensureStyle();
@@ -542,42 +543,52 @@ class AICriticHudController {
     this.panel.body.appendChild(wrap);
   }
 
+  private applyTrace(parsed: CriticTraceData, label: string): void {
+    this.trace = parsed;
+    this.lastStepIdx = -1;
+    this.clearBtn.disabled = false;
+    this.emptyEl.style.display = "none";
+    this.contentEl.style.display = "flex";
+    this.shortCardEl.style.display = parsed.meta.twin_critic ? "flex" : "none";
+    const shortBtn = this.sparkBtns.get("short");
+    const bothBtn = this.sparkBtns.get("both");
+    if (shortBtn) shortBtn.disabled = !parsed.meta.twin_critic;
+    if (bothBtn) bothBtn.disabled = !parsed.meta.twin_critic;
+    this.sparkMode = parsed.meta.twin_critic ? "both" : "long";
+    this.sparkBtns.forEach((b, m) => b.classList.toggle("is-active", m === this.sparkMode));
+
+    const tags: string[] = [
+      `${parsed.meta.critic_bins}b`,
+      parsed.meta.twin_critic ? "Twin" : "Single",
+    ];
+    if (parsed.meta.critic_z_vmin !== null && parsed.meta.critic_z_vmax !== null) {
+      tags.push(`±${Math.max(Math.abs(parsed.meta.critic_z_vmin), Math.abs(parsed.meta.critic_z_vmax)).toFixed(0)}σ`);
+    }
+    if (parsed.meta.critic_popart_updates !== null) tags.push(`pop ${parsed.meta.critic_popart_updates}`);
+    this.pillsEl.innerHTML = tags.map(t => `<span class="ai-chud-pill">${t}</span>`).join("");
+
+    this.statusEl.classList.remove("is-err");
+    this.statusEl.textContent = `${label} · ${parsed.steps.length}스텝`;
+  }
+
+  public loadTraceText(text: string, label: string): boolean {
+    try {
+      const parsed = parseCriticTrace(JSON.parse(text));
+      this.applyTrace(parsed, label);
+      return true;
+    } catch (err) {
+      this.statusEl.classList.add("is-err");
+      this.statusEl.textContent = `로드 실패: ${err instanceof Error ? err.message : String(err)}`;
+      return false;
+    }
+  }
+
   private async handleFilePicked(): Promise<void> {
     const file = this.fileInput.files?.[0];
     this.fileInput.value = "";
     if (!file) return;
-    try {
-      const text = await file.text();
-      const parsed = parseCriticTrace(JSON.parse(text));
-      this.trace = parsed;
-      this.lastStepIdx = -1;
-      this.clearBtn.disabled = false;
-      this.emptyEl.style.display = "none";
-      this.contentEl.style.display = "flex";
-      this.shortCardEl.style.display = parsed.meta.twin_critic ? "flex" : "none";
-      const shortBtn = this.sparkBtns.get("short");
-      const bothBtn = this.sparkBtns.get("both");
-      if (shortBtn) shortBtn.disabled = !parsed.meta.twin_critic;
-      if (bothBtn) bothBtn.disabled = !parsed.meta.twin_critic;
-      this.sparkMode = parsed.meta.twin_critic ? "both" : "long";
-      this.sparkBtns.forEach((b, m) => b.classList.toggle("is-active", m === this.sparkMode));
-
-      const tags: string[] = [
-        `${parsed.meta.critic_bins}b`,
-        parsed.meta.twin_critic ? "Twin" : "Single",
-      ];
-      if (parsed.meta.critic_z_vmin !== null && parsed.meta.critic_z_vmax !== null) {
-        tags.push(`±${Math.max(Math.abs(parsed.meta.critic_z_vmin), Math.abs(parsed.meta.critic_z_vmax)).toFixed(0)}σ`);
-      }
-      if (parsed.meta.critic_popart_updates !== null) tags.push(`pop ${parsed.meta.critic_popart_updates}`);
-      this.pillsEl.innerHTML = tags.map(t => `<span class="ai-chud-pill">${t}</span>`).join("");
-
-      this.statusEl.classList.remove("is-err");
-      this.statusEl.textContent = `${file.name} · ${parsed.steps.length}스텝`;
-    } catch (err) {
-      this.statusEl.classList.add("is-err");
-      this.statusEl.textContent = `로드 실패: ${err instanceof Error ? err.message : String(err)}`;
-    }
+    const text = await file.text();
+    this.loadTraceText(text, file.name);
   }
 
   private clearTrace(): void {
@@ -1032,7 +1043,14 @@ class AICriticHudController {
     ctx.restore();
   }
 
-  public update(_ai: AIRaceRequest, host: any, _cameraState: any, effectiveNowMs: number): void {
+  public update(ai: AIRaceRequest, host: any, _cameraState: any, effectiveNowMs: number): void {
+    if (!this.hydratedAI.has(ai)) {
+      this.hydratedAI.add(ai);
+      if (ai.vizBundle?.criticObsText) {
+        const ok = this.loadTraceText(ai.vizBundle.criticObsText, ai.vizBundle.criticObsName ?? "critic-obs.json");
+        if (ok) this.panel.setHidden(false);
+      }
+    }
     if (this.panel.isHidden() || !this.trace) return;
     if (effectiveNowMs - this.lastDrawAtMs < MIN_REDRAW_INTERVAL_MS && this.lastStepIdx >= 0 && this.lastSparkMode === this.sparkMode) {
       return;
@@ -1086,6 +1104,7 @@ class AICriticHudController {
 }
 
 let activeController: AICriticHudController | null = null;
+const restoreWrappedAI = new WeakSet<AIRaceRequest>();
 
 export function updateAICriticHud(
   ai: AIRaceRequest,
@@ -1095,6 +1114,15 @@ export function updateAICriticHud(
 ): void {
   if (typeof document === "undefined") return;
   if (!activeController) activeController = new AICriticHudController();
+  if (!restoreWrappedAI.has(ai)) {
+    restoreWrappedAI.add(ai);
+    const controller = activeController;
+    const originalRestore = ai.restore.bind(ai);
+    ai.restore = () => {
+      if (activeController === controller) disposeAICriticHud();
+      originalRestore();
+    };
+  }
   activeController.update(ai, host, cameraState, effectiveNowMs);
 }
 

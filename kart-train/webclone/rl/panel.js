@@ -306,6 +306,43 @@ async function downloadCriticObs(button, jobOverride = "", whichOverride = "") {
   }
 }
 
+/** Export a single tick-synchronized `.zip` bundle (manifest.json, keys.json, critic-obs.json, optional model.vizbin). */
+async function downloadAiBundle(button, jobOverride = "", whichOverride = "") {
+  const job = jobOverride || button?.dataset?.job || "";
+  const which = whichOverride || button?.dataset?.which || "best";
+  const dtype = button?.dataset?.dtype || "f16";
+  if (!job) return;
+  const label = button ? button.textContent : "";
+  if (button) {
+    if (button.disabled) return;
+    button.disabled = true;
+    button.textContent = "패키지 중…";
+  }
+  try {
+    const response = await fetch("/api/ai-bundle-export?" + new URLSearchParams({ job, which, dtype }));
+    if (!response.ok) {
+      const result = await response.json().catch(() => ({}));
+      throw new Error(result.error || `내보내기 실패 (${response.status})`);
+    }
+    const url = URL.createObjectURL(await response.blob());
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = response.headers.get("Content-Disposition")?.match(/filename="([^"]+)"/)?.[1] || `${job}-ai-bundle-${which}-${localTimestamp()}.zip`;
+    document.body.append(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+    note(true, `AI 패키지(.zip) 다운로드를 시작했습니다: ${link.download}`);
+  } catch (error) {
+    note(false, "AI 패키지(.zip) 내보내기 실패: " + error.message);
+  } finally {
+    if (button) {
+      button.textContent = label;
+      button.disabled = false;
+    }
+  }
+}
+
 /** Export the latest critic heatmap summary + full per-tick trace JSON for a job in one click. */
 async function downloadCriticData(button, jobOverride = "") {
   const job = jobOverride || button?.dataset?.job || button?.dataset?.jobHmExport || "";
@@ -1884,7 +1921,7 @@ function jobCardHTML(j, history = false) {
         <div class="runRaceSettings" aria-label="경기 설정"><span class="runSetting mode"><span>모드</span><b>${esc(race.mode)}</b></span><span class="runSetting speed"><span>속도</span><b>${esc(race.speed)}</b></span><span class="runSetting"><span>빈도</span><b>${esc(race.frequency)}</b></span>${petSetting}</div>
         <div class="runCardMeta">${meta}</div>
       </div>
-      <div class="runActions">${loraExportBtns}${j.model ? `<button class="small" data-act="export-model" data-job="${esc(j.name)}" data-which="best" title="${j.trainMode === "lora" ? "자동 병합된 전체 최고 모델(best.pt) 다운로드" : "이 작업의 최고 기록 모델 PT 다운로드"}">${j.trainMode === "lora" ? "병합 PT 내보내기" : "최고 PT 내보내기"}</button>` : ""}${j.last ? `<button class="small" data-act="export-model" data-job="${esc(j.name)}" data-which="last" title="이 작업의 마지막 모델 PT 다운로드">마지막 PT 내보내기</button>` : ""}${(j.model || j.last) && VIZBIN_ARCHS.has(j.arch) ? `<button class="small" data-act="export-vizbin" data-job="${esc(j.name)}" data-which="${j.model ? "best" : "last"}" title="실시간 신경망 시각화용 .vizbin(f16) 번들 다운로드">신경망(.vizbin)</button>` : ""}${j.model ? `<button class="small" data-act="export-keys" data-job="${esc(j.name)}" title="최고 모델로 로컬에서 1회 주행(수 초 소요)해 틱별 키 입력 및 차량 상태 JSON 다운로드">키 입력 내보내기</button>` : ""}${j.model || j.last ? `<button class="small" data-act="critic-trace-eval" data-job="${esc(j.name)}" data-which="${j.model ? "best" : "last"}" title="이 모델(.pt)을 1회 평가해 *-critic-trace.json을 생성하고 3D 히트맵 분석 탭에서 바로 엽니다">히트맵 평가</button>` : ""}<button class="small" data-act="export-critic" data-job="${esc(j.name)}" title="이 작업의 최신 크리틱 구간별 요약 및 전체 틱 트레이스 JSON을 한 번에 다운로드">크리틱 내보내기</button>${j.model || j.last ? `<button class="small" data-act="export-critic-obs" data-job="${esc(j.name)}" data-which="${j.model ? "best" : "last"}" title="틱별 obs 벡터가 포함된 크리틱 트레이스 JSON 다운로드 (기존 트레이스에 obs가 없으면 1회 평가 후 다운로드)">obs 크리틱 JSON</button>` : ""}<button class="small" data-act="analysis-job" data-job="${esc(j.name)}">기록 분석</button><button class="small" data-act="lineage" data-job="${esc(j.name)}">계보 보기</button>${!history && j.active ? `${extendControlHtml(j)}<button class="small danger" data-act="stop" data-job="${esc(j.name)}" aria-label="작업 중지 ${esc(j.name)}">중지</button>` : ""}</div>
+      <div class="runActions">${loraExportBtns}${j.model ? `<button class="small" data-act="export-model" data-job="${esc(j.name)}" data-which="best" title="${j.trainMode === "lora" ? "자동 병합된 전체 최고 모델(best.pt) 다운로드" : "이 작업의 최고 기록 모델 PT 다운로드"}">${j.trainMode === "lora" ? "병합 PT 내보내기" : "최고 PT 내보내기"}</button>` : ""}${j.last ? `<button class="small" data-act="export-model" data-job="${esc(j.name)}" data-which="last" title="이 작업의 마지막 모델 PT 다운로드">마지막 PT 내보내기</button>` : ""}${(j.model || j.last) && VIZBIN_ARCHS.has(j.arch) ? `<button class="small" data-act="export-vizbin" data-job="${esc(j.name)}" data-which="${j.model ? "best" : "last"}" title="실시간 신경망 시각화용 .vizbin(f16) 번들 다운로드">신경망(.vizbin)</button>` : ""}${j.model ? `<button class="small" data-act="export-keys" data-job="${esc(j.name)}" title="최고 모델로 로컬에서 1회 주행(수 초 소요)해 틱별 키 입력 및 차량 상태 JSON 다운로드">키 입력 내보내기</button>` : ""}${j.model || j.last ? `<button class="small" data-act="critic-trace-eval" data-job="${esc(j.name)}" data-which="${j.model ? "best" : "last"}" title="이 모델(.pt)을 1회 평가해 *-critic-trace.json을 생성하고 3D 히트맵 분석 탭에서 바로 엽니다">히트맵 평가</button>` : ""}<button class="small" data-act="export-critic" data-job="${esc(j.name)}" title="이 작업의 최신 크리틱 구간별 요약 및 전체 틱 트레이스 JSON을 한 번에 다운로드">크리틱 내보내기</button>${j.model || j.last ? `<button class="small" data-act="export-critic-obs" data-job="${esc(j.name)}" data-which="${j.model ? "best" : "last"}" title="틱별 obs 벡터가 포함된 크리틱 트레이스 JSON 다운로드 (기존 트레이스에 obs가 없으면 1회 평가 후 다운로드)">obs 크리틱 JSON</button>` : ""}${j.model || j.last ? `<button class="small" data-act="export-ai-bundle" data-job="${esc(j.name)}" data-which="${j.model ? "best" : "last"}" title="동기화된 키 입력(keys.json), obs 크리틱(critic-obs.json), 신경망(model.vizbin), manifest.json을 한 번에 .zip으로 다운로드">AI 패키지(.zip)</button>` : ""}<button class="small" data-act="analysis-job" data-job="${esc(j.name)}">기록 분석</button><button class="small" data-act="lineage" data-job="${esc(j.name)}">계보 보기</button>${!history && j.active ? `${extendControlHtml(j)}<button class="small danger" data-act="stop" data-job="${esc(j.name)}" aria-label="작업 중지 ${esc(j.name)}">중지</button>` : ""}</div>
     </div>
     <div class="runMain">
       <section class="runPerformance" aria-label="기록 현황">
@@ -3347,6 +3384,7 @@ document.addEventListener("click", event => {
       "critic-trace-eval": () => runCriticTraceEval(target),
       "export-critic": () => downloadCriticData(target),
       "export-critic-obs": () => downloadCriticObs(target),
+      "export-ai-bundle": () => downloadAiBundle(target),
       "import-model": () => $("#importModelFile").click(),
       "choose-trajectory": () => $("#importTrajectoryFile").click(),
       "convert-ksv": () => convertTrajectory(data.mode),
