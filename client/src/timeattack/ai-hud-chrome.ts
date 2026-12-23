@@ -16,7 +16,6 @@ export interface FloatingHudOptions {
 export interface FloatingHudPanel {
   root: HTMLDivElement;
   body: HTMLDivElement;
-  showBtn: HTMLButtonElement;
   setHidden(hidden: boolean): void;
   isHidden(): boolean;
   hasSavedHidden(): boolean;
@@ -33,7 +32,6 @@ interface StoredHudState {
 }
 
 const STYLE_ID = "ai-extra-hud-style";
-const DOCK_ID = "ai-xhud-pill-dock";
 const SCALE_MIN = 0.6;
 const SCALE_MAX = 1.8;
 const SCALE_STEP = 0.1;
@@ -91,7 +89,7 @@ function unregisterActivePanel(panel: FloatingHudPanel): void {
 }
 
 const XHUD_CSS = `
-.ai-xhud, .ai-xhud-pill {
+.ai-xhud {
   font-family: Inter, "Pretendard", "Malgun Gothic", system-ui, sans-serif;
   box-sizing: border-box;
   user-select: none;
@@ -99,7 +97,7 @@ const XHUD_CSS = `
 .ai-xhud *, .ai-xhud *::before, .ai-xhud *::after {
   box-sizing: border-box;
 }
-.ai-xhud[hidden], .ai-xhud-pill[hidden] {
+.ai-xhud[hidden] {
   display: none !important;
 }
 
@@ -201,39 +199,6 @@ const XHUD_CSS = `
 .ai-xhud-body {
   padding: 7px 8px 8px;
 }
-
-.ai-xhud-pill-dock {
-  position: fixed;
-  bottom: 12px;
-  left: 50%;
-  transform: translateX(-50%);
-  z-index: 43;
-  display: flex;
-  flex-wrap: nowrap;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  pointer-events: none;
-}
-.ai-xhud-pill {
-  pointer-events: auto;
-  cursor: pointer;
-  padding: 5px 10px;
-  font-size: 11px;
-  font-weight: 600;
-  white-space: nowrap;
-  color: #cfe0e3;
-  background: #0a1218e8;
-  border: 1px solid #ffffff2e;
-  border-radius: 7px;
-  box-shadow: 0 4px 16px #0006;
-  backdrop-filter: blur(5px);
-}
-.ai-xhud-pill:hover {
-  background: #17252b;
-  border-color: #637e86;
-  color: #ffffff;
-}
 `;
 
 function ensureStyles(): void {
@@ -247,21 +212,6 @@ function ensureStyles(): void {
   style.id = STYLE_ID;
   style.textContent = XHUD_CSS;
   document.head.appendChild(style);
-}
-
-function getOrCreateDock(): HTMLDivElement {
-  const existing = document.getElementById(DOCK_ID);
-  if (existing instanceof HTMLDivElement) return existing;
-  const dock = document.createElement("div");
-  dock.id = DOCK_ID;
-  dock.className = "ai-xhud-pill-dock";
-  document.body.appendChild(dock);
-  return dock;
-}
-
-function cleanupDockIfEmpty(): void {
-  const dock = document.getElementById(DOCK_ID);
-  if (dock && dock.childElementCount === 0) dock.remove();
 }
 
 function clampScale(value: number): number {
@@ -372,16 +322,6 @@ export function createFloatingHudPanel(opts: FloatingHudOptions): FloatingHudPan
   const body = document.createElement("div");
   body.className = "ai-xhud-body";
   root.append(head, body);
-
-  const showBtn = document.createElement("button");
-  showBtn.type = "button";
-  showBtn.className = "ai-xhud-pill";
-  showBtn.dataset.hudShow = opts.id;
-  showBtn.style.order = String(opts.showButtonIndex);
-  showBtn.textContent = `${opts.showButtonLabel} HUD 표시`;
-
-  const dock = getOrCreateDock();
-  dock.appendChild(showBtn);
   document.body.appendChild(root);
 
   const persist = () => {
@@ -416,7 +356,6 @@ export function createFloatingHudPanel(opts: FloatingHudOptions): FloatingHudPan
 
   const applyState = () => {
     root.hidden = state.hidden;
-    showBtn.hidden = !state.hidden;
     root.style.setProperty("--xhud-scale", String(state.scale));
     scaleBtn.textContent = `${Math.round(state.scale * 100)}%`;
 
@@ -477,7 +416,6 @@ export function createFloatingHudPanel(opts: FloatingHudOptions): FloatingHudPan
   scaleBtn.addEventListener("click", () => setScale(1));
   plusBtn.addEventListener("click", () => setScale(state.scale + SCALE_STEP));
   hideBtn.addEventListener("click", () => setHidden(true));
-  showBtn.addEventListener("click", () => setHidden(false));
 
   root.addEventListener("pointerdown", () => raise());
 
@@ -556,7 +494,6 @@ export function createFloatingHudPanel(opts: FloatingHudOptions): FloatingHudPan
   const panel: FloatingHudPanel = {
     root,
     body,
-    showBtn,
     setHidden,
     isHidden: () => state.hidden,
     hasSavedHidden: () => state.hasSavedHidden,
@@ -567,8 +504,6 @@ export function createFloatingHudPanel(opts: FloatingHudOptions): FloatingHudPan
       unregisterActivePanel(panel);
       window.removeEventListener("resize", onResize);
       root.remove();
-      showBtn.remove();
-      cleanupDockIfEmpty();
     },
   };
   registerActivePanel(panel);
