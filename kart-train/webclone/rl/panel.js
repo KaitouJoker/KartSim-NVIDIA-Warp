@@ -1070,7 +1070,7 @@ function customDiff() {
 }
 // Typing in a box updates the summary line and the 已改 marks only: the form is never redrawn under the cursor.
 const isHlGaussCriticLoss = loss => loss === "hl_gauss" || loss === "hl_gauss_popart";
-const POPART_SIGMA_OPTIONS = [3, 4, 5];
+const POPART_SIGMA_OPTIONS = [3, 4, 5, 6, 7];
 const popartSigmaNow = () => {
   const raw = Number(S.custom?.popartSigma ?? localStorage.getItem("panel.popartSigma"));
   return POPART_SIGMA_OPTIONS.includes(raw) ? raw : 5;
@@ -1081,6 +1081,8 @@ function popartSigmaHintText(sigma = popartSigmaNow(), bins = hlGaussEffectiveVa
   const step = ((2 * k) / nBins).toFixed(4);
   if (k === 3) return `범위 [-3, +3] (폭 6) · 현재 ${nBins} bins 기준 폭 ${step}σ — 중앙(일반 주행) 구간 해상도 최대화, 극단 충돌·대형 페널티 꼬리 클리핑 가능`;
   if (k === 4) return `범위 [-4, +4] (폭 8) · 현재 ${nBins} bins 기준 폭 ${step}σ — 일반 주행 해상도와 극단 꼬리 포용 간 균형`;
+  if (k === 6) return `범위 [-6, +6] (폭 12) · 현재 ${nBins} bins 기준 폭 ${step}σ — 대형 충돌·희귀 이상치 꼬리 클리핑 완화(201 bins 권장), 중앙 구간 해상도 소폭 감소`;
+  if (k === 7) return `범위 [-7, +7] (폭 14) · 현재 ${nBins} bins 기준 폭 ${step}σ — 매우 넓은 꼬리 여유 확보(201 bins 권장), 일반 주행 구간 해상도는 더 낮아짐`;
   return `범위 [-5, +5] (폭 10, 기본값) · 현재 ${nBins} bins 기준 폭 ${step}σ — 충돌·완주 직전 등 극단적 리턴 이상치까지 폭넓게 수용`;
 }
 const POPART_RESET_OPTIONS = [

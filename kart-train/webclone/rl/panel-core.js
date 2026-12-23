@@ -22,7 +22,7 @@ const raceTime = value => {
 // 自己配一个训练, as the form holds it. start: undefined until the map's jobs are known, "" from scratch, a job's name for
 // its best model, 任务:last for its last network. values: the setting boxes as typed; an empty box is the standard value.
 const rememberedFastLidar = () => localStorage.getItem("panel.fastLidar") === "1";
-const POPART_SIGMA_CHOICES = [3, 4, 5];
+const POPART_SIGMA_CHOICES = [3, 4, 5, 6, 7];
 const rememberedPopartSigma = () => {
   const value = Number(localStorage.getItem("panel.popartSigma"));
   return POPART_SIGMA_CHOICES.includes(value) ? value : 5;
