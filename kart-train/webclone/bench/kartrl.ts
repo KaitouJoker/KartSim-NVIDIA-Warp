@@ -6,7 +6,7 @@ import { decodeAction, encodeAction, steerObservation } from "./action-space";
 import { applyFinishDriftDistanceGuard, buildFinishContext, finishContext, FINISH_OBS_DIM } from "./finish-context";
 import { ExceedRewardTracker } from "./exceed-reward";
 import { rayGridFor, type RayGrid } from "./ray-grid";
-import { FOUNDATION_NATIVE_OBS_DIM, FoundationSensorContext } from "./foundation-sensors";
+import { FOUNDATION_NATIVE_OBS_DIM, NATIVE_OFF_OBSTACLES, FoundationSensorContext } from "./foundation-sensors";
 import { shortestBranchForks, type BranchFork } from "./route-shortcuts";
 import type { KsvReference } from "./ksv-reference";
 import { advanceReverseGuard } from "./reverse-guard";
@@ -25,6 +25,8 @@ const RAY_RANGE = RAY_DEG.map(d => Math.abs(d) >= 60 ? 30 : 80);
 const RAY_STEPS = [2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 8, 8, 8, 8, 8];
 const CAR_DIM = 33;
 export const OBS_DIM = CAR_DIM + N_GATES * 5 + RAY_DEG.length * 2;
+export const OBS_TOKENS_DIM = 72;
+export const OBS_TOKENS_OBS_DIM = FINISH_OBS_DIM + OBS_TOKENS_DIM; // 154
 export const PRO_OBS_DIM = FINISH_OBS_DIM + KEY_ORDER.length * 2 + 6 + PRO_FAR_GATE_STEPS.length * 5; // 137
 // steer(none,left,right,both) x accel(none,forward,back) x drift x booster x exceed = 96.
 
@@ -265,6 +267,8 @@ export interface RlOptions {
   proObs?: boolean;
   /** Emit full 9464-dim native multimodal `foundation_obs_v1` packet (2-layer BEV + 84-dim veh_phys + 64-dim dyn + routes + obstacles). */
   foundationObs?: boolean;
+  /** Append 6x12 (72-dim) dynamic-obstacle tokens to the 82-dim base observation (154 total dims). */
+  obsTokens?: boolean;
   /** Metres of progress deducted per second of elapsed game time to align return with minimum lap time (0 = off). */
   timePenalty?: number;
   /** Weight of potential-based along-track kinetic energy shaping v^2/(2*25) in metres (0 = off). */
@@ -329,6 +333,9 @@ export class RlEnv {
   private readonly rays: RayGrid;
   private readonly foundationCtx: FoundationSensorContext | null = null;
   private readonly proScratch: Float32Array | null = null;
+  private obsTokensCtx: FoundationSensorContext | null = null;
+  private obsTokensScratch: Float32Array | null = null;
+  private readonly obsTokensZero20 = new Float32Array(20);
   private base = 0; private section = 0; private potential = 0; private start = 0;
   private best = 0; private bestStep = 0; private official = false; private wall = false;
   private prev = [0, 0, 0, 0, 0];
@@ -351,7 +358,12 @@ export class RlEnv {
   private readonly down7: Vec = { x: 0, y: -7, z: 0 }; private readonly downFall: Vec = { x: 0, y: -FALL_PROBE_M, z: 0 };
 
   constructor(shared: KartEnv, readonly info: TrackInfo, readonly options: RlOptions) {
-    const dim = options.foundationObs ? FOUNDATION_NATIVE_OBS_DIM : (options.proObs ? PRO_OBS_DIM : FINISH_OBS_DIM);
+    if (options.obsTokens && (options.proObs || options.foundationObs)) {
+      throw new Error("obsTokens cannot be combined with proObs or foundationObs");
+    }
+    const dim = options.foundationObs
+      ? FOUNDATION_NATIVE_OBS_DIM
+      : (options.proObs ? PRO_OBS_DIM : (options.obsTokens ? OBS_TOKENS_OBS_DIM : FINISH_OBS_DIM));
     this.obs = new Float32Array(dim);
     this.env = new KartEnv({ track: "", param: "", laps: shared.laps, share: shared });
     this.surface = shared.world.surface;
@@ -853,6 +865,34 @@ export class RlEnv {
         o.subarray(58, 80),
         o.subarray(80, 82),
       );
+    } else if (this.options.obsTokens) {
+      const obsMgr = (env as any).obstacles;
+      if (obsMgr && obsMgr.count > 0 && typeof obsMgr.sensorStates === "function") {
+        if (!this.obsTokensCtx) this.obsTokensCtx = foundationContextFor(env, this.info);
+        if (!this.obsTokensScratch) this.obsTokensScratch = new Float32Array(FOUNDATION_NATIVE_OBS_DIM);
+        this.obsTokensCtx.fillNativeObs(
+          this.obsTokensScratch,
+          env,
+          this.rays,
+          this.section,
+          below,
+          ground,
+          fx,
+          fz,
+          rx,
+          rz,
+          o.subarray(0, 33),
+          this.obsTokensZero20,
+          o.subarray(58, 80),
+          o.subarray(80, 82),
+        );
+        this.obs.set(
+          this.obsTokensScratch.subarray(NATIVE_OFF_OBSTACLES, NATIVE_OFF_OBSTACLES + OBS_TOKENS_DIM),
+          FINISH_OBS_DIM,
+        );
+      } else {
+        this.obs.fill(0.0, FINISH_OBS_DIM, OBS_TOKENS_OBS_DIM);
+      }
     }
     return below;
   }

@@ -404,6 +404,7 @@ def _make_node_env(
         if spec.pro_obs
         else "0"
     )
+    env_vars["KART_OBS_TOKENS"] = "1" if spec.dynamic_obs else "0"
     if spec.pro_obs:
         env_vars["KART_PRO_OBS"] = "1"
         env_vars["KART_DUAL_BOOST"] = "keys"
@@ -525,6 +526,7 @@ class CohortEnvPool:
                 min_repress_ticks=int(self.spec.min_repress_ticks if getattr(self.args, "min_repress_ticks", None) is None else max(0, int(getattr(self.args, "min_repress_ticks")))),
                 pro_obs=self.spec.pro_obs,
                 foundation_obs=self.use_native_obs,
+                obs_dynamic_tokens=self.spec.dynamic_obs,
                 time_penalty=float(getattr(self.args, "time_penalty", 6.0 if self.spec.pro_obs else 0.0)),
                 kinetic_shaping=float(getattr(self.args, "kinetic_shaping", 0.35 if self.spec.pro_obs else 0.0)),
                 nitro_shaping=float(getattr(self.args, "nitro_shaping", 14.0 if self.spec.pro_obs else 0.0)),
@@ -561,6 +563,10 @@ class CohortEnvPool:
                 pres_parts.append(torch.zeros((env.total,), dtype=torch.bool, device=self.device))
         self.total = total
         self.obs_dim = self.slots[0]["env"].obs_dim
+        if self.spec.dynamic_obs and self.obs_dim != self.spec.obs_dim:
+            raise ValueError(
+                f"{self.spec.id} expects obs_dim={self.spec.obs_dim}, got env obs_dim={self.obs_dim}"
+            )
         self.veh_phys = torch.cat(veh_parts, dim=0)
         self.veh_present = torch.cat(pres_parts, dim=0)
 
@@ -948,6 +954,12 @@ def _split_actor_critic_params(policy: nn.Module) -> tuple[list[nn.Parameter], l
             "critic_stem.",
             "critic_blocks.",
             "critic_norm.",
+            "critic_proprio_enc.",
+            "critic_lidar_enc.",
+            "critic_far_gate_enc.",
+            "critic_fuse.",
+            "critic_gru.",
+            "critic_post.",
             "critic.",
         )):
             critic_params.append(p)

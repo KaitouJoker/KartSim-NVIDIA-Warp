@@ -20,7 +20,12 @@ import torch
 import warp as wp
 
 from .asset_cache import WarpTrackAssets, load_or_export_assets
-from .foundation_sensors import FOUNDATION_NATIVE_OBS_DIM, WarpFoundationSensors
+from .foundation_sensors import (
+    FOUNDATION_NATIVE_OBS_DIM,
+    OBS_TOKENS_DIM,
+    WarpDynamicObstacleTokens,
+    WarpFoundationSensors,
+)
 from .kernels_input_frame import launch_frame_begin, launch_frame_end
 from .kernels_obstacles_rail import prepare_obstacle_templates
 from .kernels_rl import (
@@ -64,6 +69,7 @@ def zero_rl_stats_kernel(
 def rollout_store_pre_step_kernel(
     t_base: wp.array(dtype=int),
     k_offset: int,
+    obs_dim: int,
     obs_cur: wp.array2d(dtype=float),
     act_cur: wp.array2d(dtype=wp.int64),
     logp_cur: wp.array(dtype=float),
@@ -75,7 +81,7 @@ def rollout_store_pre_step_kernel(
 ):
     e = wp.tid()
     row = t_base[0] + k_offset
-    for d in range(82):
+    for d in range(obs_dim):
         obs_buf[row, e, d] = obs_cur[e, d]
     for h in range(5):
         act_buf[row, e, h] = act_cur[e, h]
@@ -330,6 +336,7 @@ class WarpKartVecEnv:
         min_repress_ticks: int = 0,
         pro_obs: bool = False,
         foundation_obs: bool = False,
+        obs_dynamic_tokens: bool = False,
         time_penalty: float = 0.0,
         kinetic_shaping: float = 0.0,
         nitro_shaping: float = 0.0,
@@ -356,13 +363,20 @@ class WarpKartVecEnv:
         self.B = int(num_envs)
         self.n = self.B
         self.total = self.B
+        self.obs_dynamic_tokens = bool(obs_dynamic_tokens)
         self.foundation_obs = bool(foundation_obs)
         self.pro_obs = bool(pro_obs or self.foundation_obs)
+        if self.obs_dynamic_tokens and self.pro_obs:
+            raise ValueError("obs_dynamic_tokens cannot be combined with pro_obs or foundation_obs")
         self.min_repress_ticks = max(0, int(min_repress_ticks))
         self.obs_dim = (
             FOUNDATION_NATIVE_OBS_DIM
             if self.foundation_obs
-            else (PRO_OBS_DIM_FULL if self.pro_obs else RL_OBS_DIM)
+            else (
+                PRO_OBS_DIM_FULL
+                if self.pro_obs
+                else (RL_OBS_DIM + OBS_TOKENS_DIM if self.obs_dynamic_tokens else RL_OBS_DIM)
+            )
         )
         self.workers: list[Any] = []  # VecEnv compatibility for train.py race() watchdog
 
@@ -451,6 +465,12 @@ class WarpKartVecEnv:
             self.pro_scratch_wp = None
             self.pro_final_scratch_wp = None
 
+        self.obs_tokens: WarpDynamicObstacleTokens | None = (
+            WarpDynamicObstacleTokens(self.sim, self.scene, obs_offset=RL_OBS_DIM)
+            if self.obs_dynamic_tokens
+            else None
+        )
+
         # Persistent zero-copy tensors shared with Warp (created ONCE)
         self.obs_t = torch.zeros((self.B, self.obs_dim), dtype=torch.float32, device=self.torch_device)
         self.final_obs_t = torch.zeros((self.B, self.obs_dim), dtype=torch.float32, device=self.torch_device)
@@ -501,6 +521,8 @@ class WarpKartVecEnv:
             )
         else:
             launch_rl_auto_reset(self.rl, self.lidar, self.obs_wp, force_mode=int(force_mode), stream=wp_stream)
+            if self.obs_tokens is not None:
+                self.obs_tokens.launch_masked_reset_obs(self.rl, self.obs_wp, stream=wp_stream)
         return self.obs_t
 
     def step_gpu_wp(self, act_5h_wp: wp.array, stream=None) -> None:
@@ -522,11 +544,19 @@ class WarpKartVecEnv:
             base_obs_wp, base_final_obs_wp, self.rew_wp, self.done_wp, self.tail_wp,
             stream=wp_stream,
         )
+        if self.obs_tokens is not None:
+            self.obs_tokens.launch_decision_end(
+                self.rl, self.obs_wp, self.final_obs_wp, stream=wp_stream,
+            )
         if self.fnd_sensors is not None:
             self.fnd_sensors.launch_decision_end(
                 self.rl, base_obs_wp, self.obs_wp, self.final_obs_wp, stream=wp_stream,
             )
         launch_rl_auto_reset(self.rl, self.lidar, base_obs_wp, force_mode=0, stream=wp_stream)
+        if self.obs_tokens is not None:
+            self.obs_tokens.launch_masked_reset_obs(
+                self.rl, self.obs_wp, stream=wp_stream,
+            )
         if self.fnd_sensors is not None:
             self.fnd_sensors.launch_masked_reset_obs(
                 self.rl, base_obs_wp, self.obs_wp, stream=wp_stream,
@@ -804,7 +834,7 @@ class RolloutGraphRunner:
                     dim=B,
                     block_dim=128,
                     inputs=[
-                        self.t_base_wp, k,
+                        self.t_base_wp, k, self.D,
                         env.obs_wp, env.act_5h_wp, self.cur_logp_wp, self.cur_val_wp,
                         self.obs_buf_wp, self.act_buf_wp, self.logp_buf_wp, self.val_buf_wp,
                     ],

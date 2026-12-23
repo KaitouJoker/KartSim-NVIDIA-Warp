@@ -1,8 +1,9 @@
-"""Pre-LayerNorm SiLU Residual MLP Policies (82-dim) with optional Twin-Gamma Critic.
+"""Pre-LayerNorm SiLU Residual MLP Policies with optional Twin-Gamma Critic & dynamic obstacle tokens.
 
 Implements:
 - `resmlp_82_silu`: 82-dim Pre-LN SiLU Residual MLP with single scalar Critic.
 - `resmlp_82_twin`: 82-dim Pre-LN SiLU Residual MLP with Twin-Gamma Critic [V_short, V_long].
+- `resmlp_obs_twin`: 154-dim (82 + 6×12 dynamic obstacle tokens) Pre-LN SiLU Residual MLP with Twin-Gamma Critic.
 """
 from __future__ import annotations
 
@@ -44,7 +45,7 @@ class PreNormResBlock(nn.Module):
 
 
 class ResMlpPolicy(nn.Module):
-    """82-dim Pre-LN SiLU Residual MLP policy with single or Twin-Gamma Critic."""
+    """Pre-LN SiLU Residual MLP policy with single or Twin-Gamma Critic and optional dynamic obstacle tokens."""
 
     def __init__(
         self,
@@ -60,11 +61,26 @@ class ResMlpPolicy(nn.Module):
         critic_vmin: float | None = None,
         critic_vmax: float | None = None,
         critic_sigma_ratio: float = 0.75,
+        norm_dim: int | None = None,
+        dyn_obs_slots: int = 0,
     ):
         super().__init__()
         if critic_loss not in CRITIC_LOSS_MODES:
             raise ValueError(f"unsupported critic_loss: {critic_loss}")
         self.obs_dim = int(obs_dim)
+        self.dyn_obs_slots = int(dyn_obs_slots)
+        if self.dyn_obs_slots < 0:
+            raise ValueError(f"dyn_obs_slots must be >= 0, got {self.dyn_obs_slots}")
+        if norm_dim is None:
+            self.norm_dim = self.obs_dim - 12 * self.dyn_obs_slots if self.dyn_obs_slots > 0 else self.obs_dim
+        else:
+            self.norm_dim = int(norm_dim)
+        if self.norm_dim <= 0 or self.norm_dim > self.obs_dim:
+            raise ValueError(f"norm_dim ({self.norm_dim}) must be in [1, obs_dim ({self.obs_dim})]")
+        if self.dyn_obs_slots > 0 and self.obs_dim != self.norm_dim + 12 * self.dyn_obs_slots:
+            raise ValueError(
+                f"obs_dim ({self.obs_dim}) must equal norm_dim ({self.norm_dim}) + 12 * dyn_obs_slots ({self.dyn_obs_slots})"
+            )
         self.heads = list(HEADS if heads is None else heads)
         self.actor_dim = int(actor_dim)
         self.critic_dim = int(critic_dim)
@@ -92,8 +108,8 @@ class ResMlpPolicy(nn.Module):
                 self.register_buffer("critic_popart_updates", torch.tensor(0.0))
                 self._last_popart_clip_rate: torch.Tensor | None = None
 
-        self.register_buffer("obs_mean", torch.zeros(self.obs_dim))
-        self.register_buffer("obs_var", torch.ones(self.obs_dim))
+        self.register_buffer("obs_mean", torch.zeros(self.norm_dim))
+        self.register_buffer("obs_var", torch.ones(self.norm_dim))
         self.register_buffer("obs_count", torch.tensor(1e-4))
 
         # Actor network (`actor_*` and final `actor_head` naming for automatic lora.py compatibility)
@@ -149,6 +165,8 @@ class ResMlpPolicy(nn.Module):
         if x.ndim == 0 or x.shape[-1] == 0:
             return
         x_flat = x.detach().reshape(-1, x.shape[-1])
+        if x_flat.shape[-1] != self.norm_dim:
+            x_flat = x_flat[:, :self.norm_dim]
         n_rows = int(x_flat.shape[0])
         if n_rows == 0:
             return
@@ -196,8 +214,21 @@ class ResMlpPolicy(nn.Module):
             self.obs_count = total
 
     def norm(self, x: torch.Tensor) -> torch.Tensor:
-        out = ((x - self.obs_mean) / (self.obs_var.sqrt() + 1e-6)).clamp(-8.0, 8.0)
-        return torch.nan_to_num(out, nan=0.0, posinf=8.0, neginf=-8.0)
+        if self.dyn_obs_slots <= 0:
+            out = ((x - self.obs_mean) / (self.obs_var.sqrt() + 1e-6)).clamp(-8.0, 8.0)
+            return torch.nan_to_num(out, nan=0.0, posinf=8.0, neginf=-8.0)
+        base = x[..., :self.norm_dim]
+        base_out = ((base - self.obs_mean) / (self.obs_var.sqrt() + 1e-6)).clamp(-8.0, 8.0)
+        base_out = torch.nan_to_num(base_out, nan=0.0, posinf=8.0, neginf=-8.0)
+        toks = x[..., self.norm_dim:].reshape(*x.shape[:-1], self.dyn_obs_slots, 12)
+        toks = torch.nan_to_num(toks, nan=0.0, posinf=0.0, neginf=0.0)
+        valid = toks[..., 11:12] > 0.5
+        vel_known = toks[..., 10:11] > 0.5
+        toks = torch.where(valid, toks, torch.zeros_like(toks))
+        vel = torch.where(vel_known, toks[..., 3:6], torch.zeros_like(toks[..., 3:6]))
+        toks = torch.cat([toks[..., :3], vel, toks[..., 6:]], dim=-1)
+        toks_flat = toks.reshape(*x.shape[:-1], self.dyn_obs_slots * 12)
+        return torch.cat([base_out, toks_flat], dim=-1)
 
     def _actor_logits(self, x: torch.Tensor) -> torch.Tensor:
         h = self.actor_stem(x)

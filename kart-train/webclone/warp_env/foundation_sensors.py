@@ -35,6 +35,8 @@ from .state import (
 )
 
 FOUNDATION_NATIVE_OBS_DIM = 9464
+OBS_TOKENS_DIM = 72
+OBS_TOKENS_DEFAULT_OFFSET = 82
 
 NATIVE_OFF_DYN = wp.constant(0)
 NATIVE_OFF_LIDAR = wp.constant(64)
@@ -359,6 +361,294 @@ def _write_bev_hit_cell(
     obs_out[e, off + 13] = float(sc + 8 * ck + 64 * status)
 
 
+@wp.func
+def _write_dynamic_obstacle_tokens(
+    e: int,
+    obs_offset: int,
+    p: wp.vec3,
+    v: wp.vec3,
+    fx: float,
+    fz: float,
+    rx: float,
+    rz: float,
+    clock_now_ms: wp.array(dtype=int),
+    num_anim: int,
+    anim_mesh_start: wp.array(dtype=int),
+    anim_mesh_count: wp.array(dtype=int),
+    obs_mesh_tri_off: wp.array(dtype=int),
+    obs_mesh_tri_cnt: wp.array(dtype=int),
+    obs_mesh_node_idx: wp.array(dtype=int),
+    obs_local_verts: wp.array(dtype=wp.vec3),
+    obs_node_mat: wp.array3d(dtype=float),
+    obs_cur_mat: wp.array3d(dtype=float),
+    obs_anim_last_ms: wp.array2d(dtype=int),
+    obs_anim_reg_center: wp.array2d(dtype=wp.vec3),
+    obs_has_prev: wp.array2d(dtype=int),
+    obs_cur_motion: wp.array2d(dtype=wp.vec3),
+    top6_idx: wp.array2d(dtype=int),
+    top6_d2: wp.array2d(dtype=float),
+    obs_out: wp.array2d(dtype=float),
+):
+    """Pack top-6 nearest animated obstacles within 120 m into 72 floats at `obs_offset`."""
+    for k in range(72):
+        obs_out[e, obs_offset + k] = 0.0
+    if num_anim <= 0:
+        return
+
+    for s in range(6):
+        top6_idx[e, s] = -1
+        top6_d2[e, s] = 1.0e30
+
+    for a in range(num_anim):
+        has_p = obs_has_prev[e, a]
+        cx = float(0.0)
+        cy = float(0.0)
+        cz = float(0.0)
+        if has_p != 0:
+            rc = obs_anim_reg_center[e, a]
+            cx = rc[0]
+            cy = rc[1]
+            cz = rc[2]
+        else:
+            m0 = anim_mesh_start[a]
+            mc = anim_mesh_count[a]
+            sx = float(0.0)
+            sy = float(0.0)
+            sz = float(0.0)
+            nt = int(0)
+            for mi in range(mc):
+                m = m0 + mi
+                gnd = obs_mesh_node_idx[m]
+                toff = obs_mesh_tri_off[m]
+                tcnt = obs_mesh_tri_cnt[m]
+                for ti in range(tcnt):
+                    gt = toff + ti
+                    va = obs_transform_point(obs_node_mat, e, gnd, obs_local_verts[gt * 3 + 0])
+                    vb = obs_transform_point(obs_node_mat, e, gnd, obs_local_verts[gt * 3 + 1])
+                    vc = obs_transform_point(obs_node_mat, e, gnd, obs_local_verts[gt * 3 + 2])
+                    ctr = _obs_tri_center(va, vb, vc)
+                    sx = sx + ctr[0]
+                    sy = sy + ctr[1]
+                    sz = sz + ctr[2]
+                    nt += 1
+            if nt <= 0:
+                continue
+            inv_nt = 1.0 / float(nt)
+            cx = sx * inv_nt
+            cy = sy * inv_nt
+            cz = sz * inv_nt
+
+        dx = cx - p[0]
+        dy = cy - p[1]
+        dz = cz - p[2]
+        d2 = dx * dx + dy * dy + dz * dz
+        if d2 > 14400.0:
+            continue
+
+        # Insert into sorted top-6 (strict `<` preserves ascending `a` tie-break)
+        ins = int(-1)
+        for s in range(6):
+            if d2 < top6_d2[e, s]:
+                ins = s
+                break
+        if ins >= 0:
+            s_rev = int(5)
+            while s_rev > ins:
+                top6_d2[e, s_rev] = top6_d2[e, s_rev - 1]
+                top6_idx[e, s_rev] = top6_idx[e, s_rev - 1]
+                s_rev -= 1
+            top6_d2[e, ins] = d2
+            top6_idx[e, ins] = a
+
+    now_ms = clock_now_ms[e]
+    for slot in range(6):
+        a = top6_idx[e, slot]
+        if a < 0:
+            break
+        has_p = obs_has_prev[e, a]
+        m0 = anim_mesh_start[a]
+        mc = anim_mesh_count[a]
+
+        cx = float(0.0)
+        cy = float(0.0)
+        cz = float(0.0)
+        if has_p != 0:
+            rc = obs_anim_reg_center[e, a]
+            cx = rc[0]
+            cy = rc[1]
+            cz = rc[2]
+        else:
+            sx = float(0.0)
+            sy = float(0.0)
+            sz = float(0.0)
+            nt = int(0)
+            for mi in range(mc):
+                m = m0 + mi
+                gnd = obs_mesh_node_idx[m]
+                toff = obs_mesh_tri_off[m]
+                tcnt = obs_mesh_tri_cnt[m]
+                for ti in range(tcnt):
+                    gt = toff + ti
+                    va = obs_transform_point(obs_node_mat, e, gnd, obs_local_verts[gt * 3 + 0])
+                    vb = obs_transform_point(obs_node_mat, e, gnd, obs_local_verts[gt * 3 + 1])
+                    vc = obs_transform_point(obs_node_mat, e, gnd, obs_local_verts[gt * 3 + 2])
+                    ctr = _obs_tri_center(va, vb, vc)
+                    sx = sx + ctr[0]
+                    sy = sy + ctr[1]
+                    sz = sz + ctr[2]
+                    nt += 1
+            if nt > 0:
+                inv_nt = 1.0 / float(nt)
+                cx = sx * inv_nt
+                cy = sy * inv_nt
+                cz = sz * inv_nt
+
+        min_f = float(1.0e30)
+        max_f = float(-1.0e30)
+        min_r = float(1.0e30)
+        max_r = float(-1.0e30)
+        min_y = float(1.0e30)
+        max_y = float(-1.0e30)
+        vx_sum = float(0.0)
+        vy_sum = float(0.0)
+        vz_sum = float(0.0)
+        tri_total = int(0)
+
+        for mi in range(mc):
+            m = m0 + mi
+            gnd = obs_mesh_node_idx[m]
+            toff = obs_mesh_tri_off[m]
+            tcnt = obs_mesh_tri_cnt[m]
+            for ti in range(tcnt):
+                gt = toff + ti
+                if has_p != 0:
+                    mot = obs_cur_motion[e, gt]
+                    vx_sum = vx_sum + mot[0]
+                    vy_sum = vy_sum + mot[1]
+                    vz_sum = vz_sum + mot[2]
+                tri_total += 1
+                for vi in range(3):
+                    lv = obs_local_verts[gt * 3 + vi]
+                    pt = (
+                        obs_transform_point(obs_cur_mat, e, gnd, lv)
+                        if has_p != 0
+                        else obs_transform_point(obs_node_mat, e, gnd, lv)
+                    )
+                    df = (pt[0] - cx) * fx + (pt[2] - cz) * fz
+                    dr = (pt[0] - cx) * rx + (pt[2] - cz) * rz
+                    dy_v = pt[1] - cy
+                    if df < min_f:
+                        min_f = df
+                    if df > max_f:
+                        max_f = df
+                    if dr < min_r:
+                        min_r = dr
+                    if dr > max_r:
+                        max_r = dr
+                    if dy_v < min_y:
+                        min_y = dy_v
+                    if dy_v > max_y:
+                        max_y = dy_v
+
+        inv_tri = (1.0 / float(tri_total)) if tri_total > 0 else 0.0
+        vx = vx_sum * inv_tri
+        vy = vy_sum * inv_tri
+        vz = vz_sum * inv_tri
+
+        hf = wp.clamp((max_f - min_f) * 0.5 / 10.0, 0.0, 4.0) if tri_total > 0 else 0.0
+        hr = wp.clamp((max_r - min_r) * 0.5 / 10.0, 0.0, 4.0) if tri_total > 0 else 0.0
+        hy = wp.clamp((max_y - min_y) * 0.5 / 10.0, 0.0, 4.0) if tri_total > 0 else 0.0
+        last_ms = obs_anim_last_ms[e, a]
+        age_s = wp.clamp(float(wp.max(0, now_ms - last_ms)) / 1000.0, 0.0, 2.0) if last_ms > 0 else 0.0
+        vel_known = 1.0 if has_p >= 2 else 0.0
+
+        ob_off = obs_offset + slot * 12
+        dx = cx - p[0]
+        dy = cy - p[1]
+        dz = cz - p[2]
+        obs_out[e, ob_off + 0] = wp.clamp((dx * fx + dz * fz) / 50.0, -3.0, 3.0)
+        obs_out[e, ob_off + 1] = wp.clamp((dx * rx + dz * rz) / 50.0, -3.0, 3.0)
+        obs_out[e, ob_off + 2] = wp.clamp(dy / 20.0, -3.0, 3.0)
+        if vel_known > 0.5:
+            rvx = vx - v[0]
+            rvy = vy - v[1]
+            rvz = vz - v[2]
+            obs_out[e, ob_off + 3] = wp.clamp((rvx * fx + rvz * fz) / 30.0, -4.0, 4.0)
+            obs_out[e, ob_off + 4] = wp.clamp((rvx * rx + rvz * rz) / 30.0, -4.0, 4.0)
+            obs_out[e, ob_off + 5] = wp.clamp(rvy / 20.0, -4.0, 4.0)
+        obs_out[e, ob_off + 6] = hf
+        obs_out[e, ob_off + 7] = hr
+        obs_out[e, ob_off + 8] = hy
+        obs_out[e, ob_off + 9] = age_s
+        obs_out[e, ob_off + 10] = vel_known
+        obs_out[e, ob_off + 11] = 1.0
+
+
+@wp.kernel
+def obs_tokens_kernel(
+    obs_offset: int,
+    use_mask: int,
+    reset_mask: wp.array(dtype=int),
+    pos: wp.array(dtype=wp.vec3),
+    vel: wp.array(dtype=wp.vec3),
+    fwd: wp.array(dtype=wp.vec3),
+    right: wp.array(dtype=wp.vec3),
+    clock_now_ms: wp.array(dtype=int),
+    num_anim: int,
+    anim_mesh_start: wp.array(dtype=int),
+    anim_mesh_count: wp.array(dtype=int),
+    obs_mesh_tri_off: wp.array(dtype=int),
+    obs_mesh_tri_cnt: wp.array(dtype=int),
+    obs_mesh_node_idx: wp.array(dtype=int),
+    obs_local_verts: wp.array(dtype=wp.vec3),
+    obs_node_mat: wp.array3d(dtype=float),
+    obs_cur_mat: wp.array3d(dtype=float),
+    obs_anim_last_ms: wp.array2d(dtype=int),
+    obs_anim_reg_center: wp.array2d(dtype=wp.vec3),
+    obs_has_prev: wp.array2d(dtype=int),
+    obs_cur_motion: wp.array2d(dtype=wp.vec3),
+    top6_idx: wp.array2d(dtype=int),
+    top6_d2: wp.array2d(dtype=float),
+    obs_out: wp.array2d(dtype=float),
+):
+    e = wp.tid()
+    if use_mask != 0 and reset_mask[e] == 0:
+        return
+    p = pos[e]
+    v = vel[e]
+    fv = fwd[e]
+    rv = right[e]
+    fh = wp.sqrt(fv[0] * fv[0] + fv[2] * fv[2])
+    if fh == 0.0:
+        fh = 1.0
+    fx = fv[0] / fh
+    fz = fv[2] / fh
+    rh = wp.sqrt(rv[0] * rv[0] + rv[2] * rv[2])
+    if rh == 0.0:
+        rh = 1.0
+    rx = rv[0] / rh
+    rz = rv[2] / rh
+    _write_dynamic_obstacle_tokens(
+        e, obs_offset, p, v, fx, fz, rx, rz, clock_now_ms,
+        num_anim, anim_mesh_start, anim_mesh_count,
+        obs_mesh_tri_off, obs_mesh_tri_cnt, obs_mesh_node_idx, obs_local_verts,
+        obs_node_mat, obs_cur_mat, obs_anim_last_ms, obs_anim_reg_center,
+        obs_has_prev, obs_cur_motion, top6_idx, top6_d2, obs_out,
+    )
+
+
+@wp.kernel
+def obs_tokens_copy_final_kernel(
+    obs_offset: int,
+    reset_mask: wp.array(dtype=int),
+    obs_out: wp.array2d(dtype=float),
+    final_obs_out: wp.array2d(dtype=float),
+):
+    e, k = wp.tid()
+    if reset_mask[e] != 0:
+        final_obs_out[e, obs_offset + k] = obs_out[e, obs_offset + k]
+
+
 @wp.kernel
 def foundation_non_bev_kernel(
     cfg: RlConfig,
@@ -622,194 +912,13 @@ def foundation_non_bev_kernel(
             alt_arc = alt_arc + wp.max(0.5, chord[alt_s])
 
     # 6. Dynamic Moving Obstacles: top-6 nearest within 120 m (656..727)
-    if num_anim > 0:
-        for s in range(6):
-            top6_idx[e, s] = -1
-            top6_d2[e, s] = 1.0e30
-
-        for a in range(num_anim):
-            has_p = obs_has_prev[e, a]
-            cx = float(0.0)
-            cy = float(0.0)
-            cz = float(0.0)
-            if has_p != 0:
-                rc = obs_anim_reg_center[e, a]
-                cx = rc[0]
-                cy = rc[1]
-                cz = rc[2]
-            else:
-                m0 = anim_mesh_start[a]
-                mc = anim_mesh_count[a]
-                sx = float(0.0)
-                sy = float(0.0)
-                sz = float(0.0)
-                nt = int(0)
-                for mi in range(mc):
-                    m = m0 + mi
-                    gnd = obs_mesh_node_idx[m]
-                    toff = obs_mesh_tri_off[m]
-                    tcnt = obs_mesh_tri_cnt[m]
-                    for ti in range(tcnt):
-                        gt = toff + ti
-                        va = obs_transform_point(obs_node_mat, e, gnd, obs_local_verts[gt * 3 + 0])
-                        vb = obs_transform_point(obs_node_mat, e, gnd, obs_local_verts[gt * 3 + 1])
-                        vc = obs_transform_point(obs_node_mat, e, gnd, obs_local_verts[gt * 3 + 2])
-                        ctr = _obs_tri_center(va, vb, vc)
-                        sx = sx + ctr[0]
-                        sy = sy + ctr[1]
-                        sz = sz + ctr[2]
-                        nt += 1
-                if nt <= 0:
-                    continue
-                inv_nt = 1.0 / float(nt)
-                cx = sx * inv_nt
-                cy = sy * inv_nt
-                cz = sz * inv_nt
-
-            dx = cx - p[0]
-            dy = cy - p[1]
-            dz = cz - p[2]
-            d2 = dx * dx + dy * dy + dz * dz
-            if d2 > 14400.0:
-                continue
-
-            # Insert into sorted top-6 (strict `<` preserves ascending `a` tie-break)
-            ins = int(-1)
-            for s in range(6):
-                if d2 < top6_d2[e, s]:
-                    ins = s
-                    break
-            if ins >= 0:
-                s_rev = int(5)
-                while s_rev > ins:
-                    top6_d2[e, s_rev] = top6_d2[e, s_rev - 1]
-                    top6_idx[e, s_rev] = top6_idx[e, s_rev - 1]
-                    s_rev -= 1
-                top6_d2[e, ins] = d2
-                top6_idx[e, ins] = a
-
-        now_ms = clock_now_ms[e]
-        for slot in range(6):
-            a = top6_idx[e, slot]
-            if a < 0:
-                break
-            has_p = obs_has_prev[e, a]
-            m0 = anim_mesh_start[a]
-            mc = anim_mesh_count[a]
-
-            cx = float(0.0)
-            cy = float(0.0)
-            cz = float(0.0)
-            if has_p != 0:
-                rc = obs_anim_reg_center[e, a]
-                cx = rc[0]
-                cy = rc[1]
-                cz = rc[2]
-            else:
-                sx = float(0.0)
-                sy = float(0.0)
-                sz = float(0.0)
-                nt = int(0)
-                for mi in range(mc):
-                    m = m0 + mi
-                    gnd = obs_mesh_node_idx[m]
-                    toff = obs_mesh_tri_off[m]
-                    tcnt = obs_mesh_tri_cnt[m]
-                    for ti in range(tcnt):
-                        gt = toff + ti
-                        va = obs_transform_point(obs_node_mat, e, gnd, obs_local_verts[gt * 3 + 0])
-                        vb = obs_transform_point(obs_node_mat, e, gnd, obs_local_verts[gt * 3 + 1])
-                        vc = obs_transform_point(obs_node_mat, e, gnd, obs_local_verts[gt * 3 + 2])
-                        ctr = _obs_tri_center(va, vb, vc)
-                        sx = sx + ctr[0]
-                        sy = sy + ctr[1]
-                        sz = sz + ctr[2]
-                        nt += 1
-                if nt > 0:
-                    inv_nt = 1.0 / float(nt)
-                    cx = sx * inv_nt
-                    cy = sy * inv_nt
-                    cz = sz * inv_nt
-
-            min_f = float(1.0e30)
-            max_f = float(-1.0e30)
-            min_r = float(1.0e30)
-            max_r = float(-1.0e30)
-            min_y = float(1.0e30)
-            max_y = float(-1.0e30)
-            vx_sum = float(0.0)
-            vy_sum = float(0.0)
-            vz_sum = float(0.0)
-            tri_total = int(0)
-
-            for mi in range(mc):
-                m = m0 + mi
-                gnd = obs_mesh_node_idx[m]
-                toff = obs_mesh_tri_off[m]
-                tcnt = obs_mesh_tri_cnt[m]
-                for ti in range(tcnt):
-                    gt = toff + ti
-                    if has_p != 0:
-                        mot = obs_cur_motion[e, gt]
-                        vx_sum = vx_sum + mot[0]
-                        vy_sum = vy_sum + mot[1]
-                        vz_sum = vz_sum + mot[2]
-                    tri_total += 1
-                    for vi in range(3):
-                        lv = obs_local_verts[gt * 3 + vi]
-                        pt = (
-                            obs_transform_point(obs_cur_mat, e, gnd, lv)
-                            if has_p != 0
-                            else obs_transform_point(obs_node_mat, e, gnd, lv)
-                        )
-                        df = (pt[0] - cx) * fx + (pt[2] - cz) * fz
-                        dr = (pt[0] - cx) * rx + (pt[2] - cz) * rz
-                        dy_v = pt[1] - cy
-                        if df < min_f:
-                            min_f = df
-                        if df > max_f:
-                            max_f = df
-                        if dr < min_r:
-                            min_r = dr
-                        if dr > max_r:
-                            max_r = dr
-                        if dy_v < min_y:
-                            min_y = dy_v
-                        if dy_v > max_y:
-                            max_y = dy_v
-
-            inv_tri = (1.0 / float(tri_total)) if tri_total > 0 else 0.0
-            vx = vx_sum * inv_tri
-            vy = vy_sum * inv_tri
-            vz = vz_sum * inv_tri
-
-            hf = wp.clamp((max_f - min_f) * 0.5 / 10.0, 0.0, 4.0) if tri_total > 0 else 0.0
-            hr = wp.clamp((max_r - min_r) * 0.5 / 10.0, 0.0, 4.0) if tri_total > 0 else 0.0
-            hy = wp.clamp((max_y - min_y) * 0.5 / 10.0, 0.0, 4.0) if tri_total > 0 else 0.0
-            last_ms = obs_anim_last_ms[e, a]
-            age_s = wp.clamp(float(wp.max(0, now_ms - last_ms)) / 1000.0, 0.0, 2.0) if last_ms > 0 else 0.0
-            vel_known = 1.0 if has_p >= 2 else 0.0
-
-            ob_off = NATIVE_OFF_OBSTACLES + slot * 12
-            dx = cx - p[0]
-            dy = cy - p[1]
-            dz = cz - p[2]
-            obs_out[e, ob_off + 0] = wp.clamp((dx * fx + dz * fz) / 50.0, -3.0, 3.0)
-            obs_out[e, ob_off + 1] = wp.clamp((dx * rx + dz * rz) / 50.0, -3.0, 3.0)
-            obs_out[e, ob_off + 2] = wp.clamp(dy / 20.0, -3.0, 3.0)
-            if vel_known > 0.5:
-                rvx = vx - v[0]
-                rvy = vy - v[1]
-                rvz = vz - v[2]
-                obs_out[e, ob_off + 3] = wp.clamp((rvx * fx + rvz * fz) / 30.0, -4.0, 4.0)
-                obs_out[e, ob_off + 4] = wp.clamp((rvx * rx + rvz * rz) / 30.0, -4.0, 4.0)
-                obs_out[e, ob_off + 5] = wp.clamp(rvy / 20.0, -4.0, 4.0)
-            obs_out[e, ob_off + 6] = hf
-            obs_out[e, ob_off + 7] = hr
-            obs_out[e, ob_off + 8] = hy
-            obs_out[e, ob_off + 9] = age_s
-            obs_out[e, ob_off + 10] = vel_known
-            obs_out[e, ob_off + 11] = 1.0
+    _write_dynamic_obstacle_tokens(
+        e, NATIVE_OFF_OBSTACLES, p, v, fx, fz, rx, rz, clock_now_ms,
+        num_anim, anim_mesh_start, anim_mesh_count,
+        obs_mesh_tri_off, obs_mesh_tri_cnt, obs_mesh_node_idx, obs_local_verts,
+        obs_node_mat, obs_cur_mat, obs_anim_last_ms, obs_anim_reg_center,
+        obs_has_prev, obs_cur_motion, top6_idx, top6_d2, obs_out,
+    )
 
 
 @wp.kernel
@@ -1177,3 +1286,70 @@ class WarpFoundationSensors:
     ) -> None:
         """Fill `obs_wp` (B, 9464) ONLY for envs where `rl.reset_mask[e] != 0`."""
         self._launch_fill(rl, pro_obs_wp, obs_wp, use_mask=1, stream=stream)
+
+
+class WarpDynamicObstacleTokens:
+    """Lightweight CUDA-Graph-safe launcher for the 6x12 (72-dim) dynamic-obstacle token packer."""
+
+    def __init__(self, sim: WarpSimState, scene: WarpScene, obs_offset: int = OBS_TOKENS_DEFAULT_OFFSET):
+        self.sim = sim
+        self.scene = scene
+        self.device = sim.device
+        self.obs_offset = int(obs_offset)
+        self.top6_idx_wp = wp.full((sim.B, 6), -1, dtype=wp.int32, device=self.device)
+        self.top6_d2_wp = wp.full((sim.B, 6), 1.0e30, dtype=wp.float32, device=self.device)
+
+    def _launch_fill(
+        self,
+        rl: WarpRlState,
+        obs_wp: wp.array,
+        use_mask: int,
+        stream=None,
+    ) -> None:
+        st = self.sim
+        sc = self.scene
+        wp.launch(
+            obs_tokens_kernel,
+            dim=st.B,
+            block_dim=128,
+            inputs=[
+                self.obs_offset, int(use_mask), rl.reset_mask,
+                st.pos, st.vel, st.fwd, st.right, st.clock_now_ms,
+                st.n_anim,
+                sc.anim_mesh_start, sc.anim_mesh_count,
+                sc.obs_mesh_tri_off, sc.obs_mesh_tri_cnt, sc.obs_mesh_node_idx, sc.obs_local_verts,
+                st.obs_node_mat, st.obs_cur_mat,
+                st.obs_anim_last_ms, st.obs_anim_reg_center, st.obs_has_prev, st.obs_cur_motion,
+                self.top6_idx_wp, self.top6_d2_wp,
+                obs_wp,
+            ],
+            device=self.device,
+            stream=stream,
+        )
+
+    def launch_decision_end(
+        self,
+        rl: WarpRlState,
+        obs_wp: wp.array,
+        final_obs_wp: wp.array,
+        stream=None,
+    ) -> None:
+        """Fill `obs_wp[:, obs_offset:obs_offset+72]` for all envs and copy reset envs to `final_obs_wp`."""
+        self._launch_fill(rl, obs_wp, use_mask=0, stream=stream)
+        wp.launch(
+            obs_tokens_copy_final_kernel,
+            dim=(self.sim.B, OBS_TOKENS_DIM),
+            block_dim=128,
+            inputs=[self.obs_offset, rl.reset_mask, obs_wp, final_obs_wp],
+            device=self.device,
+            stream=stream,
+        )
+
+    def launch_masked_reset_obs(
+        self,
+        rl: WarpRlState,
+        obs_wp: wp.array,
+        stream=None,
+    ) -> None:
+        """Fill `obs_wp[:, obs_offset:obs_offset+72]` ONLY for envs where `rl.reset_mask[e] != 0`."""
+        self._launch_fill(rl, obs_wp, use_mask=1, stream=stream)

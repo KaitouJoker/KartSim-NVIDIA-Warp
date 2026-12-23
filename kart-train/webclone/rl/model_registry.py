@@ -200,6 +200,7 @@ class BackboneSpec:
     default_window: int = DEFAULT_WINDOW
     is_foundation: bool = False
     foundation_obs: bool = False
+    dynamic_obs: bool = False
     uses_recurrent: bool = False
     recurrent_hidden_dim: int = 0
 
@@ -214,6 +215,7 @@ class BackboneSpec:
             "defaultWindow": self.default_window if self.uses_window else 1,
             "proObs": self.pro_obs,
             "foundationObs": self.foundation_obs,
+            "dynamicObs": self.dynamic_obs,
             "twinCritic": self.twin_critic,
             "isFoundation": self.is_foundation,
             "minRepressTicks": self.min_repress_ticks,
@@ -265,6 +267,11 @@ def infer_arch(ckpt: dict) -> str:
         return "pro_137_gru_lite"
     if "actor_blocks.0.fc1.weight" in state or "actor_blocks.0.fc1.base.weight" in state:
         if "critic_head_short.0.weight" in state:
+            stem_w = state.get("actor_stem.weight")
+            if not isinstance(stem_w, torch.Tensor):
+                stem_w = state.get("actor_stem.base.weight")
+            if isinstance(stem_w, torch.Tensor) and stem_w.ndim == 2 and int(stem_w.shape[1]) == 154:
+                return "resmlp_obs_twin"
             return "resmlp_82_twin"
         return "resmlp_82_silu"
     if "actor_body.stem.0.weight" in state or ckpt.get("pro_version"):
@@ -300,7 +307,15 @@ def inspect_checkpoint(path_or_dict: Path | str | dict) -> dict[str, Any]:
     spec = get_backbone(arch)
     state = ckpt.get("policy") or {}
     obs_mean = state.get("obs_mean")
-    obs_dim = int(obs_mean.shape[0]) if isinstance(obs_mean, torch.Tensor) else spec.obs_dim
+    stem_w = state.get("actor_stem.weight")
+    if not isinstance(stem_w, torch.Tensor):
+        stem_w = state.get("actor_stem.base.weight")
+    if spec.dynamic_obs and isinstance(stem_w, torch.Tensor) and stem_w.ndim == 2:
+        obs_dim = int(stem_w.shape[1])
+    elif spec.dynamic_obs:
+        obs_dim = spec.obs_dim
+    else:
+        obs_dim = int(obs_mean.shape[0]) if isinstance(obs_mean, torch.Tensor) else spec.obs_dim
     args = ckpt.get("args") if isinstance(ckpt.get("args"), dict) else {}
     return {
         "isLoraAdapter": False,
@@ -397,6 +412,21 @@ def _build_resmlp_82_twin(heads: Sequence[int], reverse_start: bool = False, **k
         num_blocks=4,
         twin_critic=True,
         reverse_start=reverse_start,
+        **_critic_kwargs(kwargs),
+    )
+
+
+def _build_resmlp_obs_twin(heads: Sequence[int], reverse_start: bool = False, **kwargs) -> nn.Module:
+    return ResMlpPolicy(
+        obs_dim=154,
+        heads=list(heads),
+        actor_dim=384,
+        critic_dim=512,
+        num_blocks=4,
+        twin_critic=True,
+        reverse_start=reverse_start,
+        norm_dim=82,
+        dyn_obs_slots=6,
         **_critic_kwargs(kwargs),
     )
 
@@ -529,6 +559,22 @@ register_backbone(BackboneSpec(
     params_hint="~1.6M",
     recommended_for=("single", "base", "lora"),
     builder=_build_resmlp_82_twin,
+))
+
+register_backbone(BackboneSpec(
+    id="resmlp_obs_twin",
+    label="잔차 MLP 동적 장애물 프로토타입 (154차원 · Twin-Gamma)",
+    description="프로토타입: 82차원 기본 관측 + 6개 동적 장애물 토큰(6×12=72차원, rel_pos·rel_vel·half_ext·age·vel_known·valid)을 Pre-LN SiLU 4블록 잔차 MLP와 Twin-Gamma Critic(HL-Gauss PopArt 호환)에 결합했습니다.",
+    obs_dim=154,
+    uses_window=False,
+    pro_obs=False,
+    twin_critic=True,
+    dynamic_obs=True,
+    min_repress_ticks=0,
+    supports_live_driver=False,
+    params_hint="~3.6M",
+    recommended_for=("single", "base", "lora"),
+    builder=_build_resmlp_obs_twin,
 ))
 
 register_backbone(BackboneSpec(
