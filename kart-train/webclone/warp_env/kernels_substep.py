@@ -927,14 +927,16 @@ def s2_pre_collision_dynamics_kernel(
 
     # 9. integrateVehicleVelocity
     force = force + extra_f[e]
+    mass = tuning.mass
     if not (wp.isfinite(force[0]) and wp.isfinite(force[1]) and wp.isfinite(force[2])):
         v = wp.vec3(0.0, 0.0, 0.0)
-    mass = tuning.mass
-    v = wp.vec3(
-        v[0] + (force[0] / mass) * seconds,
-        v[1] + (force[1] / mass) * seconds,
-        v[2] + (force[2] / mass) * seconds,
-    )
+        force = wp.vec3(0.0, 0.0, 0.0)
+    elif wp.isfinite(mass) and mass > 0.0:
+        v = wp.vec3(
+            v[0] + (force[0] / mass) * seconds,
+            v[1] + (force[1] / mass) * seconds,
+            v[2] + (force[2] / mass) * seconds,
+        )
     vel[e] = v
     inv_i = 12.0 / mass
     iv = wp.vec3(inv_i * av[0], inv_i * av[1], inv_i * av[2])

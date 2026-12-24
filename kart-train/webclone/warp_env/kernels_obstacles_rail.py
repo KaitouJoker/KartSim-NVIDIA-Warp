@@ -1670,9 +1670,12 @@ def apply_rail_dynamics_gpu(
     )
     if ok == 0:
         return
+    n_rail = rail_min_vel.shape[0]
+    if n_rail <= 0:
+        return
     rid = active_rail_id[e]
-    if rid <= 0:
-        rid = 1
+    if rid <= 0 or rid >= n_rail:
+        rid = 1 if n_rail > 1 else 0
     r_min = rail_min_vel[rid]
     r_max = rail_max_vel[rid]
     r_acc = rail_accel[rid]

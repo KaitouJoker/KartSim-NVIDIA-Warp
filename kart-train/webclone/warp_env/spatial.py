@@ -53,7 +53,9 @@ def k_cross(a: wp.vec3, b: wp.vec3) -> wp.vec3:
 
 @wp.func
 def cell_coord(value: float) -> int:
-    return int(wp.trunc(value * 0.25))
+    if not wp.isfinite(value):
+        return 0
+    return int(wp.trunc(wp.clamp(value, -1.0e6, 1.0e6) * 0.25))
 
 
 # ---------------------------------------------------------------------------
@@ -174,6 +176,15 @@ def query_static_ray_strict(
         return wp.vec2(INF_F32, -1.0)
     start_point = wp.vec3(origin)
     end_point = start_point + movement
+    if not (
+        wp.isfinite(start_point[0])
+        and wp.isfinite(start_point[1])
+        and wp.isfinite(start_point[2])
+        and wp.isfinite(end_point[0])
+        and wp.isfinite(end_point[1])
+        and wp.isfinite(end_point[2])
+    ):
+        return wp.vec2(INF_F32, -1.0)
     ray_min_y = wp.min(start_point[1], end_point[1]) - HEIGHT_EPSILON
     ray_max_y = wp.max(start_point[1], end_point[1]) + HEIGHT_EPSILON
 
@@ -561,8 +572,19 @@ def collect_ordered_obb_window(
       - count: number of sorted hits written to out_tris[env_idx, 0..count-1]
       - has_more: 1 if additional hits exist beyond out_keys[env_idx, count-1] (caller loops!)
     """
+    if cell_w <= 0 or cell_h <= 0:
+        return wp.vec2i(0, 0)
     bmin = obb_bounds_min(center, axis0, axis1, axis2, half_ext)
     bmax = obb_bounds_max(center, axis0, axis1, axis2, half_ext)
+    if not (
+        wp.isfinite(bmin[0])
+        and wp.isfinite(bmin[1])
+        and wp.isfinite(bmin[2])
+        and wp.isfinite(bmax[0])
+        and wp.isfinite(bmax[1])
+        and wp.isfinite(bmax[2])
+    ):
+        return wp.vec2i(0, 0)
     # Convert physics bounds (x, -z, y) -> client AABB (x, y, z)
     aabb_lo = wp.vec3(bmin[0], bmin[2], -bmax[1])
     aabb_hi = wp.vec3(bmax[0], bmax[2], -bmin[1])
@@ -571,7 +593,7 @@ def collect_ordered_obb_window(
     max_x = wp.min(cell_coord(bmax[0]), cell_x0 + cell_w - 1) - cell_x0
     min_y = wp.max(cell_coord(bmin[1]), cell_y0) - cell_y0
     max_y = wp.min(cell_coord(bmax[1]), cell_y0 + cell_h - 1) - cell_y0
-    if min_x > max_x or min_y > max_y or cell_w <= 0 or cell_h <= 0:
+    if min_x > max_x or min_y > max_y:
         return wp.vec2i(0, 0)
 
     count = int(0)

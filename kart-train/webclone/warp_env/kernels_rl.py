@@ -1388,7 +1388,9 @@ def rl_post_frame_kernel(
         flg[F_RAIL_RESET_REQ, e] = 0
         if done == DONE_NONE:
             need_rescue = 1
-    if done == DONE_NONE and need_rescue == 0 and (not wp.isfinite(cur_p[0])):
+    if done == DONE_NONE and need_rescue == 0 and not (
+        wp.isfinite(cur_p[0]) and wp.isfinite(cur_p[1]) and wp.isfinite(cur_p[2])
+    ):
         done = DONE_FELL
     if flg[F_AUTO_RESET_REQ, e] != 0:
         flg[F_AUTO_RESET_REQ, e] = 0
