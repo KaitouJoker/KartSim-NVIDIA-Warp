@@ -350,6 +350,44 @@ def _compute_gae_single(
     return adv, adv + val
 
 
+def _load_compute_gae_gpu():
+    """Dynamically load `warp_env.ppo_ops.compute_gae_gpu` when it supports `trunc_boot`."""
+    try:
+        import importlib
+        import inspect
+        import warp as wp
+
+        warp_backend._ensure_warp_env_on_path()
+        fn = getattr(importlib.import_module("warp_env.ppo_ops"), "compute_gae_gpu", None)
+        if fn is not None and "trunc_boot" in inspect.signature(fn).parameters:
+            wp.init()
+            return fn
+    except Exception:
+        pass
+    return None
+
+
+def _make_adamw(params, device: torch.device, **kwargs) -> torch.optim.AdamW:
+    """Create `AdamW`, enabling `fused=True` on CUDA without conflicting with `foreach`."""
+    if device.type == "cuda":
+        kwargs.pop("foreach", None)
+        kwargs["fused"] = True
+    return torch.optim.AdamW(params, **kwargs)
+
+
+def _restore_adamw_fused(optim: torch.optim.AdamW, device: torch.device) -> None:
+    """Re-enable `fused=True` after `load_state_dict` and move loaded CPU `step` tensors to CUDA."""
+    if device.type != "cuda":
+        return
+    for group in optim.param_groups:
+        group["foreach"] = None
+        group["fused"] = True
+        for p in group["params"]:
+            st = optim.state.get(p)
+            if st is not None and isinstance(st.get("step"), torch.Tensor) and st["step"].device != p.device:
+                st["step"] = st["step"].to(p.device)
+
+
 def _resolve_use_native_obs(
     spec: model_registry.BackboneSpec,
     args,
@@ -1068,6 +1106,8 @@ def main(args=None) -> None:
         ap.add_argument("--torch-threads", type=int, default=2)
         ap.add_argument("--device", choices=("auto", "cpu", "cuda", "mps"), default="auto")
         ap.add_argument("--env-backend", choices=("auto", "warp", "node"), default="auto")
+        ap.add_argument("--bf16", action="store_true",
+                        help="enable BF16 autocast for Policy MLP on CUDA (loss/KL/Adam remain FP32)")
         ap.add_argument("--warp-parity", choices=("fast", "strict"), default="fast")
         ap.add_argument(
             "--obs-mode",
@@ -1274,13 +1314,14 @@ def main(args=None) -> None:
         if spec.is_foundation:
             init_phase = "warmup" if start_rounds < lora_warmup_rounds else "adapt"
             lora_mod.set_foundation_lora_phase(policy, init_phase)
-            optim = torch.optim.AdamW(
+            optim = _make_adamw(
                 policy.build_optimizer_param_groups(lora_lr, weight_decay=1e-4),
+                device,
                 lr=lora_lr,
                 eps=1e-5,
             )
         else:
-            optim = torch.optim.AdamW(lora_mod.trainable_parameters(policy), lr=lora_lr, eps=1e-5, weight_decay=1e-4)
+            optim = _make_adamw(lora_mod.trainable_parameters(policy), device, lr=lora_lr, eps=1e-5, weight_decay=1e-4)
     else:
         if spec.is_foundation and hasattr(policy, "set_critic_stem_grad_scale"):
             policy.set_critic_stem_grad_scale(float(getattr(args, "critic_stem_grad_scale", 0.25)))
@@ -1292,10 +1333,11 @@ def main(args=None) -> None:
                 if spec.is_foundation and hasattr(policy, "build_optimizer_param_groups")
                 else policy.parameters()
             )
-            optim = torch.optim.AdamW(param_groups, lr=base_lr, eps=1e-5, weight_decay=1e-4)
+            optim = _make_adamw(param_groups, device, lr=base_lr, eps=1e-5, weight_decay=1e-4)
             if isinstance(r_ckpt.get("optim"), dict):
                 try:
                     optim.load_state_dict(r_ckpt["optim"])
+                    _restore_adamw_fused(optim, device)
                 except Exception:
                     pass
             resumed_state = r_ckpt.get("state") if isinstance(r_ckpt.get("state"), dict) else None
@@ -1330,7 +1372,7 @@ def main(args=None) -> None:
                 if spec.is_foundation and hasattr(policy, "build_optimizer_param_groups")
                 else policy.parameters()
             )
-            optim = torch.optim.AdamW(param_groups, lr=base_lr, eps=1e-5, weight_decay=1e-4)
+            optim = _make_adamw(param_groups, device, lr=base_lr, eps=1e-5, weight_decay=1e-4)
 
     # Resolve key repress cooldown ticks (None -> inherit checkpoint or backbone default; 0 -> unlimited like mlp_82)
     raw_mrt = getattr(args, "min_repress_ticks", None)
@@ -1359,6 +1401,7 @@ def main(args=None) -> None:
     except ValueError:
         resolved_backend = "node"
     use_warp = resolved_backend == "warp"
+    _gae_gpu = _load_compute_gae_gpu() if (use_warp and device.type == "cuda") else None
 
     total_envs = int(args.workers) * int(args.envs)
     if use_warp and total_envs < 64 and not any(f in sys.argv for f in ("--envs", "--workers")):
@@ -1566,8 +1609,9 @@ def main(args=None) -> None:
                 desired_phase = "warmup" if state["rounds"] < lora_warmup_rounds else "adapt"
                 if getattr(policy, "_lora_phase", "") != desired_phase:
                     lora_mod.set_foundation_lora_phase(policy, desired_phase)
-                    optim = torch.optim.AdamW(
+                    optim = _make_adamw(
                         policy.build_optimizer_param_groups(lora_lr, weight_decay=1e-4),
+                        device,
                         lr=lora_lr,
                         eps=1e-5,
                     )
@@ -1799,7 +1843,10 @@ def main(args=None) -> None:
                     elif spec.uses_window:
                         act, logp, val = _act_pro_chunked(obs, win)
                     else:
-                        act, logp, val = policy.act(obs, deterministic=False)
+                        with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
+                            act, logp, val = policy.act(obs, deterministic=False)
+                        logp = logp.float()
+                        val = val.float()
                 act_buf[t] = act
                 logp_buf[t] = logp
                 val_buf[t] = val
@@ -1852,9 +1899,16 @@ def main(args=None) -> None:
                         elif spec.uses_window and hist is not None and win is not None:
                             f_dyn = final_obs[trunc_mask].to(device).index_select(-1, hist.dyn_idx)
                             f_win = torch.cat([win[trunc_mask, 1:, :], f_dyn.unsqueeze(1)], dim=1)
-                            _, _, bval = policy.act(final_obs[trunc_mask], f_win, deterministic=False)
+                            with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
+                                _, _, bval = policy.act(final_obs[trunc_mask], f_win, deterministic=False)
+                            bval = bval.float()
                         else:
-                            _, _, bval = policy.act(final_obs[trunc_mask], deterministic=False)
+                            with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
+                                if hasattr(policy, "value"):
+                                    bval = policy.value(final_obs[trunc_mask])
+                                else:
+                                    _, _, bval = policy.act(final_obs[trunc_mask], deterministic=False)
+                            bval = bval.float()
                         trunc_buf[t, trunc_mask] = bval
                 returns_acc = torch.where(done != 0, torch.zeros_like(returns_acc), returns_acc)
 
@@ -1891,11 +1945,20 @@ def main(args=None) -> None:
                 elif spec.uses_window:
                     _, _, last_val = _act_pro_chunked(obs, win)
                 else:
-                    _, _, last_val = policy.act(obs, deterministic=False)
+                    with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
+                        if hasattr(policy, "value"):
+                            last_val = policy.value(obs)
+                        else:
+                            _, _, last_val = policy.act(obs, deterministic=False)
+                    last_val = last_val.float()
 
             if spec.twin_critic:
-                adv_s, ret_s = _compute_gae_single(rew_buf, done_buf, val_buf[..., 0], last_val[..., 0], trunc_buf[..., 0], 0.995, 0.95)
-                adv_l, ret_l = _compute_gae_single(rew_buf, done_buf, val_buf[..., 1], last_val[..., 1], trunc_buf[..., 1], 0.9992, 0.98)
+                if _gae_gpu is not None and rew_buf.is_cuda:
+                    adv_s, ret_s = _gae_gpu(rew_buf, done_buf, val_buf[..., 0], last_val[..., 0], 0.995, 0.95, trunc_boot=trunc_buf[..., 0])
+                    adv_l, ret_l = _gae_gpu(rew_buf, done_buf, val_buf[..., 1], last_val[..., 1], 0.9992, 0.98, trunc_boot=trunc_buf[..., 1])
+                else:
+                    adv_s, ret_s = _compute_gae_single(rew_buf, done_buf, val_buf[..., 0], last_val[..., 0], trunc_buf[..., 0], 0.995, 0.95)
+                    adv_l, ret_l = _compute_gae_single(rew_buf, done_buf, val_buf[..., 1], last_val[..., 1], trunc_buf[..., 1], 0.9992, 0.98)
                 if spec.is_foundation:
                     # Consensus spec: Actor optimizes purely standardized Long-Head GAE (gamma_L=0.9992, lam_L=0.98)
                     adv = (adv_l - adv_l.mean()) / (adv_l.std() + 1e-8)
@@ -1903,7 +1966,10 @@ def main(args=None) -> None:
                     adv = 0.35 * ((adv_s - adv_s.mean()) / (adv_s.std() + 1e-8)) + 0.65 * ((adv_l - adv_l.mean()) / (adv_l.std() + 1e-8))
                 ret = torch.stack([ret_s, ret_l], dim=-1)
             else:
-                adv, ret = _compute_gae_single(rew_buf, done_buf, val_buf, last_val, trunc_buf, gamma, lam)
+                if _gae_gpu is not None and rew_buf.is_cuda:
+                    adv, ret = _gae_gpu(rew_buf, done_buf, val_buf, last_val, gamma, lam, trunc_boot=trunc_buf)
+                else:
+                    adv, ret = _compute_gae_single(rew_buf, done_buf, val_buf, last_val, trunc_buf, gamma, lam)
                 adv = (adv - adv.mean()) / (adv.std() + 1e-8)
 
             flat_obs = obs_buf.reshape(-1, D)

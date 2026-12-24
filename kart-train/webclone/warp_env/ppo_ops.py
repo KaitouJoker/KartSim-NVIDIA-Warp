@@ -19,6 +19,8 @@ def gae_cuda_kernel(
     done_buf: wp.array2d(dtype=float),
     val_buf: wp.array2d(dtype=float),
     last_value: wp.array(dtype=float),
+    has_trunc_boot: int,
+    trunc_boot: wp.array2d(dtype=float),
     adv_out: wp.array2d(dtype=float),
     ret_out: wp.array2d(dtype=float),
 ):
@@ -29,7 +31,10 @@ def gae_cuda_kernel(
         next_val = last_value[b] if t == T - 1 else val_buf[t + 1, b]
         alive = 1.0 - done_buf[t, b]
         v = val_buf[t, b]
-        delta = rew_buf[t, b] + gamma * next_val * alive - v
+        r = rew_buf[t, b]
+        if has_trunc_boot != 0:
+            r = r + gamma * trunc_boot[t, b]
+        delta = r + gamma * next_val * alive - v
         gae = delta + gamma * lam * alive * gae
         adv_out[t, b] = gae
         ret_out[t, b] = gae + v
@@ -140,13 +145,31 @@ def compute_gae_gpu(
     adv_out: torch.Tensor | None = None,
     ret_out: torch.Tensor | None = None,
     wp_stream=None,
+    trunc_boot: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """Compute Generalized Advantage Estimation and returns on GPU in 1 kernel."""
+    """Compute Generalized Advantage Estimation and returns on GPU in 1 kernel.
+
+    If `trunc_boot` (shape `[T, B]`) is provided, uses `r_adj = rew_buf + gamma * trunc_boot`
+    matching `train_unified._compute_gae_single` exactly. Supports non-contiguous
+    sliced inputs (e.g. twin-critic `val_buf[..., 0]`, `trunc_boot[..., 0]`).
+    """
     T, B = rew_buf.shape
+    rew_in = rew_buf if rew_buf.dtype == torch.float32 else rew_buf.float()
+    done_in = done_buf if done_buf.dtype == torch.float32 else done_buf.float()
+    val_in = val_buf if val_buf.dtype == torch.float32 else val_buf.float()
+    last_in = last_value if last_value.dtype == torch.float32 else last_value.float()
     if adv_out is None:
-        adv_out = torch.empty_like(rew_buf)
+        adv_out = torch.empty((T, B), dtype=torch.float32, device=rew_buf.device)
     if ret_out is None:
-        ret_out = torch.empty_like(rew_buf)
+        ret_out = torch.empty((T, B), dtype=torch.float32, device=rew_buf.device)
+    if T == 0 or B == 0:
+        return adv_out, ret_out
+    if trunc_boot is None:
+        has_trunc_boot = 0
+        trunc_in = rew_in
+    else:
+        has_trunc_boot = 1
+        trunc_in = trunc_boot if trunc_boot.dtype == torch.float32 else trunc_boot.float()
     wp_dev = f"cuda:{rew_buf.device.index or 0}"
     if wp_stream is None:
         wp_stream = wp.stream_from_torch(torch.cuda.current_stream(rew_buf.device))
@@ -156,10 +179,12 @@ def compute_gae_gpu(
         block_dim=128,
         inputs=[
             int(T), float(gamma), float(lam),
-            wp.from_torch(rew_buf, requires_grad=False),
-            wp.from_torch(done_buf, requires_grad=False),
-            wp.from_torch(val_buf, requires_grad=False),
-            wp.from_torch(last_value, requires_grad=False),
+            wp.from_torch(rew_in, requires_grad=False),
+            wp.from_torch(done_in, requires_grad=False),
+            wp.from_torch(val_in, requires_grad=False),
+            wp.from_torch(last_in, requires_grad=False),
+            has_trunc_boot,
+            wp.from_torch(trunc_in, requires_grad=False),
             wp.from_torch(adv_out, requires_grad=False),
             wp.from_torch(ret_out, requires_grad=False),
         ],

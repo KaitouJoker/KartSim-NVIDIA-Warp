@@ -13,6 +13,13 @@ from typing import Sequence
 import torch
 import torch.nn as nn
 
+try:
+    import warp as _wp
+except ImportError:
+    _wp = None
+_wp_norm_ready = False
+_wp_norm_disabled = False
+
 from action_space import HEADS
 from pro_model import (
     CRITIC_LOSS_MODES,
@@ -23,6 +30,185 @@ from pro_model import (
     is_popart_hl_gauss_loss,
     update_popart_stats,
 )
+
+
+if _wp is not None:
+    @_wp.func_native("""
+        const int tid = threadIdx.x;
+        const int bid = blockIdx.x;
+        const int gdim = gridDim.x;
+        const float* base = (const float*)x.data;
+
+        const int f = tid;
+        const int active = (f < F);
+        const int chunk = (N + gdim - 1) / gdim;
+        const int r0 = bid * chunk;
+        int r1 = r0 + chunk;
+        if (r1 > N) r1 = N;
+
+        double w_mean = 0.0, w_m2 = 0.0, w_cnt = 0.0;
+        int r = r0;
+        while (r < r1) {
+            int end = r + 256;
+            if (end > r1) end = r1;
+            float ref = active ? __ldg(&base[(long long)r * row_stride + (long long)f * col_stride]) : 0.0f;
+            int good = active ? isfinite(ref) : 1;
+            float ts = 0.0f, tq = 0.0f;
+            if (active) {
+                for (int k = r + 1; k < end; ++k) {
+                    float v = __ldg(&base[(long long)k * row_stride + (long long)f * col_stride]);
+                    good &= isfinite(v);
+                    float d = v - ref;
+                    ts += d;
+                    tq += d * d;
+                }
+                good &= (isfinite(ts) && isfinite(tq));
+                int tile_cancel = (tq > 0.0f) && (((double)ts * (double)ts) > (0.95 * (double)(end - r) * (double)tq));
+                good &= (!tile_cancel);
+            }
+            int tile_ok = __syncthreads_and(good);
+            if (tile_ok) {
+                if (active) {
+                    double n_d = (double)(end - r);
+                    double s_d = (double)ts;
+                    double tm = (double)ref + s_d / n_d;
+                    double tm2 = (double)tq - (s_d * s_d) / n_d;
+                    if (tm2 < 0.0) tm2 = 0.0;
+                    if (w_cnt == 0.0) { w_mean = tm; w_m2 = tm2; w_cnt = n_d; }
+                    else {
+                        double nc = w_cnt + n_d;
+                        double dd = tm - w_mean;
+                        w_mean += dd * (n_d / nc);
+                        w_m2 += tm2 + dd * dd * (w_cnt * n_d / nc);
+                        w_cnt = nc;
+                    }
+                }
+            } else {
+                // Rare slow path (only 256-row tiles with NaN/Inf, overflow, or extreme outlier cancellation):
+                // exact row-level finiteness filter + FP64 shifted accumulation.
+                double tr = 0.0, ts64 = 0.0, tq64 = 0.0;
+                int tc = 0;
+                for (int k = r; k < end; ++k) {
+                    float v = active ? __ldg(&base[(long long)k * row_stride + (long long)f * col_stride]) : 0.0f;
+                    int ok = __syncthreads_and((!active) || isfinite(v));
+                    if (ok && active) {
+                        double vd = (double)v;
+                        if (tc == 0) { tr = vd; ts64 = 0.0; tq64 = 0.0; tc = 1; }
+                        else { double d = vd - tr; ts64 += d; tq64 += d * d; tc += 1; }
+                    }
+                }
+                if (active && tc > 0) {
+                    double n_d = (double)tc;
+                    double tm = tr + ts64 / n_d;
+                    double tm2 = tq64 - (ts64 * ts64) / n_d;
+                    if (tm2 < 0.0) tm2 = 0.0;
+                    if (w_cnt == 0.0) { w_mean = tm; w_m2 = tm2; w_cnt = n_d; }
+                    else {
+                        double nc = w_cnt + n_d;
+                        double dd = tm - w_mean;
+                        w_mean += dd * (n_d / nc);
+                        w_m2 += tm2 + dd * dd * (w_cnt * n_d / nc);
+                        w_cnt = nc;
+                    }
+                }
+            }
+            r = end;
+        }
+        if (active) {
+            part_mean[(long long)bid * F + f] = w_mean;
+            part_m2[(long long)bid * F + f] = w_m2;
+        }
+        if (tid == 0) part_cnt[bid] = w_cnt;
+    """)
+    def _norm_pass1_impl(
+        x: _wp.array2d(dtype=float),
+        N: int,
+        F: int,
+        row_stride: int,
+        col_stride: int,
+        part_mean: _wp.array(dtype=_wp.float64),
+        part_m2: _wp.array(dtype=_wp.float64),
+        part_cnt: _wp.array(dtype=_wp.float64),
+    ): ...
+
+    @_wp.kernel
+    def _norm_pass1_kernel(
+        x: _wp.array2d(dtype=float),
+        N: int,
+        F: int,
+        row_stride: int,
+        col_stride: int,
+        part_mean: _wp.array(dtype=_wp.float64),
+        part_m2: _wp.array(dtype=_wp.float64),
+        part_cnt: _wp.array(dtype=_wp.float64),
+    ):
+        _norm_pass1_impl(x, N, F, row_stride, col_stride, part_mean, part_m2, part_cnt)
+
+    @_wp.func_native("""
+        const int tid = threadIdx.x;
+        const int f = tid;
+        const int active = (f < F);
+        double b_mean = 0.0, b_m2 = 0.0, b_cnt = 0.0;
+        if (active) {
+            for (int b = 0; b < G; ++b) {
+                double cn = part_cnt[b];
+                if (cn > 0.0) {
+                    double cm = part_mean[(long long)b * F + f];
+                    double cm2 = part_m2[(long long)b * F + f];
+                    if (b_cnt == 0.0) { b_mean = cm; b_m2 = cm2; b_cnt = cn; }
+                    else {
+                        double nc = b_cnt + cn;
+                        double d = cm - b_mean;
+                        b_mean += d * (cn / nc);
+                        b_m2 += cm2 + d * d * (b_cnt * cn / nc);
+                        b_cnt = nc;
+                    }
+                }
+            }
+        }
+        if (!__syncthreads_and((!active) || (b_cnt > 0.0))) return;
+        float mean_f = active ? (float)b_mean : 0.0f;
+        float var_f = active ? (float)(b_m2 / b_cnt) : 0.0f;
+        if (!__syncthreads_and((!active) || (isfinite(mean_f) && isfinite(var_f)))) return;
+        double old_cnt = (double)obs_count[0];
+        double total_d = old_cnt + b_cnt;
+        if (active) {
+            double old_m = (double)obs_mean[f];
+            double old_v = (double)obs_var[f];
+            double delta = (double)mean_f - old_m;
+            double new_m = old_m + delta * (b_cnt / total_d);
+            double m2 = old_v * old_cnt + (double)var_f * b_cnt + delta * delta * (old_cnt * b_cnt / total_d);
+            double new_v = m2 / total_d;
+            if (new_v < 1e-4) new_v = 1e-4;
+            obs_mean[f] = (float)new_m;
+            obs_var[f] = (float)new_v;
+        }
+        __syncthreads();
+        if (tid == 0) obs_count[0] = (float)total_d;
+    """)
+    def _norm_combine_impl(
+        G: int,
+        F: int,
+        part_mean: _wp.array(dtype=_wp.float64),
+        part_m2: _wp.array(dtype=_wp.float64),
+        part_cnt: _wp.array(dtype=_wp.float64),
+        obs_mean: _wp.array(dtype=float),
+        obs_var: _wp.array(dtype=float),
+        obs_count: _wp.array(dtype=float),
+    ): ...
+
+    @_wp.kernel
+    def _norm_combine_kernel(
+        G: int,
+        F: int,
+        part_mean: _wp.array(dtype=_wp.float64),
+        part_m2: _wp.array(dtype=_wp.float64),
+        part_cnt: _wp.array(dtype=_wp.float64),
+        obs_mean: _wp.array(dtype=float),
+        obs_var: _wp.array(dtype=float),
+        obs_count: _wp.array(dtype=float),
+    ):
+        _norm_combine_impl(G, F, part_mean, part_m2, part_cnt, obs_mean, obs_var, obs_count)
 
 
 class PreNormResBlock(nn.Module):
@@ -170,8 +356,75 @@ class ResMlpPolicy(nn.Module):
         n_rows = int(x_flat.shape[0])
         if n_rows == 0:
             return
-        # Chunk over dim 0 to avoid full-tensor torch.isfinite temp spikes on large rollouts
-        # (e.g. +7.5 GiB on 13.6M x 82 float32), accumulating moments in float64 via Chan's update.
+        feat_dim = int(x_flat.shape[-1])
+        global _wp_norm_ready, _wp_norm_disabled
+        use_wp = (
+            _wp is not None
+            and not _wp_norm_disabled
+            and x_flat.is_cuda
+            and x_flat.dtype == torch.float32
+            and feat_dim <= 128
+            and self.obs_mean.is_cuda
+            and self.obs_mean.dtype == torch.float32
+            and self.obs_var.dtype == torch.float32
+            and self.obs_count.dtype == torch.float32
+            and self.obs_mean.is_contiguous()
+            and self.obs_var.is_contiguous()
+        )
+        if use_wp and not _wp_norm_ready:
+            try:
+                _wp.init()
+                _wp_norm_ready = True
+            except Exception:
+                _wp_norm_disabled = True
+                use_wp = False
+        if use_wp:
+            with torch.no_grad():
+                dev = x_flat.device
+                wp_dev = f"cuda:{dev.index or 0}"
+                wp_stream = _wp.stream_from_torch(torch.cuda.current_stream(dev))
+                bdim = 96 if feat_dim <= 96 else 128
+                grid = min(1024, max(1, (n_rows + 255) // 256))
+                part_mean = torch.empty(grid * feat_dim, dtype=torch.float64, device=dev)
+                part_m2 = torch.empty(grid * feat_dim, dtype=torch.float64, device=dev)
+                part_cnt = torch.empty(grid, dtype=torch.float64, device=dev)
+                _wp.launch(
+                    _norm_pass1_kernel,
+                    dim=grid * bdim,
+                    block_dim=bdim,
+                    inputs=[
+                        _wp.from_torch(x_flat, requires_grad=False),
+                        n_rows,
+                        feat_dim,
+                        int(x_flat.stride(0)),
+                        int(x_flat.stride(1)),
+                        _wp.from_torch(part_mean, requires_grad=False),
+                        _wp.from_torch(part_m2, requires_grad=False),
+                        _wp.from_torch(part_cnt, requires_grad=False),
+                    ],
+                    device=wp_dev,
+                    stream=wp_stream,
+                )
+                _wp.launch(
+                    _norm_combine_kernel,
+                    dim=bdim,
+                    block_dim=bdim,
+                    inputs=[
+                        grid,
+                        feat_dim,
+                        _wp.from_torch(part_mean, requires_grad=False),
+                        _wp.from_torch(part_m2, requires_grad=False),
+                        _wp.from_torch(part_cnt, requires_grad=False),
+                        _wp.from_torch(self.obs_mean, requires_grad=False),
+                        _wp.from_torch(self.obs_var, requires_grad=False),
+                        _wp.from_torch(self.obs_count.reshape(1), requires_grad=False),
+                    ],
+                    device=wp_dev,
+                    stream=wp_stream,
+                )
+            return
+        # CPU / non-float32 / wide-feature fallback: chunk over dim 0 to avoid full-tensor
+        # torch.isfinite temp spikes, accumulating moments in float64 via Chan's update.
         chunk_size = 262144
         feat_dim = int(x_flat.shape[-1])
         with torch.no_grad():
