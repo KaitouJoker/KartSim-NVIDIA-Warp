@@ -2035,19 +2035,19 @@ def resolve_obstacle_collisions_gpu(
                             continue
                         if cnt < 32:
                             k = cnt
-                            while k > 0 and obb_win_tris[e, k - 1] > lti:
-                                obb_win_tris[e, k] = obb_win_tris[e, k - 1]
+                            while k > 0 and obb_win_tris[k - 1, e] > lti:
+                                obb_win_tris[k, e] = obb_win_tris[k - 1, e]
                                 k -= 1
-                            obb_win_tris[e, k] = lti
+                            obb_win_tris[k, e] = lti
                             cnt += 1
                         else:
                             more = 1
-                            if lti < obb_win_tris[e, 31]:
+                            if lti < obb_win_tris[31, e]:
                                 k = int(31)
-                                while k > 0 and obb_win_tris[e, k - 1] > lti:
-                                    obb_win_tris[e, k] = obb_win_tris[e, k - 1]
+                                while k > 0 and obb_win_tris[k - 1, e] > lti:
+                                    obb_win_tris[k, e] = obb_win_tris[k - 1, e]
                                     k -= 1
-                                obb_win_tris[e, k] = lti
+                                obb_win_tris[k, e] = lti
                 else:
                     for lti in range(cursor + 1, tcnt):
                         gt = toff + lti
@@ -2057,14 +2057,14 @@ def resolve_obstacle_collisions_gpu(
                         if triangle_intersects_obb(wa, wb, wc, center, r, f, u, half_ext) == 0:
                             continue
                         if cnt < 32:
-                            obb_win_tris[e, cnt] = lti
+                            obb_win_tris[cnt, e] = lti
                             cnt += 1
                         else:
                             more = 1
                             break
 
                 for idx in range(cnt):
-                    lti = obb_win_tris[e, idx]
+                    lti = obb_win_tris[idx, e]
                     gt = toff + lti
                     nrm = obs_snap_norm[e, gt]
                     raw_mot = obs_snap_motion[e, gt]
@@ -2143,7 +2143,7 @@ def resolve_obstacle_collisions_gpu(
                                 flg[F_AUTO_RESET_REQ, e] = 1
 
                 if more != 0 and cnt > 0:
-                    cursor = obb_win_tris[e, cnt - 1]
+                    cursor = obb_win_tris[cnt - 1, e]
                 else:
                     more = 0
 

@@ -343,6 +343,7 @@ class WarpKartVecEnv:
         shaping_gamma: float = 0.9992,
         parity: str = "fast",
         fast_lidar: bool = False,
+        physics_ray_mode: int = 1,
         device: str | torch.device = "cuda:0",
         assets: WarpTrackAssets | None = None,
     ):
@@ -398,7 +399,13 @@ class WarpKartVecEnv:
                 virtual_walls=str(virtual_wall_file or ""),
             )
         self.assets = assets
-        self.scene = WarpScene(assets, device=self.wp_device, parity_mode=str(parity).lower())
+        self.physics_ray_mode = int(physics_ray_mode)
+        self.scene = WarpScene(
+            assets,
+            device=self.wp_device,
+            parity_mode=str(parity).lower(),
+            physics_ray_mode=self.physics_ray_mode,
+        )
         self.route = RouteGpuData(assets, device=self.wp_device)
         self.lap_length = float(self.route.lap_length)
         self.sim = WarpSimState(

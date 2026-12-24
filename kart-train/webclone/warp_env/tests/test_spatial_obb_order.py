@@ -87,11 +87,11 @@ def _test_obb_multipass_kernel(
         cnt = res[0]
         more = res[1]
         for j in range(cnt):
-            all_out_tris[total] = win_tris[e, j]
+            all_out_tris[total] = win_tris[j, e]
             total += 1
         if more == 0 or cnt == 0:
             break
-        cursor = win_keys[e, cnt - 1]
+        cursor = win_keys[cnt - 1, e]
         has_cursor = 1
     all_out_count[0] = total
 
@@ -144,8 +144,8 @@ class TestSpatialObbOrder(unittest.TestCase):
         cell_offsets = wp.array(np.array([0, 1, 2], dtype=np.int32), dtype=wp.int32, device="cuda:0")
         cell_tris = wp.array(np.array([1, 0], dtype=np.int32), dtype=wp.int32, device="cuda:0")
 
-        win_tris = wp.zeros((1, OBB_WINDOW), dtype=wp.int32, device="cuda:0")
-        win_keys = wp.zeros((1, OBB_WINDOW), dtype=wp.uint64, device="cuda:0")
+        win_tris = wp.zeros((OBB_WINDOW, 1), dtype=wp.int32, device="cuda:0")
+        win_keys = wp.zeros((OBB_WINDOW, 1), dtype=wp.uint64, device="cuda:0")
         overflow = wp.zeros(1, dtype=wp.int32, device="cuda:0")
         out_tris = wp.zeros(64, dtype=wp.int32, device="cuda:0")
         out_cnt = wp.zeros(1, dtype=wp.int32, device="cuda:0")
@@ -190,8 +190,8 @@ class TestSpatialObbOrder(unittest.TestCase):
         cell_offsets = wp.array(np.array([0, len(col0_tris), N], dtype=np.int32), dtype=wp.int32, device="cuda:0")
         cell_tris = wp.array(np.array(expected, dtype=np.int32), dtype=wp.int32, device="cuda:0")
 
-        win_tris = wp.zeros((1, OBB_WINDOW), dtype=wp.int32, device="cuda:0")
-        win_keys = wp.zeros((1, OBB_WINDOW), dtype=wp.uint64, device="cuda:0")
+        win_tris = wp.zeros((OBB_WINDOW, 1), dtype=wp.int32, device="cuda:0")
+        win_keys = wp.zeros((OBB_WINDOW, 1), dtype=wp.uint64, device="cuda:0")
         overflow = wp.zeros(1, dtype=wp.int32, device="cuda:0")
         out_tris = wp.zeros(64, dtype=wp.int32, device="cuda:0")
         out_cnt = wp.zeros(1, dtype=wp.int32, device="cuda:0")

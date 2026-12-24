@@ -417,15 +417,21 @@ def obb_physics_bounds(
     return wp.mat22(0.0, 0.0, 0.0, 0.0)
 
 
+@wp.struct
+class ObbBounds:
+    bmin: wp.vec3
+    bmax: wp.vec3
+
+
 @wp.func
-def obb_bounds_min(
+def obb_bounds(
     center: wp.vec3,
     axis0: wp.vec3,
     axis1: wp.vec3,
     axis2: wp.vec3,
     half_ext: wp.vec3,
-) -> wp.vec3:
-    """Returns physics-coord lower bound (min_x, min_neg_z, min_y) matching collision-geometry.ts."""
+) -> ObbBounds:
+    """Returns physics-coord lower/upper bounds matching collision-geometry.ts."""
     hx = half_ext[0]
     hy = half_ext[1]
     hz = half_ext[2]
@@ -444,6 +450,9 @@ def obb_bounds_min(
     mn_x = float(1.0e30)
     mn_y = float(1.0e30)
     mn_z = float(1.0e30)
+    mx_x = float(-1.0e30)
+    mx_y = float(-1.0e30)
+    mx_z = float(-1.0e30)
     for corner in range(8):
         x = hx if (corner & 4) != 0 else -hx
         y = hy if (corner & 2) != 0 else -hy
@@ -457,7 +466,28 @@ def obb_bounds_min(
             mn_y = wy
         if wz < mn_z:
             mn_z = wz
-    return wp.vec3(mn_x, mn_y, mn_z)
+        if wx > mx_x:
+            mx_x = wx
+        if wy > mx_y:
+            mx_y = wy
+        if wz > mx_z:
+            mx_z = wz
+    out = ObbBounds()
+    out.bmin = wp.vec3(mn_x, mn_y, mn_z)
+    out.bmax = wp.vec3(mx_x, mx_y, mx_z)
+    return out
+
+
+@wp.func
+def obb_bounds_min(
+    center: wp.vec3,
+    axis0: wp.vec3,
+    axis1: wp.vec3,
+    axis2: wp.vec3,
+    half_ext: wp.vec3,
+) -> wp.vec3:
+    """Returns physics-coord lower bound (min_x, min_neg_z, min_y) matching collision-geometry.ts."""
+    return obb_bounds(center, axis0, axis1, axis2, half_ext).bmin
 
 
 @wp.func
@@ -469,38 +499,7 @@ def obb_bounds_max(
     half_ext: wp.vec3,
 ) -> wp.vec3:
     """Returns physics-coord upper bound (max_x, max_neg_z, max_y) matching collision-geometry.ts."""
-    hx = half_ext[0]
-    hy = half_ext[1]
-    hz = half_ext[2]
-    cx = center[0]
-    cy = -center[2]
-    cz = center[1]
-    xX = axis0[0]
-    xY = -axis1[0]
-    xZ = axis2[0]
-    yX = -axis0[2]
-    yY = axis1[2]
-    yZ = -axis2[2]
-    zX = axis0[1]
-    zY = -axis1[1]
-    zZ = axis2[1]
-    mx_x = float(-1.0e30)
-    mx_y = float(-1.0e30)
-    mx_z = float(-1.0e30)
-    for corner in range(8):
-        x = hx if (corner & 4) != 0 else -hx
-        y = hy if (corner & 2) != 0 else -hy
-        z = hz if (corner & 1) != 0 else -hz
-        wx = (((xX * x) + (xY * y)) + (xZ * z)) + cx
-        wy = (((yX * x) + (yY * y)) + (yZ * z)) + cy
-        wz = (((zX * x) + (zY * y)) + (zZ * z)) + cz
-        if wx > mx_x:
-            mx_x = wx
-        if wy > mx_y:
-            mx_y = wy
-        if wz > mx_z:
-            mx_z = wz
-    return wp.vec3(mx_x, mx_y, mx_z)
+    return obb_bounds(center, axis0, axis1, axis2, half_ext).bmax
 
 
 @wp.func
@@ -569,13 +568,14 @@ def collect_ordered_obb_window(
     sorted strictly ascending by JS (row, col, slot) visit order!
 
     Returns vec2i(count, has_more):
-      - count: number of sorted hits written to out_tris[env_idx, 0..count-1]
-      - has_more: 1 if additional hits exist beyond out_keys[env_idx, count-1] (caller loops!)
+      - count: number of sorted hits written to out_tris[0..count-1, env_idx] (SoA (32, B))
+      - has_more: 1 if additional hits exist beyond out_keys[count-1, env_idx] (caller loops!)
     """
     if cell_w <= 0 or cell_h <= 0:
         return wp.vec2i(0, 0)
-    bmin = obb_bounds_min(center, axis0, axis1, axis2, half_ext)
-    bmax = obb_bounds_max(center, axis0, axis1, axis2, half_ext)
+    bounds = obb_bounds(center, axis0, axis1, axis2, half_ext)
+    bmin = bounds.bmin
+    bmax = bounds.bmax
     if not (
         wp.isfinite(bmin[0])
         and wp.isfinite(bmin[1])
@@ -623,25 +623,26 @@ def collect_ordered_obb_window(
             continue
 
         # Maintain sorted top-K (K = OBB_WINDOW = 32) smallest keys strictly > cursor_after_key
+        # SoA (32, B) layout coalesces accesses across adjacent env threads.
         if count < OBB_WINDOW:
             pos = count
-            while pos > 0 and out_keys[env_idx, pos - 1] > key:
-                out_keys[env_idx, pos] = out_keys[env_idx, pos - 1]
-                out_tris[env_idx, pos] = out_tris[env_idx, pos - 1]
+            while pos > 0 and out_keys[pos - 1, env_idx] > key:
+                out_keys[pos, env_idx] = out_keys[pos - 1, env_idx]
+                out_tris[pos, env_idx] = out_tris[pos - 1, env_idx]
                 pos -= 1
-            out_keys[env_idx, pos] = key
-            out_tris[env_idx, pos] = ti
+            out_keys[pos, env_idx] = key
+            out_tris[pos, env_idx] = ti
             count += 1
         else:
             has_more = 1
-            if key < out_keys[env_idx, OBB_WINDOW - 1]:
+            if key < out_keys[OBB_WINDOW - 1, env_idx]:
                 pos = OBB_WINDOW - 1
-                while pos > 0 and out_keys[env_idx, pos - 1] > key:
-                    out_keys[env_idx, pos] = out_keys[env_idx, pos - 1]
-                    out_tris[env_idx, pos] = out_tris[env_idx, pos - 1]
+                while pos > 0 and out_keys[pos - 1, env_idx] > key:
+                    out_keys[pos, env_idx] = out_keys[pos - 1, env_idx]
+                    out_tris[pos, env_idx] = out_tris[pos - 1, env_idx]
                     pos -= 1
-                out_keys[env_idx, pos] = key
-                out_tris[env_idx, pos] = ti
+                out_keys[pos, env_idx] = key
+                out_tris[pos, env_idx] = ti
 
     if has_more != 0:
         wp.atomic_add(overflow_counter, 0, 1)
@@ -659,11 +660,23 @@ class WarpScene:
     # Node's segment fractions and tie order here, even with fast sensors.
     physics_ray_mode = 1
 
-    def __init__(self, assets: WarpTrackAssets, device: str = "cuda:0", parity_mode: str = "fast"):
+    def __init__(
+        self,
+        assets: WarpTrackAssets,
+        device: str = "cuda:0",
+        parity_mode: str = "fast",
+        physics_ray_mode: int = 1,
+    ):
         self.assets = assets
         self.device = device
         self.parity_mode = parity_mode
         self.strict_mode = 1 if parity_mode == "strict" else 0
+        # Opt-in 0 routes physics rays through wp.mesh_query_ray (two-sided Woop LBVH;
+        # no JS tie-order guarantee). Default stays 1 (strict CSR).
+        mode_val = 1 if int(physics_ray_mode) != 0 else 0
+        if self.strict_mode != 0 and mode_val == 0:
+            raise ValueError("physics_ray_mode=0 (LBVH) cannot be combined with parity_mode='strict'")
+        self.physics_ray_mode = mode_val
         arr = assets.arrays
         meta = assets.meta
 

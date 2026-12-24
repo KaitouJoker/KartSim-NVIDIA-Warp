@@ -1192,6 +1192,8 @@ def main():
                     help="enable BF16 autocast for Policy MLP on CUDA (loss/KL/Adam remain FP32)")
     ap.add_argument("--fast-lidar", action="store_true",
                     help="skip strict CSR fallback on off-road lidar ray misses when --warp-parity fast")
+    ap.add_argument("--fast-physics-rays", action="store_true",
+                    help="use LBVH wp.mesh_query_ray (physics_ray_mode=0) instead of strict CSR raycasts when --warp-parity fast")
     ap.add_argument("--warp-parity", choices=("fast", "strict"), default="fast",
                     help="Warp sensors: fast (LBVH floor probes) or strict (grid). Both use grid-based wheel contact.")
     args = ap.parse_args()
@@ -1622,7 +1624,8 @@ def main():
             ksv_reference=args.ksv_reference, ksv_time_reward=args.ksv_time_reward,
             ksv_route_reward=args.ksv_route_reward,
             virtual_wall_file=str(virtual_wall_file) if virtual_wall_file else "",
-            parity=args.warp_parity, fast_lidar=args.fast_lidar, device=device,
+            parity=args.warp_parity, fast_lidar=args.fast_lidar,
+            physics_ray_mode=0 if args.fast_physics_rays else 1, device=device,
         )
         B, T, D = env.total, args.rollout, env.obs_dim
         groups, spans = [(0, 1)], [(0, B)]

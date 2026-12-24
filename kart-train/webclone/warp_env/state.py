@@ -676,9 +676,9 @@ class WarpSimState:
         self.wall_hits_decision = wp.zeros(B, dtype=wp.int32, device=device)
         self.wall_speed_loss_decision = wp.zeros(B, dtype=wp.float32, device=device)
 
-        # Scratch OBB ordering buffers (32-slot window + overflow counter)
-        self.obb_win_tris = wp.zeros((B, 32), dtype=wp.int32, device=device)
-        self.obb_win_keys = wp.zeros((B, 32), dtype=wp.uint64, device=device)
+        # Scratch OBB ordering buffers (SoA (32, B) window coalesced across env threads)
+        self.obb_win_tris = wp.zeros((32, B), dtype=wp.int32, device=device)
+        self.obb_win_keys = wp.zeros((32, B), dtype=wp.uint64, device=device)
         self.overflow_counter = wp.zeros(1, dtype=wp.int32, device=device)
 
         # Per-env moving obstacle runtime buffers (size >= 1 for static maps)

@@ -570,6 +570,8 @@ class CohortEnvPool:
                 nitro_shaping=float(getattr(self.args, "nitro_shaping", 14.0 if self.spec.pro_obs else 0.0)),
                 shaping_gamma=0.9992,
                 parity=str(getattr(self.args, "warp_parity", "fast")),
+                fast_lidar=bool(getattr(self.args, "fast_lidar", False)),
+                physics_ray_mode=0 if bool(getattr(self.args, "fast_physics_rays", False)) else 1,
                 device=self.device,
             )
         return _make_node_env(entry, slot_envs, seed, "train", self.args, self.spec, use_native_obs=self.use_native_obs)
@@ -1109,6 +1111,10 @@ def main(args=None) -> None:
         ap.add_argument("--bf16", action="store_true",
                         help="enable BF16 autocast for Policy MLP on CUDA (loss/KL/Adam remain FP32)")
         ap.add_argument("--warp-parity", choices=("fast", "strict"), default="fast")
+        ap.add_argument("--fast-lidar", action="store_true",
+                        help="use LBVH fast lidar path when --warp-parity fast")
+        ap.add_argument("--fast-physics-rays", action="store_true",
+                        help="use LBVH wp.mesh_query_ray (physics_ray_mode=0) instead of strict CSR raycasts when --warp-parity fast")
         ap.add_argument(
             "--obs-mode",
             choices=("auto", "native", "bridge"),
@@ -1492,7 +1498,12 @@ def main(args=None) -> None:
             if is_hl_gauss_loss(critic_cfg['critic_loss']) else ""
         )
         + f" vfCoef={vf_coef:g} splitClip={int(split_grad_clip)} minRepressTicks={int(args.min_repress_ticks)} "
-        f"modelDir={model_store.rel_display(weight_dir)} outputDir={model_store.rel_display(out_dir)}"
+        + (
+            f"parity={getattr(args, 'warp_parity', 'fast')} fastLidar={int(bool(getattr(args, 'fast_lidar', False)))} "
+            f"physicsRayMode={0 if bool(getattr(args, 'fast_physics_rays', False)) else 1} "
+            if use_warp else ""
+        )
+        + f"modelDir={model_store.rel_display(weight_dir)} outputDir={model_store.rel_display(out_dir)}"
         + (f" base={base_name} loraRank={lora_cfg.rank} trainable={lora_info['trainable_params']}/{lora_info['total_params']}" if lora_cfg and lora_info else ""),
         flush=True,
     )

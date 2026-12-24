@@ -26,6 +26,8 @@ wp.set_module_options(PHYSICS_OPTIONS)
 RAY_DEG = (-90.0, -60.0, -40.0, -25.0, -12.0, 0.0, 12.0, 25.0, 40.0, 60.0, 90.0)
 RAY_COS_NP = np.array([math.cos(d * math.pi / 180.0) for d in RAY_DEG], dtype=np.float64)
 RAY_SIN_NP = np.array([math.sin(d * math.pi / 180.0) for d in RAY_DEG], dtype=np.float64)
+RAY_COS_F32_NP = RAY_COS_NP.astype(np.float32)
+RAY_SIN_F32_NP = RAY_SIN_NP.astype(np.float32)
 RAY_RANGE_NP = np.array([30.0 if abs(d) >= 60.0 else 80.0 for d in RAY_DEG], dtype=np.float32)
 RAY_STEPS_NP = np.array([2.0, 2.0, 3.0, 3.0, 4.0, 4.0, 5.0, 5.0, 6.0, 6.0, 8.0, 8.0, 8.0, 8.0, 8.0], dtype=np.float32)
 
@@ -125,6 +127,110 @@ def _floor_sample(
         cell_offsets, cell_tris, cell_min_y, cell_max_y,
         wp.vec3d(x, wp.float64(y), z), down, 0,
     )[0]
+
+
+@wp.kernel
+def ray_grid_lidar_fast_kernel(
+    mesh_all_id: wp.uint64,
+    mesh_floor_id: wp.uint64,
+    has_floor: int,
+    floor_to_orig: wp.array(dtype=int),
+    pos: wp.array(dtype=wp.vec3),
+    fwd: wp.array(dtype=wp.vec3),
+    right: wp.array(dtype=wp.vec3),
+    ground_y: wp.array(dtype=float),
+    ray_cos: wp.array(dtype=float),
+    ray_sin: wp.array(dtype=float),
+    ray_range_arr: wp.array(dtype=float),
+    ray_steps: wp.array(dtype=float),
+    mask: wp.array(dtype=int),
+    use_mask: int,
+    obs_out: wp.array2d(dtype=float),
+):
+    e, k = wp.tid()
+    if use_mask != 0 and mask[e] == 0:
+        return
+    p = pos[e]
+    fv = fwd[e]
+    rv = right[e]
+
+    fh = wp.sqrt(fv[0] * fv[0] + fv[2] * fv[2])
+    if fh == 0.0:
+        fh = 1.0
+    fx = fv[0] / fh
+    fz = fv[2] / fh
+
+    rh = wp.sqrt(rv[0] * rv[0] + rv[2] * rv[2])
+    if rh == 0.0:
+        rh = 1.0
+    rx = rv[0] / rh
+    rz = rv[2] / rh
+
+    c = ray_cos[k]
+    s = ray_sin[k]
+    dx = fx * c + rx * s
+    dz = fz * c + rz * s
+    max_range = ray_range_arr[k]
+
+    x = p[0]
+    z = p[2]
+    y = ground_y[e]
+    dist = float(0.0)
+    hit = max_range
+    drop = float(0.0)
+    down = wp.vec3(0.0, -7.0, 0.0)
+
+    for si in range(N_RAY_STEPS):
+        if dist >= max_range:
+            break
+        step = ray_steps[si]
+        nx = x + dx * step
+        nz = z + dz * step
+        f = query_static_ray_fast(
+            mesh_all_id, mesh_floor_id, has_floor, floor_to_orig,
+            wp.vec3(nx, y + 3.0, nz), down, 0,
+        )[0]
+        if not (f <= 1.0):
+            # Road ended within this step: test horizontal wall first, else 3-step cliff bisection
+            w = query_static_ray_fast(
+                mesh_all_id, mesh_floor_id, has_floor, floor_to_orig,
+                wp.vec3(x, y + 0.6, z), wp.vec3(nx - x, 0.0, nz - z), 1,
+            )[0]
+            if w <= 1.0:
+                hit = dist + step * w
+                break
+            lo = float(0.0)
+            hi = float(1.0)
+            for _ in range(3):
+                mid = (lo + hi) * 0.5
+                offset = step * mid
+                pf = query_static_ray_fast(
+                    mesh_all_id, mesh_floor_id, has_floor, floor_to_orig,
+                    wp.vec3(x + dx * offset, y + 3.0, z + dz * offset), down, 0,
+                )[0]
+                if pf <= 1.0:
+                    lo = mid
+                else:
+                    hi = mid
+            hit = dist + step * lo
+            drop = 1.0
+            break
+
+        ny = y + 3.0 - 7.0 * f
+        w = query_static_ray_fast(
+            mesh_all_id, mesh_floor_id, has_floor, floor_to_orig,
+            wp.vec3(x, y + 0.6, z), wp.vec3(nx - x, ny - y, nz - z), 1,
+        )[0]
+        if w <= 1.0:
+            hit = dist + step * w
+            break
+        x = nx
+        z = nz
+        y = ny
+        dist = dist + step
+
+    obs_out[e, 58 + k] = wp.min(hit, max_range) / 80.0
+    obs_out[e, 69 + k] = drop
 
 
 @wp.kernel
@@ -257,6 +363,8 @@ class WarpRayGridLidar:
         dev = scene.device
         self.ray_cos = wp.array(RAY_COS_NP, dtype=wp.float64, device=dev)
         self.ray_sin = wp.array(RAY_SIN_NP, dtype=wp.float64, device=dev)
+        self.ray_cos_f32 = wp.array(RAY_COS_F32_NP, dtype=wp.float32, device=dev)
+        self.ray_sin_f32 = wp.array(RAY_SIN_F32_NP, dtype=wp.float32, device=dev)
         self.ray_range = wp.array(RAY_RANGE_NP, dtype=wp.float32, device=dev)
         self.ray_steps = wp.array(RAY_STEPS_NP, dtype=wp.float32, device=dev)
 
@@ -297,6 +405,19 @@ class WarpRayGridLidar:
         stream=None,
     ) -> None:
         sc = self.scene
+        if sc.strict_mode == 0 and self.fast_lidar != 0:
+            wp.launch(
+                ray_grid_lidar_fast_kernel,
+                dim=(num_envs, 11),
+                inputs=[
+                    sc.mesh_all.id, sc.mesh_floor.id, sc.has_floor, sc.wp_floor_to_orig,
+                    pos, fwd, right, ground_y,
+                    self.ray_cos_f32, self.ray_sin_f32, self.ray_range, self.ray_steps,
+                    mask, use_mask, obs_out,
+                ],
+                stream=stream,
+            )
+            return
         wp.launch(
             ray_grid_lidar_kernel,
             dim=(num_envs, 11),

@@ -52,6 +52,8 @@ from .spatial import (
     k_cross,
     k_dot,
     k_len,
+    query_static_ray_fast,
+    query_static_ray_strict,
 )
 from .state import (
     CMD_BH,
@@ -260,6 +262,362 @@ def s1a_timers_kernel(
 # ---------------------------------------------------------------------------
 # S1b: rebuildBodyState + 4-wheel probes + rail-mode entry + reset surface
 # ---------------------------------------------------------------------------
+
+@wp.func
+def _s1b_rebuild_body_state(
+    e: int,
+    vel: wp.array(dtype=wp.vec3),
+    right: wp.array(dtype=wp.vec3),
+    fwd: wp.array(dtype=wp.vec3),
+    up: wp.array(dtype=wp.vec3),
+    staged_f: wp.array(dtype=wp.vec3),
+    staged_t: wp.array(dtype=wp.vec3),
+    sub_force: wp.array(dtype=wp.vec3),
+    sub_torque: wp.array(dtype=wp.vec3),
+    wheel_surf_vel: wp.array(dtype=wp.vec3),
+    num: wp.array2d(dtype=float),
+):
+    sub_force[e] = staged_f[e]
+    sub_torque[e] = staged_t[e]
+    staged_f[e] = wp.vec3(0.0, 0.0, 0.0)
+    staged_t[e] = wp.vec3(0.0, 0.0, 0.0)
+    wheel_surf_vel[e] = wp.vec3(0.0, 0.0, 0.0)
+    v = vel[e]
+    num[N_LOCAL_FWD_SPEED, e] = k_dot(v, fwd[e])
+    num[N_LOCAL_RIGHT_SPEED, e] = k_dot(v, right[e])
+    num[N_LOCAL_UP_SPEED, e] = k_dot(v, up[e])
+    num[N_BODY_SPEED, e] = k_len(v)
+
+
+@wp.func
+def _s1b_finish_wheels(
+    e: int,
+    contacts: int,
+    avg_n_in: wp.vec3,
+    was_working: int,
+    wheel_avg_norm: wp.array(dtype=wp.vec3),
+    wheel_grounded: wp.array(dtype=int),
+    wheel_surf_code: wp.array(dtype=int),
+    wheel_rail_id: wp.array(dtype=int),
+    num: wp.array2d(dtype=float),
+    i32: wp.array2d(dtype=int),
+    flg: wp.array2d(dtype=int),
+    rail_rel_0: wp.array(dtype=wp.vec3),
+    rail_rel_1: wp.array(dtype=wp.vec3),
+    rail_rel_2: wp.array(dtype=wp.vec3),
+):
+    avg_n = avg_n_in
+    if contacts > 0:
+        fc = float(contacts)
+        avg_n = wp.vec3(avg_n[0] / fc, avg_n[1] / fc, avg_n[2] / fc)
+    wheel_avg_norm[e] = avg_n
+    rising = 1 if (wheel_grounded[e] != 0 and was_working == 0) else 0
+    flg[F_CONTACT_RISING_EDGE, e] = rising
+    if rising != 0:
+        flg[F_LANDING_TRIGGER, e] = 1
+        flg[F_SHOCK_WAVE_REQ, e] = 1
+    if contacts > 2:
+        flg[F_FREE_ORIENT_LATCH, e] = 0
+
+    if i32[I_MOTION_MODE, e] == 0 and wheel_rail_id[e] != 0:
+        enter_rail_mode_gpu(e, num, i32, rail_rel_0, rail_rel_1, rail_rel_2)
+    if wheel_surf_code[e] == SURF_RESET:
+        flg[F_RAIL_RESET_REQ, e] = 1
+
+
+@wp.kernel
+def s1b_wheels_static_strict_kernel(
+    num_wheels: int,
+    tuning: VehicleTuning,
+    tri_verts: wp.array(dtype=wp.vec3),
+    tri_normals: wp.array(dtype=wp.vec3),
+    tri_aux: wp.array(dtype=wp.vec3),
+    tri_surface_code: wp.array(dtype=int),
+    tri_road_factor: wp.array(dtype=float),
+    tri_rail_id: wp.array(dtype=int),
+    tri_road_cmd_kind: wp.array(dtype=int),
+    tri_road_cmd_params: wp.array2d(dtype=float),
+    cell_x0: int,
+    cell_y0: int,
+    cell_w: int,
+    cell_h: int,
+    cell_offsets: wp.array(dtype=int),
+    cell_tris: wp.array(dtype=int),
+    cell_min_y: wp.array(dtype=float),
+    cell_max_y: wp.array(dtype=float),
+    active_in_decision: wp.array(dtype=int),
+    done_code: wp.array(dtype=int),
+    pos: wp.array(dtype=wp.vec3),
+    vel: wp.array(dtype=wp.vec3),
+    right: wp.array(dtype=wp.vec3),
+    fwd: wp.array(dtype=wp.vec3),
+    up: wp.array(dtype=wp.vec3),
+    staged_f: wp.array(dtype=wp.vec3),
+    staged_t: wp.array(dtype=wp.vec3),
+    sub_force: wp.array(dtype=wp.vec3),
+    sub_torque: wp.array(dtype=wp.vec3),
+    sub_full3d: wp.array(dtype=int),
+    vis_scale_a: wp.array(dtype=wp.vec3),
+    wheel_hit: wp.array2d(dtype=int),
+    wheel_comp: wp.array2d(dtype=float),
+    wheel_delta: wp.array2d(dtype=float),
+    wheel_norm: wp.array2d(dtype=wp.vec3),
+    wheel_avg_norm: wp.array(dtype=wp.vec3),
+    wheel_surf_vel: wp.array(dtype=wp.vec3),
+    wheel_aux: wp.array(dtype=wp.vec3),
+    wheel_grounded: wp.array(dtype=int),
+    wheel_obs_hit: wp.array(dtype=int),
+    wheel_surf_code: wp.array(dtype=int),
+    wheel_road_factor: wp.array(dtype=float),
+    wheel_rail_id: wp.array(dtype=int),
+    wheel_cmd_kind: wp.array(dtype=int),
+    wheel_cmd_params: wp.array2d(dtype=float),
+    num: wp.array2d(dtype=float),
+    i32: wp.array2d(dtype=int),
+    flg: wp.array2d(dtype=int),
+    rail_rel_0: wp.array(dtype=wp.vec3),
+    rail_rel_1: wp.array(dtype=wp.vec3),
+    rail_rel_2: wp.array(dtype=wp.vec3),
+):
+    """Static-only strict CSR ray variant: omits wp.mesh_query_ray (256B+64B stack)
+    and wp.mesh_query_aabb (32KB smem) when has_obstacles == 0 and physics_ray_mode != 0.
+    """
+    e = wp.tid()
+    if active_in_decision[e] == 0 or done_code[e] != DONE_NONE or flg[F_FULL_PHYSICS_BYPASS, e] != 0:
+        return
+
+    full3d = sub_full3d[e]
+    _s1b_rebuild_body_state(e, vel, right, fwd, up, staged_f, staged_t, sub_force, sub_torque, wheel_surf_vel, num)
+
+    was_working = flg[F_CONTACT_WORKING, e]
+    flg[F_CONTACT_WORKING, e] = 0
+    wheel_grounded[e] = 0
+    avg_n = wp.vec3(0.0, 0.0, 0.0)
+    has_road_desc = int(0)
+    has_rail_desc = int(0)
+    wheel_surf_code[e] = 0
+    wheel_road_factor[e] = 1.0
+    wheel_rail_id[e] = 0
+    wheel_cmd_kind[e] = 0
+    wheel_aux[e] = wp.vec3(0.0, 1.0, 0.0)
+    wheel_obs_hit[e] = 0
+
+    contacts = int(0)
+    unscaled = (tuning.scale_x == 1.0 and tuning.scale_y == 1.0 and tuning.raw_height == 1.0)
+    wpos = tuning.wheel_position if unscaled else (tuning.wheel_position * tuning.scale_y)
+    r = right[e]
+    f = fwd[e]
+    u = up[e]
+    p = pos[e]
+    side = wp.vec3((r[0] * tuning.raw_half_width) * wpos, (r[1] * tuning.raw_half_width) * wpos, (r[2] * tuning.raw_half_width) * wpos)
+    fvec = wp.vec3((f[0] * tuning.raw_half_length) * wpos, (f[1] * tuning.raw_half_length) * wpos, (f[2] * tuning.raw_half_length) * wpos)
+    wdir = wp.vec3(u[0] * (-2.0 * WHEEL_HEIGHT), u[1] * (-2.0 * WHEEL_HEIGHT), u[2] * (-2.0 * WHEEL_HEIGHT))
+    special_contact = 1 if (flg[F_MR_CONTACT, e] != 0 or flg[F_HW_CONTACT, e] != 0) else 0
+    inc_walls = (1 - full3d) if special_contact != 0 else full3d
+    vsm = _visual_scale_mode_inline(vis_scale_a[e])
+    base_pos_up = k_dot(p, u) - WHEEL_HEIGHT
+
+    for w in range(num_wheels):
+        old_c = wheel_comp[w, e]
+        ss = _wheel_side_sign(w)
+        fs = _wheel_fwd_sign(w)
+        orig = p + wp.vec3(u[0] * WHEEL_HEIGHT, u[1] * WHEEL_HEIGHT, u[2] * WHEEL_HEIGHT)
+        orig = orig + wp.vec3(side[0] * ss, side[1] * ss, side[2] * ss)
+        orig = orig + wp.vec3(fvec[0] * fs, fvec[1] * fs, fvec[2] * fs)
+        sres = query_static_ray_strict(
+            tri_verts, tri_normals, cell_x0, cell_y0, cell_w, cell_h,
+            cell_offsets, cell_tris, cell_min_y, cell_max_y,
+            orig, wdir, inc_walls,
+        )
+        road_tri = int(sres[1])
+        if road_tri < 0:
+            wheel_hit[w, e] = 0
+            wheel_comp[w, e] = 0.0
+            wheel_delta[w, e] = 0.0
+            wheel_norm[w, e] = wp.vec3(0.0, 0.0, 0.0)
+            continue
+        road_frac = sres[0]
+        nrm = tri_normals[road_tri]
+        wheel_hit[w, e] = 1
+        wheel_grounded[e] = 1
+        flg[F_CONTACT_WORKING, e] = 1
+        contacts += 1
+        wheel_norm[w, e] = nrm
+        avg_n = avg_n + nrm
+        if has_rail_desc == 0:
+            rid = tri_rail_id[road_tri]
+            if rid != 0:
+                has_rail_desc = 1
+                wheel_rail_id[e] = rid
+        if has_road_desc == 0:
+            has_road_desc = 1
+            wheel_surf_code[e] = tri_surface_code[road_tri]
+            wheel_road_factor[e] = tri_road_factor[road_tri]
+            wheel_cmd_kind[e] = tri_road_cmd_kind[road_tri]
+            wheel_cmd_params[e, 0] = tri_road_cmd_params[road_tri, 0]
+            wheel_cmd_params[e, 1] = tri_road_cmd_params[road_tri, 1]
+            wheel_cmd_params[e, 2] = tri_road_cmd_params[road_tri, 2]
+            wheel_cmd_params[e, 3] = tri_road_cmd_params[road_tri, 3]
+            wheel_aux[e] = tri_aux[road_tri]
+        hit_pt = wp.vec3(
+            orig[0] + wdir[0] * road_frac,
+            orig[1] + wdir[1] * road_frac,
+            orig[2] + wdir[2] * road_frac,
+        )
+        pen = k_dot(hit_pt, u) - base_pos_up
+        adj = (pen + 0.0010000000474974513) if vsm == 1 else pen
+        comp = wp.min(2.0 * WHEEL_HEIGHT, wp.max(0.0, adj))
+        wheel_comp[w, e] = comp
+        wheel_delta[w, e] = comp - old_c
+
+    _s1b_finish_wheels(
+        e, contacts, avg_n, was_working, wheel_avg_norm, wheel_grounded,
+        wheel_surf_code, wheel_rail_id, num, i32, flg, rail_rel_0, rail_rel_1, rail_rel_2,
+    )
+
+
+@wp.kernel
+def s1b_wheels_static_fast_kernel(
+    num_wheels: int,
+    tuning: VehicleTuning,
+    mesh_all_id: wp.uint64,
+    mesh_floor_id: wp.uint64,
+    has_floor: int,
+    floor_to_orig: wp.array(dtype=int),
+    tri_normals: wp.array(dtype=wp.vec3),
+    tri_aux: wp.array(dtype=wp.vec3),
+    tri_surface_code: wp.array(dtype=int),
+    tri_road_factor: wp.array(dtype=float),
+    tri_rail_id: wp.array(dtype=int),
+    tri_road_cmd_kind: wp.array(dtype=int),
+    tri_road_cmd_params: wp.array2d(dtype=float),
+    active_in_decision: wp.array(dtype=int),
+    done_code: wp.array(dtype=int),
+    pos: wp.array(dtype=wp.vec3),
+    vel: wp.array(dtype=wp.vec3),
+    right: wp.array(dtype=wp.vec3),
+    fwd: wp.array(dtype=wp.vec3),
+    up: wp.array(dtype=wp.vec3),
+    staged_f: wp.array(dtype=wp.vec3),
+    staged_t: wp.array(dtype=wp.vec3),
+    sub_force: wp.array(dtype=wp.vec3),
+    sub_torque: wp.array(dtype=wp.vec3),
+    sub_full3d: wp.array(dtype=int),
+    vis_scale_a: wp.array(dtype=wp.vec3),
+    wheel_hit: wp.array2d(dtype=int),
+    wheel_comp: wp.array2d(dtype=float),
+    wheel_delta: wp.array2d(dtype=float),
+    wheel_norm: wp.array2d(dtype=wp.vec3),
+    wheel_avg_norm: wp.array(dtype=wp.vec3),
+    wheel_surf_vel: wp.array(dtype=wp.vec3),
+    wheel_aux: wp.array(dtype=wp.vec3),
+    wheel_grounded: wp.array(dtype=int),
+    wheel_obs_hit: wp.array(dtype=int),
+    wheel_surf_code: wp.array(dtype=int),
+    wheel_road_factor: wp.array(dtype=float),
+    wheel_rail_id: wp.array(dtype=int),
+    wheel_cmd_kind: wp.array(dtype=int),
+    wheel_cmd_params: wp.array2d(dtype=float),
+    num: wp.array2d(dtype=float),
+    i32: wp.array2d(dtype=int),
+    flg: wp.array2d(dtype=int),
+    rail_rel_0: wp.array(dtype=wp.vec3),
+    rail_rel_1: wp.array(dtype=wp.vec3),
+    rail_rel_2: wp.array(dtype=wp.vec3),
+):
+    """Static-only LBVH fast ray variant: omits CSR strict grid and obstacle mesh_query_aabb (32KB smem)."""
+    e = wp.tid()
+    if active_in_decision[e] == 0 or done_code[e] != DONE_NONE or flg[F_FULL_PHYSICS_BYPASS, e] != 0:
+        return
+
+    full3d = sub_full3d[e]
+    _s1b_rebuild_body_state(e, vel, right, fwd, up, staged_f, staged_t, sub_force, sub_torque, wheel_surf_vel, num)
+
+    was_working = flg[F_CONTACT_WORKING, e]
+    flg[F_CONTACT_WORKING, e] = 0
+    wheel_grounded[e] = 0
+    avg_n = wp.vec3(0.0, 0.0, 0.0)
+    has_road_desc = int(0)
+    has_rail_desc = int(0)
+    wheel_surf_code[e] = 0
+    wheel_road_factor[e] = 1.0
+    wheel_rail_id[e] = 0
+    wheel_cmd_kind[e] = 0
+    wheel_aux[e] = wp.vec3(0.0, 1.0, 0.0)
+    wheel_obs_hit[e] = 0
+
+    contacts = int(0)
+    unscaled = (tuning.scale_x == 1.0 and tuning.scale_y == 1.0 and tuning.raw_height == 1.0)
+    wpos = tuning.wheel_position if unscaled else (tuning.wheel_position * tuning.scale_y)
+    r = right[e]
+    f = fwd[e]
+    u = up[e]
+    p = pos[e]
+    side = wp.vec3((r[0] * tuning.raw_half_width) * wpos, (r[1] * tuning.raw_half_width) * wpos, (r[2] * tuning.raw_half_width) * wpos)
+    fvec = wp.vec3((f[0] * tuning.raw_half_length) * wpos, (f[1] * tuning.raw_half_length) * wpos, (f[2] * tuning.raw_half_length) * wpos)
+    wdir = wp.vec3(u[0] * (-2.0 * WHEEL_HEIGHT), u[1] * (-2.0 * WHEEL_HEIGHT), u[2] * (-2.0 * WHEEL_HEIGHT))
+    special_contact = 1 if (flg[F_MR_CONTACT, e] != 0 or flg[F_HW_CONTACT, e] != 0) else 0
+    inc_walls = (1 - full3d) if special_contact != 0 else full3d
+    vsm = _visual_scale_mode_inline(vis_scale_a[e])
+    base_pos_up = k_dot(p, u) - WHEEL_HEIGHT
+
+    for w in range(num_wheels):
+        old_c = wheel_comp[w, e]
+        ss = _wheel_side_sign(w)
+        fs = _wheel_fwd_sign(w)
+        orig = p + wp.vec3(u[0] * WHEEL_HEIGHT, u[1] * WHEEL_HEIGHT, u[2] * WHEEL_HEIGHT)
+        orig = orig + wp.vec3(side[0] * ss, side[1] * ss, side[2] * ss)
+        orig = orig + wp.vec3(fvec[0] * fs, fvec[1] * fs, fvec[2] * fs)
+        sres = query_static_ray_fast(
+            mesh_all_id, mesh_floor_id, has_floor, floor_to_orig,
+            orig, wdir, inc_walls,
+        )
+        road_tri = int(sres[1])
+        if road_tri < 0:
+            wheel_hit[w, e] = 0
+            wheel_comp[w, e] = 0.0
+            wheel_delta[w, e] = 0.0
+            wheel_norm[w, e] = wp.vec3(0.0, 0.0, 0.0)
+            continue
+        road_frac = sres[0]
+        nrm = tri_normals[road_tri]
+        wheel_hit[w, e] = 1
+        wheel_grounded[e] = 1
+        flg[F_CONTACT_WORKING, e] = 1
+        contacts += 1
+        wheel_norm[w, e] = nrm
+        avg_n = avg_n + nrm
+        if has_rail_desc == 0:
+            rid = tri_rail_id[road_tri]
+            if rid != 0:
+                has_rail_desc = 1
+                wheel_rail_id[e] = rid
+        if has_road_desc == 0:
+            has_road_desc = 1
+            wheel_surf_code[e] = tri_surface_code[road_tri]
+            wheel_road_factor[e] = tri_road_factor[road_tri]
+            wheel_cmd_kind[e] = tri_road_cmd_kind[road_tri]
+            wheel_cmd_params[e, 0] = tri_road_cmd_params[road_tri, 0]
+            wheel_cmd_params[e, 1] = tri_road_cmd_params[road_tri, 1]
+            wheel_cmd_params[e, 2] = tri_road_cmd_params[road_tri, 2]
+            wheel_cmd_params[e, 3] = tri_road_cmd_params[road_tri, 3]
+            wheel_aux[e] = tri_aux[road_tri]
+        hit_pt = wp.vec3(
+            orig[0] + wdir[0] * road_frac,
+            orig[1] + wdir[1] * road_frac,
+            orig[2] + wdir[2] * road_frac,
+        )
+        pen = k_dot(hit_pt, u) - base_pos_up
+        adj = (pen + 0.0010000000474974513) if vsm == 1 else pen
+        comp = wp.min(2.0 * WHEEL_HEIGHT, wp.max(0.0, adj))
+        wheel_comp[w, e] = comp
+        wheel_delta[w, e] = comp - old_c
+
+    _s1b_finish_wheels(
+        e, contacts, avg_n, was_working, wheel_avg_norm, wheel_grounded,
+        wheel_surf_code, wheel_rail_id, num, i32, flg, rail_rel_0, rail_rel_1, rail_rel_2,
+    )
+
 
 @wp.kernel
 def s1b_wheels_kernel(
@@ -529,12 +887,13 @@ def s2_pre_collision_dynamics_kernel(
             spring = tuning.suspension_spring
             pos_d = tuning.suspension_pos_damp
             neg_d = tuning.suspension_neg_damp
+            inv_seconds = (1.0 / seconds) if seconds > 0.0 else 0.0
             for w in range(4):
                 sf = float(0.0)
                 if wheel_hit[w, e] != 0:
                     cd = wheel_delta[w, e]
                     dmp = pos_d if cd > 0.0 else neg_d
-                    sf = (spring * wheel_comp[w, e]) + ((cd / seconds) * dmp)
+                    sf = (spring * wheel_comp[w, e]) + ((cd * inv_seconds) * dmp)
                 vf = float(0.0)
                 if sf > 0.0:
                     wn = wheel_norm[w, e]
@@ -638,9 +997,8 @@ def s2_pre_collision_dynamics_kernel(
                 max_sr = (RELEASE_PI * tuning.max_steer_deg) / 180.0
                 sang = steer * max_sr
                 scon = wp.abs(((lfs / tuning.steer_constraint) * num[N_STEERING_EXP_SCALE, e]) * num[N_CATCHUP_STEER_SCALE, e])
-                # steering-tires.ts rounds Math.exp (double) to float32 before
-                # multiplying. CUDA expf can differ by one ULP at this boundary.
-                sang = wp.float32(wp.exp(wp.float64(-scon))) * sang
+                # Use FP32 expf (1-ULP vs double Math.exp) for 64x higher throughput on sm_120.
+                sang = wp.exp(-scon) * sang
                 senv = num[N_STEERING_ENVELOPE, e]
                 if in_fwd != 0.0 and (senv * sang) > 0.0 and wp.abs(senv) < wp.abs(sang):
                     sang = senv
@@ -928,17 +1286,19 @@ def s2_pre_collision_dynamics_kernel(
     # 9. integrateVehicleVelocity
     force = force + extra_f[e]
     mass = tuning.mass
+    valid_mass = wp.isfinite(mass) and mass > 0.0
+    inv_mass = (1.0 / mass) if valid_mass else 0.0
     if not (wp.isfinite(force[0]) and wp.isfinite(force[1]) and wp.isfinite(force[2])):
         v = wp.vec3(0.0, 0.0, 0.0)
         force = wp.vec3(0.0, 0.0, 0.0)
-    elif wp.isfinite(mass) and mass > 0.0:
+    elif valid_mass:
         v = wp.vec3(
-            v[0] + (force[0] / mass) * seconds,
-            v[1] + (force[1] / mass) * seconds,
-            v[2] + (force[2] / mass) * seconds,
+            v[0] + (force[0] * inv_mass) * seconds,
+            v[1] + (force[1] * inv_mass) * seconds,
+            v[2] + (force[2] * inv_mass) * seconds,
         )
     vel[e] = v
-    inv_i = 12.0 / mass
+    inv_i = 12.0 * inv_mass
     iv = wp.vec3(inv_i * av[0], inv_i * av[1], inv_i * av[2])
     gt = k_cross(av, iv)
     ac = wp.vec3((inv_i * (torque[0] - gt[0])) * seconds, (inv_i * (torque[1] - gt[1])) * seconds, (inv_i * (torque[2] - gt[2])) * seconds)
@@ -1077,7 +1437,7 @@ def s3a_static_obb_kernel(
         cnt = win[0]
         more = win[1]
         for idx in range(cnt):
-            ti = obb_win_tris[e, idx]
+            ti = obb_win_tris[idx, e]
             nrm = tri_normals[ti]
             v = vel[e]
             inc_spd = k_dot(nrm, v)
@@ -1147,7 +1507,7 @@ def s3a_static_obb_kernel(
             _apply_wall_ang_inline(e, nrm, vel, right, fwd, ang)
 
         if more != 0 and cnt > 0:
-            cursor_key = obb_win_keys[e, cnt - 1]
+            cursor_key = obb_win_keys[cnt - 1, e]
             has_cursor = 1
         else:
             more = int(0)
@@ -1171,6 +1531,167 @@ def s3a_static_obb_kernel(
 # ---------------------------------------------------------------------------
 # S3b: Supplemental 4-Corner Wheel Recovery + Slip Alignment
 # ---------------------------------------------------------------------------
+
+@wp.kernel
+def s3b_wheel_recovery_static_strict_kernel(
+    num_wheels: int,
+    tuning: VehicleTuning,
+    tri_verts: wp.array(dtype=wp.vec3),
+    tri_normals: wp.array(dtype=wp.vec3),
+    cell_x0: int,
+    cell_y0: int,
+    cell_w: int,
+    cell_h: int,
+    cell_offsets: wp.array(dtype=int),
+    cell_tris: wp.array(dtype=int),
+    cell_min_y: wp.array(dtype=float),
+    cell_max_y: wp.array(dtype=float),
+    active_in_decision: wp.array(dtype=int),
+    done_code: wp.array(dtype=int),
+    sub_full3d: wp.array(dtype=int),
+    pos: wp.array(dtype=wp.vec3),
+    vel: wp.array(dtype=wp.vec3),
+    right: wp.array(dtype=wp.vec3),
+    fwd: wp.array(dtype=wp.vec3),
+    up: wp.array(dtype=wp.vec3),
+    wheel_hit: wp.array2d(dtype=int),
+    wheel_avg_norm: wp.array(dtype=wp.vec3),
+    wheel_grounded: wp.array(dtype=int),
+    wheel_surf_code: wp.array(dtype=int),
+    num: wp.array2d(dtype=float),
+    flg: wp.array2d(dtype=int),
+):
+    """Static-only strict CSR variant: omits wp.mesh_query_ray (256B stack) and mesh_query_aabb (32KB smem)."""
+    e = wp.tid()
+    if active_in_decision[e] == 0 or done_code[e] != DONE_NONE or flg[F_FULL_PHYSICS_BYPASS, e] != 0:
+        return
+    if sub_full3d[e] != 0:
+        return
+
+    if wheel_grounded[e] != 0:
+        contacts = wheel_hit[0, e] + wheel_hit[1, e] + wheel_hit[2, e] + wheel_hit[3, e]
+        if contacts > 0 and contacts < 4:
+            p = pos[e]
+            r = right[e]
+            f = fwd[e]
+            u = up[e]
+            down2 = wp.vec3(0.0, -2.0, 0.0)
+            for w in range(num_wheels):
+                if wheel_hit[w, e] != 0:
+                    continue
+                ws = _wheel_side_sign(w)
+                fs = _wheel_fwd_sign(w)
+                ro = p + wp.vec3(
+                    ((r[0] * tuning.raw_half_width) * ws) * WIDTH_INSET,
+                    ((r[1] * tuning.raw_half_width) * ws) * WIDTH_INSET,
+                    ((r[2] * tuning.raw_half_width) * ws) * WIDTH_INSET,
+                )
+                ro = ro + wp.vec3(
+                    ((f[0] * tuning.raw_half_length) * fs) * WIDTH_INSET,
+                    ((f[1] * tuning.raw_half_length) * fs) * WIDTH_INSET,
+                    ((f[2] * tuning.raw_half_length) * fs) * WIDTH_INSET,
+                )
+                ro = ro + wp.vec3(u[0] * WHEEL_HEIGHT, u[1] * WHEEL_HEIGHT, u[2] * WHEEL_HEIGHT)
+                ro = wp.vec3(ro[0], ro[1] + 1.0, ro[2])
+                rh = query_static_ray_strict(
+                    tri_verts, tri_normals, cell_x0, cell_y0, cell_w, cell_h,
+                    cell_offsets, cell_tris, cell_min_y, cell_max_y,
+                    ro, down2, 0,
+                )
+                if int(rh[1]) >= 0:
+                    contacts += 1
+            if contacts == 4:
+                v = vel[e]
+                vel[e] = wp.vec3(v[0], v[1] + RESTORED_VY, v[2])
+
+    if flg[F_FORWARD_ONE_SHOT, e] != 0 and wheel_surf_code[e] == SURF_SLIP and num[N_DRIFT_B44, e] > 0.0:
+        tang = _cross_road_space(right[e], wheel_avg_norm[e])
+        v = vel[e]
+        mag = k_len(v)
+        vel[e] = wp.vec3(
+            v[0] * 0.5 + (tang[0] * mag) * 0.5,
+            v[1] * 0.5 + (tang[1] * mag) * 0.5,
+            v[2] * 0.5 + (tang[2] * mag) * 0.5,
+        )
+    flg[F_FORWARD_ONE_SHOT, e] = 0
+
+
+@wp.kernel
+def s3b_wheel_recovery_static_fast_kernel(
+    num_wheels: int,
+    tuning: VehicleTuning,
+    mesh_all_id: wp.uint64,
+    mesh_floor_id: wp.uint64,
+    has_floor: int,
+    floor_to_orig: wp.array(dtype=int),
+    active_in_decision: wp.array(dtype=int),
+    done_code: wp.array(dtype=int),
+    sub_full3d: wp.array(dtype=int),
+    pos: wp.array(dtype=wp.vec3),
+    vel: wp.array(dtype=wp.vec3),
+    right: wp.array(dtype=wp.vec3),
+    fwd: wp.array(dtype=wp.vec3),
+    up: wp.array(dtype=wp.vec3),
+    wheel_hit: wp.array2d(dtype=int),
+    wheel_avg_norm: wp.array(dtype=wp.vec3),
+    wheel_grounded: wp.array(dtype=int),
+    wheel_surf_code: wp.array(dtype=int),
+    num: wp.array2d(dtype=float),
+    flg: wp.array2d(dtype=int),
+):
+    """Static-only LBVH fast ray variant: omits CSR grid and mesh_query_aabb (32KB smem)."""
+    e = wp.tid()
+    if active_in_decision[e] == 0 or done_code[e] != DONE_NONE or flg[F_FULL_PHYSICS_BYPASS, e] != 0:
+        return
+    if sub_full3d[e] != 0:
+        return
+
+    if wheel_grounded[e] != 0:
+        contacts = wheel_hit[0, e] + wheel_hit[1, e] + wheel_hit[2, e] + wheel_hit[3, e]
+        if contacts > 0 and contacts < 4:
+            p = pos[e]
+            r = right[e]
+            f = fwd[e]
+            u = up[e]
+            down2 = wp.vec3(0.0, -2.0, 0.0)
+            for w in range(num_wheels):
+                if wheel_hit[w, e] != 0:
+                    continue
+                ws = _wheel_side_sign(w)
+                fs = _wheel_fwd_sign(w)
+                ro = p + wp.vec3(
+                    ((r[0] * tuning.raw_half_width) * ws) * WIDTH_INSET,
+                    ((r[1] * tuning.raw_half_width) * ws) * WIDTH_INSET,
+                    ((r[2] * tuning.raw_half_width) * ws) * WIDTH_INSET,
+                )
+                ro = ro + wp.vec3(
+                    ((f[0] * tuning.raw_half_length) * fs) * WIDTH_INSET,
+                    ((f[1] * tuning.raw_half_length) * fs) * WIDTH_INSET,
+                    ((f[2] * tuning.raw_half_length) * fs) * WIDTH_INSET,
+                )
+                ro = ro + wp.vec3(u[0] * WHEEL_HEIGHT, u[1] * WHEEL_HEIGHT, u[2] * WHEEL_HEIGHT)
+                ro = wp.vec3(ro[0], ro[1] + 1.0, ro[2])
+                rh = query_static_ray_fast(
+                    mesh_all_id, mesh_floor_id, has_floor, floor_to_orig,
+                    ro, down2, 0,
+                )
+                if int(rh[1]) >= 0:
+                    contacts += 1
+            if contacts == 4:
+                v = vel[e]
+                vel[e] = wp.vec3(v[0], v[1] + RESTORED_VY, v[2])
+
+    if flg[F_FORWARD_ONE_SHOT, e] != 0 and wheel_surf_code[e] == SURF_SLIP and num[N_DRIFT_B44, e] > 0.0:
+        tang = _cross_road_space(right[e], wheel_avg_norm[e])
+        v = vel[e]
+        mag = k_len(v)
+        vel[e] = wp.vec3(
+            v[0] * 0.5 + (tang[0] * mag) * 0.5,
+            v[1] * 0.5 + (tang[1] * mag) * 0.5,
+            v[2] * 0.5 + (tang[2] * mag) * 0.5,
+        )
+    flg[F_FORWARD_ONE_SHOT, e] = 0
+
 
 @wp.kernel
 def s3b_wheel_recovery_and_slip_kernel(
@@ -1414,35 +1935,85 @@ def launch_substeps(state: WarpSimState, tick_ms: int = 16, stream=None) -> None
         )
         if has_spec:
             launch_special_road(state, stream=stream)
-        wp.launch(
-            s1b_wheels_kernel,
-            dim=state.B,
-            block_dim=64,
-            inputs=[
-                4, state.tuning, has_obs, sc.physics_ray_mode,
-                sc.mesh_all.id, sc.mesh_floor.id, sc.has_floor, sc.wp_floor_to_orig,
-                sc.wp_verts, sc.tri_normals, sc.tri_aux, sc.tri_surface_code, sc.tri_road_factor,
-                sc.tri_rail_id, sc.tri_road_cmd_kind, sc.tri_road_cmd_params,
-                sc.cell_x0, sc.cell_y0, sc.cell_w, sc.cell_h,
-                sc.cell_offsets, sc.cell_tris, sc.cell_min_y, sc.cell_max_y,
-                state.obs_active_count, state.obs_active_anim, sc.anim_mesh_start, sc.anim_mesh_count,
-                sc.obs_mesh_ids, sc.obs_mesh_tri_off, sc.obs_mesh_tri_cnt, sc.obs_mesh_node_idx,
-                sc.obs_local_verts, state.obs_snap_mat, state.obs_snap_inv_mat,
-                state.obs_snap_norm, state.obs_snap_motion,
-                state.active_in_decision, state.done_code,
-                state.pos, state.vel, state.right, state.fwd, state.up,
-                state.staged_f, state.staged_t, state.sub_force, state.sub_torque,
-                state.sub_full3d, state.vis_scale_a,
-                state.wheel_hit, state.wheel_comp, state.wheel_delta, state.wheel_norm,
-                state.wheel_avg_norm, state.wheel_surf_vel, state.wheel_aux,
-                state.wheel_grounded, state.wheel_obs_hit, state.wheel_surf_code,
-                state.wheel_road_factor, state.wheel_rail_id, state.wheel_cmd_kind, state.wheel_cmd_params,
-                state.num, state.i32, state.flg,
-                state.rail_rel_0, state.rail_rel_1, state.rail_rel_2,
-            ],
-            device=state.device,
-            stream=stream,
-        )
+        if has_obs == 0 and sc.physics_ray_mode != 0:
+            wp.launch(
+                s1b_wheels_static_strict_kernel,
+                dim=state.B,
+                block_dim=64,
+                inputs=[
+                    4, state.tuning,
+                    sc.wp_verts, sc.tri_normals, sc.tri_aux, sc.tri_surface_code, sc.tri_road_factor,
+                    sc.tri_rail_id, sc.tri_road_cmd_kind, sc.tri_road_cmd_params,
+                    sc.cell_x0, sc.cell_y0, sc.cell_w, sc.cell_h,
+                    sc.cell_offsets, sc.cell_tris, sc.cell_min_y, sc.cell_max_y,
+                    state.active_in_decision, state.done_code,
+                    state.pos, state.vel, state.right, state.fwd, state.up,
+                    state.staged_f, state.staged_t, state.sub_force, state.sub_torque,
+                    state.sub_full3d, state.vis_scale_a,
+                    state.wheel_hit, state.wheel_comp, state.wheel_delta, state.wheel_norm,
+                    state.wheel_avg_norm, state.wheel_surf_vel, state.wheel_aux,
+                    state.wheel_grounded, state.wheel_obs_hit, state.wheel_surf_code,
+                    state.wheel_road_factor, state.wheel_rail_id, state.wheel_cmd_kind, state.wheel_cmd_params,
+                    state.num, state.i32, state.flg,
+                    state.rail_rel_0, state.rail_rel_1, state.rail_rel_2,
+                ],
+                device=state.device,
+                stream=stream,
+            )
+        elif has_obs == 0:
+            wp.launch(
+                s1b_wheels_static_fast_kernel,
+                dim=state.B,
+                block_dim=64,
+                inputs=[
+                    4, state.tuning,
+                    sc.mesh_all.id, sc.mesh_floor.id, sc.has_floor, sc.wp_floor_to_orig,
+                    sc.tri_normals, sc.tri_aux, sc.tri_surface_code, sc.tri_road_factor,
+                    sc.tri_rail_id, sc.tri_road_cmd_kind, sc.tri_road_cmd_params,
+                    state.active_in_decision, state.done_code,
+                    state.pos, state.vel, state.right, state.fwd, state.up,
+                    state.staged_f, state.staged_t, state.sub_force, state.sub_torque,
+                    state.sub_full3d, state.vis_scale_a,
+                    state.wheel_hit, state.wheel_comp, state.wheel_delta, state.wheel_norm,
+                    state.wheel_avg_norm, state.wheel_surf_vel, state.wheel_aux,
+                    state.wheel_grounded, state.wheel_obs_hit, state.wheel_surf_code,
+                    state.wheel_road_factor, state.wheel_rail_id, state.wheel_cmd_kind, state.wheel_cmd_params,
+                    state.num, state.i32, state.flg,
+                    state.rail_rel_0, state.rail_rel_1, state.rail_rel_2,
+                ],
+                device=state.device,
+                stream=stream,
+            )
+        else:
+            wp.launch(
+                s1b_wheels_kernel,
+                dim=state.B,
+                block_dim=64,
+                inputs=[
+                    4, state.tuning, has_obs, sc.physics_ray_mode,
+                    sc.mesh_all.id, sc.mesh_floor.id, sc.has_floor, sc.wp_floor_to_orig,
+                    sc.wp_verts, sc.tri_normals, sc.tri_aux, sc.tri_surface_code, sc.tri_road_factor,
+                    sc.tri_rail_id, sc.tri_road_cmd_kind, sc.tri_road_cmd_params,
+                    sc.cell_x0, sc.cell_y0, sc.cell_w, sc.cell_h,
+                    sc.cell_offsets, sc.cell_tris, sc.cell_min_y, sc.cell_max_y,
+                    state.obs_active_count, state.obs_active_anim, sc.anim_mesh_start, sc.anim_mesh_count,
+                    sc.obs_mesh_ids, sc.obs_mesh_tri_off, sc.obs_mesh_tri_cnt, sc.obs_mesh_node_idx,
+                    sc.obs_local_verts, state.obs_snap_mat, state.obs_snap_inv_mat,
+                    state.obs_snap_norm, state.obs_snap_motion,
+                    state.active_in_decision, state.done_code,
+                    state.pos, state.vel, state.right, state.fwd, state.up,
+                    state.staged_f, state.staged_t, state.sub_force, state.sub_torque,
+                    state.sub_full3d, state.vis_scale_a,
+                    state.wheel_hit, state.wheel_comp, state.wheel_delta, state.wheel_norm,
+                    state.wheel_avg_norm, state.wheel_surf_vel, state.wheel_aux,
+                    state.wheel_grounded, state.wheel_obs_hit, state.wheel_surf_code,
+                    state.wheel_road_factor, state.wheel_rail_id, state.wheel_cmd_kind, state.wheel_cmd_params,
+                    state.num, state.i32, state.flg,
+                    state.rail_rel_0, state.rail_rel_1, state.rail_rel_2,
+                ],
+                device=state.device,
+                stream=stream,
+            )
         if has_rails:
             launch_rail_dynamics(state, sec, stream=stream)
         wp.launch(
@@ -1486,29 +2057,64 @@ def launch_substeps(state: WarpSimState, tick_ms: int = 16, stream=None) -> None
             launch_obstacle_obb(state, sec, stream=stream)
         if has_rails:
             launch_rail_transitions(state, sec, high_hit_only=1, stream=stream)
-        wp.launch(
-            s3b_wheel_recovery_and_slip_kernel,
-            dim=state.B,
-            block_dim=64,
-            inputs=[
-                4, state.tuning, has_obs, sc.physics_ray_mode,
-                sc.mesh_all.id, sc.mesh_floor.id, sc.has_floor, sc.wp_floor_to_orig,
-                sc.wp_verts, sc.tri_normals, sc.tri_aux, sc.tri_surface_code, sc.tri_road_factor,
-                sc.tri_rail_id, sc.tri_road_cmd_kind, sc.tri_road_cmd_params,
-                sc.cell_x0, sc.cell_y0, sc.cell_w, sc.cell_h,
-                sc.cell_offsets, sc.cell_tris, sc.cell_min_y, sc.cell_max_y,
-                state.obs_active_count, state.obs_active_anim, sc.anim_mesh_start, sc.anim_mesh_count,
-                sc.obs_mesh_ids, sc.obs_mesh_tri_off, sc.obs_mesh_tri_cnt, sc.obs_mesh_node_idx,
-                sc.obs_local_verts, state.obs_snap_mat, state.obs_snap_inv_mat,
-                state.obs_snap_norm, state.obs_snap_motion,
-                state.active_in_decision, state.done_code, state.sub_full3d,
-                state.pos, state.vel, state.right, state.fwd, state.up,
-                state.wheel_hit, state.wheel_avg_norm, state.wheel_grounded, state.wheel_surf_code,
-                state.num, state.flg,
-            ],
-            device=state.device,
-            stream=stream,
-        )
+        if has_obs == 0 and sc.physics_ray_mode != 0:
+            wp.launch(
+                s3b_wheel_recovery_static_strict_kernel,
+                dim=state.B,
+                block_dim=64,
+                inputs=[
+                    4, state.tuning,
+                    sc.wp_verts, sc.tri_normals,
+                    sc.cell_x0, sc.cell_y0, sc.cell_w, sc.cell_h,
+                    sc.cell_offsets, sc.cell_tris, sc.cell_min_y, sc.cell_max_y,
+                    state.active_in_decision, state.done_code, state.sub_full3d,
+                    state.pos, state.vel, state.right, state.fwd, state.up,
+                    state.wheel_hit, state.wheel_avg_norm, state.wheel_grounded, state.wheel_surf_code,
+                    state.num, state.flg,
+                ],
+                device=state.device,
+                stream=stream,
+            )
+        elif has_obs == 0:
+            wp.launch(
+                s3b_wheel_recovery_static_fast_kernel,
+                dim=state.B,
+                block_dim=64,
+                inputs=[
+                    4, state.tuning,
+                    sc.mesh_all.id, sc.mesh_floor.id, sc.has_floor, sc.wp_floor_to_orig,
+                    state.active_in_decision, state.done_code, state.sub_full3d,
+                    state.pos, state.vel, state.right, state.fwd, state.up,
+                    state.wheel_hit, state.wheel_avg_norm, state.wheel_grounded, state.wheel_surf_code,
+                    state.num, state.flg,
+                ],
+                device=state.device,
+                stream=stream,
+            )
+        else:
+            wp.launch(
+                s3b_wheel_recovery_and_slip_kernel,
+                dim=state.B,
+                block_dim=64,
+                inputs=[
+                    4, state.tuning, has_obs, sc.physics_ray_mode,
+                    sc.mesh_all.id, sc.mesh_floor.id, sc.has_floor, sc.wp_floor_to_orig,
+                    sc.wp_verts, sc.tri_normals, sc.tri_aux, sc.tri_surface_code, sc.tri_road_factor,
+                    sc.tri_rail_id, sc.tri_road_cmd_kind, sc.tri_road_cmd_params,
+                    sc.cell_x0, sc.cell_y0, sc.cell_w, sc.cell_h,
+                    sc.cell_offsets, sc.cell_tris, sc.cell_min_y, sc.cell_max_y,
+                    state.obs_active_count, state.obs_active_anim, sc.anim_mesh_start, sc.anim_mesh_count,
+                    sc.obs_mesh_ids, sc.obs_mesh_tri_off, sc.obs_mesh_tri_cnt, sc.obs_mesh_node_idx,
+                    sc.obs_local_verts, state.obs_snap_mat, state.obs_snap_inv_mat,
+                    state.obs_snap_norm, state.obs_snap_motion,
+                    state.active_in_decision, state.done_code, state.sub_full3d,
+                    state.pos, state.vel, state.right, state.fwd, state.up,
+                    state.wheel_hit, state.wheel_avg_norm, state.wheel_grounded, state.wheel_surf_code,
+                    state.num, state.flg,
+                ],
+                device=state.device,
+                stream=stream,
+            )
         wp.launch(
             s4_orientation_and_post_substep_kernel,
             dim=state.B,
