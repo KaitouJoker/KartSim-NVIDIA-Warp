@@ -8,6 +8,7 @@ Implements:
 from __future__ import annotations
 
 import math
+import sys
 from typing import Sequence
 
 import torch
@@ -20,6 +21,31 @@ except ImportError:
     _wp = None
 _wp_norm_ready = False
 _wp_norm_disabled = False
+_wp_norm_verified_ops: set[str] = set()
+_WP_FIRST_LAUNCH_ERRORS = (RuntimeError, TypeError, AttributeError, ValueError)
+_WP_FAILED = object()
+
+
+def _disable_wp_norm(op: str, exc: BaseException) -> None:
+    global _wp_norm_disabled
+    if not _wp_norm_disabled:
+        _wp_norm_disabled = True
+        print(
+            f"[resmlp_model] Warp disabled at {op}; falling back to PyTorch ({type(exc).__name__}: {exc})",
+            file=sys.stderr,
+        )
+
+
+def _wp_call_first(op: str, fn, *args):
+    try:
+        out = fn(*args)
+        _wp_norm_verified_ops.add(op)
+        return out
+    except torch.OutOfMemoryError:
+        raise
+    except _WP_FIRST_LAUNCH_ERRORS as exc:
+        _disable_wp_norm(op, exc)
+        return _WP_FAILED
 
 
 def _ensure_wp_norm() -> bool:
@@ -32,8 +58,8 @@ def _ensure_wp_norm() -> bool:
         _wp.init()
         _wp_norm_ready = True
         return True
-    except Exception:
-        _wp_norm_disabled = True
+    except Exception as exc:
+        _disable_wp_norm("init", exc)
         return False
 
 from action_space import HEADS
@@ -1854,6 +1880,8 @@ def _fast_layer_norm_bf16out(x: torch.Tensor, norm: nn.LayerNorm) -> torch.Tenso
         and int(x.shape[-1]) <= 512
         and norm.weight is not None
         and norm.bias is not None
+        and norm.weight.device == x.device
+        and norm.bias.device == x.device
         and torch.is_autocast_enabled("cuda")
         and torch.get_autocast_dtype("cuda") == torch.bfloat16
         and _ensure_wp_norm()
@@ -1877,32 +1905,42 @@ def _fast_layer_norm_bf16out(x: torch.Tensor, norm: nn.LayerNorm) -> torch.Tenso
             grps = 4
             bdim = grps * 64
             grid = max(1, (N + grps - 1) // grps)
-            x_v = _as_wp_u16_view(x_2d)
-            _wp.launch(
-                _add_ln_bf16out_fwd_vec8_kernel,
-                dim=grid * bdim,
-                block_dim=bdim,
-                inputs=[
-                    x_v,
-                    x_v,
-                    _wp.from_torch(w_f, requires_grad=False),
-                    _wp.from_torch(b_f, requires_grad=False),
-                    _as_wp_u16_view(y_2d),
-                    _as_wp_u16_view(y_2d),
-                    _wp.from_torch(dummy_s, requires_grad=False),
-                    _wp.from_torch(dummy_s, requires_grad=False),
-                    N,
-                    F_dim,
-                    float(norm.eps),
-                    0,
-                    0,
-                    0,
-                ],
-                device=f"cuda:{dev.index or 0}",
-                stream=_wp.stream_from_torch(torch.cuda.current_stream(dev)),
-            )
-            return y_2d.view(orig_shape)
-        return _LayerNormBF16OutFn.apply(x, norm.weight, norm.bias, norm.eps)
+            def _run_ln_nograd() -> torch.Tensor:
+                x_v = _as_wp_u16_view(x_2d)
+                _wp.launch(
+                    _add_ln_bf16out_fwd_vec8_kernel,
+                    dim=grid * bdim,
+                    block_dim=bdim,
+                    inputs=[
+                        x_v,
+                        x_v,
+                        _wp.from_torch(w_f, requires_grad=False),
+                        _wp.from_torch(b_f, requires_grad=False),
+                        _as_wp_u16_view(y_2d),
+                        _as_wp_u16_view(y_2d),
+                        _wp.from_torch(dummy_s, requires_grad=False),
+                        _wp.from_torch(dummy_s, requires_grad=False),
+                        N,
+                        F_dim,
+                        float(norm.eps),
+                        0,
+                        0,
+                        0,
+                    ],
+                    device=f"cuda:{dev.index or 0}",
+                    stream=_wp.stream_from_torch(torch.cuda.current_stream(dev)),
+                )
+                return y_2d.view(orig_shape)
+
+            if "ln_nograd_vec8" in _wp_norm_verified_ops:
+                return _run_ln_nograd()
+            out = _wp_call_first("ln_nograd_vec8", _run_ln_nograd)
+            return norm(x) if out is _WP_FAILED else out
+        if "ln_autograd" in _wp_norm_verified_ops:
+            return _LayerNormBF16OutFn.apply(x, norm.weight, norm.bias, norm.eps)
+        out = _wp_call_first("ln_autograd", _LayerNormBF16OutFn.apply, x, norm.weight, norm.bias, norm.eps)
+        if out is not _WP_FAILED:
+            return out
     return norm(x)
 
 
@@ -2010,6 +2048,8 @@ def _fast_linear_bias_silu(x: torch.Tensor, fc: nn.Linear, act: nn.Module) -> to
         and x.numel() > 0
         and x.dtype == torch.bfloat16
         and fc.bias is not None
+        and fc.weight.device == x.device
+        and fc.bias.device == x.device
         and (fc.bias.requires_grad or x.requires_grad or fc.weight.requires_grad)
         and out_f <= 512
         and (out_f & 63) == 0
@@ -2022,7 +2062,11 @@ def _fast_linear_bias_silu(x: torch.Tensor, fc: nn.Linear, act: nn.Module) -> to
     ):
         mm = F.linear(x, fc.weight, None)
         if mm.dtype == torch.bfloat16 and (mm.data_ptr() & 15) == 0:
-            return _BiasSiLUFn.apply(mm, fc.bias)
+            if "bias_silu" in _wp_norm_verified_ops:
+                return _BiasSiLUFn.apply(mm, fc.bias)
+            out = _wp_call_first("bias_silu", _BiasSiLUFn.apply, mm, fc.bias)
+            if out is not _WP_FAILED:
+                return out
         return act(mm + fc.bias)
     return act(fc(x))
 
@@ -2037,13 +2081,15 @@ def _fast_add_layer_norm_bf16out(
     """Fused (a + b, LayerNorm(a + b)) under CUDA bf16 autocast; exact fallback otherwise."""
     if (
         a.is_cuda
-        and b.is_cuda
+        and b.device == a.device
         and a.numel() > 0
         and a.shape == b.shape
         and _can_wp_vec8_bf16(a, int(a.shape[-1]))
         and _can_wp_vec8_bf16(b, int(b.shape[-1]))
         and norm.weight is not None
         and norm.bias is not None
+        and norm.weight.device == a.device
+        and norm.bias.device == a.device
         and torch.is_autocast_enabled("cuda")
         and torch.get_autocast_dtype("cuda") == torch.bfloat16
         and _ensure_wp_norm()
@@ -2069,32 +2115,43 @@ def _fast_add_layer_norm_bf16out(
             grps = 4
             bdim = grps * 64
             grid = max(1, (N + grps - 1) // grps)
-            _wp.launch(
-                _add_ln_bf16out_fwd_vec8_kernel,
-                dim=grid * bdim,
-                block_dim=bdim,
-                inputs=[
-                    _as_wp_u16_view(a_2d),
-                    _as_wp_u16_view(b_2d),
-                    _wp.from_torch(w_f, requires_grad=False),
-                    _wp.from_torch(b_f, requires_grad=False),
-                    _as_wp_u16_view(sum_2d),
-                    _as_wp_u16_view(y_2d),
-                    _wp.from_torch(dummy_s, requires_grad=False),
-                    _wp.from_torch(dummy_s, requires_grad=False),
-                    N,
-                    F_dim,
-                    float(norm.eps),
-                    1,
-                    1 if need_sum else 0,
-                    0,
-                ],
-                device=f"cuda:{dev.index or 0}",
-                stream=_wp.stream_from_torch(torch.cuda.current_stream(dev)),
-            )
-            return (sum_2d.view(orig_shape) if need_sum else None), y_2d.view(orig_shape)
-        if a.is_contiguous() and b.is_contiguous():
-            return _AddLayerNormBF16OutFn.apply(a, b, norm.weight, norm.bias, norm.eps)
+            def _run_add_ln_nograd():
+                _wp.launch(
+                    _add_ln_bf16out_fwd_vec8_kernel,
+                    dim=grid * bdim,
+                    block_dim=bdim,
+                    inputs=[
+                        _as_wp_u16_view(a_2d),
+                        _as_wp_u16_view(b_2d),
+                        _wp.from_torch(w_f, requires_grad=False),
+                        _wp.from_torch(b_f, requires_grad=False),
+                        _as_wp_u16_view(sum_2d),
+                        _as_wp_u16_view(y_2d),
+                        _wp.from_torch(dummy_s, requires_grad=False),
+                        _wp.from_torch(dummy_s, requires_grad=False),
+                        N,
+                        F_dim,
+                        float(norm.eps),
+                        1,
+                        1 if need_sum else 0,
+                        0,
+                    ],
+                    device=f"cuda:{dev.index or 0}",
+                    stream=_wp.stream_from_torch(torch.cuda.current_stream(dev)),
+                )
+                return (sum_2d.view(orig_shape) if need_sum else None), y_2d.view(orig_shape)
+
+            if "add_ln_nograd" in _wp_norm_verified_ops:
+                return _run_add_ln_nograd()
+            out = _wp_call_first("add_ln_nograd", _run_add_ln_nograd)
+            if out is not _WP_FAILED:
+                return out
+        elif a.is_contiguous() and b.is_contiguous():
+            if "add_ln_autograd" in _wp_norm_verified_ops:
+                return _AddLayerNormBF16OutFn.apply(a, b, norm.weight, norm.bias, norm.eps)
+            out = _wp_call_first("add_ln_autograd", _AddLayerNormBF16OutFn.apply, a, b, norm.weight, norm.bias, norm.eps)
+            if out is not _WP_FAILED:
+                return out
     s = a + b
     return (s if need_sum else None), _fast_layer_norm_bf16out(s, norm)
 
@@ -2395,14 +2452,18 @@ def _multihead_logp_entropy(
         and logits.ndim == 2
         and logits.shape[0] > 0
         and logits.dtype in (torch.bfloat16, torch.float32)
-        and action.is_cuda
+        and action.device == logits.device
         and action.ndim == 2
         and action.dtype in (torch.int64, torch.int32)
         and len(heads) == 5
         and list(heads) == [4, 3, 2, 2, 2]
         and _ensure_wp_norm()
     ):
-        return _MultiHeadLogpEntFn.apply(logits, action)
+        if "mh_logp_ent" in _wp_norm_verified_ops:
+            return _MultiHeadLogpEntFn.apply(logits, action)
+        out = _wp_call_first("mh_logp_ent", _MultiHeadLogpEntFn.apply, logits, action)
+        if out is not _WP_FAILED:
+            return out
     parts = logits.split(list(heads), dim=-1)
     logps = [torch.log_softmax(p.float(), dim=-1) for p in parts]
     logp = sum(lp.gather(-1, action[:, i : i + 1]).squeeze(-1) for i, lp in enumerate(logps))
@@ -2563,73 +2624,76 @@ class ResMlpPolicy(nn.Module):
         if n_rows == 0:
             return
         feat_dim = int(x_flat.shape[-1])
-        global _wp_norm_ready, _wp_norm_disabled
         use_wp = (
-            _wp is not None
-            and not _wp_norm_disabled
-            and x_flat.is_cuda
+            x_flat.is_cuda
             and x_flat.dtype == torch.float32
             and feat_dim <= 128
             and self.obs_mean.is_cuda
+            and self.obs_mean.device == x_flat.device
+            and self.obs_var.device == x_flat.device
+            and self.obs_count.device == x_flat.device
             and self.obs_mean.dtype == torch.float32
             and self.obs_var.dtype == torch.float32
             and self.obs_count.dtype == torch.float32
             and self.obs_mean.is_contiguous()
             and self.obs_var.is_contiguous()
+            and self.obs_count.is_contiguous()
+            and _ensure_wp_norm()
         )
-        if use_wp and not _wp_norm_ready:
-            try:
-                _wp.init()
-                _wp_norm_ready = True
-            except Exception:
-                _wp_norm_disabled = True
-                use_wp = False
         if use_wp:
             with torch.no_grad():
                 dev = x_flat.device
                 wp_dev = f"cuda:{dev.index or 0}"
-                wp_stream = _wp.stream_from_torch(torch.cuda.current_stream(dev))
                 bdim = 96 if feat_dim <= 96 else 128
                 grid = min(1024, max(1, (n_rows + 255) // 256))
                 part_mean = torch.empty(grid * feat_dim, dtype=torch.float64, device=dev)
                 part_m2 = torch.empty(grid * feat_dim, dtype=torch.float64, device=dev)
                 part_cnt = torch.empty(grid, dtype=torch.float64, device=dev)
-                _wp.launch(
-                    _norm_pass1_kernel,
-                    dim=grid * bdim,
-                    block_dim=bdim,
-                    inputs=[
-                        _wp.from_torch(x_flat, requires_grad=False),
-                        n_rows,
-                        feat_dim,
-                        int(x_flat.stride(0)),
-                        int(x_flat.stride(1)),
-                        _wp.from_torch(part_mean, requires_grad=False),
-                        _wp.from_torch(part_m2, requires_grad=False),
-                        _wp.from_torch(part_cnt, requires_grad=False),
-                    ],
-                    device=wp_dev,
-                    stream=wp_stream,
-                )
-                _wp.launch(
-                    _norm_combine_kernel,
-                    dim=bdim,
-                    block_dim=bdim,
-                    inputs=[
-                        grid,
-                        feat_dim,
-                        _wp.from_torch(part_mean, requires_grad=False),
-                        _wp.from_torch(part_m2, requires_grad=False),
-                        _wp.from_torch(part_cnt, requires_grad=False),
-                        _wp.from_torch(self.obs_mean, requires_grad=False),
-                        _wp.from_torch(self.obs_var, requires_grad=False),
-                        _wp.from_torch(self.obs_count.reshape(1), requires_grad=False),
-                    ],
-                    device=wp_dev,
-                    stream=wp_stream,
-                )
-            self._obs_inv_std = None
-            return
+
+                def _launch_update_norm() -> None:
+                    wp_stream = _wp.stream_from_torch(torch.cuda.current_stream(dev))
+                    _wp.launch(
+                        _norm_pass1_kernel,
+                        dim=grid * bdim,
+                        block_dim=bdim,
+                        inputs=[
+                            _wp.from_torch(x_flat, requires_grad=False),
+                            n_rows,
+                            feat_dim,
+                            int(x_flat.stride(0)),
+                            int(x_flat.stride(1)),
+                            _wp.from_torch(part_mean, requires_grad=False),
+                            _wp.from_torch(part_m2, requires_grad=False),
+                            _wp.from_torch(part_cnt, requires_grad=False),
+                        ],
+                        device=wp_dev,
+                        stream=wp_stream,
+                    )
+                    _wp.launch(
+                        _norm_combine_kernel,
+                        dim=bdim,
+                        block_dim=bdim,
+                        inputs=[
+                            grid,
+                            feat_dim,
+                            _wp.from_torch(part_mean, requires_grad=False),
+                            _wp.from_torch(part_m2, requires_grad=False),
+                            _wp.from_torch(part_cnt, requires_grad=False),
+                            _wp.from_torch(self.obs_mean, requires_grad=False),
+                            _wp.from_torch(self.obs_var, requires_grad=False),
+                            _wp.from_torch(self.obs_count.reshape(1), requires_grad=False),
+                        ],
+                        device=wp_dev,
+                        stream=wp_stream,
+                    )
+
+                if "norm_update" in _wp_norm_verified_ops:
+                    _launch_update_norm()
+                    self._obs_inv_std = None
+                    return
+                if _wp_call_first("norm_update", _launch_update_norm) is not _WP_FAILED:
+                    self._obs_inv_std = None
+                    return
         # CPU / non-float32 / wide-feature fallback: chunk over dim 0 to avoid full-tensor
         # torch.isfinite temp spikes, accumulating moments in float64 via Chan's update.
         stats = self.compute_norm_batch_stats(x_flat)
@@ -2659,7 +2723,6 @@ class ResMlpPolicy(nn.Module):
             with torch.no_grad():
                 dev = x_flat.device
                 wp_dev = f"cuda:{dev.index or 0}"
-                wp_stream = _wp.stream_from_torch(torch.cuda.current_stream(dev))
                 bdim = 96 if feat_dim <= 96 else 128
                 grid = min(1024, max(1, (n_rows + 255) // 256))
                 part_mean = torch.empty(grid * feat_dim, dtype=torch.float64, device=dev)
@@ -2668,41 +2731,49 @@ class ResMlpPolicy(nn.Module):
                 out_mean = torch.empty(feat_dim, dtype=torch.float32, device=dev)
                 out_var = torch.empty(feat_dim, dtype=torch.float32, device=dev)
                 out_cnt = torch.empty(1, dtype=torch.float64, device=dev)
-                _wp.launch(
-                    _norm_pass1_kernel,
-                    dim=grid * bdim,
-                    block_dim=bdim,
-                    inputs=[
-                        _wp.from_torch(x_flat, requires_grad=False),
-                        n_rows,
-                        feat_dim,
-                        int(x_flat.stride(0)),
-                        int(x_flat.stride(1)),
-                        _wp.from_torch(part_mean, requires_grad=False),
-                        _wp.from_torch(part_m2, requires_grad=False),
-                        _wp.from_torch(part_cnt, requires_grad=False),
-                    ],
-                    device=wp_dev,
-                    stream=wp_stream,
-                )
-                _wp.launch(
-                    _norm_stats_only_kernel,
-                    dim=bdim,
-                    block_dim=bdim,
-                    inputs=[
-                        grid,
-                        feat_dim,
-                        _wp.from_torch(part_mean, requires_grad=False),
-                        _wp.from_torch(part_m2, requires_grad=False),
-                        _wp.from_torch(part_cnt, requires_grad=False),
-                        _wp.from_torch(out_mean, requires_grad=False),
-                        _wp.from_torch(out_var, requires_grad=False),
-                        _wp.from_torch(out_cnt, requires_grad=False),
-                    ],
-                    device=wp_dev,
-                    stream=wp_stream,
-                )
-                return out_mean, out_var, out_cnt
+
+                def _launch_norm_stats() -> None:
+                    wp_stream = _wp.stream_from_torch(torch.cuda.current_stream(dev))
+                    _wp.launch(
+                        _norm_pass1_kernel,
+                        dim=grid * bdim,
+                        block_dim=bdim,
+                        inputs=[
+                            _wp.from_torch(x_flat, requires_grad=False),
+                            n_rows,
+                            feat_dim,
+                            int(x_flat.stride(0)),
+                            int(x_flat.stride(1)),
+                            _wp.from_torch(part_mean, requires_grad=False),
+                            _wp.from_torch(part_m2, requires_grad=False),
+                            _wp.from_torch(part_cnt, requires_grad=False),
+                        ],
+                        device=wp_dev,
+                        stream=wp_stream,
+                    )
+                    _wp.launch(
+                        _norm_stats_only_kernel,
+                        dim=bdim,
+                        block_dim=bdim,
+                        inputs=[
+                            grid,
+                            feat_dim,
+                            _wp.from_torch(part_mean, requires_grad=False),
+                            _wp.from_torch(part_m2, requires_grad=False),
+                            _wp.from_torch(part_cnt, requires_grad=False),
+                            _wp.from_torch(out_mean, requires_grad=False),
+                            _wp.from_torch(out_var, requires_grad=False),
+                            _wp.from_torch(out_cnt, requires_grad=False),
+                        ],
+                        device=wp_dev,
+                        stream=wp_stream,
+                    )
+
+                if "norm_stats" in _wp_norm_verified_ops:
+                    _launch_norm_stats()
+                    return out_mean, out_var, out_cnt
+                if _wp_call_first("norm_stats", _launch_norm_stats) is not _WP_FAILED:
+                    return out_mean, out_var, out_cnt
         chunk_size = 262144
         with torch.no_grad():
             b_mean = torch.zeros(feat_dim, dtype=torch.float64, device=x_flat.device)
@@ -2749,45 +2820,55 @@ class ResMlpPolicy(nn.Module):
         mean, var, cnt = stats
         feat_dim = int(self.norm_dim)
         use_wp = (
-            mean.is_cuda
-            and var.is_cuda
-            and cnt.is_cuda
+            self.obs_mean.is_cuda
+            and mean.device == self.obs_mean.device
+            and var.device == self.obs_mean.device
+            and cnt.device == self.obs_mean.device
+            and self.obs_var.device == self.obs_mean.device
+            and self.obs_count.device == self.obs_mean.device
             and mean.dtype == torch.float32
             and var.dtype == torch.float32
             and cnt.dtype == torch.float64
             and feat_dim <= 128
-            and self.obs_mean.is_cuda
             and self.obs_mean.dtype == torch.float32
             and self.obs_var.dtype == torch.float32
             and self.obs_count.dtype == torch.float32
             and self.obs_mean.is_contiguous()
             and self.obs_var.is_contiguous()
+            and self.obs_count.is_contiguous()
             and _ensure_wp_norm()
         )
         if use_wp:
             with torch.no_grad():
                 dev = self.obs_mean.device
                 wp_dev = f"cuda:{dev.index or 0}"
-                wp_stream = _wp.stream_from_torch(torch.cuda.current_stream(dev))
                 bdim = 96 if feat_dim <= 96 else 128
-                _wp.launch(
-                    _norm_merge_stats_kernel,
-                    dim=bdim,
-                    block_dim=bdim,
-                    inputs=[
-                        feat_dim,
-                        _wp.from_torch(mean.contiguous(), requires_grad=False),
-                        _wp.from_torch(var.contiguous(), requires_grad=False),
-                        _wp.from_torch(cnt.reshape(1).contiguous(), requires_grad=False),
-                        _wp.from_torch(self.obs_mean, requires_grad=False),
-                        _wp.from_torch(self.obs_var, requires_grad=False),
-                        _wp.from_torch(self.obs_count.reshape(1), requires_grad=False),
-                    ],
-                    device=wp_dev,
-                    stream=wp_stream,
-                )
-            self._obs_inv_std = None
-            return
+                def _launch_norm_commit() -> None:
+                    wp_stream = _wp.stream_from_torch(torch.cuda.current_stream(dev))
+                    _wp.launch(
+                        _norm_merge_stats_kernel,
+                        dim=bdim,
+                        block_dim=bdim,
+                        inputs=[
+                            feat_dim,
+                            _wp.from_torch(mean.contiguous(), requires_grad=False),
+                            _wp.from_torch(var.contiguous(), requires_grad=False),
+                            _wp.from_torch(cnt.reshape(1).contiguous(), requires_grad=False),
+                            _wp.from_torch(self.obs_mean, requires_grad=False),
+                            _wp.from_torch(self.obs_var, requires_grad=False),
+                            _wp.from_torch(self.obs_count.reshape(1), requires_grad=False),
+                        ],
+                        device=wp_dev,
+                        stream=wp_stream,
+                    )
+
+                if "norm_commit" in _wp_norm_verified_ops:
+                    _launch_norm_commit()
+                    self._obs_inv_std = None
+                    return
+                if _wp_call_first("norm_commit", _launch_norm_commit) is not _WP_FAILED:
+                    self._obs_inv_std = None
+                    return
         with torch.no_grad():
             b_count = float(cnt.detach().reshape(-1)[0].item())
             if b_count <= 0.0:
@@ -2930,7 +3011,19 @@ class ResMlpPolicy(nn.Module):
                 self.critic_bins >= 16
                 and self.critic_bins <= 1024
                 and sigma_ratio <= 1.0
+                and targets.is_cuda
                 and targets.dtype == torch.float32
+                and (
+                    not is_pop
+                    or (
+                        self.critic_popart_mean.device == targets.device
+                        and self.critic_popart_std.device == targets.device
+                        and self.critic_popart_mean.dtype == torch.float32
+                        and self.critic_popart_std.dtype == torch.float32
+                        and self.critic_popart_mean.is_contiguous()
+                        and self.critic_popart_std.is_contiguous()
+                    )
+                )
                 and _ensure_wp_norm()
             )
             half_band = 6 if sigma_ratio <= 0.75 else 9
@@ -2938,9 +3031,8 @@ class ResMlpPolicy(nn.Module):
                 v_s, v_l = raw_out
                 if (
                     can_banded
-                    and v_s.is_cuda
-                    and v_l.is_cuda
-                    and targets.is_cuda
+                    and v_s.device == targets.device
+                    and v_l.device == targets.device
                     and v_s.ndim == 2
                     and v_l.ndim == 2
                     and v_s.shape[0] > 0
@@ -2952,15 +3044,22 @@ class ResMlpPolicy(nn.Module):
                     t_2d = targets.reshape(-1, 2).contiguous()
                     mu_b = self.critic_popart_mean if is_pop else None
                     sd_b = self.critic_popart_std if is_pop else None
-                    ls = _HLGaussBandedCEFn.apply(
-                        v_sc, t_2d, mu_b, sd_b, self.critic_bins, 0, 2, 0, 0,
-                        vmin, vmax, dw, inv_denom, half_band, self.critic_bins,
-                    )
-                    ll = _HLGaussBandedCEFn.apply(
-                        v_lc, t_2d, mu_b, sd_b, self.critic_bins, 0, 2, 1, 1,
-                        vmin, vmax, dw, inv_denom, half_band, self.critic_bins,
-                    )
-                    return 0.5 * (ls + ll)
+                    def _run_hl_tuple():
+                        ls = _HLGaussBandedCEFn.apply(
+                            v_sc, t_2d, mu_b, sd_b, self.critic_bins, 0, 2, 0, 0,
+                            vmin, vmax, dw, inv_denom, half_band, self.critic_bins,
+                        )
+                        ll = _HLGaussBandedCEFn.apply(
+                            v_lc, t_2d, mu_b, sd_b, self.critic_bins, 0, 2, 1, 1,
+                            vmin, vmax, dw, inv_denom, half_band, self.critic_bins,
+                        )
+                        return 0.5 * (ls + ll)
+
+                    if "hl_gauss_tuple" in _wp_norm_verified_ops:
+                        return _run_hl_tuple()
+                    out = _wp_call_first("hl_gauss_tuple", _run_hl_tuple)
+                    if out is not _WP_FAILED:
+                        return out
                 t = targets.float()
                 if is_pop:
                     t = (t - self.critic_popart_mean) / self.critic_popart_std.clamp_min(1e-2)
@@ -2971,8 +3070,7 @@ class ResMlpPolicy(nn.Module):
                 )
             if (
                 can_banded
-                and raw_out.is_cuda
-                and targets.is_cuda
+                and raw_out.device == targets.device
                 and raw_out.shape[0] > 0
                 and raw_out.dtype in (torch.bfloat16, torch.float32)
             ):
@@ -2981,16 +3079,33 @@ class ResMlpPolicy(nn.Module):
                 if self.twin_critic:
                     logits_c = raw_out.reshape(-1, 2, self.critic_bins).contiguous()
                     t_2d = targets.reshape(-1, 2).contiguous()
-                    return _HLGaussBandedCETwinFn.apply(
+                    if "hl_gauss_twin" in _wp_norm_verified_ops:
+                        return _HLGaussBandedCETwinFn.apply(
+                            logits_c, t_2d, mu_b, sd_b,
+                            vmin, vmax, dw, inv_denom, half_band, self.critic_bins,
+                        )
+                    out = _wp_call_first(
+                        "hl_gauss_twin", _HLGaussBandedCETwinFn.apply,
                         logits_c, t_2d, mu_b, sd_b,
                         vmin, vmax, dw, inv_denom, half_band, self.critic_bins,
                     )
-                logits_c = raw_out.reshape(-1, self.critic_bins).contiguous()
-                t_1d = targets.reshape(-1).contiguous()
-                return _HLGaussBandedCEFn.apply(
-                    logits_c, t_1d, mu_b, sd_b, self.critic_bins, 0, 1, 0, 0,
-                    vmin, vmax, dw, inv_denom, half_band, self.critic_bins,
-                )
+                    if out is not _WP_FAILED:
+                        return out
+                else:
+                    logits_c = raw_out.reshape(-1, self.critic_bins).contiguous()
+                    t_1d = targets.reshape(-1).contiguous()
+                    if "hl_gauss_single" in _wp_norm_verified_ops:
+                        return _HLGaussBandedCEFn.apply(
+                            logits_c, t_1d, mu_b, sd_b, self.critic_bins, 0, 1, 0, 0,
+                            vmin, vmax, dw, inv_denom, half_band, self.critic_bins,
+                        )
+                    out = _wp_call_first(
+                        "hl_gauss_single", _HLGaussBandedCEFn.apply,
+                        logits_c, t_1d, mu_b, sd_b, self.critic_bins, 0, 1, 0, 0,
+                        vmin, vmax, dw, inv_denom, half_band, self.critic_bins,
+                    )
+                    if out is not _WP_FAILED:
+                        return out
             if self.twin_critic:
                 logits = raw_out.reshape(*raw_out.shape[:-2], 2, self.critic_bins).float()
             else:

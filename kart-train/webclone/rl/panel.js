@@ -1214,6 +1214,70 @@ function popartResetHintText(mode = popartResetNow()) {
   if (mode === "keep") return "보상 설정이 바뀌어도 기존 PopArt 통계를 그대로 유지합니다. 미세 튜닝이나 수동 비교 실험 시 사용합니다(bin 개수·±σ 변경 시에는 자동 재정렬).";
   return "이어 학습(--init) 시 체크포인트와 보상·환경 설정 차이를 자동 감지합니다. 주요 스케일(게이지 보상·트랙·γ 등) 변경 시 버퍼+출력층 초기화, 소폭 페널티 변경 시 버퍼만 초기화, 동일 시 유지합니다. (재개 학습에는 미적용)";
 }
+const CRITIC_BINS_MULTIPLE = 8;
+
+function criticBinsBounds() {
+  const binsKnob = S.d?.knobs?.find(k => k.name === "--critic-bins");
+  const minBins = Number(binsKnob?.low ?? 5);
+  const maxBins = Number(binsKnob?.high ?? 255);
+  return { minBins, maxBins };
+}
+
+function snapCriticBins(raw, minBins = 5, maxBins = 255) {
+  const s = String(raw ?? "").trim();
+  if (s === "") return null;
+  const n = Number(s);
+  if (!Number.isFinite(n)) return null;
+  const lo = Math.ceil(minBins / CRITIC_BINS_MULTIPLE) * CRITIC_BINS_MULTIPLE;
+  const hi = Math.floor(maxBins / CRITIC_BINS_MULTIPLE) * CRITIC_BINS_MULTIPLE;
+  if (lo > hi) return null;
+  const snapped = Math.max(lo, Math.min(hi, Math.round(n / CRITIC_BINS_MULTIPLE) * CRITIC_BINS_MULTIPLE));
+  return { raw: n, value: snapped, adjusted: n !== snapped };
+}
+
+function formatCriticBinsSnapNotice(raw, snapped) {
+  return `Tensor Core(8배수) 정렬을 위해 ${raw} → ${snapped}(으)로 자동 조정되었습니다.`;
+}
+
+function updateCriticBinsNotice() {
+  const el = $("#customCriticBinsNotice");
+  if (!el) return;
+  const msg = String(S.custom?.criticBinsNotice || "");
+  el.textContent = msg;
+  el.hidden = !msg;
+}
+
+function commitCriticBinsValue(rawValue, { clearIfExact = true } = {}) {
+  const c = S.custom;
+  if (!c) return null;
+  const text = String(rawValue ?? "").trim();
+  const input = document.querySelector('#custom [data-knob="--critic-bins"]');
+  if (text === "") {
+    c.values["--critic-bins"] = "";
+    c.criticBinsNotice = "";
+    c.criticBinsFromCheckpoint = false;
+    if (input) input.value = "";
+    updateCriticBinsNotice();
+    return null;
+  }
+  const { minBins, maxBins } = criticBinsBounds();
+  const snapped = snapCriticBins(text, minBins, maxBins);
+  if (!snapped) {
+    if (clearIfExact) c.criticBinsNotice = "";
+    updateCriticBinsNotice();
+    return null;
+  }
+  c.values["--critic-bins"] = String(snapped.value);
+  if (snapped.adjusted) {
+    c.criticBinsNotice = formatCriticBinsSnapNotice(snapped.raw, snapped.value);
+  } else if (clearIfExact) {
+    c.criticBinsNotice = "";
+  }
+  if (input && input.value !== String(snapped.value)) input.value = String(snapped.value);
+  updateCriticBinsNotice();
+  return snapped;
+}
+
 function hlGaussEffectiveValues() {
   const vals = S.custom?.values || {};
   const parseOr = (raw, fallback) => {
@@ -1222,9 +1286,7 @@ function hlGaussEffectiveValues() {
     const n = Number(s);
     return Number.isFinite(n) ? n : fallback;
   };
-  const binsKnob = S.d?.knobs?.find(k => k.name === "--critic-bins");
-  const minBins = Number(binsKnob?.low ?? 5);
-  const maxBins = Number(binsKnob?.high ?? 255);
+  const { minBins, maxBins } = criticBinsBounds();
   const curLoss = typeof taskCriticLossNow === "function" ? taskCriticLossNow() : "mse";
   const bins = parseOr(vals["--critic-bins"], 51);
   if (curLoss === "hl_gauss_popart") {
@@ -1246,7 +1308,12 @@ function taskHlGaussRangePayload() {
   const vals = S.custom?.values || {};
   const out = {};
   const rawBins = String(vals["--critic-bins"] ?? "").trim();
-  if (rawBins !== "" && Number.isInteger(Number(rawBins))) out.criticBins = Number(rawBins);
+  if (rawBins !== "") {
+    const { minBins, maxBins } = criticBinsBounds();
+    const snapped = S.custom?.criticBinsFromCheckpoint ? null : snapCriticBins(rawBins, minBins, maxBins);
+    if (snapped) out.criticBins = snapped.value;
+    else if (Number.isInteger(Number(rawBins))) out.criticBins = Number(rawBins);
+  }
   if (isPopartLossNow()) {
     const k = popartSigmaNow();
     if (k !== 5) {
@@ -1271,13 +1338,15 @@ function hlGaussRatioHintText() {
     const target = Number(raw);
     if (!Number.isFinite(target) || target <= 0) return "0보다 큰 숫자를 입력하세요 (예: 0.4, 0.5).";
     const rawBins = span / target;
-    const adjBins = Math.max(minBins, Math.min(maxBins, Math.round(rawBins)));
+    const roundedBins = Math.round(rawBins);
+    const snapped = snapCriticBins(roundedBins, minBins, maxBins);
+    const adjBins = snapped ? snapped.value : Math.max(minBins, Math.min(maxBins, roundedBins));
     const effStep = span / adjBins;
     if (rawBins < minBins || rawBins > maxBins) {
-      return `근사 조정 (${minBins}~${maxBins} 제한): bins=${adjBins} · 실제 비율 ${effStep.toFixed(4)} (범위 ${fmtSpan})`;
+      return `근사 조정 (${minBins}~${maxBins} 제한 · 8배수): bins=${adjBins} · 실제 비율 ${effStep.toFixed(4)} (범위 ${fmtSpan})`;
     }
     if (Math.abs(rawBins - adjBins) > 1e-6) {
-      return `근사 조정: 목표 ${target} → bins=${adjBins} (실제 비율 ${effStep.toFixed(4)}, 범위 ${fmtSpan})`;
+      return `근사 조정 (8배수): 목표 ${target} → bins=${adjBins} (실제 비율 ${effStep.toFixed(4)}, 범위 ${fmtSpan})`;
     }
     return `정확 일치: bins=${adjBins} · 비율 ${effStep.toFixed(4)} (범위 ${fmtSpan})`;
   }
@@ -1311,8 +1380,15 @@ function applyHlGaussRatio(rawValue) {
     updateHlGaussRatioHint();
     return;
   }
-  const adjBins = Math.max(minBins, Math.min(maxBins, Math.round(span / target)));
+  const roundedBins = Math.round(span / target);
+  const snapped = snapCriticBins(roundedBins, minBins, maxBins);
+  const adjBins = snapped ? snapped.value : Math.max(minBins, Math.min(maxBins, roundedBins));
   S.custom.values["--critic-bins"] = String(adjBins);
+  S.custom.criticBinsDirty = false;
+  S.custom.criticBinsFromCheckpoint = false;
+  S.custom.criticBinsNotice = (snapped && snapped.adjusted)
+    ? formatCriticBinsSnapNotice(snapped.raw, snapped.value)
+    : "";
   const binsInput = document.querySelector('#custom [data-knob="--critic-bins"]');
   if (binsInput) binsInput.value = String(adjBins);
   customNote();
@@ -1324,6 +1400,7 @@ function customNote() {
   line.innerHTML = customDiff();
   for (const box of document.querySelectorAll("#custom [data-knob]"))
     box.closest(".field").classList.toggle("changed", customChanged(S.d.knobs.find(knob => knob.name === box.dataset.knob)));
+  updateCriticBinsNotice();
   updateHlGaussRatioHint();
   updatePositionMap();
 }
@@ -1462,9 +1539,12 @@ function renderCustom() {
       <input type="number" step="any" min="${knob.low}" max="${knob.high}" data-knob="${esc(knob.name)}" value="${autoVal}" disabled>
       <span>±${popartSigma}σ 프리셋으로 자동 설정됨 (z-점수 범위)</span></label>`;
     }
+    const binsNotice = knob.name === "--critic-bins"
+      ? `<span id="customCriticBinsNotice" class="warnText" role="status" aria-live="polite"${c.criticBinsNotice ? "" : " hidden"}>${esc(c.criticBinsNotice || "")}</span>`
+      : "";
     return `<label class="field ${customChanged(knob) ? "changed" : ""}"><b>${esc(knob.label)}</b>
       <input type="number" step="${knob.integer ? 1 : "any"}" min="${knob.low}" max="${knob.high}" data-knob="${esc(knob.name)}" value="${esc(c.values[knob.name] ?? "")}" placeholder="${knob.name === "--seed" ? "자동 랜덤" : knob.name === "--minibatch" ? "자동 (GPU 프로파일)" : `표준 ${customStandard(knob)}`}">
-      <span>${esc(knob.help)}</span></label>`;
+      ${binsNotice}<span>${esc(knob.help)}</span></label>`;
   };
   put("custom", `<div class="row between"><h2>고급 훈련 설정</h2></div>
     <p class="dim">${d.finishVersion === 1 ? "새 작업은 기본적으로 결승선 정보가 활성화되며 기존 모델에서 이어서 훈련할 수 있습니다. 활성화 여부 및 세부 기록은 작업 목록에서 확인할 수 있습니다." : "패널 서비스가 최신 버전이 아닙니다. 콘솔 창을 닫고 start.bat을 다시 실행하세요."}</p>
@@ -1610,6 +1690,10 @@ function customSubmit(button, track, name) {
   const popartReset = popartResetNow();
   for (const knob of d.knobs) {
     if (popartActive && (knob.name === "--critic-vmin" || knob.name === "--critic-vmax")) continue;
+    if (knob.name === "--critic-bins" && !c.criticBinsFromCheckpoint) {
+      c.criticBinsDirty = false;
+      commitCriticBinsValue(c.values[knob.name], { clearIfExact: false });
+    }
     const value = customValue(knob);
     if (value == null) continue;
     if (!isFinite(value) || value < knob.low || value > knob.high || (knob.integer && !Number.isInteger(value)))
@@ -1674,6 +1758,19 @@ function customCopy(name, like) {
     else missing = true;
   }
   c.values = Object.fromEntries(Object.entries(job.settings).map(([flag, value]) => [flag, String(value)]));
+  c.criticBinsDirty = false;
+  const copiedBinsRaw = c.values["--critic-bins"];
+  const hasCopiedBins = copiedBinsRaw != null && String(copiedBinsRaw).trim() !== "";
+  c.criticBinsFromCheckpoint = Boolean(c.start && hasCopiedBins);
+  if (c.criticBinsFromCheckpoint) {
+    const { minBins, maxBins } = criticBinsBounds();
+    const checked = snapCriticBins(copiedBinsRaw, minBins, maxBins);
+    c.criticBinsNotice = checked && checked.adjusted
+      ? `체크포인트 설정(${checked.raw} bins)이 그대로 유지됩니다. 값을 직접 수정하면 8배수(${checked.value})로 자동 조정됩니다.`
+      : "";
+  } else {
+    c.criticBinsNotice = "";
+  }
   if ((job.criticLoss || taskCriticLossNow()) === "hl_gauss_popart") {
     const vminRaw = job.settings["--critic-vmin"];
     const vmaxRaw = job.settings["--critic-vmax"];
@@ -3522,6 +3619,9 @@ document.addEventListener("input", event => {
     S.custom.values[knobName] = event.target.value;
     if (knobName === "--critic-bins") {
       S.custom.hlGaussStep = "";
+      S.custom.criticBinsDirty = true;
+      S.custom.criticBinsFromCheckpoint = false;
+      S.custom.criticBinsNotice = "";
       const ratioInput = $("#customHlGaussRatio");
       if (ratioInput) ratioInput.value = "";
     } else if ((knobName === "--critic-vmin" || knobName === "--critic-vmax") && String(S.custom.hlGaussStep ?? "").trim() !== "") {
@@ -3624,7 +3724,13 @@ document.addEventListener("change", event => {
     S.borrow = S.fromFirst || event.target.value === "" ? null : Number(event.target.value);
     event.target.blur(); renderTrain();
   } else if (event.target.id === "customStart" || event.target.id === "customMachine") {
-    S.custom[event.target.id === "customStart" ? "start" : "machine"] = event.target.value;
+    const isStart = event.target.id === "customStart";
+    S.custom[isStart ? "start" : "machine"] = event.target.value;
+    if (isStart && !event.target.value && S.custom.criticBinsFromCheckpoint) {
+      S.custom.criticBinsFromCheckpoint = false;
+      S.custom.criticBinsDirty = false;
+      commitCriticBinsValue(S.custom.values["--critic-bins"], { clearIfExact: true });
+    }
     event.target.blur(); renderCustom();  // the standard gauge reward, shown in its empty box, follows the start
   } else if (event.target.id === "trainPhaseSelect") {
     S.trainPhase = event.target.value;
@@ -3671,9 +3777,15 @@ document.addEventListener("change", event => {
     }
     event.target.blur(); renderCustom();
   } else if (event.target.dataset.knob) {
-    S.custom.values[event.target.dataset.knob] = event.target.value;
-    if (event.target.dataset.knob === "--minibatch") { S.custom.phase = "manual"; S.custom.ratioDivisor = null; }
-    if (POSITION_FLAGS.includes(event.target.dataset.knob)) { event.target.blur(); renderPositions(); }
+    const knobName = event.target.dataset.knob;
+    S.custom.values[knobName] = event.target.value;
+    if (knobName === "--critic-bins") {
+      S.custom.criticBinsDirty = false;
+      S.custom.criticBinsFromCheckpoint = false;
+      commitCriticBinsValue(event.target.value, { clearIfExact: true });
+    }
+    if (knobName === "--minibatch") { S.custom.phase = "manual"; S.custom.ratioDivisor = null; }
+    if (POSITION_FLAGS.includes(knobName)) { event.target.blur(); renderPositions(); }
     customNote();
   } else if (event.target.dataset.switch) {
     S.custom.switches[event.target.dataset.switch] = event.target.checked;
@@ -3687,6 +3799,14 @@ document.addEventListener("change", event => {
       customNote();
     }
   }
+});
+document.addEventListener("focusout", event => {
+  if (event.target?.dataset?.knob !== "--critic-bins") return;
+  if (!S.custom?.criticBinsDirty) return;
+  S.custom.criticBinsDirty = false;
+  S.custom.criticBinsFromCheckpoint = false;
+  commitCriticBinsValue(event.target.value, { clearIfExact: true });
+  customNote();
 });
 $("#evolutionDialog").addEventListener("close", () => { S.evolution = null; });
 $("#mapPickerDialog").addEventListener("cancel", event => {

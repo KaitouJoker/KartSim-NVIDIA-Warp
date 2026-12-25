@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import math
+import sys
 from pathlib import Path
 from typing import Sequence
 
@@ -21,6 +22,31 @@ except ImportError:
     _wp = None
 _wp_pro_ready = False
 _wp_pro_disabled = False
+_wp_pro_verified_ops: set[str] = set()
+_WP_FIRST_LAUNCH_ERRORS = (RuntimeError, TypeError, AttributeError, ValueError)
+_WP_FAILED = object()
+
+
+def _disable_wp_pro(op: str, exc: BaseException) -> None:
+    global _wp_pro_disabled
+    if not _wp_pro_disabled:
+        _wp_pro_disabled = True
+        print(
+            f"[pro_model] Warp disabled at {op}; falling back to PyTorch ({type(exc).__name__}: {exc})",
+            file=sys.stderr,
+        )
+
+
+def _wp_call_first_pro(op: str, fn):
+    try:
+        out = fn()
+        _wp_pro_verified_ops.add(op)
+        return out
+    except torch.OutOfMemoryError:
+        raise
+    except _WP_FIRST_LAUNCH_ERRORS as exc:
+        _disable_wp_pro(op, exc)
+        return _WP_FAILED
 
 
 def _ensure_wp_pro() -> bool:
@@ -33,8 +59,8 @@ def _ensure_wp_pro() -> bool:
         _wp.init()
         _wp_pro_ready = True
         return True
-    except Exception:
-        _wp_pro_disabled = True
+    except Exception as exc:
+        _disable_wp_pro("init", exc)
         return False
 
 
@@ -638,13 +664,19 @@ def update_popart_stats(
         n_rows = int(t_flat.shape[0])
         heads_cnt = 1 if is_scalar else int(stat_shape[0])
         use_wp = (
-            _ensure_wp_pro()
-            and n_rows > 0
+            n_rows > 0
             and heads_cnt <= 16
             and t_flat.is_cuda
             and t_flat.dtype == torch.float32
             and t_flat.is_contiguous()
             and mean_buf.is_cuda
+            and nu_buf.is_cuda
+            and std_buf.is_cuda
+            and updates_buf.is_cuda
+            and mean_buf.device == dev
+            and nu_buf.device == dev
+            and std_buf.device == dev
+            and updates_buf.device == dev
             and mean_buf.dtype == torch.float32
             and nu_buf.dtype == torch.float32
             and std_buf.dtype == torch.float32
@@ -652,14 +684,21 @@ def update_popart_stats(
             and mean_buf.is_contiguous()
             and nu_buf.is_contiguous()
             and std_buf.is_contiguous()
+            and updates_buf.is_contiguous()
             and (
                 edges is None
-                or (edges.is_cuda and edges.dtype == torch.float32 and edges.is_contiguous() and edges.numel() >= 2)
+                or (
+                    edges.is_cuda
+                    and edges.device == dev
+                    and edges.dtype == torch.float32
+                    and edges.is_contiguous()
+                    and edges.numel() >= 2
+                )
             )
+            and _ensure_wp_pro()
         )
         if use_wp:
             wp_dev = f"cuda:{dev.index or 0}"
-            wp_stream = _wp.stream_from_torch(torch.cuda.current_stream(dev))
             bdim = 256
             grid = min(512, max(1, (n_rows + bdim - 1) // bdim))
             part_cnt = torch.empty(grid * heads_cnt, dtype=torch.float64, device=dev)
@@ -670,123 +709,156 @@ def update_popart_stats(
             out_cnt64 = torch.empty(heads_cnt, dtype=torch.float64, device=dev)
             row_stride = 1 if is_scalar else heads_cnt
             t_1d = t_flat.reshape(-1)
-            wp_t = _wp.from_torch(t_1d, requires_grad=False)
             b_clamped = float(max(1e-5, min(1.0, beta)))
             min_sd = float(min_std)
-            _wp.launch(
-                _popart_moments_kernel,
-                dim=grid * bdim,
-                block_dim=bdim,
-                inputs=[
-                    wp_t,
-                    n_rows,
-                    heads_cnt,
-                    row_stride,
-                    _wp.from_torch(part_cnt, requires_grad=False),
-                    _wp.from_torch(part_sum, requires_grad=False),
-                    _wp.from_torch(part_sum2, requires_grad=False),
-                ],
-                device=wp_dev,
-                stream=wp_stream,
-            )
-            _wp.launch(
-                _popart_combine_kernel,
-                dim=32,
-                block_dim=32,
-                inputs=[
-                    grid,
-                    heads_cnt,
-                    b_clamped,
-                    min_sd,
-                    _wp.from_torch(part_cnt, requires_grad=False),
-                    _wp.from_torch(part_sum, requires_grad=False),
-                    _wp.from_torch(part_sum2, requires_grad=False),
-                    _wp.from_torch(mean_buf.reshape(-1), requires_grad=False),
-                    _wp.from_torch(nu_buf.reshape(-1), requires_grad=False),
-                    _wp.from_torch(std_buf.reshape(-1), requires_grad=False),
-                    _wp.from_torch(updates_buf.reshape(1), requires_grad=False),
-                    _wp.from_torch(out_mu64, requires_grad=False),
-                    _wp.from_torch(out_sd64, requires_grad=False),
-                    _wp.from_torch(out_cnt64, requires_grad=False),
-                ],
-                device=wp_dev,
-                stream=wp_stream,
-            )
-            if edges is not None:
-                part_clip = torch.empty(grid * heads_cnt, dtype=torch.float64, device=dev)
-                clip_rate = torch.empty(heads_cnt, dtype=torch.float32, device=dev)
+            wp_ok = False
+            wp_stream = None
+            wp_t = None
+
+            def _launch_popart_update() -> tuple:
+                s = _wp.stream_from_torch(torch.cuda.current_stream(dev))
+                wt = _wp.from_torch(t_1d, requires_grad=False)
                 _wp.launch(
-                    _popart_clip_kernel,
+                    _popart_moments_kernel,
                     dim=grid * bdim,
                     block_dim=bdim,
                     inputs=[
-                        wp_t,
-                        _wp.from_torch(edges, requires_grad=False),
-                        int(edges.numel()),
+                        wt,
                         n_rows,
                         heads_cnt,
                         row_stride,
-                        _wp.from_torch(out_mu64, requires_grad=False),
-                        _wp.from_torch(out_sd64, requires_grad=False),
-                        _wp.from_torch(part_clip, requires_grad=False),
+                        _wp.from_torch(part_cnt, requires_grad=False),
+                        _wp.from_torch(part_sum, requires_grad=False),
+                        _wp.from_torch(part_sum2, requires_grad=False),
                     ],
                     device=wp_dev,
-                    stream=wp_stream,
+                    stream=s,
                 )
                 _wp.launch(
-                    _popart_clip_reduce_kernel,
+                    _popart_combine_kernel,
                     dim=32,
                     block_dim=32,
                     inputs=[
                         grid,
                         heads_cnt,
+                        b_clamped,
+                        min_sd,
+                        _wp.from_torch(part_cnt, requires_grad=False),
+                        _wp.from_torch(part_sum, requires_grad=False),
+                        _wp.from_torch(part_sum2, requires_grad=False),
+                        _wp.from_torch(mean_buf.reshape(-1), requires_grad=False),
+                        _wp.from_torch(nu_buf.reshape(-1), requires_grad=False),
+                        _wp.from_torch(std_buf.reshape(-1), requires_grad=False),
+                        _wp.from_torch(updates_buf.reshape(1), requires_grad=False),
+                        _wp.from_torch(out_mu64, requires_grad=False),
+                        _wp.from_torch(out_sd64, requires_grad=False),
                         _wp.from_torch(out_cnt64, requires_grad=False),
-                        _wp.from_torch(part_clip, requires_grad=False),
-                        _wp.from_torch(clip_rate, requires_grad=False),
                     ],
                     device=wp_dev,
-                    stream=wp_stream,
+                    stream=s,
                 )
-                return clip_rate.reshape(()) if is_scalar else clip_rate
-            return None
+                return s, wt
+
+            wp_res = (
+                _launch_popart_update()
+                if "popart_update" in _wp_pro_verified_ops
+                else _wp_call_first_pro("popart_update", _launch_popart_update)
+            )
+            if wp_res is not _WP_FAILED:
+                wp_stream, wp_t = wp_res
+                if edges is None:
+                    return None
+                part_clip = torch.empty(grid * heads_cnt, dtype=torch.float64, device=dev)
+                clip_rate = torch.empty(heads_cnt, dtype=torch.float32, device=dev)
+
+                def _launch_popart_clip() -> None:
+                    _wp.launch(
+                        _popart_clip_kernel,
+                        dim=grid * bdim,
+                        block_dim=bdim,
+                        inputs=[
+                            wp_t,
+                            _wp.from_torch(edges, requires_grad=False),
+                            int(edges.numel()),
+                            n_rows,
+                            heads_cnt,
+                            row_stride,
+                            _wp.from_torch(out_mu64, requires_grad=False),
+                            _wp.from_torch(out_sd64, requires_grad=False),
+                            _wp.from_torch(part_clip, requires_grad=False),
+                        ],
+                        device=wp_dev,
+                        stream=wp_stream,
+                    )
+                    _wp.launch(
+                        _popart_clip_reduce_kernel,
+                        dim=32,
+                        block_dim=32,
+                        inputs=[
+                            grid,
+                            heads_cnt,
+                            _wp.from_torch(out_cnt64, requires_grad=False),
+                            _wp.from_torch(part_clip, requires_grad=False),
+                            _wp.from_torch(clip_rate, requires_grad=False),
+                        ],
+                        device=wp_dev,
+                        stream=wp_stream,
+                    )
+
+                clip_res = (
+                    _launch_popart_clip()
+                    if "popart_clip" in _wp_pro_verified_ops
+                    else _wp_call_first_pro("popart_clip", _launch_popart_clip)
+                )
+                if clip_res is not _WP_FAILED:
+                    return clip_rate.reshape(()) if is_scalar else clip_rate
+                mean_out = mean_buf.to(torch.float64)
+                std_out = std_buf.to(torch.float64).clamp_min(min_sd)
+                raw_cnt = torch.zeros(stat_shape, dtype=torch.float64, device=dev)
+                wp_updated = True
+            else:
+                wp_updated = False
+        else:
+            wp_updated = False
 
         chunk_size = 262144
-        raw_cnt = torch.zeros(stat_shape, dtype=torch.float64, device=dev)
-        sum_t = torch.zeros(stat_shape, dtype=torch.float64, device=dev)
-        sum_t2 = torch.zeros(stat_shape, dtype=torch.float64, device=dev)
-        for s0 in range(0, n_rows, chunk_size):
-            tc = t_flat[s0 : s0 + chunk_size].to(torch.float64)
-            vc = torch.isfinite(tc)
-            sc = torch.where(vc, tc, torch.zeros_like(tc))
-            raw_cnt += vc.sum() if is_scalar else vc.sum(dim=0)
-            sum_t += sc.sum() if is_scalar else sc.sum(dim=0)
-            sum_t2 += (sc * sc).sum() if is_scalar else (sc * sc).sum(dim=0)
-        has_valid = raw_cnt > 0
-        all_valid = has_valid if is_scalar else has_valid.all()
-        cnt = raw_cnt.clamp_min(1.0)
-        batch_mean = sum_t / cnt
-        batch_nu = sum_t2 / cnt
+        if not wp_updated:
+            raw_cnt = torch.zeros(stat_shape, dtype=torch.float64, device=dev)
+            sum_t = torch.zeros(stat_shape, dtype=torch.float64, device=dev)
+            sum_t2 = torch.zeros(stat_shape, dtype=torch.float64, device=dev)
+            for s0 in range(0, n_rows, chunk_size):
+                tc = t_flat[s0 : s0 + chunk_size].to(torch.float64)
+                vc = torch.isfinite(tc)
+                sc = torch.where(vc, tc, torch.zeros_like(tc))
+                raw_cnt += vc.sum() if is_scalar else vc.sum(dim=0)
+                sum_t += sc.sum() if is_scalar else sc.sum(dim=0)
+                sum_t2 += (sc * sc).sum() if is_scalar else (sc * sc).sum(dim=0)
+            has_valid = raw_cnt > 0
+            all_valid = has_valid if is_scalar else has_valid.all()
+            cnt = raw_cnt.clamp_min(1.0)
+            batch_mean = sum_t / cnt
+            batch_nu = sum_t2 / cnt
 
-        b = float(max(1e-5, min(1.0, beta)))
-        min_sd = float(min_std)
-        min_var = min_sd * min_sd
-        n_cur = updates_buf.to(torch.float64).clamp_min(0.0)
-        beta_eff = torch.clamp(1.0 / (n_cur + 1.0), min=b, max=1.0)
+            b = float(max(1e-5, min(1.0, beta)))
+            min_sd = float(min_std)
+            min_var = min_sd * min_sd
+            n_cur = updates_buf.to(torch.float64).clamp_min(0.0)
+            beta_eff = torch.clamp(1.0 / (n_cur + 1.0), min=b, max=1.0)
 
-        prev_mean = mean_buf.to(torch.float64)
-        prev_nu = nu_buf.to(torch.float64)
-        next_mean = (1.0 - beta_eff) * prev_mean + beta_eff * batch_mean
-        next_nu = (1.0 - beta_eff) * prev_nu + beta_eff * batch_nu
-        next_std = (next_nu - next_mean * next_mean).clamp_min(min_var).sqrt().clamp_min(min_sd)
+            prev_mean = mean_buf.to(torch.float64)
+            prev_nu = nu_buf.to(torch.float64)
+            next_mean = (1.0 - beta_eff) * prev_mean + beta_eff * batch_mean
+            next_nu = (1.0 - beta_eff) * prev_nu + beta_eff * batch_nu
+            next_std = (next_nu - next_mean * next_mean).clamp_min(min_var).sqrt().clamp_min(min_sd)
 
-        mean_out = torch.where(has_valid, next_mean, prev_mean)
-        nu_out = torch.where(has_valid, next_nu, prev_nu)
-        std_out = torch.where(has_valid, next_std, std_buf.to(torch.float64).clamp_min(min_sd))
+            mean_out = torch.where(has_valid, next_mean, prev_mean)
+            nu_out = torch.where(has_valid, next_nu, prev_nu)
+            std_out = torch.where(has_valid, next_std, std_buf.to(torch.float64).clamp_min(min_sd))
 
-        mean_buf.copy_(mean_out.to(mean_buf.dtype))
-        nu_buf.copy_(nu_out.to(nu_buf.dtype))
-        std_buf.copy_(std_out.to(std_buf.dtype))
-        updates_buf.copy_(torch.where(all_valid, (n_cur + 1.0).to(updates_buf.dtype), updates_buf))
+            mean_buf.copy_(mean_out.to(mean_buf.dtype))
+            nu_buf.copy_(nu_out.to(nu_buf.dtype))
+            std_buf.copy_(std_out.to(std_buf.dtype))
+            updates_buf.copy_(torch.where(all_valid, (n_cur + 1.0).to(updates_buf.dtype), updates_buf))
 
         if edges is not None:
             lo = edges[0].to(torch.float64)
@@ -801,7 +873,12 @@ def update_popart_stats(
                 sc = torch.where(vc, tc, torch.zeros_like(tc))
                 z = (sc - mu_c) / sd_c
                 cc = vc & ((z < lo) | (z > hi))
+                if wp_updated:
+                    raw_cnt += vc.sum() if is_scalar else vc.sum(dim=0)
                 clipped_cnt += cc.sum() if is_scalar else cc.sum(dim=0)
+            if wp_updated:
+                has_valid = raw_cnt > 0
+                cnt = raw_cnt.clamp_min(1.0)
             clip_rate = clipped_cnt.to(torch.float32) / cnt.to(torch.float32)
             return torch.where(has_valid, clip_rate, torch.zeros_like(clip_rate))
         return None
