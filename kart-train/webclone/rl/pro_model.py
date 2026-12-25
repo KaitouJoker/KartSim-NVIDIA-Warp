@@ -15,6 +15,319 @@ from typing import Sequence
 import torch
 import torch.nn as nn
 
+try:
+    import warp as _wp
+except ImportError:
+    _wp = None
+_wp_pro_ready = False
+_wp_pro_disabled = False
+
+
+def _ensure_wp_pro() -> bool:
+    global _wp_pro_ready, _wp_pro_disabled
+    if _wp is None or _wp_pro_disabled:
+        return False
+    if _wp_pro_ready:
+        return True
+    try:
+        _wp.init()
+        _wp_pro_ready = True
+        return True
+    except Exception:
+        _wp_pro_disabled = True
+        return False
+
+
+if _wp is not None:
+    @_wp.func_native("""
+        const int tid = threadIdx.x;
+        const int bid = blockIdx.x;
+        const int bdim = blockDim.x;
+        const int gdim = gridDim.x;
+        const float* base = (const float*)targets.data;
+
+        double local_cnt[16];
+        double local_sum[16];
+        double local_sum2[16];
+        for (int h = 0; h < H; ++h) {
+            local_cnt[h] = 0.0;
+            local_sum[h] = 0.0;
+            local_sum2[h] = 0.0;
+        }
+
+        const long long stride = (long long)gdim * bdim;
+        for (long long r = (long long)bid * bdim + tid; r < (long long)N; r += stride) {
+            const long long row_off = r * row_stride;
+            for (int h = 0; h < H; ++h) {
+                float v = __ldg(&base[row_off + h]);
+                if (isfinite(v)) {
+                    double vd = (double)v;
+                    local_cnt[h] += 1.0;
+                    local_sum[h] += vd;
+                    local_sum2[h] += vd * vd;
+                }
+            }
+        }
+
+        __shared__ double smem[256];
+        const int lane = tid & 31;
+        const int warp_id = tid >> 5;
+        const int nwarps = bdim >> 5;
+
+        for (int h = 0; h < H; ++h) {
+            double c = local_cnt[h];
+            double s = local_sum[h];
+            double q = local_sum2[h];
+            for (int offset = 16; offset > 0; offset >>= 1) {
+                c += __shfl_down_sync(0xffffffffu, c, offset);
+                s += __shfl_down_sync(0xffffffffu, s, offset);
+                q += __shfl_down_sync(0xffffffffu, q, offset);
+            }
+            if (lane == 0) {
+                smem[warp_id] = c;
+                smem[32 + warp_id] = s;
+                smem[64 + warp_id] = q;
+            }
+            __syncthreads();
+            if (tid == 0) {
+                double bc = 0.0, bs = 0.0, bq = 0.0;
+                for (int w = 0; w < nwarps; ++w) {
+                    bc += smem[w];
+                    bs += smem[32 + w];
+                    bq += smem[64 + w];
+                }
+                const long long out_idx = (long long)bid * H + h;
+                part_cnt[out_idx] = bc;
+                part_sum[out_idx] = bs;
+                part_sum2[out_idx] = bq;
+            }
+            __syncthreads();
+        }
+    """)
+    def _popart_moments_impl(
+        targets: _wp.array(dtype=float),
+        N: int,
+        H: int,
+        row_stride: int,
+        part_cnt: _wp.array(dtype=_wp.float64),
+        part_sum: _wp.array(dtype=_wp.float64),
+        part_sum2: _wp.array(dtype=_wp.float64),
+    ): ...
+
+    @_wp.kernel
+    def _popart_moments_kernel(
+        targets: _wp.array(dtype=float),
+        N: int,
+        H: int,
+        row_stride: int,
+        part_cnt: _wp.array(dtype=_wp.float64),
+        part_sum: _wp.array(dtype=_wp.float64),
+        part_sum2: _wp.array(dtype=_wp.float64),
+    ):
+        _popart_moments_impl(targets, N, H, row_stride, part_cnt, part_sum, part_sum2)
+
+    @_wp.func_native("""
+        const int h = threadIdx.x;
+        const int active = (h < H);
+        double raw_cnt = 0.0, sum_t = 0.0, sum_t2 = 0.0;
+        if (active) {
+            for (int b = 0; b < G; ++b) {
+                const long long idx = (long long)b * H + h;
+                raw_cnt += part_cnt[idx];
+                sum_t += part_sum[idx];
+                sum_t2 += part_sum2[idx];
+            }
+        }
+        const int has_valid = active ? (raw_cnt > 0.0) : 1;
+        const int all_valid = __syncthreads_and(has_valid);
+
+        const double n_cur_raw = (double)updates_buf[0];
+        const double n_cur = n_cur_raw < 0.0 ? 0.0 : n_cur_raw;
+        double beta_eff = 1.0 / (n_cur + 1.0);
+        if (beta_eff < (double)beta) beta_eff = (double)beta;
+        if (beta_eff > 1.0) beta_eff = 1.0;
+
+        if (active) {
+            const double cnt = raw_cnt > 1.0 ? raw_cnt : 1.0;
+            const double batch_mean = sum_t / cnt;
+            const double batch_nu = sum_t2 / cnt;
+            const double prev_mean = (double)mean_buf[h];
+            const double prev_nu = (double)nu_buf[h];
+            const double min_sd = (double)min_std;
+            const double min_var = min_sd * min_sd;
+            const double next_mean = (1.0 - beta_eff) * prev_mean + beta_eff * batch_mean;
+            const double next_nu = (1.0 - beta_eff) * prev_nu + beta_eff * batch_nu;
+            double var_est = next_nu - next_mean * next_mean;
+            if (var_est < min_var) var_est = min_var;
+            double next_std = sqrt(var_est);
+            if (next_std < min_sd) next_std = min_sd;
+            double prev_std = (double)std_buf[h];
+            if (prev_std < min_sd) prev_std = min_sd;
+
+            const double mu_out = (raw_cnt > 0.0) ? next_mean : prev_mean;
+            const double nu_out = (raw_cnt > 0.0) ? next_nu : prev_nu;
+            const double sd_out = (raw_cnt > 0.0) ? next_std : prev_std;
+
+            mean_buf[h] = (float)mu_out;
+            nu_buf[h] = (float)nu_out;
+            std_buf[h] = (float)sd_out;
+            out_mu64[h] = mu_out;
+            out_sd64[h] = sd_out < min_sd ? min_sd : sd_out;
+            out_cnt64[h] = raw_cnt;
+        }
+        __syncthreads();
+        if (h == 0 && all_valid) {
+            updates_buf[0] = (float)(n_cur + 1.0);
+        }
+    """)
+    def _popart_combine_impl(
+        G: int,
+        H: int,
+        beta: float,
+        min_std: float,
+        part_cnt: _wp.array(dtype=_wp.float64),
+        part_sum: _wp.array(dtype=_wp.float64),
+        part_sum2: _wp.array(dtype=_wp.float64),
+        mean_buf: _wp.array(dtype=float),
+        nu_buf: _wp.array(dtype=float),
+        std_buf: _wp.array(dtype=float),
+        updates_buf: _wp.array(dtype=float),
+        out_mu64: _wp.array(dtype=_wp.float64),
+        out_sd64: _wp.array(dtype=_wp.float64),
+        out_cnt64: _wp.array(dtype=_wp.float64),
+    ): ...
+
+    @_wp.kernel
+    def _popart_combine_kernel(
+        G: int,
+        H: int,
+        beta: float,
+        min_std: float,
+        part_cnt: _wp.array(dtype=_wp.float64),
+        part_sum: _wp.array(dtype=_wp.float64),
+        part_sum2: _wp.array(dtype=_wp.float64),
+        mean_buf: _wp.array(dtype=float),
+        nu_buf: _wp.array(dtype=float),
+        std_buf: _wp.array(dtype=float),
+        updates_buf: _wp.array(dtype=float),
+        out_mu64: _wp.array(dtype=_wp.float64),
+        out_sd64: _wp.array(dtype=_wp.float64),
+        out_cnt64: _wp.array(dtype=_wp.float64),
+    ):
+        _popart_combine_impl(
+            G, H, beta, min_std, part_cnt, part_sum, part_sum2,
+            mean_buf, nu_buf, std_buf, updates_buf, out_mu64, out_sd64, out_cnt64,
+        )
+
+    @_wp.func_native("""
+        const int tid = threadIdx.x;
+        const int bid = blockIdx.x;
+        const int bdim = blockDim.x;
+        const int gdim = gridDim.x;
+        const float* base = (const float*)targets.data;
+        const double lo = (double)edges[0];
+        const double hi = (double)edges[num_edges - 1];
+
+        double mu[16];
+        double sd[16];
+        double local_clip[16];
+        for (int h = 0; h < H; ++h) {
+            mu[h] = mu64[h];
+            sd[h] = sd64[h];
+            local_clip[h] = 0.0;
+        }
+
+        const long long stride = (long long)gdim * bdim;
+        for (long long r = (long long)bid * bdim + tid; r < (long long)N; r += stride) {
+            const long long row_off = r * row_stride;
+            for (int h = 0; h < H; ++h) {
+                float v = __ldg(&base[row_off + h]);
+                if (isfinite(v)) {
+                    double z = ((double)v - mu[h]) / sd[h];
+                    if (z < lo || z > hi) local_clip[h] += 1.0;
+                }
+            }
+        }
+
+        __shared__ double smem[64];
+        const int lane = tid & 31;
+        const int warp_id = tid >> 5;
+        const int nwarps = bdim >> 5;
+
+        for (int h = 0; h < H; ++h) {
+            double c = local_clip[h];
+            for (int offset = 16; offset > 0; offset >>= 1) {
+                c += __shfl_down_sync(0xffffffffu, c, offset);
+            }
+            if (lane == 0) smem[warp_id] = c;
+            __syncthreads();
+            if (tid == 0) {
+                double bc = 0.0;
+                for (int w = 0; w < nwarps; ++w) bc += smem[w];
+                part_clip[(long long)bid * H + h] = bc;
+            }
+            __syncthreads();
+        }
+    """)
+    def _popart_clip_impl(
+        targets: _wp.array(dtype=float),
+        edges: _wp.array(dtype=float),
+        num_edges: int,
+        N: int,
+        H: int,
+        row_stride: int,
+        mu64: _wp.array(dtype=_wp.float64),
+        sd64: _wp.array(dtype=_wp.float64),
+        part_clip: _wp.array(dtype=_wp.float64),
+    ): ...
+
+    @_wp.kernel
+    def _popart_clip_kernel(
+        targets: _wp.array(dtype=float),
+        edges: _wp.array(dtype=float),
+        num_edges: int,
+        N: int,
+        H: int,
+        row_stride: int,
+        mu64: _wp.array(dtype=_wp.float64),
+        sd64: _wp.array(dtype=_wp.float64),
+        part_clip: _wp.array(dtype=_wp.float64),
+    ):
+        _popart_clip_impl(targets, edges, num_edges, N, H, row_stride, mu64, sd64, part_clip)
+
+    @_wp.func_native("""
+        const int h = threadIdx.x;
+        if (h < H) {
+            double raw_cnt = cnt64[h];
+            if (raw_cnt > 0.0) {
+                double clipped = 0.0;
+                for (int b = 0; b < G; ++b) {
+                    clipped += part_clip[(long long)b * H + h];
+                }
+                clip_rate[h] = (float)clipped / (float)raw_cnt;
+            } else {
+                clip_rate[h] = 0.0f;
+            }
+        }
+    """)
+    def _popart_clip_reduce_impl(
+        G: int,
+        H: int,
+        cnt64: _wp.array(dtype=_wp.float64),
+        part_clip: _wp.array(dtype=_wp.float64),
+        clip_rate: _wp.array(dtype=float),
+    ): ...
+
+    @_wp.kernel
+    def _popart_clip_reduce_kernel(
+        G: int,
+        H: int,
+        cnt64: _wp.array(dtype=_wp.float64),
+        part_clip: _wp.array(dtype=_wp.float64),
+        clip_rate: _wp.array(dtype=float),
+    ):
+        _popart_clip_reduce_impl(G, H, cnt64, part_clip, clip_rate)
+
 from action_space import HEADS
 
 PRO_OBS_DIM = 137
@@ -323,6 +636,120 @@ def update_popart_stats(
             stat_shape = (heads,)
         dev = t_flat.device
         n_rows = int(t_flat.shape[0])
+        heads_cnt = 1 if is_scalar else int(stat_shape[0])
+        use_wp = (
+            _ensure_wp_pro()
+            and n_rows > 0
+            and heads_cnt <= 16
+            and t_flat.is_cuda
+            and t_flat.dtype == torch.float32
+            and t_flat.is_contiguous()
+            and mean_buf.is_cuda
+            and mean_buf.dtype == torch.float32
+            and nu_buf.dtype == torch.float32
+            and std_buf.dtype == torch.float32
+            and updates_buf.dtype == torch.float32
+            and mean_buf.is_contiguous()
+            and nu_buf.is_contiguous()
+            and std_buf.is_contiguous()
+            and (
+                edges is None
+                or (edges.is_cuda and edges.dtype == torch.float32 and edges.is_contiguous() and edges.numel() >= 2)
+            )
+        )
+        if use_wp:
+            wp_dev = f"cuda:{dev.index or 0}"
+            wp_stream = _wp.stream_from_torch(torch.cuda.current_stream(dev))
+            bdim = 256
+            grid = min(512, max(1, (n_rows + bdim - 1) // bdim))
+            part_cnt = torch.empty(grid * heads_cnt, dtype=torch.float64, device=dev)
+            part_sum = torch.empty(grid * heads_cnt, dtype=torch.float64, device=dev)
+            part_sum2 = torch.empty(grid * heads_cnt, dtype=torch.float64, device=dev)
+            out_mu64 = torch.empty(heads_cnt, dtype=torch.float64, device=dev)
+            out_sd64 = torch.empty(heads_cnt, dtype=torch.float64, device=dev)
+            out_cnt64 = torch.empty(heads_cnt, dtype=torch.float64, device=dev)
+            row_stride = 1 if is_scalar else heads_cnt
+            t_1d = t_flat.reshape(-1)
+            wp_t = _wp.from_torch(t_1d, requires_grad=False)
+            b_clamped = float(max(1e-5, min(1.0, beta)))
+            min_sd = float(min_std)
+            _wp.launch(
+                _popart_moments_kernel,
+                dim=grid * bdim,
+                block_dim=bdim,
+                inputs=[
+                    wp_t,
+                    n_rows,
+                    heads_cnt,
+                    row_stride,
+                    _wp.from_torch(part_cnt, requires_grad=False),
+                    _wp.from_torch(part_sum, requires_grad=False),
+                    _wp.from_torch(part_sum2, requires_grad=False),
+                ],
+                device=wp_dev,
+                stream=wp_stream,
+            )
+            _wp.launch(
+                _popart_combine_kernel,
+                dim=32,
+                block_dim=32,
+                inputs=[
+                    grid,
+                    heads_cnt,
+                    b_clamped,
+                    min_sd,
+                    _wp.from_torch(part_cnt, requires_grad=False),
+                    _wp.from_torch(part_sum, requires_grad=False),
+                    _wp.from_torch(part_sum2, requires_grad=False),
+                    _wp.from_torch(mean_buf.reshape(-1), requires_grad=False),
+                    _wp.from_torch(nu_buf.reshape(-1), requires_grad=False),
+                    _wp.from_torch(std_buf.reshape(-1), requires_grad=False),
+                    _wp.from_torch(updates_buf.reshape(1), requires_grad=False),
+                    _wp.from_torch(out_mu64, requires_grad=False),
+                    _wp.from_torch(out_sd64, requires_grad=False),
+                    _wp.from_torch(out_cnt64, requires_grad=False),
+                ],
+                device=wp_dev,
+                stream=wp_stream,
+            )
+            if edges is not None:
+                part_clip = torch.empty(grid * heads_cnt, dtype=torch.float64, device=dev)
+                clip_rate = torch.empty(heads_cnt, dtype=torch.float32, device=dev)
+                _wp.launch(
+                    _popart_clip_kernel,
+                    dim=grid * bdim,
+                    block_dim=bdim,
+                    inputs=[
+                        wp_t,
+                        _wp.from_torch(edges, requires_grad=False),
+                        int(edges.numel()),
+                        n_rows,
+                        heads_cnt,
+                        row_stride,
+                        _wp.from_torch(out_mu64, requires_grad=False),
+                        _wp.from_torch(out_sd64, requires_grad=False),
+                        _wp.from_torch(part_clip, requires_grad=False),
+                    ],
+                    device=wp_dev,
+                    stream=wp_stream,
+                )
+                _wp.launch(
+                    _popart_clip_reduce_kernel,
+                    dim=32,
+                    block_dim=32,
+                    inputs=[
+                        grid,
+                        heads_cnt,
+                        _wp.from_torch(out_cnt64, requires_grad=False),
+                        _wp.from_torch(part_clip, requires_grad=False),
+                        _wp.from_torch(clip_rate, requires_grad=False),
+                    ],
+                    device=wp_dev,
+                    stream=wp_stream,
+                )
+                return clip_rate.reshape(()) if is_scalar else clip_rate
+            return None
+
         chunk_size = 262144
         raw_cnt = torch.zeros(stat_shape, dtype=torch.float64, device=dev)
         sum_t = torch.zeros(stat_shape, dtype=torch.float64, device=dev)
@@ -456,11 +883,12 @@ def format_popart_log(policy: nn.Module, clip_rate: torch.Tensor | None = None) 
 
 def hl_gauss_probs(targets: torch.Tensor, edges: torch.Tensor, sigma: float) -> torch.Tensor:
     """Project scalar targets onto categorical bin probabilities via Gaussian CDF (HL-Gauss)."""
-    y = targets.float().clamp(edges[0], edges[-1]).unsqueeze(-1)
-    denom = max(1e-6, math.sqrt(2.0) * float(sigma))
-    cdf = 0.5 * (1.0 + torch.special.erf((edges - y) / denom))
+    inv_denom = 1.0 / max(1e-6, math.sqrt(2.0) * float(sigma))
+    y = targets.float().clamp(edges[0], edges[-1]).unsqueeze(-1) * inv_denom
+    scaled_edges = edges.float() * inv_denom
+    cdf = torch.special.erf(scaled_edges - y)
     probs = (cdf[..., 1:] - cdf[..., :-1]).clamp_min(0.0)
-    return probs / probs.sum(dim=-1, keepdim=True).clamp_min(1e-8)
+    return probs / probs.sum(dim=-1, keepdim=True).clamp_min(2e-8)
 
 
 class ProPolicy(nn.Module):
@@ -638,9 +1066,9 @@ class ProPolicy(nn.Module):
         for i, (part, mask_part) in enumerate(zip(logits.split(self.heads, dim=-1),
                                                   valid_mask.split(self.heads, dim=-1))):
             log_probs = part.log_softmax(-1)
-            probs = part.softmax(-1)
+            probs = log_probs.exp()
             logp = logp + log_probs.gather(-1, action[:, i].unsqueeze(-1)).squeeze(-1)
-            ent_terms = torch.where(mask_part, -probs * log_probs, torch.zeros_like(probs))
+            ent_terms = torch.where(mask_part, -probs * log_probs, 0.0)
             entropy = entropy + ent_terms.sum(dim=-1)
         critic_out = self.critic_head(self.critic_body(n_obs, n_win))
         return logp, entropy, critic_out

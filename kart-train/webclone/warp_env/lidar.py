@@ -18,7 +18,11 @@ import numpy as np
 import warp as wp
 
 from .spatial import (
-    PHYSICS_OPTIONS, WarpScene, query_static_ray, query_static_ray_fast, query_static_ray_strict,
+    PHYSICS_OPTIONS,
+    WarpScene,
+    query_static_ray_fast,
+    query_static_ray_floor_vertical_strict,
+    query_static_ray_strict_yb,
 )
 
 wp.set_module_options(PHYSICS_OPTIONS)
@@ -45,15 +49,16 @@ def ground_probe_kernel(
     has_floor: int,
     floor_to_orig: wp.array(dtype=int),
     tri_verts: wp.array(dtype=wp.vec3),
-    tri_normals: wp.array(dtype=wp.vec3),
+    tri_min_y: wp.array(dtype=float),
+    tri_max_y: wp.array(dtype=float),
     cell_x0: int,
     cell_y0: int,
     cell_w: int,
     cell_h: int,
-    cell_offsets: wp.array(dtype=int),
-    cell_tris: wp.array(dtype=int),
-    cell_min_y: wp.array(dtype=float),
-    cell_max_y: wp.array(dtype=float),
+    floor_cell_offsets: wp.array(dtype=int),
+    floor_cell_tris: wp.array(dtype=int),
+    floor_cell_min_y: wp.array(dtype=float),
+    floor_cell_max_y: wp.array(dtype=float),
     pos: wp.array(dtype=wp.vec3),
     mask: wp.array(dtype=int),
     use_mask: int,
@@ -64,24 +69,20 @@ def ground_probe_kernel(
     if use_mask != 0 and mask[e] == 0:
         return
     p = pos[e]
-    res = query_static_ray(
-        strict_mode, mesh_all_id, mesh_floor_id, has_floor, floor_to_orig,
-        tri_verts, tri_normals, cell_x0, cell_y0, cell_w, cell_h,
-        cell_offsets, cell_tris, cell_min_y, cell_max_y,
-        wp.vec3(p[0], p[1] + 1.0, p[2]),
-        wp.vec3(0.0, -FALL_PROBE_M, 0.0),
-        0,
-    )
-    below = res[0]
-    if strict_mode == 0 and fast_lidar == 0 and not (below <= 1.0):
-        res = query_static_ray_strict(
-            tri_verts, tri_normals, cell_x0, cell_y0, cell_w, cell_h,
-            cell_offsets, cell_tris, cell_min_y, cell_max_y,
-            wp.vec3(p[0], p[1] + 1.0, p[2]),
-            wp.vec3(0.0, -FALL_PROBE_M, 0.0),
-            0,
+    origin = wp.vec3(p[0], p[1] + 1.0, p[2])
+    if strict_mode == 0 and fast_lidar != 0:
+        res = query_static_ray_fast(
+            mesh_all_id, mesh_floor_id, has_floor, floor_to_orig,
+            origin, wp.vec3(0.0, -FALL_PROBE_M, 0.0), 0,
         )
-        below = res[0]
+    else:
+        res = query_static_ray_floor_vertical_strict(
+            tri_verts, tri_min_y, tri_max_y,
+            cell_x0, cell_y0, cell_w, cell_h,
+            floor_cell_offsets, floor_cell_tris, floor_cell_min_y, floor_cell_max_y,
+            origin, -FALL_PROBE_M,
+        )
+    below = res[0]
     out_below_frac[e] = below
     if below <= 1.0:
         out_ground_y[e] = p[1] + 1.0 - FALL_PROBE_M * below
@@ -90,23 +91,18 @@ def ground_probe_kernel(
 
 
 @wp.func
-def _floor_sample(
-    strict_mode: int,
-    fast_lidar: int,
-    mesh_all_id: wp.uint64,
-    mesh_floor_id: wp.uint64,
-    has_floor: int,
-    floor_to_orig: wp.array(dtype=int),
+def _floor_sample_csr(
     tri_verts: wp.array(dtype=wp.vec3),
-    tri_normals: wp.array(dtype=wp.vec3),
+    tri_min_y: wp.array(dtype=float),
+    tri_max_y: wp.array(dtype=float),
     cell_x0: int,
     cell_y0: int,
     cell_w: int,
     cell_h: int,
-    cell_offsets: wp.array(dtype=int),
-    cell_tris: wp.array(dtype=int),
-    cell_min_y: wp.array(dtype=float),
-    cell_max_y: wp.array(dtype=float),
+    floor_cell_offsets: wp.array(dtype=int),
+    floor_cell_tris: wp.array(dtype=int),
+    floor_cell_min_y: wp.array(dtype=float),
+    floor_cell_max_y: wp.array(dtype=float),
     x: wp.float64,
     y: float,
     z: wp.float64,
@@ -114,18 +110,11 @@ def _floor_sample(
     # RayGrid rounds the offset *from a triangle vertex*, not the absolute
     # sample position. Rounding world coordinates early creates phantom
     # cliffs when an almost parallel ray follows a shared road edge.
-    down = wp.vec3(0.0, -7.0, 0.0)
-    if strict_mode == 0:
-        hit = query_static_ray_fast(
-            mesh_all_id, mesh_floor_id, has_floor, floor_to_orig,
-            wp.vec3(float(x), y, float(z)), down, 0,
-        )
-        if hit[0] <= 1.0 or fast_lidar != 0:
-            return hit[0]
-    return query_static_ray_strict(
-        tri_verts, tri_normals, cell_x0, cell_y0, cell_w, cell_h,
-        cell_offsets, cell_tris, cell_min_y, cell_max_y,
-        wp.vec3d(x, wp.float64(y), z), down, 0,
+    return query_static_ray_floor_vertical_strict(
+        tri_verts, tri_min_y, tri_max_y,
+        cell_x0, cell_y0, cell_w, cell_h,
+        floor_cell_offsets, floor_cell_tris, floor_cell_min_y, floor_cell_max_y,
+        wp.vec3d(x, wp.float64(y), z), -7.0,
     )[0]
 
 
@@ -234,15 +223,11 @@ def ray_grid_lidar_fast_kernel(
 
 
 @wp.kernel
-def ray_grid_lidar_kernel(
-    strict_mode: int,
-    fast_lidar: int,
-    mesh_all_id: wp.uint64,
-    mesh_floor_id: wp.uint64,
-    has_floor: int,
-    floor_to_orig: wp.array(dtype=int),
+def ray_grid_lidar_strict_kernel(
     tri_verts: wp.array(dtype=wp.vec3),
     tri_normals: wp.array(dtype=wp.vec3),
+    tri_min_y: wp.array(dtype=float),
+    tri_max_y: wp.array(dtype=float),
     cell_x0: int,
     cell_y0: int,
     cell_w: int,
@@ -251,6 +236,10 @@ def ray_grid_lidar_kernel(
     cell_tris: wp.array(dtype=int),
     cell_min_y: wp.array(dtype=float),
     cell_max_y: wp.array(dtype=float),
+    floor_cell_offsets: wp.array(dtype=int),
+    floor_cell_tris: wp.array(dtype=int),
+    floor_cell_min_y: wp.array(dtype=float),
+    floor_cell_max_y: wp.array(dtype=float),
     pos: wp.array(dtype=wp.vec3),
     fwd: wp.array(dtype=wp.vec3),
     right: wp.array(dtype=wp.vec3),
@@ -301,15 +290,18 @@ def ray_grid_lidar_kernel(
         step = ray_steps[si]
         nx = x + dx * wp.float64(step)
         nz = z + dz * wp.float64(step)
-        f = _floor_sample(
-            strict_mode, fast_lidar, mesh_all_id, mesh_floor_id, has_floor, floor_to_orig,
-            tri_verts, tri_normals, cell_x0, cell_y0, cell_w, cell_h,
-            cell_offsets, cell_tris, cell_min_y, cell_max_y, nx, y + 3.0, nz,
+        f = _floor_sample_csr(
+            tri_verts, tri_min_y, tri_max_y,
+            cell_x0, cell_y0, cell_w, cell_h,
+            floor_cell_offsets, floor_cell_tris, floor_cell_min_y, floor_cell_max_y,
+            nx, y + 3.0, nz,
         )
         if not (f <= 1.0):
             # Road ended within this step: test horizontal wall first, else 3-step cliff bisection
-            w_res = query_static_ray_strict(
-                tri_verts, tri_normals, cell_x0, cell_y0, cell_w, cell_h,
+            # include_walls=1 keeps floor tris (wall rays can hit floor tris!).
+            w_res = query_static_ray_strict_yb(
+                tri_verts, tri_normals, tri_min_y, tri_max_y,
+                cell_x0, cell_y0, cell_w, cell_h,
                 cell_offsets, cell_tris, cell_min_y, cell_max_y,
                 wp.vec3d(x, wp.float64(y + 0.6), z), wp.vec3(float(nx - x), 0.0, float(nz - z)), 1,
             )
@@ -322,10 +314,11 @@ def ray_grid_lidar_kernel(
             for _ in range(3):
                 mid = (lo + hi) * 0.5
                 offset = wp.float64(step * mid)
-                pf = _floor_sample(
-                    strict_mode, fast_lidar, mesh_all_id, mesh_floor_id, has_floor, floor_to_orig,
-                    tri_verts, tri_normals, cell_x0, cell_y0, cell_w, cell_h,
-                    cell_offsets, cell_tris, cell_min_y, cell_max_y, x + dx * offset, y + 3.0, z + dz * offset,
+                pf = _floor_sample_csr(
+                    tri_verts, tri_min_y, tri_max_y,
+                    cell_x0, cell_y0, cell_w, cell_h,
+                    floor_cell_offsets, floor_cell_tris, floor_cell_min_y, floor_cell_max_y,
+                    x + dx * offset, y + 3.0, z + dz * offset,
                 )
                 if pf <= 1.0:
                     lo = mid
@@ -336,8 +329,9 @@ def ray_grid_lidar_kernel(
             break
 
         ny = y + 3.0 - 7.0 * f
-        w_res = query_static_ray_strict(
-            tri_verts, tri_normals, cell_x0, cell_y0, cell_w, cell_h,
+        w_res = query_static_ray_strict_yb(
+            tri_verts, tri_normals, tri_min_y, tri_max_y,
+            cell_x0, cell_y0, cell_w, cell_h,
             cell_offsets, cell_tris, cell_min_y, cell_max_y,
             wp.vec3d(x, wp.float64(y + 0.6), z), wp.vec3(float(nx - x), ny - y, float(nz - z)), 1,
         )
@@ -384,9 +378,9 @@ class WarpRayGridLidar:
             dim=num_envs,
             inputs=[
                 sc.strict_mode, self.fast_lidar, sc.mesh_all.id, sc.mesh_floor.id, sc.has_floor,
-                sc.wp_floor_to_orig, sc.wp_verts, sc.tri_normals,
+                sc.wp_floor_to_orig, sc.wp_verts, sc.tri_min_y, sc.tri_max_y,
                 sc.cell_x0, sc.cell_y0, sc.cell_w, sc.cell_h,
-                sc.cell_offsets, sc.cell_tris, sc.cell_min_y, sc.cell_max_y,
+                sc.floor_cell_offsets, sc.floor_cell_tris, sc.floor_cell_min_y, sc.floor_cell_max_y,
                 pos, mask, use_mask, out_below, out_ground_y,
             ],
             stream=stream,
@@ -419,13 +413,13 @@ class WarpRayGridLidar:
             )
             return
         wp.launch(
-            ray_grid_lidar_kernel,
+            ray_grid_lidar_strict_kernel,
             dim=(num_envs, 11),
             inputs=[
-                sc.strict_mode, self.fast_lidar, sc.mesh_all.id, sc.mesh_floor.id, sc.has_floor,
-                sc.wp_floor_to_orig, sc.wp_verts, sc.tri_normals,
+                sc.wp_verts, sc.tri_normals, sc.tri_min_y, sc.tri_max_y,
                 sc.cell_x0, sc.cell_y0, sc.cell_w, sc.cell_h,
                 sc.cell_offsets, sc.cell_tris, sc.cell_min_y, sc.cell_max_y,
+                sc.floor_cell_offsets, sc.floor_cell_tris, sc.floor_cell_min_y, sc.floor_cell_max_y,
                 pos, fwd, right, ground_y,
                 self.ray_cos, self.ray_sin, self.ray_range, self.ray_steps,
                 mask, use_mask, obs_out,

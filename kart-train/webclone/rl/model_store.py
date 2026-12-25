@@ -25,10 +25,13 @@ Backward compatibility:
 """
 from __future__ import annotations
 
+import functools
 import json
 import os
 import re
+import stat as stat_mod
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -83,13 +86,35 @@ def current_models_root(models_dir=None) -> Path:
     return DEFAULT_MODELS
 
 
+_CACHE_LOCK = threading.Lock()
+_MANIFEST_CACHE: dict[str, tuple[tuple[int, int], dict]] = {}
+_COHORT_CACHE: dict[str, tuple[tuple[int, int], dict | None]] = {}
+
+
+@functools.lru_cache(maxsize=1024)
+def _resolve_str(path_str: str) -> Path:
+    return Path(path_str).resolve()
+
+
+def _resolve_cached(path: Path) -> Path:
+    return _resolve_str(str(path))
+
+
+def _file_stamp(path: Path) -> tuple[int, int] | None:
+    try:
+        st = path.stat()
+        return (st.st_mtime_ns, st.st_size) if stat_mod.S_ISREG(st.st_mode) else None
+    except OSError:
+        return None
+
+
 def is_legacy_runs_override(runs_dir=None, models_dir=None) -> bool:
     """True only when a legacy unit test patched farm.RUNS without overriding models_dir / config.MODELS."""
     if models_dir is not None or runs_dir is None or config is None:
         return False
     try:
-        runs_patched = Path(runs_dir).resolve() != DEFAULT_FARM_RUNS.resolve()
-        models_default = Path(config.MODELS).resolve() == DEFAULT_MODELS.resolve()
+        runs_patched = _resolve_cached(Path(runs_dir)) != _resolve_cached(DEFAULT_FARM_RUNS)
+        models_default = _resolve_cached(Path(config.MODELS)) == _resolve_cached(DEFAULT_MODELS)
         return runs_patched and models_default
     except OSError:
         return False
@@ -232,7 +257,7 @@ def _legacy_candidates(runs_dir=None) -> list[Path]:
 
 def is_canonical_model_dir(path: Path, models_dir=None) -> bool:
     try:
-        return path.resolve().is_relative_to(current_models_root(models_dir).resolve())
+        return _resolve_cached(path).is_relative_to(_resolve_cached(current_models_root(models_dir)))
     except OSError:
         return False
 
@@ -304,13 +329,47 @@ def records_dir(name: str, job=None, runs_dir=None, models_dir=None, create: boo
 
 def read_manifest(mdir: Path) -> dict:
     path = Path(mdir) / "manifest.json"
-    if not path.is_file():
+    st = _file_stamp(path)
+    if st is None:
         return {}
+    key = str(path)
+    with _CACHE_LOCK:
+        hit = _MANIFEST_CACHE.get(key)
+        if hit is not None and hit[0] == st:
+            return dict(hit[1])
     try:
         data = json.loads(path.read_text("utf-8"))
-        return data if isinstance(data, dict) else {}
+        parsed = data if isinstance(data, dict) else {}
     except (OSError, ValueError):
         return {}
+    with _CACHE_LOCK:
+        _MANIFEST_CACHE[key] = (st, parsed)
+    return dict(parsed)
+
+
+def _read_cohort_summary(cohort_path: Path) -> dict | None:
+    st = _file_stamp(cohort_path)
+    if st is None:
+        return None
+    key = str(cohort_path)
+    with _CACHE_LOCK:
+        hit = _COHORT_CACHE.get(key)
+        if hit is not None and hit[0] == st:
+            return dict(hit[1]) if hit[1] is not None else None
+    try:
+        spec = json.loads(cohort_path.read_text("utf-8"))
+        summary = {
+            "totalEntries": spec.get("totalEntries", len(spec.get("entries", []))),
+            "tracksCount": spec.get("tracksCount", 0),
+            "kartsCount": spec.get("kartsCount", 0),
+            "buildsCount": spec.get("buildsCount", 0),
+            "petsCount": spec.get("petsCount", 0),
+        }
+    except (OSError, ValueError):
+        summary = None
+    with _CACHE_LOCK:
+        _COHORT_CACHE[key] = (st, summary)
+    return dict(summary) if summary is not None else None
 
 
 def write_manifest(mdir: Path, updates: dict) -> Path:
@@ -330,6 +389,8 @@ def write_manifest(mdir: Path, updates: dict) -> Path:
     tmp = mdir / f"manifest.{os.getpid()}.{time.time_ns()}.tmp"
     tmp.write_text(json.dumps(merged, indent=2, ensure_ascii=False), "utf-8")
     tmp.replace(path)
+    with _CACHE_LOCK:
+        _MANIFEST_CACHE.pop(str(path), None)
     return path
 
 
@@ -378,7 +439,7 @@ def rel_display(path: Path) -> str:
     """Clean forward-slash relative path for UI badges (e.g. `models/base/loras/r01/output`)."""
     p = Path(path)
     try:
-        rel = p.resolve().relative_to(PROJECT_ROOT.resolve())
+        rel = _resolve_cached(p).relative_to(_resolve_cached(PROJECT_ROOT))
         return rel.as_posix()
     except (OSError, ValueError):
         return p.as_posix()
@@ -386,7 +447,18 @@ def rel_display(path: Path) -> str:
 
 def _summarize_model_dir(mdir: Path, hub_jobs: dict | None = None, models_dir=None) -> dict | None:
     manifest = read_manifest(mdir)
-    has_weights = any((mdir / w).is_file() for w in KNOWN_WEIGHT_FILES)
+    weight_stats: dict[str, os.stat_result | None] = {}
+    has_weights = False
+    for w in KNOWN_WEIGHT_FILES:
+        try:
+            st = (mdir / w).stat()
+            if stat_mod.S_ISREG(st.st_mode):
+                weight_stats[w] = st
+                has_weights = True
+            else:
+                weight_stats[w] = None
+        except OSError:
+            weight_stats[w] = None
     if not manifest and not has_weights:
         return None
     name = str(manifest.get("name") or mdir.name)
@@ -397,22 +469,10 @@ def _summarize_model_dir(mdir: Path, hub_jobs: dict | None = None, models_dir=No
     base_model = str(manifest.get("baseModel") or manifest.get("base_model") or meta.get("base_model") or "")
     out = (mdir / "output") if (mdir / "output").is_dir() or is_canonical_model_dir(mdir, models_dir) else mdir
     cohort_summary = manifest.get("cohortSummary")
-    if cohort_summary is None and (out / "cohort_spec.json").is_file():
-        try:
-            spec = json.loads((out / "cohort_spec.json").read_text("utf-8"))
-            cohort_summary = {
-                "totalEntries": spec.get("totalEntries", len(spec.get("entries", []))),
-                "tracksCount": spec.get("tracksCount", 0),
-                "kartsCount": spec.get("kartsCount", 0),
-                "buildsCount": spec.get("buildsCount", 0),
-                "petsCount": spec.get("petsCount", 0),
-            }
-        except (OSError, ValueError):
-            cohort_summary = None
-    best_pt = mdir / "best.pt"
-    last_pt = mdir / "last.pt"
-    best_lora = mdir / "best_lora.pt"
-    last_lora = mdir / "last_lora.pt"
+    if cohort_summary is None:
+        cohort_summary = _read_cohort_summary(out / "cohort_spec.json")
+    best_st = weight_stats["best.pt"]
+    last_st = weight_stats["last.pt"]
     return {
         "name": name,
         "kind": kind,
@@ -425,13 +485,13 @@ def _summarize_model_dir(mdir: Path, hub_jobs: dict | None = None, models_dir=No
         "loraScope": manifest.get("loraScope") or None,
         "bestSeconds": manifest.get("bestSeconds"),
         "cohortSummary": cohort_summary,
-        "hasBest": best_pt.is_file(),
-        "hasLast": last_pt.is_file(),
-        "hasBestLora": best_lora.is_file(),
-        "hasLastLora": last_lora.is_file(),
+        "hasBest": best_st is not None,
+        "hasLast": last_st is not None,
+        "hasBestLora": weight_stats["best_lora.pt"] is not None,
+        "hasLastLora": weight_stats["last_lora.pt"] is not None,
         "modelDir": rel_display(mdir),
         "outputDir": rel_display(out),
-        "updatedAt": manifest.get("updatedAt") or (best_pt.stat().st_mtime if best_pt.is_file() else last_pt.stat().st_mtime if last_pt.is_file() else 0),
+        "updatedAt": manifest.get("updatedAt") or (best_st.st_mtime if best_st is not None else last_st.st_mtime if last_st is not None else 0),
         "status": job.get("status") if isinstance(job, dict) else ("ready" if has_weights else "empty"),
     }
 

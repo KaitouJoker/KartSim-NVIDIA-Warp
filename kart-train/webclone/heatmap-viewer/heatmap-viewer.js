@@ -1,5 +1,5 @@
 import {
-  Box3, BoxGeometry, BufferGeometry, Color, DoubleSide, Float32BufferAttribute,
+  Box3, BoxGeometry, BufferAttribute, BufferGeometry, Color, DoubleSide, Float32BufferAttribute,
   Frustum, Group, Line, LineBasicMaterial, Matrix4, Mesh, MeshBasicMaterial,
   NearestFilter, PerspectiveCamera, Plane, Points, PointsMaterial,
   Quaternion, Raycaster, Scene, ShaderMaterial, Sphere, SRGBColorSpace,
@@ -126,11 +126,24 @@ export function startHeatmapViewer({ root = document } = {}) {
   const segmentSamplePoints = new Map(); // segmentId -> Vector3[] (visibility test points)
   const sectionToSegment = new Map();   // engine sectionId -> segmentId
   const segmentStats = new Map();       // segmentId -> aggregated trace stats
-  const popoverNodes = new Map();       // segmentId -> { el, canvas }
+  const popoverNodes = new Map();       // segmentId -> { el, canvas, swatch, metricLabel, histDrawn }
   const segmentOcclusionCache = new Map(); // segmentId -> boolean (true if occluded)
   let lastOcclusionCamKey = '';
   let lastOcclusionCheckMs = 0;
   let occlusionSettleTimer = null;
+  let popoverDirty = true;
+  let lastPopoverStateKey = '';
+  let popoverTraceRef = null;
+  let heatmapRibbonSteps = null;
+  let heatmapRibbonTrace = null;
+  const TRACE_CACHE_MAX = 6;
+  const traceCache = new Map();
+  let traceLoadToken = 0;
+  let traceLoadAbort = null;
+  let currentTraceUrl = '';
+  let hm2dBaseCanvas = null;
+  let hm2dBaseKey = '';
+  let hm2dBaseVersion = 0;
 
   // UI toggles
   let viewMode = '3d'; // '3d' | '2d'
@@ -183,6 +196,9 @@ export function startHeatmapViewer({ root = document } = {}) {
     hoveredSegmentId = null;
     for (const { el } of popoverNodes.values()) el.remove();
     popoverNodes.clear();
+    popoverTraceRef = null;
+    popoverDirty = true;
+    lastPopoverStateKey = '';
   }
 
   function disposeCurrentWorld() {
@@ -225,6 +241,10 @@ export function startHeatmapViewer({ root = document } = {}) {
     lastHudKartCount = -1;
     kartGhostCapped = false;
     heatmapRibbonMesh = null;
+    heatmapRibbonSteps = null;
+    heatmapRibbonTrace = null;
+    hm2dBaseVersion++;
+    hm2dBaseKey = '';
   }
 
   function ensureRenderer() {
@@ -770,7 +790,7 @@ export function startHeatmapViewer({ root = document } = {}) {
   function aggregateTraceBySegment(trace) {
     segmentStats.clear();
     const steps = trace?.steps || [];
-    const buckets = new Map();
+    const accum = new Map();
     const findNearestSeg = (x, y) => {
       let bestId = null, bestD = Infinity;
       for (const [segId, anchor] of segmentAnchors) {
@@ -781,45 +801,46 @@ export function startHeatmapViewer({ root = document } = {}) {
       return bestId;
     };
 
-    for (const s of steps) {
+    for (let k = 0; k < steps.length; k++) {
+      const s = steps[k];
       let segId = (s.section !== undefined && s.section >= 0) ? sectionToSegment.get(Number(s.section)) : null;
       if (!segId && s.x !== null && s.y !== null) segId = findNearestSeg(s.x, s.y);
       if (!segId) continue;
-      if (!buckets.has(segId)) buckets.set(segId, []);
-      buckets.get(segId).push(s);
+      let acc = accum.get(segId);
+      if (!acc) {
+        acc = { count: 0, sumV: 0, sumG: 0, sumStd: 0, maxStd: 0, sumErr: 0, sumSpd: 0, walls: 0, probSum: null };
+        accum.set(segId, acc);
+      }
+      const v = Number(s.pred_value || 0);
+      const g = Number(s.normalized_return || 0);
+      const sd = Number(s.pred_std || 0);
+      acc.count++;
+      acc.sumV += v;
+      acc.sumG += g;
+      acc.sumStd += sd;
+      if (sd > acc.maxStd) acc.maxStd = sd;
+      acc.sumErr += Math.abs(v - g);
+      acc.sumSpd += Number(s.speed_kmh || 0);
+      if (s.wall) acc.walls++;
+      if (Array.isArray(s.probs) && s.probs.length) {
+        if (!acc.probSum) acc.probSum = new Array(s.probs.length).fill(0);
+        for (let i = 0; i < s.probs.length; i++) acc.probSum[i] += Number(s.probs[i] || 0);
+      }
     }
 
-    for (const [segId, arr] of buckets) {
-      const n = arr.length;
-      let sumV = 0, sumG = 0, sumStd = 0, maxStd = 0, sumErr = 0, sumSpd = 0, walls = 0;
-      let probSum = null;
-      for (const s of arr) {
-        const v = Number(s.pred_value || 0);
-        const g = Number(s.normalized_return || 0);
-        const sd = Number(s.pred_std || 0);
-        sumV += v;
-        sumG += g;
-        sumStd += sd;
-        if (sd > maxStd) maxStd = sd;
-        sumErr += Math.abs(v - g);
-        sumSpd += Number(s.speed_kmh || 0);
-        walls += s.wall ? 1 : 0;
-        if (Array.isArray(s.probs) && s.probs.length) {
-          if (!probSum) probSum = new Array(s.probs.length).fill(0);
-          for (let i = 0; i < s.probs.length; i++) probSum[i] += Number(s.probs[i] || 0);
-        }
-      }
+    for (const [segId, acc] of accum) {
+      const n = acc.count;
       segmentStats.set(segId, {
         segId,
         count: n,
-        pred_value: sumV / n,
-        normalized_return: sumG / n,
-        pred_std: sumStd / n,
-        max_std: maxStd,
-        abs_error: sumErr / n,
-        speed_kmh: sumSpd / n,
-        walls,
-        probs: probSum ? probSum.map(p => p / n) : null,
+        pred_value: acc.sumV / n,
+        normalized_return: acc.sumG / n,
+        pred_std: acc.sumStd / n,
+        max_std: acc.maxStd,
+        abs_error: acc.sumErr / n,
+        speed_kmh: acc.sumSpd / n,
+        walls: acc.walls,
+        probs: acc.probSum ? acc.probSum.map(p => p / n) : null,
       });
     }
   }
@@ -1148,13 +1169,15 @@ export function startHeatmapViewer({ root = document } = {}) {
     return mx - mn > 1e-6 ? [mn, mx] : [mn, mn + 1];
   }
 
-  function rebuildHeatmapRibbon(trace, metric, minV, denom) {
+  function buildHeatmapRibbonGeometry(trace) {
     if (heatmapRibbonMesh && heatmapGroup) {
       heatmapGroup.remove(heatmapRibbonMesh);
       heatmapRibbonMesh.geometry?.dispose?.();
       heatmapRibbonMesh.material?.dispose?.();
       heatmapRibbonMesh = null;
     }
+    heatmapRibbonSteps = null;
+    heatmapRibbonTrace = trace || null;
     if (!heatmapGroup || !trace) return;
     const rawSteps = (trace.steps || []).filter(s => s.x !== null && s.y !== null && s.z !== null);
     if (rawSteps.length < 2) return;
@@ -1231,12 +1254,6 @@ export function startHeatmapViewer({ root = document } = {}) {
       positions[vBase]     = lx; positions[vBase + 1] = ly; positions[vBase + 2] = lz;
       positions[vBase + 3] = rx; positions[vBase + 4] = ry; positions[vBase + 5] = rz;
 
-      const t = (stepMetricValue(s, metric) - minV) / denom;
-      const [cr, cg, cb] = rampRgb(t);
-      const rf = cr / 255, gf = cg / 255, bf = cb / 255;
-      colors[vBase]     = rf; colors[vBase + 1] = gf; colors[vBase + 2] = bf;
-      colors[vBase + 3] = rf; colors[vBase + 4] = gf; colors[vBase + 5] = bf;
-
       if (i < n - 1) {
         const a = i * 2, b = a + 1, c = a + 2, d = a + 3;
         const idx = i * 6;
@@ -1248,7 +1265,7 @@ export function startHeatmapViewer({ root = document } = {}) {
     const geom = new BufferGeometry();
     geom.setAttribute('position', new Float32BufferAttribute(positions, 3));
     geom.setAttribute('color', new Float32BufferAttribute(colors, 3));
-    geom.setIndex(Array.from(indices));
+    geom.setIndex(new BufferAttribute(indices, 1));
     geom.computeBoundingBox();
     geom.computeBoundingSphere();
 
@@ -1265,6 +1282,29 @@ export function startHeatmapViewer({ root = document } = {}) {
     heatmapRibbonMesh = new Mesh(geom, mat);
     heatmapRibbonMesh.renderOrder = 4;
     heatmapGroup.add(heatmapRibbonMesh);
+    heatmapRibbonSteps = rawSteps;
+  }
+
+  function updateHeatmapRibbonColors(metric, minV, denom) {
+    if (!heatmapRibbonMesh || !heatmapRibbonSteps) return;
+    const colorAttr = heatmapRibbonMesh.geometry?.getAttribute('color');
+    if (!colorAttr) return;
+    const colors = colorAttr.array;
+    const rawSteps = heatmapRibbonSteps;
+    for (let i = 0; i < rawSteps.length; i++) {
+      const t = (stepMetricValue(rawSteps[i], metric) - minV) / denom;
+      const [cr, cg, cb] = rampRgb(t);
+      const rf = cr / 255, gf = cg / 255, bf = cb / 255;
+      const vBase = i * 6;
+      colors[vBase]     = rf; colors[vBase + 1] = gf; colors[vBase + 2] = bf;
+      colors[vBase + 3] = rf; colors[vBase + 4] = gf; colors[vBase + 5] = bf;
+    }
+    colorAttr.needsUpdate = true;
+  }
+
+  function rebuildHeatmapRibbon(trace, metric, minV, denom) {
+    buildHeatmapRibbonGeometry(trace);
+    updateHeatmapRibbonColors(metric, minV, denom);
   }
 
   function applyHeatmapMetric() {
@@ -1298,7 +1338,11 @@ export function startHeatmapViewer({ root = document } = {}) {
       }
       mesh.material.needsUpdate = true;
     }
-    rebuildHeatmapRibbon(currentTrace, metric, minV, denom);
+    if (heatmapRibbonTrace !== currentTrace || (!heatmapRibbonMesh && currentTrace)) {
+      rebuildHeatmapRibbon(currentTrace, metric, minV, denom);
+    } else {
+      updateHeatmapRibbonColors(metric, minV, denom);
+    }
     hm2dCache = {
       metric,
       minV,
@@ -1306,14 +1350,41 @@ export function startHeatmapViewer({ root = document } = {}) {
       denom,
       steps: (currentTrace?.steps || []).filter(s => s.x !== null && s.y !== null && s.z !== null),
     };
+    hm2dBaseVersion++;
     heatmapGroup.visible = heatmapAllOn;
-    rebuildPopoverNodes(metric);
+    if (popoverTraceRef === currentTrace && popoverNodes.size === segmentStats.size) {
+      updatePopoverMetricUi(metric);
+      syncPopoverVisibility();
+    } else {
+      rebuildPopoverNodes(metric);
+    }
     renderNeeded = true;
     if (viewMode === '2d') drawHeatmap2D();
   }
 
+  function ensurePopoverHistogram(segId) {
+    const node = popoverNodes.get(segId);
+    if (!node || node.histDrawn) return;
+    const st = segmentStats.get(segId);
+    if (!st) return;
+    drawMiniHistogram(node.canvas, st);
+    node.histDrawn = true;
+  }
+
+  function updatePopoverMetricUi(metric) {
+    const label = METRIC_LABELS[metric] || metric;
+    for (const [segId, node] of popoverNodes) {
+      const st = segmentStats.get(segId);
+      if (!st) continue;
+      if (node.swatch) node.swatch.style.background = st._colorCss || '#3b82f6';
+      if (node.metricLabel) node.metricLabel.textContent = `${label}: ${fmt(st[metric], 2)}`;
+    }
+  }
+
   function rebuildPopoverNodes(metric) {
     clearPopovers();
+    popoverTraceRef = currentTrace;
+    const label = METRIC_LABELS[metric] || metric;
     for (const [segId, st] of segmentStats) {
       const el = document.createElement('div');
       el.className = 'hm-popover';
@@ -1332,7 +1403,7 @@ export function startHeatmapViewer({ root = document } = {}) {
           <div class="hm-pop-cell"><span class="k">벽 충돌</span><span class="v">${st.walls}</span></div>
         </div>
         <canvas class="hm-pop-hist" width="204" height="58"></canvas>
-        <div class="hm-pop-foot"><span>${METRIC_LABELS[metric] || metric}: ${fmt(st[metric], 2)}</span><span>${st.count} ticks</span></div>
+        <div class="hm-pop-foot"><span>${label}: ${fmt(st[metric], 2)}</span><span>${st.count} ticks</span></div>
       `;
       el.querySelector('.hm-pop-close').addEventListener('click', e => {
         e.stopPropagation();
@@ -1343,23 +1414,30 @@ export function startHeatmapViewer({ root = document } = {}) {
       el.addEventListener('pointerenter', () => {
         if (hoverLeaveTimer) { clearTimeout(hoverLeaveTimer); hoverLeaveTimer = null; }
         hoveredSegmentId = segId;
+        ensurePopoverHistogram(segId);
+        popoverDirty = true;
       });
       el.addEventListener('pointerleave', () => {
         if (hoverLeaveTimer) clearTimeout(hoverLeaveTimer);
         hoverLeaveTimer = setTimeout(() => {
-          if (hoveredSegmentId === segId) hoveredSegmentId = null;
+          if (hoveredSegmentId === segId) {
+            hoveredSegmentId = null;
+            popoverDirty = true;
+          }
           hoverLeaveTimer = null;
         }, 120);
       });
       el.addEventListener('click', () => {
         selectedSegmentId = selectedSegmentId === segId ? null : segId;
+        if (selectedSegmentId === segId) ensurePopoverHistogram(segId);
         syncPopoverVisibility();
         updatePopoverPositions();
       });
       const histCanvas = el.querySelector('.hm-pop-hist');
-      drawMiniHistogram(histCanvas, st);
+      const swatch = el.querySelector('.hm-pop-swatch');
+      const metricLabel = el.querySelector('.hm-pop-foot span');
       popoverLayer.appendChild(el);
-      popoverNodes.set(segId, { el, canvas: histCanvas });
+      popoverNodes.set(segId, { el, canvas: histCanvas, swatch, metricLabel, histDrawn: false });
     }
     syncPopoverVisibility();
   }
@@ -1386,9 +1464,13 @@ export function startHeatmapViewer({ root = document } = {}) {
       const show = isPopoverVisible(segId);
       el.hidden = !show;
       el.classList.toggle('is-selected', segId === selectedSegmentId);
+      if (show && (segId === selectedSegmentId || segId === hoveredSegmentId)) {
+        ensurePopoverHistogram(segId);
+      }
       if (show) visibleCount++;
     }
     visiblePopoverCount = visibleCount;
+    popoverDirty = true;
     updateHudStatus();
   }
 
@@ -1490,9 +1572,13 @@ export function startHeatmapViewer({ root = document } = {}) {
     if (!camera || !popoverNodes.size) return;
     const w = viewport.clientWidth, h = viewport.clientHeight;
     const useOcclusion = popoverOcclusionOn && sceneryOn && Boolean(world?.group);
+    const p = camera.position, q = camera.quaternion;
+    const stateKey = `${w}x${h}|${p.x.toFixed(2)},${p.y.toFixed(2)},${p.z.toFixed(2)}|${q.x.toFixed(4)},${q.y.toFixed(4)},${q.z.toFixed(4)},${q.w.toFixed(4)}|${popoverUserScale.toFixed(3)}|${hoveredSegmentId || ''}|${selectedSegmentId || ''}|${visiblePopoverCount}|${popoverOcclusionOn ? 1 : 0}|${sceneryOn ? 1 : 0}`;
+    if (!forceOcclusion && !popoverDirty && stateKey === lastPopoverStateKey) return;
+    lastPopoverStateKey = stateKey;
+    popoverDirty = false;
     let recomputeOcclusion = false;
     if (useOcclusion) {
-      const p = camera.position, q = camera.quaternion;
       const camKey = `${Math.round(p.x * 4)},${Math.round(p.y * 4)},${Math.round(p.z * 4)}|${Math.round(q.x * 200)},${Math.round(q.y * 200)},${Math.round(q.z * 200)},${Math.round(q.w * 200)}`;
       const now = performance.now();
       if (forceOcclusion || camKey !== lastOcclusionCamKey || !occPixels) {
@@ -1548,7 +1634,8 @@ export function startHeatmapViewer({ root = document } = {}) {
     }
   }
 
-  async function applyTrace(trace) {
+  async function applyTrace(trace, loadToken) {
+    if (loadToken !== undefined && loadToken !== traceLoadToken) return;
     currentTrace = trace;
     hiddenPopovers.clear();
     pinnedPopovers.clear();
@@ -1561,6 +1648,7 @@ export function startHeatmapViewer({ root = document } = {}) {
     $('traceSummary').textContent = `${meta.arch || 'model'} · ${loss}${rangeTxt} · ${fmt(meta.seconds, 2)}s · ${trace.steps?.length || 0} ticks`;
     if (trackId) {
       await loadTrack3D(trackId);
+      if (loadToken !== undefined && loadToken !== traceLoadToken) return;
     }
     aggregateTraceBySegment(trace);
     rebuildTrajectory3D(trace);
@@ -1572,15 +1660,62 @@ export function startHeatmapViewer({ root = document } = {}) {
   }
 
   async function loadTraceFromUrl(url) {
+    const token = ++traceLoadToken;
+    if (traceLoadAbort) {
+      try { traceLoadAbort.abort(); } catch { /* ignore */ }
+      traceLoadAbort = null;
+    }
+    currentTraceUrl = url;
+    const cached = traceCache.get(url);
+    if (cached) {
+      traceCache.delete(url);
+      traceCache.set(url, cached);
+      await applyTrace(cached, token);
+      return;
+    }
+    const controller = new AbortController();
+    traceLoadAbort = controller;
     setLoading(true, '트레이스 불러오는 중', url);
-    const resp = await fetch(url);
-    if (!resp.ok) throw new Error(`트레이스 로드 실패: HTTP ${resp.status}`);
-    const data = await resp.json();
-    await applyTrace(data);
+    try {
+      const resp = await fetch(url, { signal: controller.signal });
+      if (!resp.ok) throw new Error(`트레이스 로드 실패: HTTP ${resp.status}`);
+      const data = await resp.json();
+      if (token !== traceLoadToken) return;
+      if (traceCache.has(url)) traceCache.delete(url);
+      traceCache.set(url, data);
+      while (traceCache.size > TRACE_CACHE_MAX) {
+        traceCache.delete(traceCache.keys().next().value);
+      }
+      await applyTrace(data, token);
+    } catch (err) {
+      if (err?.name === 'AbortError' || token !== traceLoadToken) return;
+      throw err;
+    } finally {
+      if (traceLoadAbort === controller) traceLoadAbort = null;
+    }
+  }
+
+  function ensureTraceSelectOption(sel, url, label = url) {
+    if (!sel || !url) return;
+    if (![...sel.options].some(o => o.value === url)) {
+      const opt = document.createElement('option');
+      opt.value = url;
+      opt.textContent = label;
+      sel.appendChild(opt);
+    }
+    sel.value = url;
   }
 
   async function refreshTraceList(autoLoadFirst = false) {
     const sel = $('traceSelect');
+    const queryTrace = autoLoadFirst ? new URLSearchParams(location.search).get('trace') : null;
+    let queryLoadPromise = null;
+    if (queryTrace) {
+      ensureTraceSelectOption(sel, queryTrace);
+      queryLoadPromise = loadTraceFromUrl(queryTrace).catch(err => {
+        setLoading(true, '3D 맵/트레이스 로드 실패', String(err.message || err), { spinning: false, showActions: true });
+      });
+    }
     try {
       const resp = await fetch('/api/critic-traces');
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
@@ -1606,8 +1741,7 @@ export function startHeatmapViewer({ root = document } = {}) {
         }
       }
       sel.innerHTML = '';
-      const queryTrace = new URLSearchParams(location.search).get('trace');
-      if (!items.length && !queryTrace) {
+      if (!items.length && !queryTrace && !currentTraceUrl) {
         sel.innerHTML = '<option value="">저장된 트레이스 없음 (하단에서 기존 모델 즉시 평가 가능)</option>';
         setLoading(true, '저장된 크리틱 트레이스가 없습니다', '하단 [기존 모델 → 즉시 평가 → 열기]로 체크포인트(.pt)를 바로 평가하거나, [JSON 파일 열기]로 직접 불러올 수 있습니다.', { spinning: false, showActions: true });
         return;
@@ -1618,23 +1752,26 @@ export function startHeatmapViewer({ root = document } = {}) {
         opt.textContent = item.label;
         sel.appendChild(opt);
       }
-      let target = null;
-      if (autoLoadFirst) {
-        const queryTrace = new URLSearchParams(location.search).get('trace');
-        target = queryTrace && items.some(i => i.url === queryTrace) ? queryTrace : items[0].url;
+      if (queryTrace) {
+        ensureTraceSelectOption(sel, currentTraceUrl || queryTrace);
+      } else if (autoLoadFirst && items.length) {
+        const target = items[0].url;
         sel.value = target;
-      }
-      if (target) {
         try {
           await loadTraceFromUrl(target);
         } catch (err) {
           setLoading(true, '3D 맵/트레이스 로드 실패', String(err.message || err), { spinning: false, showActions: true });
         }
+      } else if (currentTraceUrl) {
+        ensureTraceSelectOption(sel, currentTraceUrl);
       }
     } catch (err) {
-      sel.innerHTML = '<option value="">트레이스 목록 로드 실패</option>';
-      setLoading(true, '트레이스 목록 확인 실패', String(err.message || err), { spinning: false, showActions: true });
+      if (!queryTrace) {
+        sel.innerHTML = '<option value="">트레이스 목록 로드 실패</option>';
+        setLoading(true, '트레이스 목록 확인 실패', String(err.message || err), { spinning: false, showActions: true });
+      }
     }
+    if (queryLoadPromise) await queryLoadPromise;
   }
 
   // Wire HUD controls
@@ -1664,8 +1801,8 @@ export function startHeatmapViewer({ root = document } = {}) {
       });
       const data = await resp.json();
       if (!resp.ok || !data.ok || !data.trace?.url) throw new Error(data.error || `HTTP ${resp.status}`);
-      await refreshTraceList(false);
-      $('traceSelect').value = data.trace.url;
+      ensureTraceSelectOption($('traceSelect'), data.trace.url, data.trace.label || data.trace.url);
+      void refreshTraceList(false);
       await loadTraceFromUrl(data.trace.url);
     } catch (err) {
       setLoading(true, '크리틱 트레이스 평가 실패', String(err.message || err), { spinning: false, showActions: true });
@@ -1677,9 +1814,15 @@ export function startHeatmapViewer({ root = document } = {}) {
   $('traceFileInput').addEventListener('change', async e => {
     const file = e.target.files?.[0];
     if (!file) return;
+    const token = ++traceLoadToken;
+    if (traceLoadAbort) {
+      try { traceLoadAbort.abort(); } catch { /* ignore */ }
+      traceLoadAbort = null;
+    }
     try {
       const data = JSON.parse(await file.text());
-      await applyTrace(data);
+      currentTraceUrl = '';
+      await applyTrace(data, token);
     } catch (err) {
       setLoading(true, 'JSON 파싱 실패', String(err.message || err));
     } finally {
@@ -1692,6 +1835,7 @@ export function startHeatmapViewer({ root = document } = {}) {
     heatmapAllOn = !heatmapAllOn;
     updateToggleButton($('btnHeatmapAll'), '히트맵 전체', heatmapAllOn);
     if (heatmapGroup) heatmapGroup.visible = heatmapAllOn;
+    hm2dBaseVersion++;
     renderNeeded = true;
     if (viewMode === '2d') drawHeatmap2D();
   });
@@ -1701,6 +1845,7 @@ export function startHeatmapViewer({ root = document } = {}) {
     hiddenPopovers.clear();
     pinnedPopovers.clear();
     updateToggleButton($('btnPopoversAll'), '팝오버 전체', popoversAllOn);
+    hm2dBaseVersion++;
     syncPopoverVisibility();
     if (viewMode === '2d') drawHeatmap2D();
   });
@@ -1819,7 +1964,7 @@ export function startHeatmapViewer({ root = document } = {}) {
     return [wx * hm2dScale + hm2dOffsetX, wz * hm2dScale + hm2dOffsetY];
   }
 
-  function drawHeatmap2D() {
+  function drawHeatmap2D(hoverOnly = false) {
     if (!canvas2d || viewMode !== '2d') return;
     const w = Math.max(1, viewport.clientWidth);
     const h = Math.max(1, viewport.clientHeight);
@@ -1829,117 +1974,133 @@ export function startHeatmapViewer({ root = document } = {}) {
       canvas2d.width = cw;
       canvas2d.height = ch;
     }
+    const { steps, metric, minV, denom } = hm2dCache;
+    const baseKey = `${cw}x${ch}|${hm2dScale.toFixed(5)}|${hm2dOffsetX.toFixed(2)}|${hm2dOffsetY.toFixed(2)}|${heatmapAllOn ? 1 : 0}|${popoversAllOn ? 1 : 0}|${hm2dBaseVersion}`;
+    if (!hm2dBaseCanvas) {
+      hm2dBaseCanvas = document.createElement('canvas');
+    }
+    if (!hoverOnly || hm2dBaseKey !== baseKey) {
+      if (hm2dBaseCanvas.width !== cw || hm2dBaseCanvas.height !== ch) {
+        hm2dBaseCanvas.width = cw;
+        hm2dBaseCanvas.height = ch;
+      }
+      const bctx = hm2dBaseCanvas.getContext('2d');
+      bctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      bctx.clearRect(0, 0, w, h);
+      bctx.fillStyle = '#0b111c';
+      bctx.fillRect(0, 0, w, h);
+
+      // Subtle grid
+      const gridWorld = hm2dScale > 6 ? 10 : hm2dScale > 1.5 ? 50 : 100;
+      const gridPx = gridWorld * hm2dScale;
+      if (gridPx >= 18) {
+        bctx.strokeStyle = 'rgba(148, 163, 184, 0.07)';
+        bctx.lineWidth = 1;
+        bctx.beginPath();
+        const startX = ((hm2dOffsetX % gridPx) + gridPx) % gridPx;
+        const startY = ((hm2dOffsetY % gridPx) + gridPx) % gridPx;
+        for (let x = startX; x < w; x += gridPx) { bctx.moveTo(x, 0); bctx.lineTo(x, h); }
+        for (let y = startY; y < h; y += gridPx) { bctx.moveTo(0, y); bctx.lineTo(w, y); }
+        bctx.stroke();
+      }
+
+      // 1. Track road surface footprint from segmentMeshes
+      bctx.fillStyle = 'rgba(51, 65, 85, 0.42)';
+      bctx.strokeStyle = 'rgba(148, 163, 184, 0.16)';
+      bctx.lineWidth = 0.8;
+      for (const mesh of segmentMeshes.values()) {
+        const posAttr = mesh.geometry?.attributes?.position;
+        if (!posAttr) continue;
+        bctx.beginPath();
+        for (let i = 0; i + 2 < posAttr.count; i += 3) {
+          const [x0, y0] = worldTo2D(posAttr.getX(i), posAttr.getZ(i));
+          const [x1, y1] = worldTo2D(posAttr.getX(i + 1), posAttr.getZ(i + 1));
+          const [x2, y2] = worldTo2D(posAttr.getX(i + 2), posAttr.getZ(i + 2));
+          bctx.moveTo(x0, y0);
+          bctx.lineTo(x1, y1);
+          bctx.lineTo(x2, y2);
+          bctx.closePath();
+        }
+        bctx.fill();
+      }
+
+      // 2. Per-step 2D driving-corridor heatmap
+      if (heatmapAllOn && steps.length >= 2) {
+        const lineW = Math.max(3, Math.min(18, 2.8 * hm2dScale));
+        bctx.lineCap = 'round';
+        bctx.lineJoin = 'round';
+        bctx.globalAlpha = 0.86;
+        for (let i = 0; i < steps.length - 1; i++) {
+          const a = steps[i], b = steps[i + 1];
+          const dx = b.x - a.x, dz = b.y - a.y;
+          if (dx * dx + dz * dz > 900) continue; // skip respawn teleports
+          const [x0, y0] = worldTo2D(a.x, a.y);
+          const [x1, y1] = worldTo2D(b.x, b.y);
+          const v = (stepMetricValue(a, metric) + stepMetricValue(b, metric)) * 0.5;
+          bctx.strokeStyle = rampCss((v - minV) / denom);
+          bctx.lineWidth = lineW;
+          bctx.beginPath();
+          bctx.moveTo(x0, y0);
+          bctx.lineTo(x1, y1);
+          bctx.stroke();
+        }
+        bctx.globalAlpha = 1.0;
+
+        // Wall contact markers
+        bctx.fillStyle = '#ef4444';
+        for (let i = 0; i < steps.length; i++) {
+          if (!steps[i].wall) continue;
+          const [wx, wy] = worldTo2D(steps[i].x, steps[i].y);
+          bctx.beginPath();
+          bctx.arc(wx, wy, Math.max(2.5, Math.min(5, lineW * 0.45)), 0, Math.PI * 2);
+          bctx.fill();
+        }
+
+        // Start & Finish markers
+        const [sx, sy] = worldTo2D(steps[0].x, steps[0].y);
+        bctx.fillStyle = '#22c55e';
+        bctx.beginPath(); bctx.arc(sx, sy, 5.5, 0, Math.PI * 2); bctx.fill();
+        bctx.strokeStyle = '#ffffff'; bctx.lineWidth = 1.5; bctx.stroke();
+
+        const last = steps[steps.length - 1];
+        const [ex, ey] = worldTo2D(last.x, last.y);
+        bctx.fillStyle = '#f43f5e';
+        bctx.beginPath(); bctx.arc(ex, ey, 5.5, 0, Math.PI * 2); bctx.fill();
+        bctx.strokeStyle = '#ffffff'; bctx.lineWidth = 1.5; bctx.stroke();
+      }
+
+      // 3. Section anchor labels (if popoversAllOn)
+      if (popoversAllOn && segmentStats.size) {
+        bctx.font = '600 10.5px sans-serif';
+        bctx.textAlign = 'center';
+        bctx.textBaseline = 'middle';
+        for (const [segId, st] of segmentStats) {
+          const anchor = segmentAnchors.get(segId);
+          if (!anchor) continue;
+          const [ax, ay] = worldTo2D(anchor.x, anchor.z);
+          if (ax < -40 || ax > w + 40 || ay < 40 || ay > h - 80) continue;
+          const shortId = segId.includes(':') ? segId.split(':').pop() : segId;
+          const txt = `${shortId} (${fmt(st[metric], 2)})`;
+          const tw = bctx.measureText(txt).width + 10;
+          bctx.fillStyle = 'rgba(15, 23, 42, 0.78)';
+          bctx.strokeStyle = st._colorCss || 'rgba(148,163,184,0.4)';
+          bctx.lineWidth = 1;
+          bctx.beginPath();
+          bctx.roundRect?.(ax - tw * 0.5, ay - 9, tw, 18, 5);
+          if (!bctx.roundRect) bctx.rect(ax - tw * 0.5, ay - 9, tw, 18);
+          bctx.fill();
+          bctx.stroke();
+          bctx.fillStyle = '#e2e8f0';
+          bctx.fillText(txt, ax, ay);
+        }
+      }
+      hm2dBaseKey = baseKey;
+    }
+
     const ctx = canvas2d.getContext('2d');
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, w, h);
-    ctx.fillStyle = '#0b111c';
-    ctx.fillRect(0, 0, w, h);
-
-    // Subtle grid
-    const gridWorld = hm2dScale > 6 ? 10 : hm2dScale > 1.5 ? 50 : 100;
-    const gridPx = gridWorld * hm2dScale;
-    if (gridPx >= 18) {
-      ctx.strokeStyle = 'rgba(148, 163, 184, 0.07)';
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      const startX = ((hm2dOffsetX % gridPx) + gridPx) % gridPx;
-      const startY = ((hm2dOffsetY % gridPx) + gridPx) % gridPx;
-      for (let x = startX; x < w; x += gridPx) { ctx.moveTo(x, 0); ctx.lineTo(x, h); }
-      for (let y = startY; y < h; y += gridPx) { ctx.moveTo(0, y); ctx.lineTo(w, y); }
-      ctx.stroke();
-    }
-
-    // 1. Track road surface footprint from segmentMeshes
-    ctx.fillStyle = 'rgba(51, 65, 85, 0.42)';
-    ctx.strokeStyle = 'rgba(148, 163, 184, 0.16)';
-    ctx.lineWidth = 0.8;
-    for (const mesh of segmentMeshes.values()) {
-      const posAttr = mesh.geometry?.attributes?.position;
-      if (!posAttr) continue;
-      ctx.beginPath();
-      for (let i = 0; i + 2 < posAttr.count; i += 3) {
-        const [x0, y0] = worldTo2D(posAttr.getX(i), posAttr.getZ(i));
-        const [x1, y1] = worldTo2D(posAttr.getX(i + 1), posAttr.getZ(i + 1));
-        const [x2, y2] = worldTo2D(posAttr.getX(i + 2), posAttr.getZ(i + 2));
-        ctx.moveTo(x0, y0);
-        ctx.lineTo(x1, y1);
-        ctx.lineTo(x2, y2);
-        ctx.closePath();
-      }
-      ctx.fill();
-    }
-
-    // 2. Per-step 2D driving-corridor heatmap
-    const { steps, metric, minV, denom } = hm2dCache;
-    if (heatmapAllOn && steps.length >= 2) {
-      const lineW = Math.max(3, Math.min(18, 2.8 * hm2dScale));
-      ctx.lineCap = 'round';
-      ctx.lineJoin = 'round';
-      ctx.globalAlpha = 0.86;
-      for (let i = 0; i < steps.length - 1; i++) {
-        const a = steps[i], b = steps[i + 1];
-        const dx = b.x - a.x, dz = b.y - a.y;
-        if (dx * dx + dz * dz > 900) continue; // skip respawn teleports
-        const [x0, y0] = worldTo2D(a.x, a.y);
-        const [x1, y1] = worldTo2D(b.x, b.y);
-        const v = (stepMetricValue(a, metric) + stepMetricValue(b, metric)) * 0.5;
-        ctx.strokeStyle = rampCss((v - minV) / denom);
-        ctx.lineWidth = lineW;
-        ctx.beginPath();
-        ctx.moveTo(x0, y0);
-        ctx.lineTo(x1, y1);
-        ctx.stroke();
-      }
-      ctx.globalAlpha = 1.0;
-
-      // Wall contact markers
-      ctx.fillStyle = '#ef4444';
-      for (let i = 0; i < steps.length; i++) {
-        if (!steps[i].wall) continue;
-        const [wx, wy] = worldTo2D(steps[i].x, steps[i].y);
-        ctx.beginPath();
-        ctx.arc(wx, wy, Math.max(2.5, Math.min(5, lineW * 0.45)), 0, Math.PI * 2);
-        ctx.fill();
-      }
-
-      // Start & Finish markers
-      const [sx, sy] = worldTo2D(steps[0].x, steps[0].y);
-      ctx.fillStyle = '#22c55e';
-      ctx.beginPath(); ctx.arc(sx, sy, 5.5, 0, Math.PI * 2); ctx.fill();
-      ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 1.5; ctx.stroke();
-
-      const last = steps[steps.length - 1];
-      const [ex, ey] = worldTo2D(last.x, last.y);
-      ctx.fillStyle = '#f43f5e';
-      ctx.beginPath(); ctx.arc(ex, ey, 5.5, 0, Math.PI * 2); ctx.fill();
-      ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 1.5; ctx.stroke();
-    }
-
-    // 3. Section anchor labels (if popoversAllOn)
-    if (popoversAllOn && segmentStats.size) {
-      ctx.font = '600 10.5px sans-serif';
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      for (const [segId, st] of segmentStats) {
-        const anchor = segmentAnchors.get(segId);
-        if (!anchor) continue;
-        const [ax, ay] = worldTo2D(anchor.x, anchor.z);
-        if (ax < -40 || ax > w + 40 || ay < 40 || ay > h - 80) continue;
-        const shortId = segId.includes(':') ? segId.split(':').pop() : segId;
-        const txt = `${shortId} (${fmt(st[metric], 2)})`;
-        const tw = ctx.measureText(txt).width + 10;
-        ctx.fillStyle = 'rgba(15, 23, 42, 0.78)';
-        ctx.strokeStyle = st._colorCss || 'rgba(148,163,184,0.4)';
-        ctx.lineWidth = 1;
-        ctx.beginPath();
-        ctx.roundRect?.(ax - tw * 0.5, ay - 9, tw, 18, 5);
-        if (!ctx.roundRect) ctx.rect(ax - tw * 0.5, ay - 9, tw, 18);
-        ctx.fill();
-        ctx.stroke();
-        ctx.fillStyle = '#e2e8f0';
-        ctx.fillText(txt, ax, ay);
-      }
-    }
+    ctx.drawImage(hm2dBaseCanvas, 0, 0, w, h);
 
     // 4. Hovered step highlight
     if (hm2dHoverIdx >= 0 && hm2dHoverIdx < steps.length) {
@@ -1971,7 +2132,7 @@ export function startHeatmapViewer({ root = document } = {}) {
     }
     if (bestIdx !== hm2dHoverIdx) {
       hm2dHoverIdx = bestIdx;
-      drawHeatmap2D();
+      drawHeatmap2D(true);
     }
     if (bestIdx < 0) {
       tip2d.hidden = true;
@@ -2026,7 +2187,7 @@ export function startHeatmapViewer({ root = document } = {}) {
     canvas2d.addEventListener('pointerleave', () => {
       hm2dHoverIdx = -1;
       if (tip2d) tip2d.hidden = true;
-      drawHeatmap2D();
+      drawHeatmap2D(true);
     });
     canvas2d.addEventListener('wheel', e => {
       if (viewMode !== '2d' || !e.deltaY) return;
@@ -2079,6 +2240,14 @@ export function startHeatmapViewer({ root = document } = {}) {
     const msg = event?.data;
     if (msg && msg.type === 'heatmap-set-mode' && (msg.mode === '2d' || msg.mode === '3d')) {
       setViewMode(msg.mode);
+    }
+    if (msg && msg.type === 'heatmap-load-trace' && typeof msg.url === 'string' && msg.url) {
+      if (event.origin !== window.location.origin) return;
+      ensureTraceSelectOption($('traceSelect'), msg.url);
+      void loadTraceFromUrl(msg.url).catch(err => {
+        setLoading(true, '로드 오류', String(err.message || err), { spinning: false, showActions: true });
+      });
+      void refreshTraceList(false);
     }
   });
   const initMode = new URLSearchParams(window.location.search).get('mode');

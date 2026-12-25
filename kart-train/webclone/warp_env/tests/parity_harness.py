@@ -192,6 +192,7 @@ def _apply_practice_pose_warp(sim: WarpSimState, rl: WarpRlState, sec: int, pose
             dim=sim.B,
             block_dim=128,
             inputs=[
+                0, sim.B, sim.B, rl.reset_queue_cap, rl.reset_ids, rl.reset_count,
                 sim.n_anim, sim.n_nodes, sim.n_obs_tris,
                 rl.reset_mask, rl.reset_is_official,
                 sim.tpl_off_obs_node_mat, sim.tpl_off_obs_prs_anchor,
@@ -351,6 +352,7 @@ def _reanchor_rl_after_overrides(env: WarpKartVecEnv) -> None:
         dim=sim.B,
         block_dim=128,
         inputs=[
+            0, sim.B, sim.B, rl.reset_queue_cap, rl.reset_ids, rl.reset_count,
             rl.cfg, sim.tuning, rl.reset_mask,
             sim.pos, sim.vel, sim.ang, sim.right, sim.fwd, sim.ground_y,
             sim.num, sim.i32, sim.flg, sim.state_drifting, sim.drift_time, sim.drift_dir,

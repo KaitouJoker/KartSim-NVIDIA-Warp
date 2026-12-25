@@ -21,8 +21,10 @@ import statistics
 import subprocess
 import sys
 import shutil
+import stat as stat_mod
 import tempfile
 import threading
+from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 import time
 import zipfile
@@ -303,37 +305,87 @@ def _critic_trace_roots():
     return roots
 
 
+_CRITIC_TRACE_META_CACHE = {}
+_CRITIC_TRACE_META_RE = re.compile(rb'^\s*\{\s*(?:"format"\s*:\s*"[^"]*"\s*,\s*)?"meta"\s*:\s*')
+_JSON_DECODER = json.JSONDecoder()
+_LATEST_TRACE_DIR_CACHE = {}
+_CRITIC_TRACE_GZ_CACHE = OrderedDict()
+_CRITIC_TRACE_GZ_MAX = 16
+
+
+def _read_critic_trace_meta(path):
+    """Extract top-level `meta` dict via a 16 KB head read; fall back to full json.loads if needed."""
+    try:
+        with path.open("rb") as f:
+            head = f.read(16384)
+        match = _CRITIC_TRACE_META_RE.match(head)
+        if match:
+            raw_tail = head[match.end():]
+            try:
+                tail = raw_tail.decode("utf-8")
+            except UnicodeDecodeError as exc:
+                if exc.reason == "unexpected end of data" and exc.start > 0:
+                    tail = raw_tail[:exc.start].decode("utf-8")
+                else:
+                    raise
+            meta, _ = _JSON_DECODER.raw_decode(tail)
+            if isinstance(meta, dict):
+                return meta
+    except Exception:
+        pass
+    doc = json.loads(path.read_text("utf-8"))
+    return doc.get("meta") if isinstance(doc, dict) else {}
+
+
 def list_critic_traces(limit=60):
-    items = []
+    candidates = []
     for root in _critic_trace_roots():
         for path in root.rglob("*-critic-trace.json"):
-            if not path.is_file():
-                continue
             try:
-                rel = path.relative_to(root).as_posix()
-                stat = path.stat()
-                head = json.loads(path.read_text("utf-8"))
-                meta = head.get("meta") if isinstance(head, dict) else {}
-                track = str(meta.get("track") or meta.get("track_id") or "")
-                arch = str(meta.get("arch") or "")
-                loss = str(meta.get("critic_loss") or "mse").upper()
-                sec = meta.get("seconds")
-                sec_str = f"{float(sec):.2f}s" if isinstance(sec, (int, float)) else "-"
-                run_name = path.parent.parent.name if path.parent.name == "records" else path.parent.name
-                items.append({
-                    "id": rel,
-                    "label": f"{run_name} / {path.name} ({track or '?'} · {arch} · {loss} · {sec_str})",
-                    "track": track,
-                    "arch": arch,
-                    "criticLoss": loss,
-                    "seconds": sec,
-                    "mtime": stat.st_mtime,
-                    "url": f"/api/critic-trace?file={quote(rel, safe='/')}",
-                })
-            except Exception:
+                st = path.stat()
+            except OSError:
                 continue
-    items.sort(key=lambda item: item["mtime"], reverse=True)
-    return items[:limit]
+            if not stat_mod.S_ISREG(st.st_mode):
+                continue
+            candidates.append((st.st_mtime, st.st_mtime_ns, st.st_size, root, path))
+    candidates.sort(key=lambda item: item[0], reverse=True)
+    items = []
+    for mtime, mtime_ns, size, root, path in candidates:
+        if len(items) >= limit:
+            break
+        try:
+            cache_key = str(path)
+            stamp_key = (mtime_ns, size)
+            with LOCK:
+                cached_entry = _CRITIC_TRACE_META_CACHE.get(cache_key)
+            if cached_entry is not None and cached_entry[0] == stamp_key:
+                meta = cached_entry[1]
+            else:
+                meta = _read_critic_trace_meta(path)
+                if not isinstance(meta, dict):
+                    continue
+                with LOCK:
+                    _CRITIC_TRACE_META_CACHE[cache_key] = (stamp_key, meta)
+            rel = path.relative_to(root).as_posix()
+            track = str(meta.get("track") or meta.get("track_id") or "")
+            arch = str(meta.get("arch") or "")
+            loss = str(meta.get("critic_loss") or "mse").upper()
+            sec = meta.get("seconds")
+            sec_str = f"{float(sec):.2f}s" if isinstance(sec, (int, float)) else "-"
+            run_name = path.parent.parent.name if path.parent.name == "records" else path.parent.name
+            items.append({
+                "id": rel,
+                "label": f"{run_name} / {path.name} ({track or '?'} · {arch} · {loss} · {sec_str})",
+                "track": track,
+                "arch": arch,
+                "criticLoss": loss,
+                "seconds": sec,
+                "mtime": mtime,
+                "url": f"/api/critic-trace?file={quote(rel, safe='/')}",
+            })
+        except Exception:
+            continue
+    return items
 
 
 
@@ -630,6 +682,7 @@ def evaluate_critic_trace(name, which="best"):
             raise RuntimeError("생성된 트레이스 파일 경로가 검색 루트 밖에 있습니다.")
         doc = json.loads(trace_path.read_text("utf-8"))
         meta = doc.get("meta") if isinstance(doc, dict) else {}
+        track = str(meta.get("track") or meta.get("track_id") or row.get("map") or "")
         sec = meta.get("seconds")
         loss = str(meta.get("critic_loss") or "mse").upper()
         arch = str(meta.get("arch") or row.get("arch") or "")
@@ -676,6 +729,14 @@ def _is_queued_fresh_job(job):
     return newmap.status_of(job) == "queued" and "--resume" not in (args if isinstance(args, (list, tuple)) else ())
 
 
+def _dir_mtime_sig(folder):
+    try:
+        st = folder.stat()
+        return (st.st_mtime_ns, st.st_size) if stat_mod.S_ISDIR(st.st_mode) else None
+    except OSError:
+        return None
+
+
 def _find_latest_job_critic_trace(name, job=None):
     if _is_queued_fresh_job(job):
         return None
@@ -685,22 +746,31 @@ def _find_latest_job_critic_trace(name, job=None):
         started_ts = _job_started_epoch(job)
         if started_ts is not None:
             min_mtime = started_ts - 2.0
-    candidates = []
-    for folder in (out_dir / "records", out_dir):
-        if folder.is_dir():
-            for p in folder.glob("*-critic-trace.json"):
-                if p.is_file():
+    records_dir = out_dir / "records"
+    sig = (_dir_mtime_sig(records_dir), _dir_mtime_sig(out_dir))
+    cache_key = str(out_dir)
+    with LOCK:
+        hit = _LATEST_TRACE_DIR_CACHE.get(cache_key)
+    if hit is not None and hit[0] == sig:
+        candidates = hit[1]
+    else:
+        candidates = []
+        for folder, folder_sig in ((records_dir, sig[0]), (out_dir, sig[1])):
+            if folder_sig is not None:
+                for p in folder.glob("*-critic-trace.json"):
                     try:
-                        mt = p.stat().st_mtime
+                        st = p.stat()
                     except OSError:
                         continue
-                    if min_mtime is not None and mt < min_mtime:
-                        continue
-                    candidates.append((mt, p))
-    if not candidates:
-        return None
-    candidates.sort(key=lambda item: item[0], reverse=True)
-    return candidates[0][1]
+                    if stat_mod.S_ISREG(st.st_mode):
+                        candidates.append((st.st_mtime, p))
+        candidates.sort(key=lambda item: item[0], reverse=True)
+        with LOCK:
+            _LATEST_TRACE_DIR_CACHE[cache_key] = (sig, candidates)
+    for mt, p in candidates:
+        if min_mtime is None or mt >= min_mtime:
+            return p
+    return None
 
 
 def _heatmap_metric_ranges(sections):
@@ -758,15 +828,7 @@ def _finite_float(val):
     return out if math.isfinite(out) else None
 
 
-def job_heatmap_summary(name, job=None, include_probs=False):
-    """Aggregate the latest *-critic-trace.json of a training job by track section."""
-    path = _find_latest_job_critic_trace(name, job=job)
-    if path is None:
-        return None
-    try:
-        doc = json.loads(path.read_text("utf-8"))
-    except Exception:
-        return None
+def _summarize_critic_trace(path, doc, include_probs=False):
     if not isinstance(doc, dict):
         return None
     meta = doc.get("meta") if isinstance(doc.get("meta"), dict) else {}
@@ -795,6 +857,7 @@ def job_heatmap_summary(name, job=None, include_probs=False):
     s_vmin = (pm_short + z_vmin * ps_short) if (pm_short is not None and ps_short is not None and z_vmin is not None) else None
     s_vmax = (pm_short + z_vmax * ps_short) if (pm_short is not None and ps_short is not None and z_vmax is not None) else None
 
+    # Single-pass aggregation preserving exact floating-point addition order per bucket and globally.
     buckets = {}
     order = []
     tot_v = tot_g = tot_std = tot_err = tot_spd = 0.0
@@ -809,28 +872,43 @@ def job_heatmap_summary(name, job=None, include_probs=False):
             continue
         sec = s.get("section")
         key = str(int(sec)) if isinstance(sec, (int, float)) and int(sec) >= 0 else "unknown"
-        if key not in buckets:
-            buckets[key] = []
+        acc = buckets.get(key)
+        if acc is None:
+            # [n, sv, sg, ss, ms, se, ssp, sw, s_se, s_sb, s_n, prob_sum]
+            acc = [0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0, 0.0, 0.0, 0, None]
+            buckets[key] = acc
             order.append(key)
-        buckets[key].append(s)
         v = float(s.get("pred_value") or 0.0)
         g = float(s.get("normalized_return") or 0.0)
         sd = float(s.get("pred_std") or 0.0)
         err = abs(v - g)
+        spd = float(s.get("speed_kmh") or 0.0)
+        is_wall = bool(s.get("wall"))
         tot_v += v
         tot_g += g
         tot_std += sd
         tot_err += err
         if err > max_err:
             max_err = err
-        tot_spd += float(s.get("speed_kmh") or 0.0)
-        if s.get("wall"):
+        tot_spd += spd
+        if is_wall:
             tot_walls += 1
+        acc[0] += 1
+        acc[1] += v
+        acc[2] += g
+        acc[3] += sd
+        if sd > acc[4]:
+            acc[4] = sd
+        acc[5] += err
+        acc[6] += spd
+        if is_wall:
+            acc[7] += 1
         vs = _finite_float(s.get("pred_value_short"))
         gs = _finite_float(s.get("normalized_return_short"))
         if vs is not None and gs is not None:
             diff = vs - gs
-            s_tot_err += abs(diff)
+            adiff = abs(diff)
+            s_tot_err += adiff
             s_tot_bias += diff
             if s_min_pred is None or vs < s_min_pred:
                 s_min_pred = vs
@@ -846,44 +924,25 @@ def job_heatmap_summary(name, job=None, include_probs=False):
                 s_clip_high += 1
             prog = _finite_float(s.get("progress_m"))
             short_rows.append((prog if prog is not None else 0.0, diff))
+            acc[8] += adiff
+            acc[9] += diff
+            acc[10] += 1
+        if include_probs:
+            probs = s.get("probs")
+            if isinstance(probs, list) and probs:
+                prob_sum = acc[11]
+                if prob_sum is None:
+                    prob_sum = [0.0] * len(probs)
+                    acc[11] = prob_sum
+                plen = len(prob_sum)
+                for idx, pv in enumerate(probs):
+                    if idx < plen:
+                        prob_sum[idx] += float(pv or 0.0)
 
     total_n = max(1, len(steps))
     sections = []
     for key in order:
-        arr = buckets[key]
-        n = len(arr)
-        sv = sg = ss = se = ssp = 0.0
-        ms = 0.0
-        sw = 0
-        s_se = s_sb = 0.0
-        s_n = 0
-        prob_sum = None
-        for s in arr:
-            v = float(s.get("pred_value") or 0.0)
-            g = float(s.get("normalized_return") or 0.0)
-            sd = float(s.get("pred_std") or 0.0)
-            sv += v
-            sg += g
-            ss += sd
-            if sd > ms:
-                ms = sd
-            se += abs(v - g)
-            ssp += float(s.get("speed_kmh") or 0.0)
-            if s.get("wall"):
-                sw += 1
-            vs = _finite_float(s.get("pred_value_short"))
-            gs = _finite_float(s.get("normalized_return_short"))
-            if vs is not None and gs is not None:
-                diff = vs - gs
-                s_se += abs(diff)
-                s_sb += diff
-                s_n += 1
-            if include_probs and isinstance(s.get("probs"), list) and s["probs"]:
-                if prob_sum is None:
-                    prob_sum = [0.0] * len(s["probs"])
-                for idx, pv in enumerate(s["probs"]):
-                    if idx < len(prob_sum):
-                        prob_sum[idx] += float(pv or 0.0)
+        n, sv, sg, ss, ms, se, ssp, sw, s_se, s_sb, s_n, prob_sum = buckets[key]
         entry = {
             "section": f"S{key}" if key.isdigit() else key,
             "sectionIndex": int(key) if key.isdigit() else -1,
@@ -984,6 +1043,23 @@ def job_heatmap_summary(name, job=None, include_probs=False):
             tail = [diff for _, diff in short_rows[-min(200, sn):]]
         out["shortFinishBias"] = round(sum(tail) / len(tail), 4)
     return out
+
+
+def job_heatmap_summary(name, job=None, include_probs=False):
+    """Aggregate the latest *-critic-trace.json of a training job by track section."""
+    path = _find_latest_job_critic_trace(name, job=job)
+    if path is None:
+        return None
+    flag = bool(include_probs)
+
+    def read():
+        try:
+            doc = json.loads(path.read_text("utf-8"))
+        except Exception:
+            return None
+        return _summarize_critic_trace(path, doc, include_probs=flag)
+
+    return cached(("job_heatmap_summary", name, str(path), flag), stamp(path), read)
 
 
 def resolve_critic_trace(rel_path):
@@ -1173,7 +1249,7 @@ def keys_export(name):
                                           encoding="utf-8", errors="replace", timeout=600)
                 else:
                     export_task_driver(snapshot, driver, row["map"], track_name, laps, row["kart"], name,
-                                       seconds if seconds is not None else 0.0, row_race(row))
+                                       seconds if seconds is not None else 0.0, row_race(row), job=raw_job)
                     done = subprocess.run([
                         sys.executable, "-X", "utf8", "-u", str(config.BENCH / "race_probe.py"),
                         "--driver", str(driver), "--out", str(scratch / "race.json"), "--seconds", f"{JOB_REPLAY_SECONDS:g}",
@@ -2171,6 +2247,94 @@ def pace(name, job):
             "updated": path.stat().st_mtime if path.exists() else None}
 
 
+_OBSDIM_RE = re.compile(r"\bobsDim=(76|78)\b")
+_COLLISIONS_RE = re.compile(r"\bcollisions=(\d+)(?=\s|\||$)")
+_BEST_EXACT_RE = re.compile(r"\|\s*best=([\d.]+)(?=\s|$)")
+_RESOURCE_RES = {key: re.compile(rf"\b{key}=(\S+)") for key in finish_stats.FIELDS}
+
+
+def _parse_run_log(log_path, recent=RECENT):
+    """Single-pass parser for log.txt returning races, collisions, resource stats, and last obsDim."""
+    races = []
+    best_col = latest_col = best_col_time = None
+    best_res = latest_res = best_res_time = None
+    evaluations = []
+    last_obs_dim = None
+    if log_path.exists():
+        for line in log_path.read_text("utf-8", "replace").splitlines():
+            for dm in _OBSDIM_RE.finditer(line):
+                last_obs_dim = dm[1]
+            match = newmap.RACE.match(line)
+            if not match:
+                continue
+            outcome = match[2]
+            seconds = float(match[3])
+            races.append((float(match[1]), outcome, seconds))
+            count = _COLLISIONS_RE.search(line)
+            latest_col = int(count[1]) if count else None
+            latest_res = {"outcome": outcome, **dict.fromkeys(finish_stats.FIELDS)}
+            for key, pat in _RESOURCE_RES.items():
+                found = pat.search(line)
+                try:
+                    value = float(found[1]) if found else None
+                except ValueError:
+                    value = None
+                if value is not None and math.isfinite(value) and value >= 0:
+                    if key != "end_nitro" or value.is_integer():
+                        latest_res[key] = int(value) if key == "end_nitro" else value
+            evaluations.append(latest_res)
+            if outcome != "finished":
+                continue
+            exact = _BEST_EXACT_RE.search(line)
+            if exact:
+                seconds_best = float(exact[1])
+                if best_col_time is None or seconds_best < best_col_time:
+                    best_col = latest_col if abs(seconds - seconds_best) <= 0.00501 else None
+                    best_col_time = seconds_best
+                if best_res_time is None or seconds_best < best_res_time:
+                    best_res = latest_res if abs(seconds - seconds_best) <= 0.00501 else None
+                    best_res_time = seconds_best
+            else:
+                if best_col_time is None or seconds < best_col_time:
+                    best_col_time, best_col = seconds, latest_col
+                if best_res_time is None or seconds < best_res_time:
+                    best_res_time, best_res = seconds, latest_res
+    finished = [row for row in evaluations[-recent:] if row["outcome"] == "finished"]
+    stocks = [row["end_nitro"] for row in finished if row["end_nitro"] is not None]
+    times = [row["final_500_s"] for row in finished if row["final_500_s"] is not None]
+    return {
+        "races": races,
+        "collisions": {"best": best_col, "last": latest_col},
+        "resources": {
+            "best": best_res,
+            "last": latest_res,
+            "recent": {
+                "recorded": len(stocks),
+                "zero": stocks.count(0),
+                "finished": len(finished),
+                "final_500_median": statistics.median(times) if times else None,
+            },
+        },
+        "obs_dim": last_obs_dim,
+    }
+
+
+def _finish_mode_from_parsed(run_cfg, parsed_log, job):
+    try:
+        config_data = json.loads(run_cfg.read_text("utf-8"))
+        enabled = config_data.get("finish_aware", False)
+        if isinstance(enabled, bool):
+            return {"enabled": enabled, "source": "config"}
+    except (OSError, ValueError, AttributeError):
+        pass
+    obs_dim = parsed_log.get("obs_dim") if parsed_log else None
+    if obs_dim is not None:
+        return {"enabled": obs_dim == "78", "source": "log"}
+    flags = [arg for arg in job["args"] if arg in ("--finish-aware", "--no-finish-aware")]
+    return {"enabled": flags[-1] == "--finish-aware" if flags else None,
+            "source": "planned" if flags else "unknown"}
+
+
 def jobs(data):
     rows = []
     evolution_chains = {}
@@ -2188,12 +2352,15 @@ def jobs(data):
         status = newmap.status_of(job)
         queued_fresh = _is_queued_fresh_job(job)
         if queued_fresh:
+            parsed_log = None
+            log_stamp = None
             races = []
             collisions = {"best": None, "last": None}
         else:
-            races = cached(("races", name), stamp(run_log), lambda: newmap.races(name))
-            collisions = cached(("collisions", name), stamp(run_log),
-                                lambda: newmap.race_collision_counts(name))
+            log_stamp = stamp(run_log)
+            parsed_log = cached(("parsed_log", name), log_stamp, lambda p=run_log: _parse_run_log(p, RECENT))
+            races = parsed_log["races"]
+            collisions = parsed_log["collisions"]
         finished = [seconds for _, outcome, seconds in races if outcome == "finished"]
         seed = newmap.option(job, "--seed")
         try:
@@ -2242,17 +2409,16 @@ def jobs(data):
         else:
             live_pace = pace(name, job) if status in farm.ACTIVE else None
             live_state = live_progress(name, job) if status in farm.ACTIVE else None
-            resources = cached(("finish_resources", name), stamp(run_log),
-                               lambda: finish_stats.resource_stats(run_log, RECENT))
+            resources = parsed_log["resources"]
             finish_mode = cached(("finish_mode", name),
-                                 (stamp(run_cfg), stamp(run_log), tuple(job["args"])),
-                                 lambda: finish_stats.training_mode(run_out_dir, job))
+                                 (stamp(run_cfg), log_stamp, tuple(job["args"])),
+                                 lambda c=run_cfg, pl=parsed_log, j=job: _finish_mode_from_parsed(c, pl, j))
             has_best = stamp(best_pt) is not None
             has_last = stamp(last_pt) is not None
             has_lora_best = stamp(best_lora_pt) is not None
             has_lora_last = stamp(last_lora_pt) is not None
             heatmap_range = job_heatmap_range(name, job) if status in farm.ACTIVE else None
-            last_update = stamp(run_log)[0] / 1e9 if stamp(run_log) else None
+            last_update = log_stamp[0] / 1e9 if log_stamp else None
         try:
             evolution = spectate.evolution_count(name, data, evolution_chains)
         except ValueError:
@@ -2335,10 +2501,11 @@ def job_detail(name):
         "canReplay": bool(best_race and model.is_file()),
         "replay": cached_job_replay(row, model),
     })
-    last_model, _ = job_replay_model(name, "last")
-    farthest_model, farthest_fallback = job_replay_model(name, "farthest")
+    raw_job = data["jobs"].get(name)
+    last_model, _ = job_replay_model(name, "last", job=raw_job)
+    farthest_model, farthest_fallback = job_replay_model(name, "farthest", job=raw_job)
     result.update({
-        "progress": job_progress(name),
+        "progress": job_progress(name, job=raw_job),
         "lastReplay": cached_job_replay(row, last_model, source="last") if last_model else None,
         "farthestReplay": cached_job_replay(row, farthest_model, source="farthest") if farthest_model else None,
         "canLastReplay": bool(last_model),
@@ -2367,9 +2534,9 @@ EVAL_SNAPSHOT = "eval.pt"
 JOB_REPLAY_SECONDS = 300.0
 
 
-def job_progress(name):
+def job_progress(name, job=None):
     """The last and the furthest timed evaluation in a run's progress.csv."""
-    path = model_store.output_path(name, "progress.csv", runs_dir=farm.RUNS)
+    path = model_store.output_path(name, "progress.csv", job=job, runs_dir=farm.RUNS)
 
     def read():
         try:
@@ -2409,7 +2576,7 @@ def job_progress(name):
     return cached(("job_progress", name), stamp(path), read)
 
 
-def job_replay_model(name, source):
+def job_replay_model(name, source, job=None):
     """The checkpoint for one replay source.
 
     A race shown as "the latest" must use the weights evaluation actually ran
@@ -2418,15 +2585,15 @@ def job_replay_model(name, source):
     """
     if source not in REPLAY_MODELS:
         return None, False
-    eval_snap = model_store.weight_path(name, EVAL_SNAPSHOT, runs_dir=farm.RUNS)
+    eval_snap = model_store.weight_path(name, EVAL_SNAPSHOT, job=job, runs_dir=farm.RUNS)
     if source == "last" and eval_snap.is_file():
         return eval_snap, False
-    model = model_store.weight_path(name, REPLAY_MODELS[source], runs_dir=farm.RUNS)
+    model = model_store.weight_path(name, REPLAY_MODELS[source], job=job, runs_dir=farm.RUNS)
     if model.is_file():
         return model, False
     if source != "farthest":
         return None, False
-    progress, last = job_progress(name), model_store.weight_path(name, "last.pt", runs_dir=farm.RUNS)
+    progress, last = job_progress(name, job=job), model_store.weight_path(name, "last.pt", job=job, runs_dir=farm.RUNS)
     if (progress and last.is_file()
             and progress["last"]["progress"] >= progress["farthest"]["progress"] - 1e-6):
         # The last evaluation is also the furthest; use the same frozen weights
@@ -2522,7 +2689,7 @@ def cached_job_replay(row, model=None, seconds=None, source="best"):
             "keys": replay_has_keys(path)}
 
 
-def export_task_driver(model, out, track, name, laps, kart, source, seconds, race=race_options.DEFAULT):
+def export_task_driver(model, out, track, name, laps, kart, source, seconds, race=race_options.DEFAULT, job=None):
     """Export one task model as the 82-input driver consumed by the eight-kart race probe."""
     spec = importlib.util.spec_from_file_location("_kart_task_export_policy",
                                                   config.LIVE / "export_policy.py")
@@ -2532,7 +2699,7 @@ def export_task_driver(model, out, track, name, laps, kart, source, seconds, rac
 
     def setting(key, default):
         try:
-            cfg_path = model_store.output_path(source, "config.json", runs_dir=farm.RUNS)
+            cfg_path = model_store.output_path(source, "config.json", job=job, runs_dir=farm.RUNS)
             return json.loads(cfg_path.read_text("utf-8")).get(key, default)
         except (OSError, ValueError, AttributeError):
             return default
@@ -2540,7 +2707,7 @@ def export_task_driver(model, out, track, name, laps, kart, source, seconds, rac
     export_policy.export(model, out, track, name, int(laps), float(seconds), source, {
         "kart": int(kart),
         "kartName": live_tools.kart_name(int(kart)),
-        "finishDriftGuard": live_tools.training_finish_drift_guard(model_store.output_dir(source, runs_dir=farm.RUNS)),
+        "finishDriftGuard": live_tools.training_finish_drift_guard(model_store.output_dir(source, job=job, runs_dir=farm.RUNS)),
         "finishAware": bool(setting("finish_aware", True)),
         "equalBranches": bool(setting("equal_branches", False)),
         **race_options.fields(race),
@@ -2730,7 +2897,8 @@ def build_job_replay(task, row, model, seconds, force=False, source="best", mode
             task["text"] = f"{label} 모델을 경기용 AI 드라이버로 내보내는 중..."
             try:
                 export_task_driver(snapshot, driver, row["map"], track_name, laps,
-                                   row["kart"], row["name"], seconds if seconds is not None else 0.0, row_race(row))
+                                   row["kart"], row["name"], seconds if seconds is not None else 0.0, row_race(row),
+                                   job=hub_data()["jobs"].get(row["name"]))
             except (ValueError, SystemExit):
                 use_unified = True
         if use_unified:
@@ -2788,7 +2956,7 @@ def start_job_replay(name, data=None, force=False, source="best"):
         return {"ok": False, "text": "패널에서 이 작업을 찾을 수 없습니다. 페이지를 새로고침한 뒤 다시 시도해 주세요."}
     if source not in REPLAY_LABELS:
         return {"ok": False, "text": "알 수 없는 리플레이 소스입니다. 페이지를 새로고침한 뒤 다시 시도해 주세요."}
-    model, fallback = job_replay_model(name, source)
+    model, fallback = job_replay_model(name, source, job=data["jobs"].get(name))
     if model is None:
         if source == "farthest":
             return {"ok": False, "text": "이 작업은 학습 중 최장 진행 스냅샷이 저장되지 않았습니다. 한 번 더 학습한 뒤 생성할 수 있습니다."}
@@ -2975,10 +3143,17 @@ def _dir_size(path):
 
 
 def trash_summary():
-    if not TRASH_DIR.is_dir():
+    trash_stamp = stamp(TRASH_DIR)
+    if trash_stamp is None:
         return {"count": 0, "bytes": 0, "path": str(TRASH_DIR)}
-    entries = [p for p in TRASH_DIR.iterdir() if p.name not in (".DS_Store", "Thumbs.db")]
-    return {"count": len(entries), "bytes": sum(_dir_size(p) for p in entries), "path": str(TRASH_DIR)}
+
+    def read():
+        if not TRASH_DIR.is_dir():
+            return {"count": 0, "bytes": 0, "path": str(TRASH_DIR)}
+        entries = [p for p in TRASH_DIR.iterdir() if p.name not in (".DS_Store", "Thumbs.db")]
+        return {"count": len(entries), "bytes": sum(_dir_size(p) for p in entries), "path": str(TRASH_DIR)}
+
+    return cached("trash_summary", (str(TRASH_DIR), trash_stamp), read)
 
 
 def _clean_autopilot_job(job_name):
@@ -3321,10 +3496,14 @@ def overview(kart=0, global_only=False, race=race_options.DEFAULT):
     workers = data["workers"].items()
     if farm.LOCAL_ONLY:
         workers = ((name, machine) for name, machine in workers if farm.is_local_worker(name, machine))
+    busy_by_machine = {}
+    for row in all_rows:
+        if row["active"]:
+            busy_by_machine.setdefault(row["machine"], []).append(row)
     for name, machine in workers:
         if machine.get("retired"):
             continue
-        busy = [row for row in all_rows if row["machine"] == name and row["active"]]
+        busy = busy_by_machine.get(name, [])
         slots = farm.capacity(machine)
         machines.append({"name": name, "local": here and machine.get("address") == "127.0.0.1",
                          "localWorker": farm.is_local_worker(name, machine), "address": machine.get("address", "?"),
@@ -3377,23 +3556,32 @@ def overview(kart=0, global_only=False, race=race_options.DEFAULT):
         job["kartName"] = kart_names.get(job["kart"], f"카트 {job['kart']}")
         job["mapName"] = map_names.get(job["map"].lower(), job["map"])
     with LOCK:
-        tasks = sorted((json.loads(json.dumps(task)) for task in TASKS.values()), key=lambda task: -task["started"])
+        sorted_tasks = sorted(TASKS.values(), key=lambda task: -task["started"])
+        top_tasks = [json.loads(json.dumps(task)) for task in sorted_tasks[:6]]
+        driver_updates = [json.loads(json.dumps(task)) for task in sorted_tasks
+                          if task["key"][0].startswith("driver-update")][:6]
+        latest_driver_all = next(
+            (json.loads(json.dumps(task)) for task in sorted_tasks if task["key"][0] == "driver-update-all"),
+            None,
+        )
     # The current-task page uses the global overview, but it also owns the
     # "update all drivers" control. Include the compact inventory there too;
     # it is cached and built off the request path, so this does not add a
     # blocking scan of every saved model.
-    inventory = driver_statuses(cached_driver_inventory(data), tasks)
+    inventory = driver_statuses(cached_driver_inventory(data), [latest_driver_all] if latest_driver_all else [])
     compact_inventory = [{key: row[key] for key in ("track", "kart", "repeat", "mode", "speedVersion",
                                                     "speedTier", "build", "state", "reason")
                           if key in row}
                          for row in inventory]
+    inventory_by_key = {}
+    for row in inventory:
+        ikey = (row["track"].lower(), row["kart"],
+                row.get("repeat") or frequency.DEFAULT_REPEAT, row_race(row))
+        inventory_by_key.setdefault(ikey, row)
     for job in active_jobs:
-        job["driver"] = next((row for row in inventory if row["track"].lower() == job["map"].lower()
-                              and row["kart"] == job["kart"]
-                              and (row.get("repeat") or frequency.DEFAULT_REPEAT)
-                              == (job.get("repeat") or frequency.DEFAULT_REPEAT)
-                              and row_race(row) == row_race(job)),
-                             {"state": "untrained", "reason": "사용 가능한 완주 모델이 아직 없음"})
+        jkey = (job["map"].lower(), job["kart"],
+                job.get("repeat") or frequency.DEFAULT_REPEAT, row_race(job))
+        job["driver"] = inventory_by_key.get(jkey, {"state": "untrained", "reason": "사용 가능한 완주 모델이 아직 없음"})
     active_jobs.sort(key=lambda job: job["name"])
     base_models = model_store.list_base_models(hub_jobs=data["jobs"])
     local_worker_rec = next((rec for wname, rec in (data.get("workers") or {}).items() if farm.is_local_worker(wname, rec)), None)
@@ -3408,8 +3596,8 @@ def overview(kart=0, global_only=False, race=race_options.DEFAULT):
                 "baseModels": base_models, "gpuProfiles": gpu_profiles,
                 "recentWindow": RECENT, "autopilot": autopilot_view(all_rows), "coach": coach_summary(),
                 "jobs": [overview_job(row, kart_names, map_names) for row in all_rows],
-                "tasks": tasks[:6], "canUpdateDrivers": True, "driverInventory": compact_inventory,
-                "serviceStartup": dict(SERVICE_STARTUP), "trash": trash_summary(), "driverUpdates": [task for task in tasks if task["key"][0].startswith("driver-update")][:6]}
+                "tasks": top_tasks, "canUpdateDrivers": True, "driverInventory": compact_inventory,
+                "serviceStartup": dict(SERVICE_STARTUP), "trash": trash_summary(), "driverUpdates": driver_updates}
     # rows are already filtered to this kart, so all three buckets below are kart-isolated by construction.
     best, old, active = {}, {}, set()
     for row in rows:
@@ -3460,15 +3648,19 @@ def overview(kart=0, global_only=False, race=race_options.DEFAULT):
             "staticVersion": static_version(), "activeJobs": active_jobs, "baseModels": base_models, "gpuProfiles": gpu_profiles, "recentWindow": RECENT,
             "autopilot": autopilot_view(all_rows), "coach": coach_summary(),
             "jobs": [overview_job(row, kart_names, map_names) for row in all_rows],
-            "tasks": tasks[:6], "canUpdateDrivers": True, "driverInventory": compact_inventory,
+            "tasks": top_tasks, "canUpdateDrivers": True, "driverInventory": compact_inventory,
             "serviceStartup": dict(SERVICE_STARTUP), "trash": trash_summary(),
-            "driverUpdates": [task for task in tasks if task["key"][0].startswith("driver-update")][:6]}
+            "driverUpdates": driver_updates}
 
 
-def own_recording(track):
+def own_recording(track, made_set=None):
     """(what the game has for a map: "none", "own" or "ai"; that file; the player's own recording of the map or None)."""
     current, aside = newmap.game_recording(track)
-    holds = "none" if not current else "ai" if newmap.digest(current) in newmap.made() else "own"
+    if not current:
+        holds = "none"
+    else:
+        digests = newmap.made() if made_set is None else made_set
+        holds = "ai" if newmap.digest(current) in digests else "own"
     return holds, current, current if holds == "own" else aside[-1] if aside else None
 
 
@@ -3480,10 +3672,11 @@ def own_records():
 
     def read():
         found = {}
+        made_set = newmap.made()
         for path in files:
             track, _, number = path.name.split(".ksv")[0].rpartition("_")
             if track and number.isdigit() and track.lower() not in found:
-                own = own_recording(track)[2]
+                own = own_recording(track, made_set=made_set)[2]
                 if own:
                     found[track.lower()] = (track, seconds_of(own, track))
         return found
@@ -3500,7 +3693,8 @@ def seconds_of(path, track):
     return cached(("seconds", str(path)), stamp(path), read)
 
 
-def borrowable(track, kart, repeat=frequency.DEFAULT_REPEAT, race=race_options.DEFAULT):
+def borrowable(track, kart, repeat=frequency.DEFAULT_REPEAT, race=race_options.DEFAULT,
+               *, all_jobs=None, kart_names=None, hub_jobs=None):
     """Karts with a finished model on this track: candidates to borrow a starting line from.
 
     A kart qualifies only if it actually has a saved best.pt with a real finished time, so you can never borrow
@@ -3510,16 +3704,22 @@ def borrowable(track, kart, repeat=frequency.DEFAULT_REPEAT, race=race_options.D
     """
     race = race_options.normalize(*race)
     stock, built = race[:3], bool(race_options.build_of(race))
+    if all_jobs is None:
+        data = hub_data()
+        all_jobs = jobs(data)
+        hub_jobs = data["jobs"]
     by_kart = {}
-    for job in jobs(hub_data()):
-        if job["map"].lower() != track.lower() or (job["kart"] == kart and not built) or job["best"] is None \
+    track_lc = track.lower()
+    for job in all_jobs:
+        if job["map"].lower() != track_lc or (job["kart"] == kart and not built) or job["best"] is None \
                 or job["repeat"] != repeat or row_race(job) != stock:
             continue
-        if not model_store.weight_path(job["name"], "best.pt", runs_dir=farm.RUNS).exists():
+        raw_job = hub_jobs.get(job["name"]) if hub_jobs else None
+        if not model_store.weight_path(job["name"], "best.pt", job=raw_job, runs_dir=farm.RUNS).exists():
             continue
         other = job["kart"]
         by_kart[other] = min(by_kart.get(other, math.inf), job["best"])
-    names = {entry["id"]: entry["name"] for entry in karts()}
+    names = kart_names if kart_names is not None else {entry["id"]: entry["name"] for entry in karts()}
     return [{"id": k, "name": names.get(k, f"카트 {k}") + ("(현재 카트 순정)" if k == kart else ""), "seconds": s}
             for k, s in sorted(by_kart.items(), key=lambda item: (item[0] != kart, item[1]))]
 
@@ -3536,18 +3736,30 @@ def detail(track, kart=0, repeat=frequency.DEFAULT_REPEAT, race=race_options.DEF
     row = next(row for row in tracks() if row["track"] == track)
     holds, current, own = own_recording(track)
     data = hub_data()
-    all_map_rows = [job for job in jobs(data) if job["map"].lower() == track.lower()]
+    all_jobs_list = jobs(data)
+    track_lc = track.lower()
+    all_map_rows = [job for job in all_jobs_list if job["map"].lower() == track_lc]
     race_rows = [job for job in all_map_rows if row_race(job) == race]
     rows = [job for job in race_rows if job["kart"] == kart]
     kart_names = {entry["id"]: entry["name"] for entry in karts()}
+    grouped_by_kart = {}
+    for job in race_rows:
+        if job["repeat"] == repeat:
+            grouped_by_kart.setdefault(job["kart"], []).append(job)
+    driver_re = re.compile(rf"^{re.escape(track)}_(AI(?:-k\d+)?)(?:[-_])")
+    replays_by_driver = {}
+    for path, trk, ms in newmap.replays(None, track, repeat=repeat, race=race):
+        m = driver_re.match(path.name)
+        if m:
+            replays_by_driver.setdefault(m.group(1), []).append((path, trk, ms))
     all_karts = []
     map_best = min((job["best"] for job in race_rows
                     if job["best"] is not None and job["repeat"] == repeat
                     ), default=None)
-    for kart_id in sorted({entry["id"] for entry in karts()}):
-        grouped = [job for job in race_rows if job["kart"] == kart_id and job["repeat"] == repeat]
-        replay_best = min((ms / 1000 for _, _, ms in newmap.replays(kart_id, track, repeat=repeat, race=race)),
-                          default=None)
+    for kart_id in sorted(kart_names):
+        grouped = grouped_by_kart.get(kart_id, [])
+        kart_replays = replays_by_driver.get(newmap.replay_driver(kart_id), [])
+        replay_best = min((ms / 1000 for _, _, ms in kart_replays), default=None)
         candidates = [value for value in (min((job["best"] for job in grouped if job["best"] is not None), default=None), replay_best) if value is not None]
         if candidates:
             map_best = min(map_best, *candidates) if map_best is not None else min(candidates)
@@ -3558,9 +3770,10 @@ def detail(track, kart=0, repeat=frequency.DEFAULT_REPEAT, race=race_options.DEF
                                     "machine": job["machine"]} for job in grouped],
                           "best": min((job["best"] for job in grouped if job["best"] is not None), default=None)})
     names = {job["name"] for job in rows if job["repeat"] == repeat}
+    current_kart_replays = replays_by_driver.get(newmap.replay_driver(kart), [])
     replays = sorted(({"file": path.name, "seconds": ms / 1000, "job": replay_job(ms, names),
                        "oldRules": replay_old_rules(path), "repeat": newmap.replay_repeat(path)}
-                      for path, _, ms in newmap.replays(kart, track, repeat=repeat, race=race)),
+                      for path, _, ms in current_kart_replays),
                      key=lambda replay: replay["seconds"])
     probes = [{"file": path.name, "seconds": ms / 1000, "diagnostic": True,
                "repeat": newmap.replay_repeat(path)}
@@ -3569,17 +3782,17 @@ def detail(track, kart=0, repeat=frequency.DEFAULT_REPEAT, race=race_options.DEF
     first_checkpoint = newmap.latest_first_checkpoint(track, kart, data, repeat=repeat, race=race)
     return {"track": track, "name": row["name"], "laps": row["laps"], "kind": newmap.KINDS.get(row["gameType"], row["gameType"]),
             "jobs": rows, "allJobs": race_rows, "allKarts": all_karts, "mapBest": map_best,
-            "verified": verified_drivers(kart).get((track.lower(), repeat, *race)),
+            "verified": verified_drivers(kart).get((track_lc, repeat, *race)),
             # What 自己配一个训练 offers: every option newmap.py custom takes, with the value the standard steps give it.
             "knobs": [{"name": flag, "label": label, "integer": kind is int, "standard": default, "low": low, "high": high, "help": text}
                       for flag, label, kind, default, low, high, text in newmap.KNOBS if visible_setting(flag)],
             "switches": [{"name": flag, "label": label, "help": text} for flag, label, text, only in newmap.SWITCHES
-                         if visible_setting(flag) and (not only or only.lower() == track.lower())],
+                         if visible_setting(flag) and (not only or only.lower() == track_lc)],
             "gauge": newmap.GAUGE_REWARD, "recent": RECENT, "finishVersion": 1,
             "replays": replays + probes,
             "probe": {"replays": probes, "eligible": bool(first_checkpoint), "source": first_checkpoint},
-            "latestFirst": {"name": first, "seconds": newmap.best_seconds(first)} if first else None,
-            "borrowable": borrowable(track, kart, repeat, race),
+            "latestFirst": {"name": first, "seconds": newmap.best_seconds(first, job=data["jobs"].get(first))} if first else None,
+            "borrowable": borrowable(track, kart, repeat, race, all_jobs=all_map_rows, kart_names=kart_names, hub_jobs=data["jobs"]),
             "game": {"holds": holds, "file": current.name if current else None, "backups": len(newmap.game_recording(track)[1]),
                      "ai": seconds_of(current, track) if holds == "ai" else None, "own": seconds_of(own, track) if own else None}}
 
@@ -3783,7 +3996,7 @@ def coach_job_settings(job, name=None):
     cfg = {}
     if job_name:
         try:
-            cfg_path = model_store.output_path(job_name, "config.json", runs_dir=farm.RUNS)
+            cfg_path = model_store.output_path(job_name, "config.json", job=job, runs_dir=farm.RUNS)
             if cfg_path.is_file():
                 loaded = json.loads(cfg_path.read_text("utf-8"))
                 if isinstance(loaded, dict):
@@ -5034,13 +5247,53 @@ class Handler(BaseHTTPRequestHandler):
                 target = resolve_critic_trace(query.get("file", ""))
                 if target is None:
                     return self.reply(404, {"error": "요청한 크리틱 트레이스 파일을 찾을 수 없습니다."})
-                self.reply(200, target.read_bytes(), "application/json; charset=utf-8")
+                ver = stamp(target)
+                if ver is None:
+                    return self.reply(404, {"error": "요청한 크리틱 트레이스 파일을 찾을 수 없습니다."})
+                etag = f'"{ver[0]:x}-{ver[1]:x}"'
+                inm = self.headers.get("If-None-Match", "")
+                if inm and (inm.strip() == "*" or any(part.strip().removeprefix("W/") == etag for part in inm.split(","))):
+                    self.send_response(304)
+                    self.send_header("ETag", etag)
+                    self.send_header("Cache-Control", "no-cache")
+                    self.send_header("Vary", "Accept-Encoding")
+                    self.end_headers()
+                    return
+                zipped = "gzip" in self.headers.get("Accept-Encoding", "")
+                if zipped:
+                    gz_key = str(target)
+                    with LOCK:
+                        gz_hit = _CRITIC_TRACE_GZ_CACHE.get(gz_key)
+                        if gz_hit is not None and gz_hit[0] == ver:
+                            _CRITIC_TRACE_GZ_CACHE.move_to_end(gz_key)
+                            data = gz_hit[1]
+                        else:
+                            data = None
+                    if data is None:
+                        data = gzip.compress(target.read_bytes(), compresslevel=3)
+                        with LOCK:
+                            _CRITIC_TRACE_GZ_CACHE[gz_key] = (ver, data)
+                            _CRITIC_TRACE_GZ_CACHE.move_to_end(gz_key)
+                            while len(_CRITIC_TRACE_GZ_CACHE) > _CRITIC_TRACE_GZ_MAX:
+                                _CRITIC_TRACE_GZ_CACHE.popitem(last=False)
+                else:
+                    data = target.read_bytes()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Content-Length", str(len(data)))
+                self.send_header("ETag", etag)
+                self.send_header("Cache-Control", "no-cache")
+                self.send_header("Vary", "Accept-Encoding")
+                if zipped:
+                    self.send_header("Content-Encoding", "gzip")
+                self.end_headers()
+                self.wfile.write(data)
             elif url.path == "/api/job-heatmap":
                 job_name = (query.get("job") or "").strip()
                 if not job_name:
                     return self.reply(400, {"ok": False, "error": "작업 이름이 필요합니다."})
                 raw_job = (hub_data().get("jobs") or {}).get(job_name)
-                summary = job_heatmap_summary(job_name, job=raw_job, include_probs=True)
+                summary = _summarize_critic_trace(trace_path, raw_trace, include_probs=True)
                 if summary is None:
                     return self.reply(200, {"ok": True, "available": False, "job": job_name})
                 self.reply(200, {"ok": True, "available": True, "job": job_name, "heatmap": summary})
@@ -5122,7 +5375,7 @@ class Handler(BaseHTTPRequestHandler):
                     raw_trace = json.loads(trace_path.read_text("utf-8"))
                 except Exception as exc:
                     return self.reply(500, {"error": f"크리틱 트레이스 파일 읽기 실패: {exc}"})
-                summary = job_heatmap_summary(job_name, job=raw_job, include_probs=True)
+                summary = _summarize_critic_trace(trace_path, raw_trace, include_probs=True)
                 export_payload = {
                     "format": "kart-critic-export-v1",
                     "job": job_name,

@@ -2031,7 +2031,7 @@ function renderActiveJobs() {
   scheduleTaskCurves("activeJobs", running);
   tickCountdowns();
   syncActiveJobHeatmapRanges(running);
-  hydrateOpenActiveHeatmaps();
+  if (!activeEl.hidden) hydrateOpenActiveHeatmaps();
 }
 
 const historyHours = value => {
@@ -3118,7 +3118,20 @@ function maybeAlertWorkerUnavailable() {
 }
 
 let refreshRequest = 0, appliedRefresh = 0, appliedOverview = 0;
-async function refresh() {
+let refreshInFlight = null, refreshQueued = false, refreshDebounceTimer = null;
+function scheduleDebouncedRefresh(delayMs = 200) {
+  if (refreshDebounceTimer) clearTimeout(refreshDebounceTimer);
+  refreshDebounceTimer = setTimeout(() => {
+    refreshDebounceTimer = null;
+    void refresh({ background: true });
+  }, delayMs);
+}
+async function refresh(opts = {}) {
+  if (refreshInFlight) {
+    if (!opts.background) refreshQueued = true;
+    return refreshInFlight;
+  }
+  const run = (async () => {
   const selection = S.selection, request = ++refreshRequest;
   const { track, kart } = S;
   const taskSetup = isTaskSetupView();
@@ -3224,6 +3237,17 @@ async function refresh() {
       banner.id = "offline"; banner.className = "toast bad";
       banner.textContent = `패널 데이터 불러오기 실패: ${error.message || error}. 페이지가 자동으로 다시 시도합니다. 문제가 계속되면 start 콘솔 창의 오류 메시지를 확인하세요.`;
       $("#toasts").append(banner);
+    }
+  }
+  })();
+  refreshInFlight = run;
+  try {
+    return await run;
+  } finally {
+    if (refreshInFlight === run) refreshInFlight = null;
+    if (refreshQueued) {
+      refreshQueued = false;
+      void refresh();
     }
   }
 }
@@ -3715,8 +3739,8 @@ window.addEventListener("resize", () => {
   if ($("#kartPickerDialog")?.open) renderKartPicker();
 });
 // Browsers throttle timers in background tabs. Catch up as soon as the user returns to the panel.
-document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
-window.addEventListener("focus", () => refresh());
+document.addEventListener("visibilitychange", () => { if (!document.hidden) scheduleDebouncedRefresh(); });
+window.addEventListener("focus", () => scheduleDebouncedRefresh());
 if (typeof ResizeObserver !== "undefined") new ResizeObserver(entries => {
   document.documentElement.style.setProperty("--top-height", entries[0].target.offsetHeight + "px");
 }).observe($(".top"));
@@ -3739,9 +3763,23 @@ async function runCriticTraceEval(button) {
     const data = await response.json();
     if (!response.ok || !data.ok || !data.trace?.url) throw new Error(data.error || `HTTP ${response.status}`);
     note(true, `${job}: 크리틱 트레이스 생성 완료. 히트맵 분석 탭에서 엽니다.`);
-    setView("heatmap");
     const frame = $("#heatmapFrame");
-    if (frame) frame.setAttribute("src", `/heatmap/?trace=${encodeURIComponent(data.trace.url)}&t=${Date.now()}`);
+    let posted = false;
+    if (frame && frame.getAttribute("src")) {
+      try {
+        const win = frame.contentWindow;
+        const doc = win?.document;
+        if (win && win.location?.origin === window.location.origin && doc?.readyState === "complete" && doc.getElementById("traceSelect")) {
+          setView("heatmap");
+          win.postMessage({ type: "heatmap-load-trace", url: data.trace.url }, window.location.origin);
+          posted = true;
+        }
+      } catch {}
+    }
+    if (!posted) {
+      if (frame) frame.setAttribute("src", `/heatmap/?trace=${encodeURIComponent(data.trace.url)}&t=${Date.now()}`);
+      setView("heatmap");
+    }
   } catch (error) {
     note(false, error.message || String(error));
   } finally {
@@ -3803,7 +3841,7 @@ function startCountdownTicker() {
 }
 startCountdownTicker();
 refresh();
-setInterval(refresh, 5000);
+setInterval(() => refresh({ background: true }), 5000);
 
 let pendingTrashAction = null;
 
@@ -4677,10 +4715,11 @@ function checkRoundHeatmapUpdates(jobsMap, heatmapRanges) {
     if (prevSig === sig) continue;
     S.taskHeatmapRoundSig.set(name, sig);
 
+    const hasTraceMtime = range?.mtime != null;
     const cached = S.taskHeatmapCache.get(name);
     const cachedMtime = cached?.heatmap?.mtime ?? null;
-    const traceChanged = range?.mtime != null && cachedMtime !== range.mtime;
-    const roundChanged = prevSig !== undefined && roundPart && !prevSig.startsWith(roundPart + "|");
+    const traceChanged = hasTraceMtime && cachedMtime !== range.mtime;
+    const roundChanged = !hasTraceMtime && prevSig !== undefined && roundPart && !prevSig.startsWith(roundPart + "|");
     if (!traceChanged && !roundChanged) continue;
 
     if (S.taskHeatmapDetails instanceof Set && S.taskHeatmapDetails.has(name)) {
@@ -4734,6 +4773,8 @@ async function loadAndRenderJobHeatmap(jobName, force = false, opts = {}) {
 }
 
 function hydrateOpenActiveHeatmaps() {
+  const activeEl = $("#activeJobs");
+  if (!activeEl || activeEl.hidden) return;
   if (!(S.taskHeatmapDetails instanceof Set) || !S.taskHeatmapDetails.size) return;
   for (const name of S.taskHeatmapDetails) {
     if (document.querySelector(`[data-job-heatmap-body="${CSS.escape(name)}"]`)) {

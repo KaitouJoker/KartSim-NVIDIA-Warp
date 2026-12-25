@@ -28,8 +28,17 @@ from .kernels_obstacles_rail import (
     sample_route_gpu,
     step_obstacles_post_kart,
 )
-from .lidar import WarpRayGridLidar
-from .spatial import PHYSICS_OPTIONS, k_cross, k_dot, k_len, query_static_ray
+from .lidar import FALL_PROBE_M, N_RAY_STEPS, WarpRayGridLidar
+from .spatial import (
+    PHYSICS_OPTIONS,
+    k_cross,
+    k_dot,
+    k_len,
+    query_static_ray,
+    query_static_ray_fast,
+    query_static_ray_floor_vertical_strict,
+    query_static_ray_strict_yb,
+)
 from .state import (
     DONE_FELL,
     DONE_FINISHED,
@@ -141,6 +150,7 @@ class RlConfig:
     ksv_n_gaps: int
     equal_branches: int
     num_sections: int
+    num_shortcuts: int
     first_section: int
     last_section: int
     finish_first: int
@@ -217,6 +227,7 @@ def build_rl_config(route: RouteGpuData, opts: dict[str, Any], ksv_data: dict[st
 
     c.equal_branches = route.equal_branches
     c.num_sections = route.num_sections
+    c.num_shortcuts = int(np.count_nonzero(route.shortcut_pref.numpy() >= 0))
     c.first_section = route.first_section
     c.last_section = route.last_section
     c.finish_first = route.finish_first
@@ -329,10 +340,13 @@ class WarpRlState:
         # Shortcut per-lap dedup table: last awarded lap per (env, section)
         self.sc_awarded_lap = wp.full((B, S), -999, dtype=wp.int32, device=dev)
 
-        # Reset mask & obs mode
+        # Reset mask & obs mode (+ sparse reset queue for CUDA-Graph-safe auto-reset)
         self.reset_mask = wp.zeros(B, dtype=wp.int32, device=dev)
         self.reset_is_official = wp.zeros(B, dtype=wp.int32, device=dev)
         self.rescued_this_frame = wp.zeros(B, dtype=wp.int32, device=dev)
+        self.reset_queue_cap = 4096
+        self.reset_ids = wp.zeros(self.reset_queue_cap, dtype=wp.int32, device=dev)
+        self.reset_count = wp.zeros(1, dtype=wp.int32, device=dev)
 
         # Per-round GPU stats accumulators (single D2H at round end!)
         self.stat_ep_count = wp.zeros(1, dtype=wp.int32, device=dev)
@@ -1622,7 +1636,15 @@ def rl_obstacles_post_frame_kernel(
 # ---------------------------------------------------------------------------
 
 @wp.kernel
+def _zero_reset_count_kernel(reset_count: wp.array(dtype=int)):
+    if wp.tid() == 0:
+        reset_count[0] = 0
+
+
+@wp.kernel
 def rl_decision_end_and_obs_kernel(
+    write_tail: int,
+    reset_queue_cap: int,
     cfg: RlConfig,
     tuning: VehicleTuning,
     # Route tables
@@ -1728,6 +1750,8 @@ def rl_decision_end_and_obs_kernel(
     done_out: wp.array(dtype=int),
     tail_out: wp.array2d(dtype=float),
     reset_mask: wp.array(dtype=int),
+    reset_ids: wp.array(dtype=int),
+    reset_count: wp.array(dtype=int),
     stat_ep_count: wp.array(dtype=int),
     stat_outcomes: wp.array(dtype=int),
     stat_ep_m_sum: wp.array(dtype=float),
@@ -1972,18 +1996,22 @@ def rl_decision_end_and_obs_kernel(
     rl_outcome[e] = outcome
     rew_out[e] = reward
     done_out[e] = done
-    tail_out[e, 0] = reward
-    tail_out[e, 1] = float(done)
-    tail_out[e, 2] = float(outcome)
-    tail_out[e, 3] = prog
-    tail_out[e, 4] = float(steps)
-    tail_out[e, 5] = float(rl_race_ms[e])
+    if write_tail != 0:
+        tail_out[e, 0] = reward
+        tail_out[e, 1] = float(done)
+        tail_out[e, 2] = float(outcome)
+        tail_out[e, 3] = prog
+        tail_out[e, 4] = float(steps)
+        tail_out[e, 5] = float(rl_race_ms[e])
 
     if done != 0:
         obs_d = PRO_OBS_DIM_FULL if cfg.pro_obs != 0 else RL_OBS_DIM
         for k in range(obs_d):
             final_obs_out[e, k] = obs_out[e, k]
         reset_mask[e] = 1
+        qpos = wp.atomic_add(reset_count, 0, 1)
+        if qpos < reset_queue_cap:
+            reset_ids[qpos] = e
         wp.atomic_add(stat_ep_count, 0, 1)
         wp.atomic_add(stat_outcomes, outcome, 1)
         wp.atomic_add(stat_ep_m_sum, 0, prog)
@@ -1999,6 +2027,12 @@ def rl_decision_end_and_obs_kernel(
 @wp.kernel
 def rl_auto_reset_kernel(
     force_mode: int,  # 0=use reset_mask + prob, 1=reset ALL using prob, 2=force ALL official, 3=force ALL practice
+    use_reset_queue: int,
+    q_grid_dim: int,
+    num_envs: int,
+    reset_queue_cap: int,
+    reset_ids: wp.array(dtype=int),
+    reset_count: wp.array(dtype=int),
     cfg: RlConfig,
     tuning: VehicleTuning,
     strict_mode: int,
@@ -2198,261 +2232,279 @@ def rl_auto_reset_kernel(
     dyn_weights: wp.array(dtype=float),
     rl_shaping_pot: wp.array(dtype=float),
 ):
-    e = wp.tid()
-    if force_mode == 0 and reset_mask[e] == 0:
-        return
-    if force_mode != 0:
-        reset_mask[e] = 1
+    tid = wp.tid()
+    n_iter = int(1)
+    use_ids = int(0)
+    if use_reset_queue != 0:
+        n_rst = reset_count[0]
+        if n_rst <= reset_queue_cap:
+            use_ids = 1
+            n_iter = ((n_rst - tid - 1) // q_grid_dim) + 1 if tid < n_rst else 0
+        else:
+            n_iter = ((num_envs - tid - 1) // q_grid_dim) + 1 if tid < num_envs else 0
+    for _it in range(n_iter):
+        e = reset_ids[tid + _it * q_grid_dim] if use_ids != 0 else (tid + _it * q_grid_dim)
+        if use_ids == 0 and force_mode == 0 and reset_mask[e] == 0:
+            continue
+        if force_mode != 0:
+            reset_mask[e] = 1
 
-    official = int(0)
-    if force_mode == 2 or cfg.num_starts == 0:
-        official = 1
-    elif force_mode == 3:
-        official = 0
-    else:
-        official = 1 if _pcg_uniform(rng_state, e) < cfg.official_prob else 0
+        official = int(0)
+        if force_mode == 2 or cfg.num_starts == 0:
+            official = 1
+        elif force_mode == 3:
+            official = 0
+        else:
+            official = 1 if _pcg_uniform(rng_state, e) < cfg.official_prob else 0
 
-    reset_is_official[e] = official
-    rl_official[e] = official
-    done_code[e] = DONE_NONE
-    wall_hit_frame[e] = 0
-    race_ms[e] = 0
-    rescues[e] = 0
-    taps[e] = 0
-    for k in range(7):
-        repress_cd[k, e] = 0
+        reset_is_official[e] = official
+        rl_official[e] = official
+        done_code[e] = DONE_NONE
+        wall_hit_frame[e] = 0
+        race_ms[e] = 0
+        rescues[e] = 0
+        taps[e] = 0
+        for k in range(7):
+            repress_cd[k, e] = 0
 
-    if official != 0:
-        pos[e] = off_pos
-        prev_pos[e] = off_pos
-        vel[e] = off_vel
-        ang[e] = off_ang
-        right[e] = off_right
-        fwd[e] = off_fwd
-        up[e] = off_up
-        gravity[e] = off_gravity
-        special_n[e] = off_special_n
-        staged_f[e] = off_staged_f
-        staged_t[e] = off_staged_t
-        extra_f[e] = off_extra_f
-        vis_scale_a[e] = wp.vec3(1.0, 1.0, 1.0)
-        ev_scale_pri[e] = wp.vec3(1.0, 1.0, 1.0)
-        ev_scale_sec[e] = wp.vec3(1.0, 1.0, 1.0)
-        for w in range(4):
-            wheel_hit[w, e] = off_wheel_hit[w]
-            wheel_comp[w, e] = off_wheel_comp[w]
-            wheel_delta[w, e] = off_wheel_delta[w]
-            wheel_norm[w, e] = off_wheel_norm[w]
-        wheel_avg_norm[e] = off_wheel_avg_norm
-        wheel_surf_vel[e] = off_wheel_surf_vel
-        wheel_aux[e] = off_wheel_aux
-        wheel_grounded[e] = off_wheel_grounded
-        wheel_obs_hit[e] = off_wheel_obs_hit
-        wheel_surf_code[e] = off_wheel_surf_code
-        wheel_road_factor[e] = off_wheel_road_factor
-        wheel_rail_id[e] = off_wheel_rail_id
-        wheel_cmd_kind[e] = 0
-        for k in range(NUM_F32_SLOTS):
-            num[k, e] = tpl_off_num[k]
-        for k in range(NUM_I32_SLOTS):
-            i32[k, e] = tpl_off_i32[k]
-        for k in range(NUM_FLAG_SLOTS):
-            flg[k, e] = tpl_off_flg[k]
-        for k in range(4):
-            speed_slots[k, e] = off_speed_slots[k]
-            speed_slot_disabled[k, e] = 0
-        _clear_input_and_anim(
-            e, held_mask, acc_left, acc_right, acc_raw_drift, acc_derived_drift, acc_drift_started,
-            acc_fwd_src, acc_rev_src, acc_raw_steer, anim_state, anim_entered_at, anim_override,
-            last_phys_state, low_speed_reset_at, team_q_len, state_drifting, drift_time, drift_dir,
-            boost_time, nitro, rail_has_frame, active_rail_id, rail_rel_0, rail_rel_1, rail_rel_2,
-        )
-        anim_state[e] = off_anim_state
-        anim_entered_at[e] = off_anim_entered
-        anim_override[e] = off_anim_override
-        last_phys_state[e] = off_last_phys
-        clock_now_ms[e] = off_now_ms
-        start_at_ms[e] = off_start_at_ms
-        route_sec[e] = off_route_sec
-        route_lap[e] = off_route_lap
-        route_local_d[e] = off_route_local_d
-        route_comp_d[e] = off_route_comp_d
-        route_dist[e] = off_route_dist
-        last_lap[e] = off_route_lap
-        last_lap_at_ms[e] = off_start_at_ms
-    else:
-        # Practice / shortcut start (kartrl.ts:305-341)
-        use_sc = 0
-        if cfg.start_section < 0 and cfg.shortcut_practice > 0.0 and cfg.num_sc_starts > 0:
-            if _pcg_uniform(rng_state, e) < cfg.shortcut_practice:
-                use_sc = 1
-        s_sec = int(0)
-        s_pos = wp.vec3(0.0, 0.0, 0.0)
-        s_fwd = wp.vec3(0.0, 0.0, 1.0)
-        if use_sc != 0:
-            idx = int(wp.floor(_pcg_uniform(rng_state, e) * float(cfg.num_sc_starts))) % cfg.num_sc_starts
-            s_sec = sc_starts_sec[idx]
-            s_pos = sc_starts_pos[idx]
-            s_fwd = sc_starts_fwd[idx]
-        elif cfg.start_section >= 0:
-            # Find matching section in starts pool, else random from starts
-            match_cnt = int(0)
-            for k in range(cfg.num_starts):
-                if starts_sec[k] == cfg.start_section:
-                    match_cnt += 1
-            if match_cnt > 0:
-                pick = int(wp.floor(_pcg_uniform(rng_state, e) * float(match_cnt))) % match_cnt
-                seen = int(0)
+        if official != 0:
+            pos[e] = off_pos
+            prev_pos[e] = off_pos
+            vel[e] = off_vel
+            ang[e] = off_ang
+            right[e] = off_right
+            fwd[e] = off_fwd
+            up[e] = off_up
+            gravity[e] = off_gravity
+            special_n[e] = off_special_n
+            staged_f[e] = off_staged_f
+            staged_t[e] = off_staged_t
+            extra_f[e] = off_extra_f
+            vis_scale_a[e] = wp.vec3(1.0, 1.0, 1.0)
+            ev_scale_pri[e] = wp.vec3(1.0, 1.0, 1.0)
+            ev_scale_sec[e] = wp.vec3(1.0, 1.0, 1.0)
+            for w in range(4):
+                wheel_hit[w, e] = off_wheel_hit[w]
+                wheel_comp[w, e] = off_wheel_comp[w]
+                wheel_delta[w, e] = off_wheel_delta[w]
+                wheel_norm[w, e] = off_wheel_norm[w]
+            wheel_avg_norm[e] = off_wheel_avg_norm
+            wheel_surf_vel[e] = off_wheel_surf_vel
+            wheel_aux[e] = off_wheel_aux
+            wheel_grounded[e] = off_wheel_grounded
+            wheel_obs_hit[e] = off_wheel_obs_hit
+            wheel_surf_code[e] = off_wheel_surf_code
+            wheel_road_factor[e] = off_wheel_road_factor
+            wheel_rail_id[e] = off_wheel_rail_id
+            wheel_cmd_kind[e] = 0
+            for k in range(NUM_F32_SLOTS):
+                num[k, e] = tpl_off_num[k]
+            for k in range(NUM_I32_SLOTS):
+                i32[k, e] = tpl_off_i32[k]
+            for k in range(NUM_FLAG_SLOTS):
+                flg[k, e] = tpl_off_flg[k]
+            for k in range(4):
+                speed_slots[k, e] = off_speed_slots[k]
+                speed_slot_disabled[k, e] = 0
+            _clear_input_and_anim(
+                e, held_mask, acc_left, acc_right, acc_raw_drift, acc_derived_drift, acc_drift_started,
+                acc_fwd_src, acc_rev_src, acc_raw_steer, anim_state, anim_entered_at, anim_override,
+                last_phys_state, low_speed_reset_at, team_q_len, state_drifting, drift_time, drift_dir,
+                boost_time, nitro, rail_has_frame, active_rail_id, rail_rel_0, rail_rel_1, rail_rel_2,
+            )
+            anim_state[e] = off_anim_state
+            anim_entered_at[e] = off_anim_entered
+            anim_override[e] = off_anim_override
+            last_phys_state[e] = off_last_phys
+            clock_now_ms[e] = off_now_ms
+            start_at_ms[e] = off_start_at_ms
+            route_sec[e] = off_route_sec
+            route_lap[e] = off_route_lap
+            route_local_d[e] = off_route_local_d
+            route_comp_d[e] = off_route_comp_d
+            route_dist[e] = off_route_dist
+            last_lap[e] = off_route_lap
+            last_lap_at_ms[e] = off_start_at_ms
+        else:
+            # Practice / shortcut start (kartrl.ts:305-341)
+            use_sc = 0
+            if cfg.start_section < 0 and cfg.shortcut_practice > 0.0 and cfg.num_sc_starts > 0:
+                if _pcg_uniform(rng_state, e) < cfg.shortcut_practice:
+                    use_sc = 1
+            s_sec = int(0)
+            s_pos = wp.vec3(0.0, 0.0, 0.0)
+            s_fwd = wp.vec3(0.0, 0.0, 1.0)
+            if use_sc != 0:
+                idx = int(wp.floor(_pcg_uniform(rng_state, e) * float(cfg.num_sc_starts))) % cfg.num_sc_starts
+                s_sec = sc_starts_sec[idx]
+                s_pos = sc_starts_pos[idx]
+                s_fwd = sc_starts_fwd[idx]
+            elif cfg.start_section >= 0:
+                # Find matching section in starts pool, else random from starts
+                match_cnt = int(0)
                 for k in range(cfg.num_starts):
                     if starts_sec[k] == cfg.start_section:
-                        if seen == pick:
-                            s_sec = starts_sec[k]
-                            s_pos = starts_pos[k]
-                            s_fwd = starts_fwd[k]
-                            break
-                        seen += 1
+                        match_cnt += 1
+                if match_cnt > 0:
+                    pick = int(wp.floor(_pcg_uniform(rng_state, e) * float(match_cnt))) % match_cnt
+                    seen = int(0)
+                    for k in range(cfg.num_starts):
+                        if starts_sec[k] == cfg.start_section:
+                            if seen == pick:
+                                s_sec = starts_sec[k]
+                                s_pos = starts_pos[k]
+                                s_fwd = starts_fwd[k]
+                                break
+                            seen += 1
+                else:
+                    idx = int(wp.floor(_pcg_uniform(rng_state, e) * float(cfg.num_starts))) % cfg.num_starts
+                    s_sec = starts_sec[idx]
+                    s_pos = starts_pos[idx]
+                    s_fwd = starts_fwd[idx]
             else:
                 idx = int(wp.floor(_pcg_uniform(rng_state, e) * float(cfg.num_starts))) % cfg.num_starts
                 s_sec = starts_sec[idx]
                 s_pos = starts_pos[idx]
                 s_fwd = starts_fwd[idx]
-        else:
-            idx = int(wp.floor(_pcg_uniform(rng_state, e) * float(cfg.num_starts))) % cfg.num_starts
-            s_sec = starts_sec[idx]
-            s_pos = starts_pos[idx]
-            s_fwd = starts_fwd[idx]
 
-        side = (_pcg_uniform(rng_state, e) * 2.0 - 1.0) * 2.5
-        turn = (_pcg_uniform(rng_state, e) * 2.0 - 1.0) * 0.15
-        rx = s_fwd[2]
-        rz = -s_fwd[0]
-        px = s_pos[0] + rx * side
-        pz = s_pos[2] + rz * side
-        # floorY against static floor mesh
-        fl_res = query_static_ray(
-            strict_mode, mesh_all_id, mesh_floor_id, has_floor, floor_to_orig,
-            tri_verts, tri_normals, cell_x0, cell_y0, cell_w, cell_h,
-            cell_offsets, cell_tris, cell_min_y, cell_max_y,
-            wp.vec3(px, s_pos[1] + 3.0, pz), wp.vec3(0.0, -7.0, 0.0), 0,
+            side = (_pcg_uniform(rng_state, e) * 2.0 - 1.0) * 2.5
+            turn = (_pcg_uniform(rng_state, e) * 2.0 - 1.0) * 0.15
+            rx = s_fwd[2]
+            rz = -s_fwd[0]
+            px = s_pos[0] + rx * side
+            pz = s_pos[2] + rz * side
+            # floorY against static floor mesh
+            fl_res = query_static_ray(
+                strict_mode, mesh_all_id, mesh_floor_id, has_floor, floor_to_orig,
+                tri_verts, tri_normals, cell_x0, cell_y0, cell_w, cell_h,
+                cell_offsets, cell_tris, cell_min_y, cell_max_y,
+                wp.vec3(px, s_pos[1] + 3.0, pz), wp.vec3(0.0, -7.0, 0.0), 0,
+            )
+            py = s_pos[1]
+            if fl_res[0] <= 1.0:
+                py = s_pos[1] + 3.0 - 7.0 * fl_res[0]
+            else:
+                px = s_pos[0]
+                pz = s_pos[2]
+            cs = wp.cos(turn)
+            sn = wp.sin(turn)
+            dir_sign = -1.0 if cfg.reverse_start != 0 else 1.0
+            f_vec = wp.vec3(dir_sign * (s_fwd[0] * cs + rx * sn), 0.0, dir_sign * (s_fwd[2] * cs + rz * sn))
+            _reset_vehicle_to_practice_base(
+                e, wp.vec3(px, py, pz), f_vec, pra_gravity, tpl_pra_num, tpl_pra_i32, tpl_pra_flg, pra_speed_slots,
+                pos, prev_pos, vel, ang, right, fwd, up, gravity, special_n, staged_f, staged_t,
+                extra_f, vis_scale_a, ev_scale_pri, ev_scale_sec,
+                wheel_hit, wheel_comp, wheel_delta, wheel_norm, wheel_avg_norm, wheel_surf_vel,
+                wheel_aux, wheel_grounded, wheel_obs_hit, wheel_surf_code, wheel_road_factor,
+                wheel_rail_id, wheel_cmd_kind, num, i32, flg, speed_slots, speed_slot_disabled,
+                held_mask, acc_left, acc_right, acc_raw_drift, acc_derived_drift, acc_drift_started,
+                acc_fwd_src, acc_rev_src, acc_raw_steer, anim_state, anim_entered_at, anim_override,
+                last_phys_state, low_speed_reset_at, team_q_len, state_drifting, drift_time, drift_dir,
+                boost_time, nitro, rail_has_frame, active_rail_id, rail_rel_0, rail_rel_1, rail_rel_2,
+            )
+            now_p = 10000 + 5 * cfg.tick_ms
+            clock_now_ms[e] = now_p
+            start_at_ms[e] = now_p - 60000
+            i32[I_CURRENT_UPDATE_MS, e] = now_p
+
+            # Route state: warpRouteToSection(s_sec), lap = 1 (or random 1..laps if finishAware)
+            last_len = sec_length[cfg.last_section]
+            rlap = 1
+            if cfg.finish_aware != 0:
+                rlap = 1 + (int(wp.floor(_pcg_uniform(rng_state, e) * float(cfg.laps))) % cfg.laps)
+            route_sec[e] = s_sec
+            route_lap[e] = rlap
+            route_local_d[e] = 0.0
+            route_comp_d[e] = -last_len
+            route_dist[e] = -last_len
+            last_lap[e] = 1
+            last_lap_at_ms[e] = now_p
+
+            if cfg.flying_start != 0:
+                spd = (120.0 + _pcg_uniform(rng_state, e) * 100.0) / 3.6
+                vel[e] = wp.vec3(f_vec[0] * spd, 0.0, f_vec[2] * spd)
+                gmax = wp.max(tuning.drift_max_gauge, 1.0)
+                num[N_COMMITTED_GAUGE, e] = _pcg_uniform(rng_state, e) * 0.95 * gmax
+                nb = int(wp.floor(_pcg_uniform(rng_state, e) * 3.0))
+                sc = tuning.speed_slot_count
+                cnt = int(0)
+                for k in range(sc):
+                    if nb > 0 and speed_slots[k, e] == -1:
+                        speed_slots[k, e] = 6
+                        nb -= 1
+                    if speed_slots[k, e] == 6:
+                        cnt += 1
+                nitro[e] = cnt
+
+        # Initialize RL episode fields
+        sec = route_sec[e]
+        rl_section[e] = sec
+        rl_base[e] = 0.0
+        rl_steps[e] = 0
+        rl_outcome[e] = OUT_RUNNING
+        rl_race_ms[e] = 0
+        rl_wall[e] = 0
+        rl_ended[e] = DONE_NONE
+        rl_missing_ground[e] = 0
+        rl_shortcut_bonus[e] = 0.0
+        ksv_anchor_ms[e] = KSV_NAN_SENTINEL
+        ksv_anchor_race_ms[e] = KSV_NAN_SENTINEL
+        rl_rescues_seen[e] = 0
+        rl_rescues[e] = 0
+        rl_rescue_grace[e] = 0
+        rl_creep_step[e] = 0
+        rl_creep_progress[e] = 0.0
+        rl_prev_steer[e] = 0.0
+        rl_prev_accel[e] = 0.0
+        rl_prev_drift[e] = 0.0
+        rl_prev_boost[e] = 0.0
+        rl_prev_exceed[e] = 0.0
+        gmax = wp.max(tuning.drift_max_gauge, 1.0)
+        bg = wp.min(gmax, num[N_COMMITTED_GAUGE, e] + num[N_PENDING_GAUGE, e]) / gmax
+        rl_gauge[e] = wp.min(bg, 1.0)
+        rl_boosters[e] = nitro[e]
+        rl_mini_boost_act[e] = 1 if i32[I_PHYSICS_STATE, e] == 2 else 0
+        ex = 1 if flg[F_INSTANT_ACCEL_ACTIVE, e] != 0 else 0
+        rl_exceeding[e] = ex
+        exc_active[e] = ex
+        exc_win[e] = 0
+        exc_cd[e] = 0
+        exc_start_kmh[e] = 0.0
+        exc_peak_kmh[e] = 0.0
+        pot0 = _local_potential(
+            sec, pos[e], cfg.equal_branches, gate_in_c, gate_in_n, gate_out_c, gate_out_n, chord, branch_metres,
         )
-        py = s_pos[1]
-        if fl_res[0] <= 1.0:
-            py = s_pos[1] + 3.0 - 7.0 * fl_res[0]
-        else:
-            px = s_pos[0]
-            pz = s_pos[2]
-        cs = wp.cos(turn)
-        sn = wp.sin(turn)
-        dir_sign = -1.0 if cfg.reverse_start != 0 else 1.0
-        f_vec = wp.vec3(dir_sign * (s_fwd[0] * cs + rx * sn), 0.0, dir_sign * (s_fwd[2] * cs + rz * sn))
-        _reset_vehicle_to_practice_base(
-            e, wp.vec3(px, py, pz), f_vec, pra_gravity, tpl_pra_num, tpl_pra_i32, tpl_pra_flg, pra_speed_slots,
-            pos, prev_pos, vel, ang, right, fwd, up, gravity, special_n, staged_f, staged_t,
-            extra_f, vis_scale_a, ev_scale_pri, ev_scale_sec,
-            wheel_hit, wheel_comp, wheel_delta, wheel_norm, wheel_avg_norm, wheel_surf_vel,
-            wheel_aux, wheel_grounded, wheel_obs_hit, wheel_surf_code, wheel_road_factor,
-            wheel_rail_id, wheel_cmd_kind, num, i32, flg, speed_slots, speed_slot_disabled,
-            held_mask, acc_left, acc_right, acc_raw_drift, acc_derived_drift, acc_drift_started,
-            acc_fwd_src, acc_rev_src, acc_raw_steer, anim_state, anim_entered_at, anim_override,
-            last_phys_state, low_speed_reset_at, team_q_len, state_drifting, drift_time, drift_dir,
-            boost_time, nitro, rail_has_frame, active_rail_id, rail_rel_0, rail_rel_1, rail_rel_2,
+        rl_potential[e] = pot0
+        rl_start[e] = pot0
+        rl_best[e] = pot0
+        rl_best_step[e] = 0
+        rl_progress[e] = 0.0
+        rl_last_route_dist[e] = route_dist[e]
+        rl_best_dist[e] = route_dist[e]
+        rl_guard_lap[e] = route_lap[e]
+        rl_last_race_ms[e] = clock_now_ms[e] - start_at_ms[e]
+        if cfg.num_shortcuts > 0:
+            for si in range(cfg.num_sections):
+                sc_awarded_lap[e, si] = -999
+        rl_shaping_pot[e] = _compute_shaping_potential(
+            e, dyn_weights[2], dyn_weights[3], cfg, tuning, sec, vel[e], num, i32, nitro, boost_time,
+            route_sec[e], route_lap[e], route_local_d[e],
+            gate_in_c, gate_out_c, gate_out_n, finish_reg, finish_fin,
         )
-        now_p = 10000 + 5 * cfg.tick_ms
-        clock_now_ms[e] = now_p
-        start_at_ms[e] = now_p - 60000
-        i32[I_CURRENT_UPDATE_MS, e] = now_p
-
-        # Route state: warpRouteToSection(s_sec), lap = 1 (or random 1..laps if finishAware)
-        last_len = sec_length[cfg.last_section]
-        rlap = 1
-        if cfg.finish_aware != 0:
-            rlap = 1 + (int(wp.floor(_pcg_uniform(rng_state, e) * float(cfg.laps))) % cfg.laps)
-        route_sec[e] = s_sec
-        route_lap[e] = rlap
-        route_local_d[e] = 0.0
-        route_comp_d[e] = -last_len
-        route_dist[e] = -last_len
-        last_lap[e] = 1
-        last_lap_at_ms[e] = now_p
-
-        if cfg.flying_start != 0:
-            spd = (120.0 + _pcg_uniform(rng_state, e) * 100.0) / 3.6
-            vel[e] = wp.vec3(f_vec[0] * spd, 0.0, f_vec[2] * spd)
-            gmax = wp.max(tuning.drift_max_gauge, 1.0)
-            num[N_COMMITTED_GAUGE, e] = _pcg_uniform(rng_state, e) * 0.95 * gmax
-            nb = int(wp.floor(_pcg_uniform(rng_state, e) * 3.0))
-            sc = tuning.speed_slot_count
-            cnt = int(0)
-            for k in range(sc):
-                if nb > 0 and speed_slots[k, e] == -1:
-                    speed_slots[k, e] = 6
-                    nb -= 1
-                if speed_slots[k, e] == 6:
-                    cnt += 1
-            nitro[e] = cnt
-
-    # Initialize RL episode fields
-    sec = route_sec[e]
-    rl_section[e] = sec
-    rl_base[e] = 0.0
-    rl_steps[e] = 0
-    rl_outcome[e] = OUT_RUNNING
-    rl_race_ms[e] = 0
-    rl_wall[e] = 0
-    rl_ended[e] = DONE_NONE
-    rl_missing_ground[e] = 0
-    rl_shortcut_bonus[e] = 0.0
-    ksv_anchor_ms[e] = KSV_NAN_SENTINEL
-    ksv_anchor_race_ms[e] = KSV_NAN_SENTINEL
-    rl_rescues_seen[e] = 0
-    rl_rescues[e] = 0
-    rl_rescue_grace[e] = 0
-    rl_creep_step[e] = 0
-    rl_creep_progress[e] = 0.0
-    rl_prev_steer[e] = 0.0
-    rl_prev_accel[e] = 0.0
-    rl_prev_drift[e] = 0.0
-    rl_prev_boost[e] = 0.0
-    rl_prev_exceed[e] = 0.0
-    gmax = wp.max(tuning.drift_max_gauge, 1.0)
-    bg = wp.min(gmax, num[N_COMMITTED_GAUGE, e] + num[N_PENDING_GAUGE, e]) / gmax
-    rl_gauge[e] = wp.min(bg, 1.0)
-    rl_boosters[e] = nitro[e]
-    rl_mini_boost_act[e] = 1 if i32[I_PHYSICS_STATE, e] == 2 else 0
-    ex = 1 if flg[F_INSTANT_ACCEL_ACTIVE, e] != 0 else 0
-    rl_exceeding[e] = ex
-    exc_active[e] = ex
-    exc_win[e] = 0
-    exc_cd[e] = 0
-    exc_start_kmh[e] = 0.0
-    exc_peak_kmh[e] = 0.0
-    pot0 = _local_potential(
-        sec, pos[e], cfg.equal_branches, gate_in_c, gate_in_n, gate_out_c, gate_out_n, chord, branch_metres,
-    )
-    rl_potential[e] = pot0
-    rl_start[e] = pot0
-    rl_best[e] = pot0
-    rl_best_step[e] = 0
-    rl_progress[e] = 0.0
-    rl_last_route_dist[e] = route_dist[e]
-    rl_best_dist[e] = route_dist[e]
-    rl_guard_lap[e] = route_lap[e]
-    rl_last_race_ms[e] = clock_now_ms[e] - start_at_ms[e]
-    for si in range(cfg.num_sections):
-        sc_awarded_lap[e, si] = -999
-    rl_shaping_pot[e] = _compute_shaping_potential(
-        e, dyn_weights[2], dyn_weights[3], cfg, tuning, sec, vel[e], num, i32, nitro, boost_time,
-        route_sec[e], route_lap[e], route_local_d[e],
-        gate_in_c, gate_out_c, gate_out_n, finish_reg, finish_fin,
-    )
 
 
-# ---------------------------------------------------------------------------
+    # ---------------------------------------------------------------------------
 # Kernel 4b: Obstacle Template Reset (launched ONLY when n_anim > 0)
 # ---------------------------------------------------------------------------
 
 @wp.kernel
 def rl_obs_reset_kernel(
+    use_reset_queue: int,
+    q_grid_dim: int,
+    num_envs: int,
+    reset_queue_cap: int,
+    reset_ids: wp.array(dtype=int),
+    reset_count: wp.array(dtype=int),
     num_anim: int,
     num_nodes: int,
     n_obs_tris: int,
@@ -2501,46 +2553,358 @@ def rl_obs_reset_kernel(
     obs_snap_norm: wp.array2d(dtype=wp.vec3),
     obs_snap_motion: wp.array2d(dtype=wp.vec3),
 ):
-    e = wp.tid()
-    if reset_mask[e] == 0:
+    tid = wp.tid()
+    n_iter = int(1)
+    use_ids = int(0)
+    if use_reset_queue != 0:
+        n_rst = reset_count[0]
+        if n_rst <= reset_queue_cap:
+            use_ids = 1
+            n_iter = ((n_rst - tid - 1) // q_grid_dim) + 1 if tid < n_rst else 0
+        else:
+            n_iter = ((num_envs - tid - 1) // q_grid_dim) + 1 if tid < num_envs else 0
+    for _it in range(n_iter):
+        e = reset_ids[tid + _it * q_grid_dim] if use_ids != 0 else (tid + _it * q_grid_dim)
+        if use_ids == 0 and reset_mask[e] == 0:
+            continue
+        if reset_is_official[e] != 0:
+            for nd in range(num_nodes):
+                obs_prs_anchor[e, nd] = tpl_off_obs_prs_anchor[nd]
+                obs_prs_prev_cycle[e, nd] = tpl_off_obs_prs_prev_cycle[nd]
+                obs_prs_rev_half[e, nd] = tpl_off_obs_prs_rev_half[nd]
+                for k in range(16):
+                    obs_node_mat[e, nd, k] = tpl_off_obs_node_mat[nd, k]
+                    obs_cur_mat[e, nd, k] = tpl_off_obs_cur_mat[nd, k]
+                    obs_snap_mat[e, nd, k] = tpl_off_obs_snap_mat[nd, k]
+                    obs_snap_inv_mat[e, nd, k] = tpl_off_obs_snap_inv[nd, k]
+            for a in range(num_anim):
+                obs_anim_paired[e, a] = tpl_off_obs_paired[a]
+                obs_anim_last_ms[e, a] = tpl_off_obs_last_ms[a]
+                obs_anim_reg_center[e, a] = tpl_off_obs_reg_center[a]
+                obs_anim_radius[e, a] = tpl_off_obs_radius[a]
+                obs_has_prev[e, a] = tpl_off_obs_has_prev[a]
+            for ti in range(n_obs_tris):
+                obs_prev_center[e, ti] = tpl_off_obs_prev_center[ti]
+                obs_cur_norm[e, ti] = tpl_off_obs_cur_norm[ti]
+                obs_cur_motion[e, ti] = tpl_off_obs_cur_motion[ti]
+                obs_snap_norm[e, ti] = tpl_off_obs_snap_norm[ti]
+                obs_snap_motion[e, ti] = tpl_off_obs_snap_motion[ti]
+            obs_active_count[e] = tpl_off_obs_active_cnt[0]
+            for s in range(8):
+                obs_active_anim[e, s] = tpl_off_obs_active_anim[s]
+        else:
+            for nd in range(num_nodes):
+                obs_prs_anchor[e, nd] = tpl_pra_obs_prs_anchor[nd]
+                obs_prs_prev_cycle[e, nd] = tpl_pra_obs_prs_prev_cycle[nd]
+                obs_prs_rev_half[e, nd] = tpl_pra_obs_prs_rev_half[nd]
+                for k in range(16):
+                    obs_node_mat[e, nd, k] = tpl_pra_obs_node_mat[nd, k]
+            for a in range(num_anim):
+                obs_anim_paired[e, a] = 0
+                obs_anim_last_ms[e, a] = 0
+                obs_has_prev[e, a] = 0
+            obs_active_count[e] = 0
+
+
+# ---------------------------------------------------------------------------
+# Sparse Reset Queue Ground-Probe & Lidar Kernels (CUDA-Graph safe)
+# ---------------------------------------------------------------------------
+
+@wp.kernel
+def _ground_probe_sparse_kernel(
+    q_grid_dim: int,
+    num_envs: int,
+    reset_queue_cap: int,
+    reset_ids: wp.array(dtype=int),
+    reset_count: wp.array(dtype=int),
+    strict_mode: int,
+    fast_lidar: int,
+    mesh_all_id: wp.uint64,
+    mesh_floor_id: wp.uint64,
+    has_floor: int,
+    floor_to_orig: wp.array(dtype=int),
+    tri_verts: wp.array(dtype=wp.vec3),
+    tri_min_y: wp.array(dtype=float),
+    tri_max_y: wp.array(dtype=float),
+    cell_x0: int,
+    cell_y0: int,
+    cell_w: int,
+    cell_h: int,
+    floor_cell_offsets: wp.array(dtype=int),
+    floor_cell_tris: wp.array(dtype=int),
+    floor_cell_min_y: wp.array(dtype=float),
+    floor_cell_max_y: wp.array(dtype=float),
+    pos: wp.array(dtype=wp.vec3),
+    mask: wp.array(dtype=int),
+    out_below_frac: wp.array(dtype=float),
+    out_ground_y: wp.array(dtype=float),
+):
+    tid = wp.tid()
+    n_rst = reset_count[0]
+    use_ids = 1 if n_rst <= reset_queue_cap else 0
+    total = n_rst if use_ids != 0 else num_envs
+    n_iter = ((total - tid - 1) // q_grid_dim) + 1 if tid < total else 0
+    for _it in range(n_iter):
+        e = reset_ids[tid + _it * q_grid_dim] if use_ids != 0 else (tid + _it * q_grid_dim)
+        if use_ids == 0 and mask[e] == 0:
+            continue
+        p = pos[e]
+        origin = wp.vec3(p[0], p[1] + 1.0, p[2])
+        if strict_mode == 0 and fast_lidar != 0:
+            res = query_static_ray_fast(
+                mesh_all_id, mesh_floor_id, has_floor, floor_to_orig,
+                origin, wp.vec3(0.0, -FALL_PROBE_M, 0.0), 0,
+            )
+        else:
+            res = query_static_ray_floor_vertical_strict(
+                tri_verts, tri_min_y, tri_max_y,
+                cell_x0, cell_y0, cell_w, cell_h,
+                floor_cell_offsets, floor_cell_tris, floor_cell_min_y, floor_cell_max_y,
+                origin, -FALL_PROBE_M,
+            )
+        below = res[0]
+        out_below_frac[e] = below
+        if below <= 1.0:
+            out_ground_y[e] = p[1] + 1.0 - FALL_PROBE_M * below
+        else:
+            out_ground_y[e] = p[1]
+
+
+@wp.kernel
+def _ray_grid_lidar_sparse_fast_kernel(
+    q_grid_dim: int,
+    num_envs: int,
+    reset_queue_cap: int,
+    reset_ids: wp.array(dtype=int),
+    reset_count: wp.array(dtype=int),
+    mesh_all_id: wp.uint64,
+    mesh_floor_id: wp.uint64,
+    has_floor: int,
+    floor_to_orig: wp.array(dtype=int),
+    pos: wp.array(dtype=wp.vec3),
+    fwd: wp.array(dtype=wp.vec3),
+    right: wp.array(dtype=wp.vec3),
+    ground_y: wp.array(dtype=float),
+    ray_cos: wp.array(dtype=float),
+    ray_sin: wp.array(dtype=float),
+    ray_range_arr: wp.array(dtype=float),
+    ray_steps: wp.array(dtype=float),
+    mask: wp.array(dtype=int),
+    obs_out: wp.array2d(dtype=float),
+):
+    tid, k = wp.tid()
+    n_rst = reset_count[0]
+    use_ids = 1 if n_rst <= reset_queue_cap else 0
+    total = n_rst if use_ids != 0 else num_envs
+    n_iter = ((total - tid - 1) // q_grid_dim) + 1 if tid < total else 0
+    if n_iter == 0:
         return
-    if reset_is_official[e] != 0:
-        for nd in range(num_nodes):
-            obs_prs_anchor[e, nd] = tpl_off_obs_prs_anchor[nd]
-            obs_prs_prev_cycle[e, nd] = tpl_off_obs_prs_prev_cycle[nd]
-            obs_prs_rev_half[e, nd] = tpl_off_obs_prs_rev_half[nd]
-            for k in range(16):
-                obs_node_mat[e, nd, k] = tpl_off_obs_node_mat[nd, k]
-                obs_cur_mat[e, nd, k] = tpl_off_obs_cur_mat[nd, k]
-                obs_snap_mat[e, nd, k] = tpl_off_obs_snap_mat[nd, k]
-                obs_snap_inv_mat[e, nd, k] = tpl_off_obs_snap_inv[nd, k]
-        for a in range(num_anim):
-            obs_anim_paired[e, a] = tpl_off_obs_paired[a]
-            obs_anim_last_ms[e, a] = tpl_off_obs_last_ms[a]
-            obs_anim_reg_center[e, a] = tpl_off_obs_reg_center[a]
-            obs_anim_radius[e, a] = tpl_off_obs_radius[a]
-            obs_has_prev[e, a] = tpl_off_obs_has_prev[a]
-        for ti in range(n_obs_tris):
-            obs_prev_center[e, ti] = tpl_off_obs_prev_center[ti]
-            obs_cur_norm[e, ti] = tpl_off_obs_cur_norm[ti]
-            obs_cur_motion[e, ti] = tpl_off_obs_cur_motion[ti]
-            obs_snap_norm[e, ti] = tpl_off_obs_snap_norm[ti]
-            obs_snap_motion[e, ti] = tpl_off_obs_snap_motion[ti]
-        obs_active_count[e] = tpl_off_obs_active_cnt[0]
-        for s in range(8):
-            obs_active_anim[e, s] = tpl_off_obs_active_anim[s]
-    else:
-        for nd in range(num_nodes):
-            obs_prs_anchor[e, nd] = tpl_pra_obs_prs_anchor[nd]
-            obs_prs_prev_cycle[e, nd] = tpl_pra_obs_prs_prev_cycle[nd]
-            obs_prs_rev_half[e, nd] = tpl_pra_obs_prs_rev_half[nd]
-            for k in range(16):
-                obs_node_mat[e, nd, k] = tpl_pra_obs_node_mat[nd, k]
-        for a in range(num_anim):
-            obs_anim_paired[e, a] = 0
-            obs_anim_last_ms[e, a] = 0
-            obs_has_prev[e, a] = 0
-        obs_active_count[e] = 0
+    c = ray_cos[k]
+    s = ray_sin[k]
+    max_range = ray_range_arr[k]
+    down = wp.vec3(0.0, -7.0, 0.0)
+    for _it in range(n_iter):
+        e = reset_ids[tid + _it * q_grid_dim] if use_ids != 0 else (tid + _it * q_grid_dim)
+        if use_ids == 0 and mask[e] == 0:
+            continue
+        p = pos[e]
+        fv = fwd[e]
+        rv = right[e]
+        fh = wp.sqrt(fv[0] * fv[0] + fv[2] * fv[2])
+        if fh == 0.0:
+            fh = 1.0
+        fx = fv[0] / fh
+        fz = fv[2] / fh
+        rh = wp.sqrt(rv[0] * rv[0] + rv[2] * rv[2])
+        if rh == 0.0:
+            rh = 1.0
+        rx = rv[0] / rh
+        rz = rv[2] / rh
+        dx = fx * c + rx * s
+        dz = fz * c + rz * s
+        x = p[0]
+        z = p[2]
+        y = ground_y[e]
+        dist = float(0.0)
+        hit = max_range
+        drop = float(0.0)
+        for si in range(N_RAY_STEPS):
+            if dist >= max_range:
+                break
+            step = ray_steps[si]
+            nx = x + dx * step
+            nz = z + dz * step
+            f = query_static_ray_fast(
+                mesh_all_id, mesh_floor_id, has_floor, floor_to_orig,
+                wp.vec3(nx, y + 3.0, nz), down, 0,
+            )[0]
+            if not (f <= 1.0):
+                w = query_static_ray_fast(
+                    mesh_all_id, mesh_floor_id, has_floor, floor_to_orig,
+                    wp.vec3(x, y + 0.6, z), wp.vec3(nx - x, 0.0, nz - z), 1,
+                )[0]
+                if w <= 1.0:
+                    hit = dist + step * w
+                    break
+                lo = float(0.0)
+                hi = float(1.0)
+                for _ in range(3):
+                    mid = (lo + hi) * 0.5
+                    offset = step * mid
+                    pf = query_static_ray_fast(
+                        mesh_all_id, mesh_floor_id, has_floor, floor_to_orig,
+                        wp.vec3(x + dx * offset, y + 3.0, z + dz * offset), down, 0,
+                    )[0]
+                    if pf <= 1.0:
+                        lo = mid
+                    else:
+                        hi = mid
+                hit = dist + step * lo
+                drop = 1.0
+                break
+            ny = y + 3.0 - 7.0 * f
+            w = query_static_ray_fast(
+                mesh_all_id, mesh_floor_id, has_floor, floor_to_orig,
+                wp.vec3(x, y + 0.6, z), wp.vec3(nx - x, ny - y, nz - z), 1,
+            )[0]
+            if w <= 1.0:
+                hit = dist + step * w
+                break
+            x = nx
+            z = nz
+            y = ny
+            dist = dist + step
+        obs_out[e, 58 + k] = wp.min(hit, max_range) / 80.0
+        obs_out[e, 69 + k] = drop
+
+
+@wp.kernel
+def _ray_grid_lidar_sparse_strict_kernel(
+    q_grid_dim: int,
+    num_envs: int,
+    reset_queue_cap: int,
+    reset_ids: wp.array(dtype=int),
+    reset_count: wp.array(dtype=int),
+    tri_verts: wp.array(dtype=wp.vec3),
+    tri_normals: wp.array(dtype=wp.vec3),
+    tri_min_y: wp.array(dtype=float),
+    tri_max_y: wp.array(dtype=float),
+    cell_x0: int,
+    cell_y0: int,
+    cell_w: int,
+    cell_h: int,
+    cell_offsets: wp.array(dtype=int),
+    cell_tris: wp.array(dtype=int),
+    cell_min_y: wp.array(dtype=float),
+    cell_max_y: wp.array(dtype=float),
+    floor_cell_offsets: wp.array(dtype=int),
+    floor_cell_tris: wp.array(dtype=int),
+    floor_cell_min_y: wp.array(dtype=float),
+    floor_cell_max_y: wp.array(dtype=float),
+    pos: wp.array(dtype=wp.vec3),
+    fwd: wp.array(dtype=wp.vec3),
+    right: wp.array(dtype=wp.vec3),
+    ground_y: wp.array(dtype=float),
+    ray_cos: wp.array(dtype=wp.float64),
+    ray_sin: wp.array(dtype=wp.float64),
+    ray_range_arr: wp.array(dtype=float),
+    ray_steps: wp.array(dtype=float),
+    mask: wp.array(dtype=int),
+    obs_out: wp.array2d(dtype=float),
+):
+    tid, k = wp.tid()
+    n_rst = reset_count[0]
+    use_ids = 1 if n_rst <= reset_queue_cap else 0
+    total = n_rst if use_ids != 0 else num_envs
+    n_iter = ((total - tid - 1) // q_grid_dim) + 1 if tid < total else 0
+    if n_iter == 0:
+        return
+    c = ray_cos[k]
+    s = ray_sin[k]
+    max_range = ray_range_arr[k]
+    for _it in range(n_iter):
+        e = reset_ids[tid + _it * q_grid_dim] if use_ids != 0 else (tid + _it * q_grid_dim)
+        if use_ids == 0 and mask[e] == 0:
+            continue
+        p = pos[e]
+        fv = wp.vec3d(fwd[e])
+        rv = wp.vec3d(right[e])
+        fh = wp.sqrt(fv[0] * fv[0] + fv[2] * fv[2])
+        if fh == wp.float64(0.0):
+            fh = wp.float64(1.0)
+        fx = fv[0] / fh
+        fz = fv[2] / fh
+        rh = wp.sqrt(rv[0] * rv[0] + rv[2] * rv[2])
+        if rh == wp.float64(0.0):
+            rh = wp.float64(1.0)
+        rx = rv[0] / rh
+        rz = rv[2] / rh
+        dx = fx * c + rx * s
+        dz = fz * c + rz * s
+        x = wp.float64(p[0])
+        z = wp.float64(p[2])
+        y = ground_y[e]
+        dist = float(0.0)
+        hit = max_range
+        drop = float(0.0)
+        for si in range(N_RAY_STEPS):
+            if dist >= max_range:
+                break
+            step = ray_steps[si]
+            nx = x + dx * wp.float64(step)
+            nz = z + dz * wp.float64(step)
+            f = query_static_ray_floor_vertical_strict(
+                tri_verts, tri_min_y, tri_max_y,
+                cell_x0, cell_y0, cell_w, cell_h,
+                floor_cell_offsets, floor_cell_tris, floor_cell_min_y, floor_cell_max_y,
+                wp.vec3d(nx, wp.float64(y + 3.0), nz), -7.0,
+            )[0]
+            if not (f <= 1.0):
+                w_res = query_static_ray_strict_yb(
+                    tri_verts, tri_normals, tri_min_y, tri_max_y,
+                    cell_x0, cell_y0, cell_w, cell_h,
+                    cell_offsets, cell_tris, cell_min_y, cell_max_y,
+                    wp.vec3d(x, wp.float64(y + 0.6), z), wp.vec3(float(nx - x), 0.0, float(nz - z)), 1,
+                )
+                w = w_res[0]
+                if w <= 1.0:
+                    hit = dist + step * w
+                    break
+                lo = float(0.0)
+                hi = float(1.0)
+                for _ in range(3):
+                    mid = (lo + hi) * 0.5
+                    offset = wp.float64(step * mid)
+                    pf = query_static_ray_floor_vertical_strict(
+                        tri_verts, tri_min_y, tri_max_y,
+                        cell_x0, cell_y0, cell_w, cell_h,
+                        floor_cell_offsets, floor_cell_tris, floor_cell_min_y, floor_cell_max_y,
+                        wp.vec3d(x + dx * offset, wp.float64(y + 3.0), z + dz * offset), -7.0,
+                    )[0]
+                    if pf <= 1.0:
+                        lo = mid
+                    else:
+                        hi = mid
+                hit = dist + step * lo
+                drop = 1.0
+                break
+            ny = y + 3.0 - 7.0 * f
+            w_res = query_static_ray_strict_yb(
+                tri_verts, tri_normals, tri_min_y, tri_max_y,
+                cell_x0, cell_y0, cell_w, cell_h,
+                cell_offsets, cell_tris, cell_min_y, cell_max_y,
+                wp.vec3d(x, wp.float64(y + 0.6), z), wp.vec3(float(nx - x), ny - y, float(nz - z)), 1,
+            )
+            w = w_res[0]
+            if w <= 1.0:
+                hit = dist + step * w
+                break
+            x = nx
+            z = nz
+            y = ny
+            dist = dist + step
+        obs_out[e, 58 + k] = wp.min(hit, max_range) / 80.0
+        obs_out[e, 69 + k] = drop
 
 
 # ---------------------------------------------------------------------------
@@ -2549,6 +2913,12 @@ def rl_obs_reset_kernel(
 
 @wp.kernel
 def rl_write_obs_masked_kernel(
+    use_reset_queue: int,
+    q_grid_dim: int,
+    num_envs: int,
+    reset_queue_cap: int,
+    reset_ids: wp.array(dtype=int),
+    reset_count: wp.array(dtype=int),
     cfg: RlConfig,
     tuning: VehicleTuning,
     reset_mask: wp.array(dtype=int),
@@ -2592,17 +2962,28 @@ def rl_write_obs_masked_kernel(
     repress_cd: wp.array2d(dtype=int),
     obs_out: wp.array2d(dtype=float),
 ):
-    e = wp.tid()
-    if reset_mask[e] == 0:
-        return
-    _write_obs_non_lidar(
-        e, cfg, tuning, pos, vel, ang, right, fwd, ground_y, num, i32, flg,
-        state_drifting, drift_time, drift_dir, nitro, boost_time, clock_now_ms, start_at_ms,
-        route_sec, route_lap, route_local_d, rl_section, rl_official, rl_wall,
-        rl_prev_steer, rl_prev_accel, rl_prev_drift, rl_prev_boost, rl_prev_exceed, rl_speed_kmh,
-        next_sec, shortcut_pref, gate_in_c, gate_out_c, gate_out_n,
-        jump_hint, finish_reg, finish_fin, held_mask, repress_cd, obs_out,
-    )
+    tid = wp.tid()
+    n_iter = int(1)
+    use_ids = int(0)
+    if use_reset_queue != 0:
+        n_rst = reset_count[0]
+        if n_rst <= reset_queue_cap:
+            use_ids = 1
+            n_iter = ((n_rst - tid - 1) // q_grid_dim) + 1 if tid < n_rst else 0
+        else:
+            n_iter = ((num_envs - tid - 1) // q_grid_dim) + 1 if tid < num_envs else 0
+    for _it in range(n_iter):
+        e = reset_ids[tid + _it * q_grid_dim] if use_ids != 0 else (tid + _it * q_grid_dim)
+        if use_ids == 0 and reset_mask[e] == 0:
+            continue
+        _write_obs_non_lidar(
+            e, cfg, tuning, pos, vel, ang, right, fwd, ground_y, num, i32, flg,
+            state_drifting, drift_time, drift_dir, nitro, boost_time, clock_now_ms, start_at_ms,
+            route_sec, route_lap, route_local_d, rl_section, rl_official, rl_wall,
+            rl_prev_steer, rl_prev_accel, rl_prev_drift, rl_prev_boost, rl_prev_exceed, rl_speed_kmh,
+            next_sec, shortcut_pref, gate_in_c, gate_out_c, gate_out_n,
+            jump_hint, finish_reg, finish_fin, held_mask, repress_cd, obs_out,
+        )
 
 
 @wp.kernel
@@ -2767,10 +3148,18 @@ def launch_rl_decision_end(
     rew_wp: wp.array,
     done_wp: wp.array,
     tail_wp: wp.array,
+    write_tail: int = 1,
     stream=None,
 ) -> None:
     st = rl.sim
     rt = st.route
+    wp.launch(
+        _zero_reset_count_kernel,
+        dim=1,
+        inputs=[rl.reset_count],
+        device=st.device,
+        stream=stream,
+    )
     lidar.launch_ground_probe(st.B, st.pos, st.below_frac, st.ground_y, rl.reset_mask, use_mask=0, stream=stream)
     lidar.launch_lidar(st.B, st.pos, st.fwd, st.right, st.ground_y, obs_wp, rl.reset_mask, use_mask=0, stream=stream)
     wp.launch(
@@ -2778,6 +3167,7 @@ def launch_rl_decision_end(
         dim=st.B,
         block_dim=128,
         inputs=[
+            int(write_tail), rl.reset_queue_cap,
             rl.cfg, st.tuning,
             rt.gate_in_c, rt.gate_in_n, rt.gate_out_c, rt.gate_out_n,
             rt.next_sec, rt.shortcut_pref, rt.chord, rt.branch_metres, rt.sec_dist, rt.jump_hint, rt.finish_reg, rt.finish_fin,
@@ -2800,6 +3190,7 @@ def launch_rl_decision_end(
             rl.ksv_anchor_ms, rl.ksv_anchor_race_ms,
             rl.dyn_weights, rl.rl_shaping_pot,
             obs_wp, final_obs_wp, rew_wp, done_wp, tail_wp, rl.reset_mask,
+            rl.reset_ids, rl.reset_count,
             rl.stat_ep_count, rl.stat_outcomes, rl.stat_ep_m_sum, rl.stat_ep_s_sum,
         ],
         device=st.device,
@@ -2812,17 +3203,21 @@ def launch_rl_auto_reset(
     lidar: WarpRayGridLidar,
     obs_wp: wp.array,
     force_mode: int = 0,
+    use_reset_queue: bool = False,
     stream=None,
 ) -> None:
     st = rl.sim
     sc = st.scene
     rt = st.route
+    use_q = 1 if (use_reset_queue and force_mode == 0) else 0
+    q_dim = min(st.B, rl.reset_queue_cap) if use_q != 0 else st.B
     wp.launch(
         rl_auto_reset_kernel,
-        dim=st.B,
+        dim=q_dim,
         block_dim=128,
         inputs=[
-            force_mode, rl.cfg, st.tuning, sc.physics_ray_mode,
+            force_mode, use_q, q_dim, st.B, rl.reset_queue_cap, rl.reset_ids, rl.reset_count,
+            rl.cfg, st.tuning, sc.physics_ray_mode,
             sc.mesh_all.id, sc.mesh_floor.id, sc.has_floor, sc.wp_floor_to_orig,
             sc.wp_verts, sc.tri_normals,
             sc.cell_x0, sc.cell_y0, sc.cell_w, sc.cell_h,
@@ -2875,9 +3270,10 @@ def launch_rl_auto_reset(
     if st.n_anim > 0:
         wp.launch(
             rl_obs_reset_kernel,
-            dim=st.B,
+            dim=q_dim,
             block_dim=128,
             inputs=[
+                use_q, q_dim, st.B, rl.reset_queue_cap, rl.reset_ids, rl.reset_count,
                 st.n_anim, st.n_nodes, st.n_obs_tris,
                 rl.reset_mask, rl.reset_is_official,
                 st.tpl_off_obs_node_mat, st.tpl_off_obs_prs_anchor,
@@ -2899,13 +3295,61 @@ def launch_rl_auto_reset(
             device=st.device,
             stream=stream,
         )
-    lidar.launch_ground_probe(st.B, st.pos, st.below_frac, st.ground_y, rl.reset_mask, use_mask=1, stream=stream)
-    lidar.launch_lidar(st.B, st.pos, st.fwd, st.right, st.ground_y, obs_wp, rl.reset_mask, use_mask=1, stream=stream)
+    if use_q != 0:
+        wp.launch(
+            _ground_probe_sparse_kernel,
+            dim=q_dim,
+            inputs=[
+                q_dim, st.B, rl.reset_queue_cap, rl.reset_ids, rl.reset_count,
+                sc.strict_mode, lidar.fast_lidar, sc.mesh_all.id, sc.mesh_floor.id, sc.has_floor,
+                sc.wp_floor_to_orig, sc.wp_verts, sc.tri_min_y, sc.tri_max_y,
+                sc.cell_x0, sc.cell_y0, sc.cell_w, sc.cell_h,
+                sc.floor_cell_offsets, sc.floor_cell_tris, sc.floor_cell_min_y, sc.floor_cell_max_y,
+                st.pos, rl.reset_mask, st.below_frac, st.ground_y,
+            ],
+            device=st.device,
+            stream=stream,
+        )
+        if sc.strict_mode == 0 and lidar.fast_lidar != 0:
+            wp.launch(
+                _ray_grid_lidar_sparse_fast_kernel,
+                dim=(q_dim, 11),
+                inputs=[
+                    q_dim, st.B, rl.reset_queue_cap, rl.reset_ids, rl.reset_count,
+                    sc.mesh_all.id, sc.mesh_floor.id, sc.has_floor, sc.wp_floor_to_orig,
+                    st.pos, st.fwd, st.right, st.ground_y,
+                    lidar.ray_cos_f32, lidar.ray_sin_f32, lidar.ray_range, lidar.ray_steps,
+                    rl.reset_mask, obs_wp,
+                ],
+                device=st.device,
+                stream=stream,
+            )
+        else:
+            wp.launch(
+                _ray_grid_lidar_sparse_strict_kernel,
+                dim=(q_dim, 11),
+                inputs=[
+                    q_dim, st.B, rl.reset_queue_cap, rl.reset_ids, rl.reset_count,
+                    sc.wp_verts, sc.tri_normals, sc.tri_min_y, sc.tri_max_y,
+                    sc.cell_x0, sc.cell_y0, sc.cell_w, sc.cell_h,
+                    sc.cell_offsets, sc.cell_tris, sc.cell_min_y, sc.cell_max_y,
+                    sc.floor_cell_offsets, sc.floor_cell_tris, sc.floor_cell_min_y, sc.floor_cell_max_y,
+                    st.pos, st.fwd, st.right, st.ground_y,
+                    lidar.ray_cos, lidar.ray_sin, lidar.ray_range, lidar.ray_steps,
+                    rl.reset_mask, obs_wp,
+                ],
+                device=st.device,
+                stream=stream,
+            )
+    else:
+        lidar.launch_ground_probe(st.B, st.pos, st.below_frac, st.ground_y, rl.reset_mask, use_mask=1, stream=stream)
+        lidar.launch_lidar(st.B, st.pos, st.fwd, st.right, st.ground_y, obs_wp, rl.reset_mask, use_mask=1, stream=stream)
     wp.launch(
         rl_write_obs_masked_kernel,
-        dim=st.B,
+        dim=q_dim,
         block_dim=128,
         inputs=[
+            use_q, q_dim, st.B, rl.reset_queue_cap, rl.reset_ids, rl.reset_count,
             rl.cfg, st.tuning, rl.reset_mask,
             st.pos, st.vel, st.ang, st.right, st.fwd, st.ground_y,
             st.num, st.i32, st.flg, st.state_drifting, st.drift_time, st.drift_dir,

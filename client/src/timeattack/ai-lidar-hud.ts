@@ -16,9 +16,18 @@ const CLIFF_CHECK_INDICES = [1, 3, 5, 7, 9] as const; // -60, -25, 0, +25, +60 d
 const GATE_LOOKAHEAD_M = [12, 24, 38, 55, 75] as const;
 const GATE_HALF_WIDTH_M = 6.5;
 const RANGE_RINGS_M = [10, 20, 40, 80] as const;
+const SPOKE_DEG = [-90, -60, -30, 0, 30, 60, 90] as const;
+const SPOKE_SIN = SPOKE_DEG.map(d => Math.sin((d * Math.PI) / 180));
+const SPOKE_COS = SPOKE_DEG.map(d => Math.cos((d * Math.PI) / 180));
+const SPOKE_LEN_M = SPOKE_DEG.map(d => (Math.abs(d) >= 60 ? 30 : 80));
 const MAX_OBS_MARKERS = 6;
 const MAX_OBS_DIST_M = 120;
 const THROTTLE_MS = 33; // ~30 Hz
+const BADGE_FONT = "700 9.5px Inter, 'Malgun Gothic', sans-serif";
+const BADGE_WIDTH_CACHE_MAX = 512;
+const SECTOR_SPRITE_SIZE = 128;
+const HIT_GLOW_SPRITE_SIZE = 64;
+const OBS_GLOW_SPRITE_SIZE = 64;
 
 const LIDAR_STYLE_ID = "ai-lidar-hud-style";
 
@@ -160,7 +169,22 @@ class AILidarHud {
   private readonly canvas: HTMLCanvasElement;
   private readonly dists = new Float32Array(RAY_DEG.length);
   private readonly drops = new Uint8Array(RAY_DEG.length);
+  private readonly hitX = new Float32Array(RAY_DEG.length);
+  private readonly hitY = new Float32Array(RAY_DEG.length);
   private readonly obsHistory = new WeakMap<object, ObsTrack>();
+  private readonly badgeWidthCache = new Map<string, number>();
+  private readonly sectorSpriteCache = new Map<number, HTMLCanvasElement>();
+  private readonly hitGlowSpriteCache = new Map<number, HTMLCanvasElement>();
+  private obsGlowSprite: HTMLCanvasElement | null = null;
+  private headlightSprite: HTMLCanvasElement | null = null;
+  private headlightSpriteDpr = -1;
+  private bgCanvas: HTMLCanvasElement | null = null;
+  private bgCssW = -1;
+  private bgCssH = -1;
+  private bgEffDpr = -1;
+  private resizeObserver: ResizeObserver | null = null;
+  private canvasCssW = 0;
+  private canvasCssH = 0;
   private lastSampleMs = -Infinity;
   private lastScale = -1;
   private lastEffDpr = -1;
@@ -193,6 +217,16 @@ class AILidarHud {
       `<span><i class="is-diamond" style="background:#e599f7"></i>낙하</span>`;
 
     this.panel.body.append(this.canvas, legend);
+
+    if (typeof ResizeObserver !== "undefined") {
+      this.resizeObserver = new ResizeObserver(entries => {
+        const entry = entries[0];
+        if (!entry) return;
+        this.canvasCssW = entry.contentRect.width;
+        this.canvasCssH = entry.contentRect.height;
+      });
+      this.resizeObserver.observe(this.canvas);
+    }
   }
 
   private computeEffDpr(): number {
@@ -412,9 +446,15 @@ class AILidarHud {
 
   private prepareCanvas(): { ctx: CanvasRenderingContext2D; cssW: number; cssH: number; effDpr: number } | undefined {
     const canvas = this.canvas;
-    const cssW = canvas.clientWidth;
-    const cssH = canvas.clientHeight;
-    if (cssW <= 0 || cssH <= 0) return undefined;
+    let cssW = this.canvasCssW;
+    let cssH = this.canvasCssH;
+    if (cssW <= 0 || cssH <= 0) {
+      cssW = canvas.clientWidth;
+      cssH = canvas.clientHeight;
+      if (cssW <= 0 || cssH <= 0) return undefined;
+      this.canvasCssW = cssW;
+      this.canvasCssH = cssH;
+    }
 
     const effDpr = this.computeEffDpr();
     const width = Math.round(cssW * effDpr);
@@ -430,27 +470,27 @@ class AILidarHud {
     return { ctx, cssW, cssH, effDpr };
   }
 
-  private drawEmpty(): void {
-    const prep = this.prepareCanvas();
-    if (!prep) return;
-    const { ctx, cssW, cssH } = prep;
-    ctx.clearRect(0, 0, cssW, cssH);
-    ctx.fillStyle = "#081219";
-    ctx.fillRect(0, 0, cssW, cssH);
-    ctx.fillStyle = "#6c868d";
-    ctx.font = "11px 'Malgun Gothic', sans-serif";
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-    ctx.fillText("레이스 데이터 대기 중", Math.round(cssW * 0.5), Math.round(cssH * 0.5));
+  private ensureBgCache(cssW: number, cssH: number, effDpr: number): HTMLCanvasElement | null {
+    if (
+      this.bgCanvas &&
+      this.bgCssW === cssW &&
+      this.bgCssH === cssH &&
+      this.bgEffDpr === effDpr
+    ) {
+      return this.bgCanvas;
+    }
+    const bgCanvas = this.bgCanvas ?? document.createElement("canvas");
+    const width = Math.round(cssW * effDpr);
+    const height = Math.round(cssH * effDpr);
+    bgCanvas.width = width;
+    bgCanvas.height = height;
+    const ctx = bgCanvas.getContext("2d");
+    if (!ctx) return null;
+
+    ctx.setTransform(effDpr, 0, 0, effDpr, 0, 0);
+    ctx.textAlign = "left";
     ctx.textBaseline = "alphabetic";
-  }
 
-  private draw(frame: LidarFrame): void {
-    const prep = this.prepareCanvas();
-    if (!prep) return;
-    const { ctx, cssW, cssH } = prep;
-
-    // Origin placed near lower center, looking forward (+Y up)
     const cx = cssW * 0.5;
     const cy = cssH * 0.87;
     const maxDisplayM = 80;
@@ -488,12 +528,11 @@ class AILidarHud {
     // Subtle radial angle spokes for +/-90, +/-60, +/-30, 0 deg
     ctx.strokeStyle = "#ffffff0d";
     ctx.lineWidth = 0.8;
-    for (const deg of [-90, -60, -30, 0, 30, 60, 90]) {
-      const rad = (deg * Math.PI) / 180;
-      const len = (Math.abs(deg) >= 60 ? 30 : 80) * pxPerM;
+    for (let i = 0; i < SPOKE_DEG.length; i += 1) {
+      const len = SPOKE_LEN_M[i]! * pxPerM;
       ctx.beginPath();
       ctx.moveTo(cx, cy);
-      ctx.lineTo(cx + Math.sin(rad) * len, cy - Math.cos(rad) * len);
+      ctx.lineTo(cx + SPOKE_SIN[i]! * len, cy - SPOKE_COS[i]! * len);
       ctx.stroke();
     }
 
@@ -511,9 +550,151 @@ class AILidarHud {
     ctx.closePath();
     ctx.fill();
 
-    // 1. Color-graded translucent LiDAR danger fan polygon (per-sector radial gradient!)
-    const hitX: number[] = new Array(RAY_DEG.length);
-    const hitY: number[] = new Array(RAY_DEG.length);
+    this.bgCanvas = bgCanvas;
+    this.bgCssW = cssW;
+    this.bgCssH = cssH;
+    this.bgEffDpr = effDpr;
+    return bgCanvas;
+  }
+
+  private getSectorSprite(rgb: [number, number, number], tier: number): HTMLCanvasElement {
+    const rq = rgb[0] >> 2;
+    const gq = rgb[1] >> 2;
+    const bq = rgb[2] >> 2;
+    const key = (tier << 18) | (rq << 12) | (gq << 6) | bq;
+    let sprite = this.sectorSpriteCache.get(key);
+    if (sprite) return sprite;
+    sprite = document.createElement("canvas");
+    sprite.width = SECTOR_SPRITE_SIZE;
+    sprite.height = SECTOR_SPRITE_SIZE;
+    const sctx = sprite.getContext("2d");
+    if (sctx) {
+      const half = SECTOR_SPRITE_SIZE * 0.5;
+      const alphaNear = tier === 0 ? 0.34 : tier === 1 ? 0.22 : 0.13;
+      const alphaEdge = tier === 0 ? 0.44 : tier === 1 ? 0.28 : 0.16;
+      const qRgb: [number, number, number] = [rq << 2, gq << 2, bq << 2];
+      const grad = sctx.createRadialGradient(half, half, 1, half, half, half);
+      grad.addColorStop(0, rgba(qRgb, 0.03));
+      grad.addColorStop(0.65, rgba(qRgb, alphaNear));
+      grad.addColorStop(1, rgba(qRgb, alphaEdge));
+      sctx.fillStyle = grad;
+      sctx.fillRect(0, 0, SECTOR_SPRITE_SIZE, SECTOR_SPRITE_SIZE);
+    }
+    this.sectorSpriteCache.set(key, sprite);
+    return sprite;
+  }
+
+  private getHitGlowSprite(rgb: [number, number, number]): HTMLCanvasElement {
+    const rq = rgb[0] >> 2;
+    const gq = rgb[1] >> 2;
+    const bq = rgb[2] >> 2;
+    const key = (rq << 12) | (gq << 6) | bq;
+    let sprite = this.hitGlowSpriteCache.get(key);
+    if (sprite) return sprite;
+    sprite = document.createElement("canvas");
+    sprite.width = HIT_GLOW_SPRITE_SIZE;
+    sprite.height = HIT_GLOW_SPRITE_SIZE;
+    const sctx = sprite.getContext("2d");
+    if (sctx) {
+      const half = HIT_GLOW_SPRITE_SIZE * 0.5;
+      const qRgb: [number, number, number] = [rq << 2, gq << 2, bq << 2];
+      const g = sctx.createRadialGradient(half, half, 2, half, half, half);
+      g.addColorStop(0, rgba(qRgb, 0.9));
+      g.addColorStop(0.5, rgba(qRgb, 0.32));
+      g.addColorStop(1, rgba(qRgb, 0));
+      sctx.fillStyle = g;
+      sctx.fillRect(0, 0, HIT_GLOW_SPRITE_SIZE, HIT_GLOW_SPRITE_SIZE);
+    }
+    this.hitGlowSpriteCache.set(key, sprite);
+    return sprite;
+  }
+
+  private getObsGlowSprite(): HTMLCanvasElement {
+    if (this.obsGlowSprite) return this.obsGlowSprite;
+    const sprite = document.createElement("canvas");
+    sprite.width = OBS_GLOW_SPRITE_SIZE;
+    sprite.height = OBS_GLOW_SPRITE_SIZE;
+    const sctx = sprite.getContext("2d");
+    if (sctx) {
+      const half = OBS_GLOW_SPRITE_SIZE * 0.5;
+      const og = sctx.createRadialGradient(half, half, 1, half, half, half);
+      og.addColorStop(0, "rgba(255, 169, 77, 0.65)");
+      og.addColorStop(0.7, "rgba(255, 146, 43, 0.28)");
+      og.addColorStop(1, "rgba(255, 146, 43, 0)");
+      sctx.fillStyle = og;
+      sctx.fillRect(0, 0, OBS_GLOW_SPRITE_SIZE, OBS_GLOW_SPRITE_SIZE);
+    }
+    this.obsGlowSprite = sprite;
+    return sprite;
+  }
+
+  private getHeadlightSprite(effDpr: number): HTMLCanvasElement {
+    if (this.headlightSprite && this.headlightSpriteDpr === effDpr) {
+      return this.headlightSprite;
+    }
+    const sprite = this.headlightSprite ?? document.createElement("canvas");
+    const cssW = 20;
+    const cssH = 18;
+    sprite.width = Math.max(1, Math.round(cssW * effDpr));
+    sprite.height = Math.max(1, Math.round(cssH * effDpr));
+    const sctx = sprite.getContext("2d");
+    if (sctx) {
+      sctx.setTransform(effDpr, 0, 0, effDpr, 0, 0);
+      sctx.translate(10, 24);
+      const hl = sctx.createLinearGradient(0, -5, 0, -24);
+      hl.addColorStop(0, "rgba(220, 245, 255, 0.45)");
+      hl.addColorStop(1, "rgba(220, 245, 255, 0)");
+      sctx.fillStyle = hl;
+      sctx.beginPath();
+      sctx.moveTo(-4, -6);
+      sctx.lineTo(-10, -24);
+      sctx.lineTo(10, -24);
+      sctx.lineTo(4, -6);
+      sctx.closePath();
+      sctx.fill();
+    }
+    this.headlightSprite = sprite;
+    this.headlightSpriteDpr = effDpr;
+    return sprite;
+  }
+
+  private drawEmpty(): void {
+    const prep = this.prepareCanvas();
+    if (!prep) return;
+    const { ctx, cssW, cssH } = prep;
+    ctx.clearRect(0, 0, cssW, cssH);
+    ctx.fillStyle = "#081219";
+    ctx.fillRect(0, 0, cssW, cssH);
+    ctx.fillStyle = "#6c868d";
+    ctx.font = "11px 'Malgun Gothic', sans-serif";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText("레이스 데이터 대기 중", Math.round(cssW * 0.5), Math.round(cssH * 0.5));
+    ctx.textBaseline = "alphabetic";
+  }
+
+  private draw(frame: LidarFrame): void {
+    const prep = this.prepareCanvas();
+    if (!prep) return;
+    const { ctx, cssW, cssH, effDpr } = prep;
+
+    // Origin placed near lower center, looking forward (+Y up)
+    const cx = cssW * 0.5;
+    const cy = cssH * 0.87;
+    const maxDisplayM = 80;
+    const pxPerM = (cssH * 0.81) / maxDisplayM;
+
+    // Blit cached static backdrop + range rings + spokes + heading cone
+    const bgCanvas = this.ensureBgCache(cssW, cssH, effDpr);
+    if (bgCanvas) {
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.drawImage(bgCanvas, 0, 0);
+      ctx.setTransform(effDpr, 0, 0, effDpr, 0, 0);
+    }
+
+    // 1. Color-graded translucent LiDAR danger fan polygon (cached radial sprite stamps)
+    const hitX = this.hitX;
+    const hitY = this.hitY;
     for (let i = 0; i < RAY_DEG.length; i += 1) {
       const d = Math.min(maxDisplayM, frame.dists[i]!);
       hitX[i] = cx + RAY_SIN[i]! * d * pxPerM;
@@ -527,20 +708,18 @@ class AILidarHud {
       const maxD = Math.min(maxDisplayM, Math.max(d0, d1));
       const rgb = proximityRgb(minD);
       const sectorR = Math.max(12, maxD * pxPerM);
-      const grad = ctx.createRadialGradient(cx, cy, 2, cx, cy, sectorR);
-      const alphaNear = minD < 6 ? 0.34 : minD < 18 ? 0.22 : 0.13;
-      const alphaEdge = minD < 6 ? 0.44 : minD < 18 ? 0.28 : 0.16;
-      grad.addColorStop(0, rgba(rgb, 0.03));
-      grad.addColorStop(0.65, rgba(rgb, alphaNear));
-      grad.addColorStop(1, rgba(rgb, alphaEdge));
+      const tier = minD < 6 ? 0 : minD < 18 ? 1 : 2;
+      const sprite = this.getSectorSprite(rgb, tier);
 
-      ctx.fillStyle = grad;
+      ctx.save();
       ctx.beginPath();
       ctx.moveTo(cx, cy);
       ctx.lineTo(hitX[i]!, hitY[i]!);
       ctx.lineTo(hitX[i + 1]!, hitY[i + 1]!);
       ctx.closePath();
-      ctx.fill();
+      ctx.clip();
+      ctx.drawImage(sprite, cx - sectorR, cy - sectorR, sectorR * 2, sectorR * 2);
+      ctx.restore();
     }
 
     // Glowing wall contour polyline connecting adjacent hit points
@@ -673,16 +852,10 @@ class AILidarHud {
       }
 
       if (isHit) {
-        // Outer glow halo
+        // Outer glow halo (cached radial sprite stamp)
         const glowR = d < 6 ? 8 : i === 5 ? 6.5 : 5;
-        const g = ctx.createRadialGradient(ex, ey, 0.5, ex, ey, glowR);
-        g.addColorStop(0, rgba(rgb, 0.9));
-        g.addColorStop(0.5, rgba(rgb, 0.32));
-        g.addColorStop(1, rgba(rgb, 0));
-        ctx.fillStyle = g;
-        ctx.beginPath();
-        ctx.arc(ex, ey, glowR, 0, Math.PI * 2);
-        ctx.fill();
+        const glowSprite = this.getHitGlowSprite(rgb);
+        ctx.drawImage(glowSprite, ex - glowR, ey - glowR, glowR * 2, glowR * 2);
 
         // Crisp dot core + perpendicular wall tick
         ctx.fillStyle = d < 6 ? "#ffe3e3" : "#ffffff";
@@ -733,15 +906,9 @@ class AILidarHud {
       if (ox < -20 || ox > cssW + 20 || oy < -20 || oy > cssH + 20) continue;
       const rad = Math.max(4, Math.min(15, obs.radius * pxPerM));
 
-      // Fill & core ring
-      const og = ctx.createRadialGradient(ox, oy, 1, ox, oy, rad * 1.4);
-      og.addColorStop(0, "rgba(255, 169, 77, 0.65)");
-      og.addColorStop(0.7, "rgba(255, 146, 43, 0.28)");
-      og.addColorStop(1, "rgba(255, 146, 43, 0)");
-      ctx.fillStyle = og;
-      ctx.beginPath();
-      ctx.arc(ox, oy, rad * 1.4, 0, Math.PI * 2);
-      ctx.fill();
+      // Fill & core ring (cached radial glow sprite)
+      const glowRad = rad * 1.4;
+      ctx.drawImage(this.getObsGlowSprite(), ox - glowRad, oy - glowRad, glowRad * 2, glowRad * 2);
 
       ctx.strokeStyle = "#ff9f43";
       ctx.lineWidth = 1.4;
@@ -797,18 +964,8 @@ class AILidarHud {
     // Faint steering-tilted nose accent
     ctx.rotate(frame.steer * 0.14);
 
-    // Subtle headlight beams
-    const hl = ctx.createLinearGradient(0, -5, 0, -24);
-    hl.addColorStop(0, "rgba(220, 245, 255, 0.45)");
-    hl.addColorStop(1, "rgba(220, 245, 255, 0)");
-    ctx.fillStyle = hl;
-    ctx.beginPath();
-    ctx.moveTo(-4, -6);
-    ctx.lineTo(-10, -24);
-    ctx.lineTo(10, -24);
-    ctx.lineTo(4, -6);
-    ctx.closePath();
-    ctx.fill();
+    // Subtle headlight beams (cached sprite)
+    ctx.drawImage(this.getHeadlightSprite(effDpr), -10, -24, 20, 18);
 
     // 4 wheels
     ctx.fillStyle = "#1a2832";
@@ -863,8 +1020,15 @@ class AILidarHud {
     rgb: [number, number, number],
     align: "left" | "right",
   ): void {
-    ctx.font = "700 9.5px Inter, 'Malgun Gothic', sans-serif";
-    const tw = ctx.measureText(text).width;
+    ctx.font = BADGE_FONT;
+    let tw = this.badgeWidthCache.get(text);
+    if (tw === undefined) {
+      tw = ctx.measureText(text).width;
+      if (this.badgeWidthCache.size >= BADGE_WIDTH_CACHE_MAX) {
+        this.badgeWidthCache.clear();
+      }
+      this.badgeWidthCache.set(text, tw);
+    }
     const w = Math.ceil(tw + 11);
     const h = 16;
     const x = Math.round(align === "left" ? anchorX : anchorX - w);
@@ -896,6 +1060,14 @@ class AILidarHud {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.resizeObserver?.disconnect();
+    this.resizeObserver = null;
+    this.bgCanvas = null;
+    this.obsGlowSprite = null;
+    this.headlightSprite = null;
+    this.sectorSpriteCache.clear();
+    this.hitGlowSpriteCache.clear();
+    this.badgeWidthCache.clear();
     this.panel.dispose();
   }
 }

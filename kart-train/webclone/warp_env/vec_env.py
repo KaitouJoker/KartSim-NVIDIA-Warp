@@ -532,7 +532,7 @@ class WarpKartVecEnv:
                 self.obs_tokens.launch_masked_reset_obs(self.rl, self.obs_wp, stream=wp_stream)
         return self.obs_t
 
-    def step_gpu_wp(self, act_5h_wp: wp.array, stream=None) -> None:
+    def step_gpu_wp(self, act_5h_wp: wp.array, stream=None, write_tail: bool = False) -> None:
         """Advance all B environments by one RL decision (`repeat` physics frames)
         using a pre-bound Warp view of `(B, 5)` int64 actions. 100% CUDA-Graph safe.
         """
@@ -549,6 +549,7 @@ class WarpKartVecEnv:
         launch_rl_decision_end(
             self.rl, self.lidar,
             base_obs_wp, base_final_obs_wp, self.rew_wp, self.done_wp, self.tail_wp,
+            write_tail=1 if write_tail else 0,
             stream=wp_stream,
         )
         if self.obs_tokens is not None:
@@ -559,7 +560,9 @@ class WarpKartVecEnv:
             self.fnd_sensors.launch_decision_end(
                 self.rl, base_obs_wp, self.obs_wp, self.final_obs_wp, stream=wp_stream,
             )
-        launch_rl_auto_reset(self.rl, self.lidar, base_obs_wp, force_mode=0, stream=wp_stream)
+        launch_rl_auto_reset(
+            self.rl, self.lidar, base_obs_wp, force_mode=0, use_reset_queue=True, stream=wp_stream,
+        )
         if self.obs_tokens is not None:
             self.obs_tokens.launch_masked_reset_obs(
                 self.rl, self.obs_wp, stream=wp_stream,
@@ -577,11 +580,18 @@ class WarpKartVecEnv:
         """Advance all B environments on GPU from a `(B, 5)` CUDA int64 tensor."""
         if act_5h.data_ptr() == self.act_5h_t.data_ptr():
             act_wp = self.act_5h_wp
+        elif act_5h.shape == self.act_5h_t.shape:
+            if stream is not None and self.torch_device.type == "cuda" and hasattr(stream, "cuda_stream"):
+                with torch.cuda.stream(torch.cuda.ExternalStream(stream.cuda_stream, device=self.torch_device)):
+                    self.act_5h_t.copy_(act_5h)
+            else:
+                self.act_5h_t.copy_(act_5h)
+            act_wp = self.act_5h_wp
         else:
-            if act_5h.dtype != torch.int64 or not act_5h.is_contiguous():
+            if act_5h.dtype != torch.int64 or not act_5h.is_contiguous() or act_5h.device != self.torch_device:
                 act_5h = act_5h.to(dtype=torch.int64, device=self.torch_device).contiguous()
             act_wp = wp.from_torch(act_5h, requires_grad=False)
-        self.step_gpu_wp(act_wp, stream=stream)
+        self.step_gpu_wp(act_wp, stream=stream, write_tail=False)
         return self.obs_t, self.final_obs_t, self.rew_t, self.done_t
 
     # ---- CPU numpy VecEnv compatibility API (eval / warmup / parity tests) ----
@@ -597,7 +607,7 @@ class WarpKartVecEnv:
     def step(self, encoded_actions: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         heads_np = _decode_encoded_actions_np(encoded_actions)
         self.act_5h_t.copy_(torch.from_numpy(heads_np), non_blocking=False)
-        self.step_gpu_wp(self.act_5h_wp)
+        self.step_gpu_wp(self.act_5h_wp, write_tail=True)
         if self.torch_device.type == "cuda":
             torch.cuda.current_stream(self.torch_device).synchronize()
         else:

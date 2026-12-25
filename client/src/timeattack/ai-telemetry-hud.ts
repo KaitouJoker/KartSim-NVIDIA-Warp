@@ -610,6 +610,42 @@ class AITelemetryHud {
   private disposed = false;
   private readonly onWindowResize: () => void;
 
+  // Cached canvas dimensions & draw gating (avoid per-frame forced reflow and redundant redraws)
+  private keyCanvasObserver: ResizeObserver | null = null;
+  private keyCanvasCssW = 0;
+  private keyCanvasCssH = 0;
+  private lastRollSec = NaN;
+  private lastRollRatio = -1;
+  private lastRollW = -1;
+  private lastRollH = -1;
+  private rollDirty = true;
+
+  // Dirty-check caches for DOM mutations (idle/paused/unchanged frames do zero DOM writes)
+  private prevCapHeldMask = -1;
+  private prevKeyCombo = "";
+  private prevKeyHeld = "";
+  private prevKeyNext = "";
+  private prevKeyTick = "";
+  private prevMechChipMask = -1;
+  private prevMechSpeed = "";
+  private prevMechAccel = "";
+  private prevMechAccelClass = "";
+  private prevMechAngle = "";
+  private prevMechSteer = "";
+  private prevMechAngleLeft = "";
+  private prevMechAngleWidth = "";
+  private prevMechDriftWidth = "";
+  private prevMechDriftVal = "";
+  private prevMechMiniOpenHit: boolean | null = null;
+  private prevMechMiniOpenWidth = "";
+  private prevMechMiniOpenVal = "";
+  private prevMechBoostHit: boolean | null = null;
+  private prevMechBoostWidth = "";
+  private prevMechBoostVal = "";
+  private prevMechNote = "";
+  private prevMechNext = "";
+  private prevMechNextPulse: boolean | null = null;
+
   constructor(ai: AIRaceRequest, container: HTMLElement) {
     ensureStyles();
     this.keyTrack = buildKeyTrack(ai.input.ticks, ai.input.tickMs);
@@ -818,6 +854,21 @@ class AITelemetryHud {
       this.applyPanelState("mech");
     };
     window.addEventListener("resize", this.onWindowResize);
+
+    if (typeof ResizeObserver !== "undefined") {
+      this.keyCanvasObserver = new ResizeObserver(entries => {
+        const entry = entries[0];
+        if (!entry) return;
+        const w = entry.contentRect.width;
+        const h = entry.contentRect.height;
+        if (w !== this.keyCanvasCssW || h !== this.keyCanvasCssH) {
+          this.keyCanvasCssW = w;
+          this.keyCanvasCssH = h;
+          this.rollDirty = true;
+        }
+      });
+      this.keyCanvasObserver.observe(this.keyCanvas);
+    }
 
     this.applyPanelState("key");
     this.applyPanelState("mech");
@@ -1052,6 +1103,8 @@ class AITelemetryHud {
     this.smoothedSteer = 0;
     this.lastSlipSign = 1;
     this.lastActiveMask = 0;
+    this.lastRollSec = NaN;
+    this.rollDirty = true;
   }
 
   update(ai: AIRaceRequest, host: any, cameraState: any, effectiveNowMs: number): void {
@@ -1094,31 +1147,59 @@ class AITelemetryHud {
     const track = this.keyTrack;
     const activeMask = this.lastActiveMask;
 
-    for (const [item, cap] of this.keyCaps) {
-      cap.classList.toggle("is-held", (activeMask & item.bit) !== 0);
+    if (activeMask !== this.prevCapHeldMask) {
+      const prevMask = this.prevCapHeldMask;
+      this.prevCapHeldMask = activeMask;
+      for (const [item, cap] of this.keyCaps) {
+        const held = (activeMask & item.bit) !== 0;
+        if (prevMask < 0 || ((prevMask & item.bit) !== 0) !== held) {
+          cap.classList.toggle("is-held", held);
+        }
+      }
     }
 
+    let nextCombo: string;
+    let nextHeld: string;
+    let nextNext: string;
+    let nextTick: string;
     if (isCountdown) {
       const first = track.holds.find(h => h.mask !== 0);
-      this.keyComboEl.textContent = "카운트다운";
-      this.keyHeldEl.textContent = "";
-      this.keyNextEl.textContent = !first
+      nextCombo = "카운트다운";
+      nextHeld = "";
+      nextNext = !first
         ? "입력 없음"
         : `${first.start < 0.005 ? "출발 시" : `출발 후 ${first.start.toFixed(2)}초`} · ${changeText(0, first.mask)}`;
-      this.keyTickEl.textContent = `총 ${track.ticks}틱`;
+      nextTick = `총 ${track.ticks}틱`;
     } else if (isFinished) {
-      this.keyComboEl.textContent = "주행 완료";
-      this.keyHeldEl.textContent = "";
-      this.keyNextEl.textContent = `총 키 전환 ${track.changes}회`;
-      this.keyTickEl.textContent = `총 ${track.ticks}틱`;
+      nextCombo = "주행 완료";
+      nextHeld = "";
+      nextNext = `총 키 전환 ${track.changes}회`;
+      nextTick = `총 ${track.ticks}틱`;
     } else {
       const following = track.holds[hold.index + 1];
-      this.keyComboEl.textContent = comboText(hold.mask);
-      this.keyHeldEl.textContent = `${hold.mask ? "유지" : "뗌"} ${Math.max(0, querySec - hold.start).toFixed(2)}초`;
-      this.keyNextEl.textContent = following
+      nextCombo = comboText(hold.mask);
+      nextHeld = `${hold.mask ? "유지" : "뗌"} ${Math.max(0, querySec - hold.start).toFixed(2)}초`;
+      nextNext = following
         ? `${Math.max(0, following.start - querySec).toFixed(2)}초 후 · ${changeText(hold.mask, following.mask)}`
         : "이후 키 변화 없음";
-      this.keyTickEl.textContent = `${Math.min(track.ticks, Math.floor(querySec * 1000 / track.tickMs + 1e-6))}틱`;
+      nextTick = `${Math.min(track.ticks, Math.floor(querySec * 1000 / track.tickMs + 1e-6))}틱`;
+    }
+
+    if (nextCombo !== this.prevKeyCombo) {
+      this.prevKeyCombo = nextCombo;
+      this.keyComboEl.textContent = nextCombo;
+    }
+    if (nextHeld !== this.prevKeyHeld) {
+      this.prevKeyHeld = nextHeld;
+      this.keyHeldEl.textContent = nextHeld;
+    }
+    if (nextNext !== this.prevKeyNext) {
+      this.prevKeyNext = nextNext;
+      this.keyNextEl.textContent = nextNext;
+    }
+    if (nextTick !== this.prevKeyTick) {
+      this.prevKeyTick = nextTick;
+      this.keyTickEl.textContent = nextTick;
     }
 
     this.drawKeyRoll(isCountdown ? Math.min(0, elapsed) : querySec);
@@ -1126,13 +1207,36 @@ class AITelemetryHud {
 
   private drawKeyRoll(elapsed: number): void {
     const canvas = this.keyCanvas;
-    const cssW = canvas.clientWidth;
-    const cssH = canvas.clientHeight;
-    if (cssW <= 0 || cssH <= 0) return;
+    let cssW = this.keyCanvasCssW;
+    let cssH = this.keyCanvasCssH;
+    if (cssW <= 0 || cssH <= 0) {
+      // One-time fallback before first ResizeObserver delivery (or when ResizeObserver unavailable)
+      cssW = canvas.clientWidth;
+      cssH = canvas.clientHeight;
+      if (cssW <= 0 || cssH <= 0) return;
+      this.keyCanvasCssW = cssW;
+      this.keyCanvasCssH = cssH;
+    }
 
     const ratio = Math.min(2, window.devicePixelRatio || 1);
     const width = Math.round(cssW * ratio);
     const height = Math.round(cssH * ratio);
+    if (
+      !this.rollDirty &&
+      Number.isFinite(this.lastRollSec) &&
+      Math.abs(elapsed - this.lastRollSec) < 0.008 &&
+      ratio === this.lastRollRatio &&
+      width === this.lastRollW &&
+      height === this.lastRollH
+    ) {
+      return;
+    }
+    this.rollDirty = false;
+    this.lastRollSec = elapsed;
+    this.lastRollRatio = ratio;
+    this.lastRollW = width;
+    this.lastRollH = height;
+
     if (canvas.width !== width) canvas.width = width;
     if (canvas.height !== height) canvas.height = height;
 
@@ -1319,8 +1423,19 @@ class AITelemetryHud {
     const kmh = Number(physics?.displaySpeedKmh?.() ?? 0);
     const flags = this.sampleMechanicFlags(sec, host, cameraState);
 
-    for (const { kind } of MECHANIC_CHIPS) {
-      this.mechChips.get(kind)?.classList.toggle("is-active", flags[kind]);
+    let chipMask = 0;
+    for (let i = 0; i < MECHANIC_CHIPS.length; i += 1) {
+      if (flags[MECHANIC_CHIPS[i]!.kind]) chipMask |= (1 << i);
+    }
+    if (chipMask !== this.prevMechChipMask) {
+      const prevMask = this.prevMechChipMask;
+      this.prevMechChipMask = chipMask;
+      for (let i = 0; i < MECHANIC_CHIPS.length; i += 1) {
+        const active = (chipMask & (1 << i)) !== 0;
+        if (prevMask < 0 || ((prevMask & (1 << i)) !== 0) !== active) {
+          this.mechChips.get(MECHANIC_CHIPS[i]!.kind)?.classList.toggle("is-active", active);
+        }
+      }
     }
 
     const dt = this.lastRaceSec >= 0 && sec > this.lastRaceSec ? sec - this.lastRaceSec : 0;
@@ -1332,71 +1447,136 @@ class AITelemetryHud {
     }
     this.lastKmh = kmh;
 
-    this.mechSpeedValEl.textContent = String(Math.round(kmh));
+    const speedText = String(Math.round(kmh));
+    if (speedText !== this.prevMechSpeed) {
+      this.prevMechSpeed = speedText;
+      this.mechSpeedValEl.textContent = speedText;
+    }
     const accelText = `${this.smoothedAccel >= 0 ? "+" : ""}${this.smoothedAccel.toFixed(1)}`;
-    this.mechAccelEl.textContent = accelText;
-    this.mechAccelEl.className = this.smoothedAccel >= 2 ? "is-up" : this.smoothedAccel <= -2 ? "is-down" : "";
-
-    const { slipDeg, steer } = this.computeSignedSlipAndSteer(host, state, phase);
-    this.mechAngleValEl.textContent = `${Math.round(Math.abs(slipDeg))}°`;
-    this.mechSteerEl.textContent = Math.abs(steer) < 0.05
-      ? "중립"
-      : `${steer < 0 ? "좌" : "우"} ${Math.abs(steer).toFixed(2)}`;
-
-    const norm = Math.max(-1, Math.min(1, slipDeg / 45));
-    if (norm >= 0) {
-      this.mechAngleBarEl.style.left = "50%";
-      this.mechAngleBarEl.style.width = `${(norm * 50).toFixed(1)}%`;
-    } else {
-      const w = -norm * 50;
-      this.mechAngleBarEl.style.left = `${(50 - w).toFixed(1)}%`;
-      this.mechAngleBarEl.style.width = `${w.toFixed(1)}%`;
+    if (accelText !== this.prevMechAccel) {
+      this.prevMechAccel = accelText;
+      this.mechAccelEl.textContent = accelText;
+    }
+    const accelClass = this.smoothedAccel >= 2 ? "is-up" : this.smoothedAccel <= -2 ? "is-down" : "";
+    if (accelClass !== this.prevMechAccelClass) {
+      this.prevMechAccelClass = accelClass;
+      this.mechAccelEl.className = accelClass;
     }
 
+    const { slipDeg, steer } = this.computeSignedSlipAndSteer(host, state, phase);
+    const angleText = `${Math.round(Math.abs(slipDeg))}°`;
+    if (angleText !== this.prevMechAngle) {
+      this.prevMechAngle = angleText;
+      this.mechAngleValEl.textContent = angleText;
+    }
+    const steerText = Math.abs(steer) < 0.05
+      ? "중립"
+      : `${steer < 0 ? "좌" : "우"} ${Math.abs(steer).toFixed(2)}`;
+    if (steerText !== this.prevMechSteer) {
+      this.prevMechSteer = steerText;
+      this.mechSteerEl.textContent = steerText;
+    }
+
+    const norm = Math.max(-1, Math.min(1, slipDeg / 45));
+    let angleLeft: string;
+    let angleWidth: string;
+    if (norm >= 0) {
+      angleLeft = "50%";
+      angleWidth = `${(norm * 50).toFixed(1)}%`;
+    } else {
+      const w = -norm * 50;
+      angleLeft = `${(50 - w).toFixed(1)}%`;
+      angleWidth = `${w.toFixed(1)}%`;
+    }
+    if (angleLeft !== this.prevMechAngleLeft) {
+      this.prevMechAngleLeft = angleLeft;
+      this.mechAngleBarEl.style.left = angleLeft;
+    }
+    if (angleWidth !== this.prevMechAngleWidth) {
+      this.prevMechAngleWidth = angleWidth;
+      this.mechAngleBarEl.style.width = angleWidth;
+    }
+
+    let driftWidth: string;
+    let driftVal: string;
     if (flags.drift && this.driftStartSec >= 0 && sec >= 0) {
       const driftDur = Math.max(0, sec - this.driftStartSec);
-      this.mechDriftFillEl.style.width = `${Math.min(100, (driftDur / 3) * 100).toFixed(1)}%`;
-      this.mechDriftValEl.textContent = `${driftDur.toFixed(1)}초`;
+      driftWidth = `${Math.min(100, (driftDur / 3) * 100).toFixed(1)}%`;
+      driftVal = `${driftDur.toFixed(1)}초`;
     } else {
-      this.mechDriftFillEl.style.width = "0%";
-      this.mechDriftValEl.textContent = this.lastDriftDuration > 0
+      driftWidth = "0%";
+      driftVal = this.lastDriftDuration > 0
         ? `직전 ${this.lastDriftDuration.toFixed(1)}s`
         : "—";
+    }
+    if (driftWidth !== this.prevMechDriftWidth) {
+      this.prevMechDriftWidth = driftWidth;
+      this.mechDriftFillEl.style.width = driftWidth;
+    }
+    if (driftVal !== this.prevMechDriftVal) {
+      this.prevMechDriftVal = driftVal;
+      this.mechDriftValEl.textContent = driftVal;
     }
 
     const recentOpen = this.lastMiniWindowEndSec >= 0 && sec >= this.lastMiniWindowEndSec
       && sec - this.lastMiniWindowEndSec <= 0.35;
     const miniOpportunityTriggered = recentOpen && this.lastMiniWindowTriggered;
-    this.mechMiniOpenFillEl.classList.toggle("is-hit", miniOpportunityTriggered);
+    if (miniOpportunityTriggered !== this.prevMechMiniOpenHit) {
+      this.prevMechMiniOpenHit = miniOpportunityTriggered;
+      this.mechMiniOpenFillEl.classList.toggle("is-hit", miniOpportunityTriggered);
+    }
+    let miniOpenWidth: string;
+    let miniOpenVal: string;
     if (flags.miniOpportunity && this.miniWindowStartSec >= 0) {
       const rem = Math.max(0, this.miniWindowUntilSec - sec);
       const progress = Math.max(0, Math.min(1, (sec - this.miniWindowStartSec) / MINI_WINDOW_SECONDS));
-      this.mechMiniOpenFillEl.style.width = `${(progress * 100).toFixed(1)}%`;
-      this.mechMiniOpenValEl.textContent = `남음 ${rem.toFixed(2)}s`;
+      miniOpenWidth = `${(progress * 100).toFixed(1)}%`;
+      miniOpenVal = `남음 ${rem.toFixed(2)}s`;
     } else if (recentOpen) {
-      this.mechMiniOpenFillEl.style.width = "100%";
-      this.mechMiniOpenValEl.textContent = this.lastMiniWindowTriggered ? "발동됨" : "미사용";
+      miniOpenWidth = "100%";
+      miniOpenVal = this.lastMiniWindowTriggered ? "발동됨" : "미사용";
     } else {
-      this.mechMiniOpenFillEl.style.width = "0%";
-      this.mechMiniOpenValEl.textContent = "—";
+      miniOpenWidth = "0%";
+      miniOpenVal = "—";
+    }
+    if (miniOpenWidth !== this.prevMechMiniOpenWidth) {
+      this.prevMechMiniOpenWidth = miniOpenWidth;
+      this.mechMiniOpenFillEl.style.width = miniOpenWidth;
+    }
+    if (miniOpenVal !== this.prevMechMiniOpenVal) {
+      this.prevMechMiniOpenVal = miniOpenVal;
+      this.mechMiniOpenValEl.textContent = miniOpenVal;
     }
 
     const recentMini = this.lastMiniEndSec >= 0 && sec >= this.lastMiniEndSec
       && sec - this.lastMiniEndSec <= 0.35;
-    this.mechBoostFillEl.classList.toggle("is-hit", flags.mini);
+    if (flags.mini !== this.prevMechBoostHit) {
+      this.prevMechBoostHit = flags.mini;
+      this.mechBoostFillEl.classList.toggle("is-hit", flags.mini);
+    }
+    let boostWidth: string;
+    let boostVal: string;
     if (flags.mini && this.miniStartSec >= 0 && sec >= 0) {
       const miniDur = Math.max(0, sec - this.miniStartSec);
       const driftBoostTick = Number(physics?.tuning?.driftBoostTick ?? 0);
       const miniDurationSec = driftBoostTick > 0 ? driftBoostTick / 1000 : 0.5;
       const progress = Math.max(0, Math.min(1, miniDur / miniDurationSec));
-      this.mechBoostFillEl.style.width = `${(progress * 100).toFixed(1)}%`;
-      this.mechBoostValEl.textContent = `${miniDur.toFixed(2)}s`;
+      boostWidth = `${(progress * 100).toFixed(1)}%`;
+      boostVal = `${miniDur.toFixed(2)}s`;
     } else if (recentMini) {
-      this.mechBoostFillEl.style.width = "100%";
-      this.mechBoostValEl.textContent = "방금 발동";
+      boostWidth = "100%";
+      boostVal = "방금 발동";
     } else {
-      this.mechBoostFillEl.style.width = "0%";
-      this.mechBoostValEl.textContent = "—";
+      boostWidth = "0%";
+      boostVal = "—";
+    }
+    if (boostWidth !== this.prevMechBoostWidth) {
+      this.prevMechBoostWidth = boostWidth;
+      this.mechBoostFillEl.style.width = boostWidth;
+    }
+    if (boostVal !== this.prevMechBoostVal) {
+      this.prevMechBoostVal = boostVal;
+      this.mechBoostValEl.textContent = boostVal;
     }
 
     const activeLabels: string[] = [];
@@ -1406,27 +1586,43 @@ class AITelemetryHud {
     else if (flags.mini) activeLabels.push("순간부스터 발동");
     else if (flags.boost) activeLabels.push("부스터 가속");
     if (flags.wall) activeLabels.push("벽 충돌");
-    this.mechNoteEl.textContent = activeLabels.length > 0 ? activeLabels.join(" · ") : "일반 주행";
+    const noteText = activeLabels.length > 0 ? activeLabels.join(" · ") : "일반 주행";
+    if (noteText !== this.prevMechNote) {
+      this.prevMechNote = noteText;
+      this.mechNoteEl.textContent = noteText;
+    }
 
+    let nextText: string;
+    let nextPulse: boolean;
     if (flags.miniOpportunity) {
-      this.mechNextEl.textContent = `순간부스터 입력 가능 (${Math.max(0, this.miniWindowUntilSec - sec).toFixed(2)}초)`;
-      this.mechNextEl.classList.add("is-pulse");
+      nextText = `순간부스터 입력 가능 (${Math.max(0, this.miniWindowUntilSec - sec).toFixed(2)}초)`;
+      nextPulse = true;
     } else if (flags.dualReady) {
-      this.mechNextEl.textContent = "듀얼 부스터 대기 중";
-      this.mechNextEl.classList.add("is-pulse");
+      nextText = "듀얼 부스터 대기 중";
+      nextPulse = true;
     } else {
-      this.mechNextEl.classList.remove("is-pulse");
-      this.mechNextEl.textContent = phase < 2
+      nextPulse = false;
+      nextText = phase < 2
         ? "카운트다운 대기 중"
         : phase >= 3
           ? "완주"
           : `주행 경과 ${Math.max(0, sec).toFixed(2)}초`;
+    }
+    if (nextPulse !== this.prevMechNextPulse) {
+      this.prevMechNextPulse = nextPulse;
+      this.mechNextEl.classList.toggle("is-pulse", nextPulse);
+    }
+    if (nextText !== this.prevMechNext) {
+      this.prevMechNext = nextText;
+      this.mechNextEl.textContent = nextText;
     }
   }
 
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.keyCanvasObserver?.disconnect();
+    this.keyCanvasObserver = null;
     window.removeEventListener("resize", this.onWindowResize);
     this.keyRoot.remove();
     this.keyShowBtn.remove();

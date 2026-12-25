@@ -41,6 +41,8 @@ export interface CriticTraceStep {
   pred_std_short: number | null;
   pred_std_long: number | null;
   pred_entropy: number;
+  ent_long?: number;
+  ent_short?: number | null;
   probs: number[] | null;
   probs_short: number[] | null;
 }
@@ -196,6 +198,7 @@ export function parseCriticTrace(raw: unknown): CriticTraceData {
       if (zMinLong === null || z < zMinLong) zMinLong = z;
       if (zMaxLong === null || z > zMaxLong) zMaxLong = z;
     }
+    const pred_entropy = toFiniteOrZero(s.pred_entropy);
     steps.push({
       step: typeof s.step === "number" && Number.isFinite(s.step) ? s.step : i + 1,
       time_ms: toFiniteOrZero(s.time_ms),
@@ -211,7 +214,9 @@ export function parseCriticTrace(raw: unknown): CriticTraceData {
       pred_std: toFiniteOrZero(s.pred_std_long ?? s.pred_std),
       pred_std_short: toFiniteOrNull(s.pred_std_short),
       pred_std_long: toFiniteOrNull(s.pred_std_long),
-      pred_entropy: toFiniteOrZero(s.pred_entropy),
+      pred_entropy,
+      ent_long: probs ? computeEntropy(probs) : pred_entropy,
+      ent_short: probs_short && probs_short.length >= 2 ? computeEntropy(probs_short) : null,
       probs,
       probs_short,
     });
@@ -413,6 +418,27 @@ const PAL_SHORT: Palette = {
   glow: "rgba(255,159,67,.65)",
 };
 
+interface DistBgCache {
+  canvas: HTMLCanvasElement;
+  w: number;
+  h: number;
+  effDpr: number;
+  hasBounds: boolean;
+  areaGrad: CanvasGradient | null;
+}
+
+interface SparkTrackMeta {
+  top: number;
+  height: number;
+  minY: number;
+  spanY: number;
+  stride: number;
+  getV: (s: CriticTraceStep) => number | null;
+  getG: (s: CriticTraceStep) => number | null;
+  vColor: string;
+  gColor: string;
+}
+
 class AICriticHudController {
   private longPanel: FloatingHudPanel;
   private shortPanel: FloatingHudPanel;
@@ -454,6 +480,30 @@ class AICriticHudController {
   private lastShortScale = -1;
   private lastSummaryScale = -1;
   private hydratedAI = new WeakSet<AIRaceRequest>();
+
+  // Dirty-check DOM caches
+  private prevClipClass = "";
+  private prevClipLabel = "";
+  private prevLongSub = "";
+  private prevShortSub = "";
+
+  // ResizeObserver-cached canvas CSS widths
+  private resizeObserver: ResizeObserver | null = null;
+  private longCssW = 0;
+  private shortCssW = 0;
+  private clipCssW = 0;
+  private sparkCssW = 0;
+
+  // Offscreen static layer caches
+  private longBgCache: DistBgCache | null = null;
+  private shortBgCache: DistBgCache | null = null;
+  private sparkBgCanvas: HTMLCanvasElement | null = null;
+  private sparkBgTrace: CriticTraceData | null = null;
+  private sparkBgMode: SparkMode | null = null;
+  private sparkBgW = -1;
+  private sparkBgH = -1;
+  private sparkBgDpr = -1;
+  private sparkTrackMetas: SparkTrackMeta[] = [];
 
   constructor() {
     ensureStyle();
@@ -620,12 +670,38 @@ class AICriticHudController {
     this.summaryContentEl.append(this.clipEl, sparkCard);
     summaryWrap.append(topRow, this.pillsEl, this.statusEl, this.summaryEmptyEl, this.summaryContentEl);
     this.summaryPanel.body.appendChild(summaryWrap);
+
+    if (typeof ResizeObserver !== "undefined") {
+      this.resizeObserver = new ResizeObserver(entries => {
+        for (const entry of entries) {
+          const w = entry.contentRect.width;
+          if (entry.target === this.longCanvas && w !== this.longCssW) {
+            this.longCssW = w;
+            this.lastLongStepIdx = -1;
+          } else if (entry.target === this.shortCanvas && w !== this.shortCssW) {
+            this.shortCssW = w;
+            this.lastShortStepIdx = -1;
+          } else if (entry.target === this.clipCanvas && w !== this.clipCssW) {
+            this.clipCssW = w;
+            this.lastSummaryStepIdx = -1;
+          } else if (entry.target === this.sparkCanvas && w !== this.sparkCssW) {
+            this.sparkCssW = w;
+            this.lastSummaryStepIdx = -1;
+          }
+        }
+      });
+      this.resizeObserver.observe(this.longCanvas);
+      this.resizeObserver.observe(this.shortCanvas);
+      this.resizeObserver.observe(this.clipCanvas);
+      this.resizeObserver.observe(this.sparkCanvas);
+    }
   }
 
   private resetDrawCache(): void {
     this.lastLongStepIdx = -1;
     this.lastShortStepIdx = -1;
     this.lastSummaryStepIdx = -1;
+    this.sparkBgTrace = null;
   }
 
   private applyTrace(parsed: CriticTraceData, label: string): void {
@@ -708,8 +784,24 @@ class AICriticHudController {
     this.statusEl.textContent = "파일 미로드";
   }
 
-  private resizeCanvas(canvas: HTMLCanvasElement, cssH: number, panelScale: number): [CanvasRenderingContext2D | null, number, number] {
-    const cssW = Math.max(100, Math.round(canvas.clientWidth || 284));
+  private resizeCanvas(canvas: HTMLCanvasElement, cssH: number, panelScale: number): [CanvasRenderingContext2D | null, number, number, number] {
+    let cachedW = canvas === this.longCanvas
+      ? this.longCssW
+      : canvas === this.shortCanvas
+        ? this.shortCssW
+        : canvas === this.clipCanvas
+          ? this.clipCssW
+          : this.sparkCssW;
+    if (cachedW <= 0) {
+      cachedW = canvas.clientWidth;
+      if (cachedW > 0) {
+        if (canvas === this.longCanvas) this.longCssW = cachedW;
+        else if (canvas === this.shortCanvas) this.shortCssW = cachedW;
+        else if (canvas === this.clipCanvas) this.clipCssW = cachedW;
+        else this.sparkCssW = cachedW;
+      }
+    }
+    const cssW = Math.max(100, Math.round(cachedW || 284));
     const baseDpr = Math.max(1, (typeof window !== "undefined" ? window.devicePixelRatio : 1) || 1);
     const effDpr = Math.min(4, baseDpr * Math.max(1, panelScale));
     const w = Math.round(cssW * effDpr);
@@ -717,10 +809,97 @@ class AICriticHudController {
     if (canvas.width !== w) canvas.width = w;
     if (canvas.height !== h) canvas.height = h;
     const ctx = canvas.getContext("2d");
-    if (!ctx) return [null, cssW, cssH];
+    if (!ctx) return [null, cssW, cssH, effDpr];
     ctx.setTransform(effDpr, 0, 0, effDpr, 0, 0);
     ctx.clearRect(0, 0, cssW, cssH);
-    return [ctx, cssW, cssH];
+    return [ctx, cssW, cssH, effDpr];
+  }
+
+  private ensureDistBgCache(
+    isLong: boolean,
+    w: number,
+    h: number,
+    effDpr: number,
+    hasBounds: boolean,
+    padL: number,
+    padR: number,
+    padT: number,
+    padB: number,
+    pal: Palette,
+  ): DistBgCache | null {
+    const existing = isLong ? this.longBgCache : this.shortBgCache;
+    if (
+      existing &&
+      existing.w === w &&
+      existing.h === h &&
+      existing.effDpr === effDpr &&
+      existing.hasBounds === hasBounds
+    ) {
+      return existing;
+    }
+    const bgCanvas = existing?.canvas ?? document.createElement("canvas");
+    bgCanvas.width = Math.round(w * effDpr);
+    bgCanvas.height = Math.round(h * effDpr);
+    const bctx = bgCanvas.getContext("2d");
+    if (!bctx) return null;
+
+    bctx.setTransform(effDpr, 0, 0, effDpr, 0, 0);
+    const bg = bctx.createLinearGradient(0, 0, 0, h);
+    bg.addColorStop(0, "rgba(8,14,24,.88)");
+    bg.addColorStop(1, "rgba(4,8,14,.95)");
+    bctx.fillStyle = bg;
+    bctx.fillRect(0, 0, w, h);
+
+    let areaGrad: CanvasGradient | null = null;
+    if (hasBounds) {
+      const plotW = w - padL - padR;
+      const plotH = h - padT - padB;
+      const baseY = Math.round(padT + plotH) + 0.5;
+      const edgeW = plotW * 0.08;
+
+      // 양끝 ±σ 클리핑 위험 구역 음영
+      const leftDanger = bctx.createLinearGradient(padL, 0, padL + edgeW, 0);
+      leftDanger.addColorStop(0, "rgba(255,82,82,.26)");
+      leftDanger.addColorStop(1, "rgba(255,82,82,0)");
+      bctx.fillStyle = leftDanger;
+      bctx.fillRect(padL, padT, edgeW, plotH);
+
+      const rightDanger = bctx.createLinearGradient(padL + plotW - edgeW, 0, padL + plotW, 0);
+      rightDanger.addColorStop(0, "rgba(255,82,82,0)");
+      rightDanger.addColorStop(1, "rgba(255,82,82,.26)");
+      bctx.fillStyle = rightDanger;
+      bctx.fillRect(padL + plotW - edgeW, padT, edgeW, plotH);
+
+      // 미세 수평 그리드 (픽셀 정렬)
+      bctx.strokeStyle = "rgba(140,175,220,.1)";
+      bctx.lineWidth = 1;
+      for (let k = 1; k <= 3; k += 1) {
+        const gy = Math.round(padT + (plotH * k) / 4) + 0.5;
+        bctx.beginPath();
+        bctx.moveTo(padL, gy);
+        bctx.lineTo(w - padR, gy);
+        bctx.stroke();
+      }
+
+      // 5등분 수직 그리드 (25%, 50%, 75%)
+      for (let k = 1; k <= 3; k += 1) {
+        const gx = Math.round(padL + (plotW * k) / 4) + 0.5;
+        bctx.strokeStyle = k === 2 ? "rgba(140,175,220,.18)" : "rgba(140,175,220,.09)";
+        bctx.beginPath();
+        bctx.moveTo(gx, padT);
+        bctx.lineTo(gx, baseY);
+        bctx.stroke();
+      }
+
+      areaGrad = bctx.createLinearGradient(0, padT, 0, padT + plotH);
+      areaGrad.addColorStop(0, pal.fillTop);
+      areaGrad.addColorStop(1, pal.fillBot);
+    }
+
+    const cache: DistBgCache = { canvas: bgCanvas, w, h, effDpr, hasBounds, areaGrad };
+    if (isLong) this.longBgCache = cache;
+    else this.shortBgCache = cache;
+    return cache;
   }
 
   private drawDistribution(
@@ -735,15 +914,22 @@ class AICriticHudController {
     pal: Palette,
     isGaugeFallback: boolean,
   ): void {
-    const [ctx, w, h] = this.resizeCanvas(canvas, cssH, panelScale);
+    const [ctx, w, h, effDpr] = this.resizeCanvas(canvas, cssH, panelScale);
     if (!ctx) return;
 
-    // 배경 그라데이션
-    const bg = ctx.createLinearGradient(0, 0, 0, h);
-    bg.addColorStop(0, "rgba(8,14,24,.88)");
-    bg.addColorStop(1, "rgba(4,8,14,.95)");
-    ctx.fillStyle = bg;
-    ctx.fillRect(0, 0, w, h);
+    const padL = 8;
+    const padR = 8;
+    const padT = 22;
+    const padB = 16;
+    const hasBounds = bounds !== null;
+    const isLong = canvas === this.longCanvas;
+
+    const bgCache = this.ensureDistBgCache(isLong, w, h, effDpr, hasBounds, padL, padR, padT, padB, pal);
+    if (bgCache) {
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.drawImage(bgCache.canvas, 0, 0);
+      ctx.setTransform(effDpr, 0, 0, effDpr, 0, 0);
+    }
 
     if (!bounds) {
       ctx.fillStyle = "#7e95b3";
@@ -752,51 +938,13 @@ class AICriticHudController {
       return;
     }
 
-    const padL = 8;
-    const padR = 8;
-    const padT = 22;
-    const padB = 16;
     const plotW = w - padL - padR;
     const plotH = h - padT - padB;
     const [lo, hi] = bounds;
     const span = Math.max(1e-6, hi - lo);
     const toX = (val: number) => padL + Math.max(0, Math.min(1, (val - lo) / span)) * plotW;
     const baseY = Math.round(padT + plotH) + 0.5;
-
-    // 양끝 ±σ 클리핑 위험 구역 음영
     const edgeW = plotW * 0.08;
-    const leftDanger = ctx.createLinearGradient(padL, 0, padL + edgeW, 0);
-    leftDanger.addColorStop(0, "rgba(255,82,82,.26)");
-    leftDanger.addColorStop(1, "rgba(255,82,82,0)");
-    ctx.fillStyle = leftDanger;
-    ctx.fillRect(padL, padT, edgeW, plotH);
-
-    const rightDanger = ctx.createLinearGradient(padL + plotW - edgeW, 0, padL + plotW, 0);
-    rightDanger.addColorStop(0, "rgba(255,82,82,0)");
-    rightDanger.addColorStop(1, "rgba(255,82,82,.26)");
-    ctx.fillStyle = rightDanger;
-    ctx.fillRect(padL + plotW - edgeW, padT, edgeW, plotH);
-
-    // 미세 수평 그리드 (픽셀 정렬)
-    ctx.strokeStyle = "rgba(140,175,220,.1)";
-    ctx.lineWidth = 1;
-    for (let k = 1; k <= 3; k += 1) {
-      const gy = Math.round(padT + (plotH * k) / 4) + 0.5;
-      ctx.beginPath();
-      ctx.moveTo(padL, gy);
-      ctx.lineTo(w - padR, gy);
-      ctx.stroke();
-    }
-
-    // 5등분 수직 그리드 (25%, 50%, 75%)
-    for (let k = 1; k <= 3; k += 1) {
-      const gx = Math.round(padL + (plotW * k) / 4) + 0.5;
-      ctx.strokeStyle = k === 2 ? "rgba(140,175,220,.18)" : "rgba(140,175,220,.09)";
-      ctx.beginPath();
-      ctx.moveTo(gx, padT);
-      ctx.lineTo(gx, baseY);
-      ctx.stroke();
-    }
 
     // V <-> G 오차 음영 스팬
     if (g !== null && Number.isFinite(g) && Number.isFinite(v)) {
@@ -815,10 +963,6 @@ class AICriticHudController {
         if (pv > maxP) maxP = pv;
       }
 
-      const areaGrad = ctx.createLinearGradient(0, padT, 0, padT + plotH);
-      areaGrad.addColorStop(0, pal.fillTop);
-      areaGrad.addColorStop(1, pal.fillBot);
-
       ctx.beginPath();
       ctx.moveTo(padL, padT + plotH);
       for (let i = 0; i < probs.length; i += 1) {
@@ -828,10 +972,10 @@ class AICriticHudController {
       }
       ctx.lineTo(padL + plotW, padT + plotH);
       ctx.closePath();
-      ctx.fillStyle = areaGrad;
+      ctx.fillStyle = bgCache?.areaGrad ?? pal.fillTop;
       ctx.fill();
 
-      ctx.save();
+      // Subtle glow stroke + crisp core curve (no shadowBlur)
       ctx.beginPath();
       for (let i = 0; i < probs.length; i += 1) {
         const x = padL + (i / (probs.length - 1)) * plotW;
@@ -839,10 +983,14 @@ class AICriticHudController {
         if (i === 0) ctx.moveTo(x, y);
         else ctx.lineTo(x, y);
       }
+      ctx.save();
+      ctx.strokeStyle = pal.glow;
+      ctx.globalAlpha = 0.25;
+      ctx.lineWidth = 4.5;
+      ctx.stroke();
+      ctx.globalAlpha = 1;
       ctx.strokeStyle = pal.stroke;
       ctx.lineWidth = 1.7;
-      ctx.shadowColor = pal.glow;
-      ctx.shadowBlur = 6;
       ctx.stroke();
       ctx.restore();
     } else if (isGaugeFallback) {
@@ -889,7 +1037,7 @@ class AICriticHudController {
     ctx.lineTo(w - padR, baseY);
     ctx.stroke();
 
-    // G 글로우 니들 (점선 + 원형 헤드)
+    // G 니들 (점선 + 원형 헤드, flat halo)
     if (g !== null && Number.isFinite(g)) {
       const gx = toX(g);
       ctx.save();
@@ -901,27 +1049,45 @@ class AICriticHudController {
       ctx.lineTo(gx, padT + plotH);
       ctx.stroke();
       ctx.setLineDash([]);
+      ctx.fillStyle = "rgba(255,209,102,.32)";
+      ctx.beginPath();
+      ctx.arc(gx, padT - 4, 5.2, 0, Math.PI * 2);
+      ctx.fill();
       ctx.fillStyle = "#ffd166";
-      ctx.shadowColor = "rgba(255,209,102,.85)";
-      ctx.shadowBlur = 5;
       ctx.beginPath();
       ctx.arc(gx, padT - 4, 3.0, 0, Math.PI * 2);
       ctx.fill();
       ctx.restore();
     }
 
-    // V 글로우 니들 (실선 + 다이아몬드 헤드)
+    // V 니들 (실선 + 다이아몬드 헤드, flat halo)
     if (Number.isFinite(v)) {
       const vx = toX(v);
       ctx.save();
-      ctx.strokeStyle = pal.stroke;
-      ctx.lineWidth = 2;
-      ctx.shadowColor = pal.glow;
-      ctx.shadowBlur = 6;
+      ctx.strokeStyle = pal.glow;
+      ctx.globalAlpha = 0.28;
+      ctx.lineWidth = 4.6;
       ctx.beginPath();
       ctx.moveTo(vx, padT - 1);
       ctx.lineTo(vx, padT + plotH);
       ctx.stroke();
+      ctx.globalAlpha = 1;
+      ctx.strokeStyle = pal.stroke;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(vx, padT - 1);
+      ctx.lineTo(vx, padT + plotH);
+      ctx.stroke();
+      ctx.fillStyle = pal.glow;
+      ctx.globalAlpha = 0.35;
+      ctx.beginPath();
+      ctx.moveTo(vx, padT - 10);
+      ctx.lineTo(vx + 5.8, padT - 4);
+      ctx.lineTo(vx, padT + 2);
+      ctx.lineTo(vx - 5.8, padT - 4);
+      ctx.closePath();
+      ctx.fill();
+      ctx.globalAlpha = 1;
       ctx.fillStyle = "#ffffff";
       ctx.beginPath();
       ctx.moveTo(vx, padT - 8);
@@ -996,27 +1162,26 @@ class AICriticHudController {
     ctx.fillRect(pad, midY - 3, edge, 6);
     ctx.fillRect(pad + barW - edge, midY - 3, edge, 6);
 
-    const drawDot = (z: number | null, color: string) => {
+    const drawDot = (z: number | null, color: string, halo: string) => {
       if (z === null || !Number.isFinite(z)) return;
       const x = toX(z);
-      ctx.save();
+      ctx.fillStyle = halo;
+      ctx.beginPath();
+      ctx.arc(x, midY, 5.5, 0, Math.PI * 2);
+      ctx.fill();
       ctx.fillStyle = color;
-      ctx.shadowColor = color;
-      ctx.shadowBlur = 5;
       ctx.beginPath();
       ctx.arc(x, midY, 3.6, 0, Math.PI * 2);
       ctx.fill();
-      ctx.restore();
     };
-    drawDot(clip.zLong, "#42d4ff");
-    drawDot(clip.zShort, "#ff9f43");
+    drawDot(clip.zLong, "#42d4ff", "rgba(66,212,255,.32)");
+    drawDot(clip.zShort, "#ff9f43", "rgba(255,159,67,.32)");
   }
 
-  private drawSparkTrack(
+  private renderSparkTrackBg(
     ctx: CanvasRenderingContext2D,
     steps: CriticTraceStep[],
     stride: number,
-    currentIdx: number,
     top: number,
     height: number,
     w: number,
@@ -1026,7 +1191,7 @@ class AICriticHudController {
     gColor: string,
     errColor: string,
     tag: string,
-  ): void {
+  ): SparkTrackMeta | null {
     const n = steps.length;
     const padL = 6;
     const padR = 6;
@@ -1041,7 +1206,7 @@ class AICriticHudController {
       if (v !== null && Number.isFinite(v)) { minY = Math.min(minY, v); maxY = Math.max(maxY, v); }
       if (g !== null && Number.isFinite(g)) { minY = Math.min(minY, g); maxY = Math.max(maxY, g); }
     }
-    if (!Number.isFinite(minY) || !Number.isFinite(maxY)) return;
+    if (!Number.isFinite(minY) || !Number.isFinite(maxY)) return null;
     if (maxY - minY < 1e-3) { minY -= 0.5; maxY += 0.5; }
     const spanY = maxY - minY;
     const toX = (i: number) => padL + (i / (n - 1)) * plotW;
@@ -1092,95 +1257,150 @@ class AICriticHudController {
     ctx.font = "bold 8.5px ui-monospace, Consolas, monospace";
     ctx.fillText(tag, padL + 2, top + 10);
 
-    // 현재 시점 도트 마커
-    const cx = toX(currentIdx);
-    const curStep = steps[currentIdx]!;
-    const curV = getV(curStep);
-    const curG = getG(curStep);
-    if (curG !== null && Number.isFinite(curG)) {
-      ctx.fillStyle = gColor;
-      ctx.beginPath();
-      ctx.arc(cx, toY(curG), 2.8, 0, Math.PI * 2);
-      ctx.fill();
+    return { top, height, minY, spanY, stride, getV, getG, vColor, gColor };
+  }
+
+  private ensureSparkBgCache(trace: CriticTraceData, w: number, h: number, effDpr: number): void {
+    if (
+      this.sparkBgCanvas &&
+      this.sparkBgTrace === trace &&
+      this.sparkBgMode === this.sparkMode &&
+      this.sparkBgW === w &&
+      this.sparkBgH === h &&
+      this.sparkBgDpr === effDpr
+    ) {
+      return;
     }
-    if (curV !== null && Number.isFinite(curV)) {
-      ctx.save();
-      ctx.fillStyle = "#ffffff";
-      ctx.strokeStyle = vColor;
-      ctx.lineWidth = 1.6;
-      ctx.shadowColor = vColor;
-      ctx.shadowBlur = 5;
-      ctx.beginPath();
-      ctx.arc(cx, toY(curV), 3.3, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.stroke();
-      ctx.restore();
+    const bgCanvas = this.sparkBgCanvas ?? document.createElement("canvas");
+    bgCanvas.width = Math.round(w * effDpr);
+    bgCanvas.height = Math.round(h * effDpr);
+    const bctx = bgCanvas.getContext("2d");
+    if (!bctx) return;
+
+    bctx.setTransform(effDpr, 0, 0, effDpr, 0, 0);
+    bctx.fillStyle = "rgba(6,11,20,.9)";
+    bctx.fillRect(0, 0, w, h);
+
+    const steps = trace.steps;
+    const stride = Math.max(1, Math.floor(steps.length / 240));
+    const showDual = this.sparkMode === "both" && trace.meta.twin_critic;
+    const metas: SparkTrackMeta[] = [];
+
+    if (showDual) {
+      const half = Math.floor(h / 2);
+      const halfY = Math.round(half) + 0.5;
+      bctx.strokeStyle = "rgba(130,170,220,.16)";
+      bctx.lineWidth = 1;
+      bctx.beginPath();
+      bctx.moveTo(0, halfY);
+      bctx.lineTo(w, halfY);
+      bctx.stroke();
+
+      const mL = this.renderSparkTrackBg(
+        bctx, steps, stride, 0, half, w,
+        s => s.pred_value_long ?? s.pred_value,
+        s => s.normalized_return,
+        "#42d4ff", "#ffd166", "rgba(66,212,255,.14)", "L",
+      );
+      if (mL) metas.push(mL);
+      const mS = this.renderSparkTrackBg(
+        bctx, steps, stride, half, h - half, w,
+        s => s.pred_value_short,
+        s => s.normalized_return_short,
+        "#ff9f43", "#ffe4a8", "rgba(255,159,67,.16)", "S",
+      );
+      if (mS) metas.push(mS);
+    } else if (this.sparkMode === "short" && trace.meta.twin_critic) {
+      const mS = this.renderSparkTrackBg(
+        bctx, steps, stride, 0, h, w,
+        s => s.pred_value_short,
+        s => s.normalized_return_short,
+        "#ff9f43", "#ffe4a8", "rgba(255,159,67,.18)", "V_S",
+      );
+      if (mS) metas.push(mS);
+    } else {
+      const mL = this.renderSparkTrackBg(
+        bctx, steps, stride, 0, h, w,
+        s => s.pred_value_long ?? s.pred_value,
+        s => s.normalized_return,
+        "#42d4ff", "#ffd166", "rgba(66,212,255,.16)", "V_L",
+      );
+      if (mL) metas.push(mL);
     }
+
+    this.sparkBgCanvas = bgCanvas;
+    this.sparkBgTrace = trace;
+    this.sparkBgMode = this.sparkMode;
+    this.sparkBgW = w;
+    this.sparkBgH = h;
+    this.sparkBgDpr = effDpr;
+    this.sparkTrackMetas = metas;
   }
 
   private drawSparkline(trace: CriticTraceData, currentIdx: number, panelScale: number): void {
-    const [ctx, w, h] = this.resizeCanvas(this.sparkCanvas, 84, panelScale);
+    const [ctx, w, h, effDpr] = this.resizeCanvas(this.sparkCanvas, 84, panelScale);
     if (!ctx) return;
     const steps = trace.steps;
     const n = steps.length;
     if (n < 2) return;
 
-    ctx.fillStyle = "rgba(6,11,20,.9)";
-    ctx.fillRect(0, 0, w, h);
-
-    const stride = Math.max(1, Math.floor(n / 240));
-    const showDual = this.sparkMode === "both" && trace.meta.twin_critic;
-
-    if (showDual) {
-      const half = Math.floor(h / 2);
-      const halfY = Math.round(half) + 0.5;
-      ctx.strokeStyle = "rgba(130,170,220,.16)";
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      ctx.moveTo(0, halfY);
-      ctx.lineTo(w, halfY);
-      ctx.stroke();
-
-      this.drawSparkTrack(
-        ctx, steps, stride, currentIdx, 0, half, w,
-        s => s.pred_value_long ?? s.pred_value,
-        s => s.normalized_return,
-        "#42d4ff", "#ffd166", "rgba(66,212,255,.14)", "L",
-      );
-      this.drawSparkTrack(
-        ctx, steps, stride, currentIdx, half, h - half, w,
-        s => s.pred_value_short,
-        s => s.normalized_return_short,
-        "#ff9f43", "#ffe4a8", "rgba(255,159,67,.16)", "S",
-      );
-    } else if (this.sparkMode === "short" && trace.meta.twin_critic) {
-      this.drawSparkTrack(
-        ctx, steps, stride, currentIdx, 0, h, w,
-        s => s.pred_value_short,
-        s => s.normalized_return_short,
-        "#ff9f43", "#ffe4a8", "rgba(255,159,67,.18)", "V_S",
-      );
-    } else {
-      this.drawSparkTrack(
-        ctx, steps, stride, currentIdx, 0, h, w,
-        s => s.pred_value_long ?? s.pred_value,
-        s => s.normalized_return,
-        "#42d4ff", "#ffd166", "rgba(66,212,255,.16)", "V_L",
-      );
+    // Blit cached static sparkline curve layer (only redraw cursor line + dots!)
+    this.ensureSparkBgCache(trace, w, h, effDpr);
+    if (this.sparkBgCanvas) {
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.drawImage(this.sparkBgCanvas, 0, 0);
+      ctx.setTransform(effDpr, 0, 0, effDpr, 0, 0);
     }
 
-    // 전체 수직 재생 커서
-    const cx = 6 + (currentIdx / (n - 1)) * (w - 12);
-    ctx.save();
-    ctx.strokeStyle = "rgba(255,255,255,.85)";
-    ctx.lineWidth = 1.2;
-    ctx.shadowColor = "rgba(255,255,255,.55)";
-    ctx.shadowBlur = 4;
+    const padL = 6;
+    const plotW = w - 12;
+    const cx = padL + (currentIdx / (n - 1)) * plotW;
+
+    // 전체 수직 재생 커서 (flat halo instead of shadowBlur)
+    ctx.strokeStyle = "rgba(255,255,255,.22)";
+    ctx.lineWidth = 3.2;
     ctx.beginPath();
     ctx.moveTo(cx, 0);
     ctx.lineTo(cx, h);
     ctx.stroke();
-    ctx.restore();
+    ctx.strokeStyle = "rgba(255,255,255,.85)";
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.moveTo(cx, 0);
+    ctx.lineTo(cx, h);
+    ctx.stroke();
+
+    // 현재 시점 도트 마커
+    const curStep = steps[currentIdx]!;
+    for (const meta of this.sparkTrackMetas) {
+      const toY = (val: number) => meta.top + 4 + (meta.height - 8) * (1 - (val - meta.minY) / meta.spanY);
+      const curG = meta.getG(curStep);
+      if (curG !== null && Number.isFinite(curG)) {
+        ctx.fillStyle = meta.gColor;
+        ctx.beginPath();
+        ctx.arc(cx, toY(curG), 2.8, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      const curV = meta.getV(curStep);
+      if (curV !== null && Number.isFinite(curV)) {
+        const vy = toY(curV);
+        ctx.save();
+        ctx.fillStyle = meta.vColor;
+        ctx.globalAlpha = 0.28;
+        ctx.beginPath();
+        ctx.arc(cx, vy, 5.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.globalAlpha = 1;
+        ctx.fillStyle = "#ffffff";
+        ctx.strokeStyle = meta.vColor;
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.arc(cx, vy, 3.3, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
   }
 
   public update(ai: AIRaceRequest, host: any, _cameraState: any, effectiveNowMs: number): void {
@@ -1222,9 +1442,13 @@ class AICriticHudController {
         this.lastLongDrawAtMs = effectiveNowMs;
 
         const vLong = step.pred_value_long ?? step.pred_value;
-        const entLong = step.probs ? computeEntropy(step.probs) : step.pred_entropy;
+        const entLong = step.ent_long ?? (step.probs ? computeEntropy(step.probs) : step.pred_entropy);
         const stdLong = step.pred_std_long ?? step.pred_std;
-        this.longSubEl.textContent = `σ ${stdLong.toFixed(1)} · H ${entLong.toFixed(2)}${step.wall > 0 ? " · 벽!" : ""}`;
+        const longSub = `σ ${stdLong.toFixed(1)} · H ${entLong.toFixed(2)}${step.wall > 0 ? " · 벽!" : ""}`;
+        if (longSub !== this.prevLongSub) {
+          this.prevLongSub = longSub;
+          this.longSubEl.textContent = longSub;
+        }
         this.drawDistribution(
           this.longCanvas,
           96,
@@ -1253,10 +1477,14 @@ class AICriticHudController {
         this.lastShortDrawAtMs = effectiveNowMs;
 
         const hasShortProbs = Boolean(step.probs_short && step.probs_short.length >= 2);
-        const entShort = hasShortProbs ? computeEntropy(step.probs_short!) : null;
-        this.shortSubEl.textContent = hasShortProbs
+        const entShort = hasShortProbs ? (step.ent_short ?? computeEntropy(step.probs_short!)) : null;
+        const shortSub = hasShortProbs
           ? `σ ${(step.pred_std_short ?? 0).toFixed(1)} · H ${entShort!.toFixed(2)}`
           : `게이지 · σ ${(step.pred_std_short ?? 0).toFixed(1)}`;
+        if (shortSub !== this.prevShortSub) {
+          this.prevShortSub = shortSub;
+          this.shortSubEl.textContent = shortSub;
+        }
         this.drawDistribution(
           this.shortCanvas,
           76,
@@ -1288,8 +1516,15 @@ class AICriticHudController {
         this.lastSummaryDrawAtMs = effectiveNowMs;
 
         const clip = computeZClipState(step, meta);
-        this.clipEl.className = `ai-chud-clip${clip.level === "ok" ? " is-ok" : clip.level === "warn" ? " is-warn" : clip.level === "clip" ? " is-clip" : ""}`;
-        this.clipLabelEl.textContent = clip.label;
+        const clipClass = `ai-chud-clip${clip.level === "ok" ? " is-ok" : clip.level === "warn" ? " is-warn" : clip.level === "clip" ? " is-clip" : ""}`;
+        if (clipClass !== this.prevClipClass) {
+          this.prevClipClass = clipClass;
+          this.clipEl.className = clipClass;
+        }
+        if (clip.label !== this.prevClipLabel) {
+          this.prevClipLabel = clip.label;
+          this.clipLabelEl.textContent = clip.label;
+        }
         this.drawClipBar(clip, summaryScale);
 
         this.drawSparkline(this.trace, idx, summaryScale);
@@ -1298,6 +1533,12 @@ class AICriticHudController {
   }
 
   public dispose(): void {
+    this.resizeObserver?.disconnect();
+    this.resizeObserver = null;
+    this.longBgCache = null;
+    this.shortBgCache = null;
+    this.sparkBgCanvas = null;
+    this.sparkBgTrace = null;
     this.longPanel.dispose();
     this.shortPanel.dispose();
     this.summaryPanel.dispose();

@@ -39,9 +39,46 @@ export interface VizHeader {
   tensors: VizTensorDesc[];
 }
 
+export interface ResolvedBlockWeights {
+  normW: Float32Array;
+  normB: Float32Array;
+  fc1W: Float32Array;
+  fc1B: Float32Array;
+  fc2W: Float32Array;
+  fc2B: Float32Array;
+}
+
+export interface ResolvedResMlpWeights {
+  obsMean: Float32Array;
+  obsVar: Float32Array;
+  actorStemW: Float32Array;
+  actorStemB: Float32Array;
+  actorBlocks: ResolvedBlockWeights[];
+  actorNormW: Float32Array;
+  actorNormB: Float32Array;
+  actorHeadW: Float32Array;
+  actorHeadB: Float32Array;
+  criticStemW: Float32Array;
+  criticStemB: Float32Array;
+  criticBlocks: ResolvedBlockWeights[];
+  criticNormW: Float32Array;
+  criticNormB: Float32Array;
+  criticShort0W: Float32Array | null;
+  criticShort0B: Float32Array | null;
+  criticShort2W: Float32Array | null;
+  criticShort2B: Float32Array | null;
+  criticLong0W: Float32Array | null;
+  criticLong0B: Float32Array | null;
+  criticLong2W: Float32Array | null;
+  criticLong2B: Float32Array | null;
+  criticHeadW: Float32Array | null;
+  criticHeadB: Float32Array | null;
+}
+
 export interface VizModel {
   header: VizHeader;
   tensors: Map<string, Float32Array>;
+  resolved: ResolvedResMlpWeights;
   totalParams: number;
   actorParams: number;
   criticParams: number;
@@ -58,12 +95,17 @@ export interface VizModel {
     aOut: Float32Array;
     aLogits: Float32Array;
     aProbs: Float32Array;
+    actorBlockTraces: BlockTrace[];
     cCur: Float32Array;
     cLn: Float32Array;
     cH1: Float32Array;
     cDelta: Float32Array;
     cOut: Float32Array;
     cMid: Float32Array;
+    criticBlockTraces: BlockTrace[];
+    cHeadLogits: Float32Array;
+    cShortProbs: Float32Array;
+    cLongProbs: Float32Array;
   };
 }
 
@@ -208,9 +250,67 @@ export function parseVizbin(buffer: ArrayBuffer): VizModel {
   const actorLogitsLen = header.heads.reduce((a, b) => a + b, 0);
   const aDim = header.actorDim;
   const cDim = header.criticDim;
+  const isHl = header.criticLoss === "hl_gauss" || header.criticLoss === "hl_gauss_popart";
+  const criticOutDim = isHl ? Math.max(2, header.criticBins) : 1;
+
+  const needTensor = (name: string): Float32Array => {
+    const t = tensors.get(name);
+    if (!t) throw new Error(`필수 텐서 누락: ${name}`);
+    return t;
+  };
+  const resolveBlocks = (prefix: string): ResolvedBlockWeights[] => {
+    const list: ResolvedBlockWeights[] = [];
+    for (let b = 0; b < header.numBlocks; b += 1) {
+      const p = `${prefix}.${b}`;
+      list.push({
+        normW: needTensor(`${p}.norm.weight`),
+        normB: needTensor(`${p}.norm.bias`),
+        fc1W: needTensor(`${p}.fc1.weight`),
+        fc1B: needTensor(`${p}.fc1.bias`),
+        fc2W: needTensor(`${p}.fc2.weight`),
+        fc2B: needTensor(`${p}.fc2.bias`),
+      });
+    }
+    return list;
+  };
+  const resolved: ResolvedResMlpWeights = {
+    obsMean: needTensor("obs_mean"),
+    obsVar: needTensor("obs_var"),
+    actorStemW: needTensor("actor_stem.weight"),
+    actorStemB: needTensor("actor_stem.bias"),
+    actorBlocks: resolveBlocks("actor_blocks"),
+    actorNormW: needTensor("actor_norm.weight"),
+    actorNormB: needTensor("actor_norm.bias"),
+    actorHeadW: needTensor("actor_head.weight"),
+    actorHeadB: needTensor("actor_head.bias"),
+    criticStemW: needTensor("critic_stem.weight"),
+    criticStemB: needTensor("critic_stem.bias"),
+    criticBlocks: resolveBlocks("critic_blocks"),
+    criticNormW: needTensor("critic_norm.weight"),
+    criticNormB: needTensor("critic_norm.bias"),
+    criticShort0W: header.twinCritic ? needTensor("critic_head_short.0.weight") : null,
+    criticShort0B: header.twinCritic ? needTensor("critic_head_short.0.bias") : null,
+    criticShort2W: header.twinCritic ? needTensor("critic_head_short.2.weight") : null,
+    criticShort2B: header.twinCritic ? needTensor("critic_head_short.2.bias") : null,
+    criticLong0W: header.twinCritic ? needTensor("critic_head_long.0.weight") : null,
+    criticLong0B: header.twinCritic ? needTensor("critic_head_long.0.bias") : null,
+    criticLong2W: header.twinCritic ? needTensor("critic_head_long.2.weight") : null,
+    criticLong2B: header.twinCritic ? needTensor("critic_head_long.2.bias") : null,
+    criticHeadW: header.twinCritic ? null : needTensor("critic_head.weight"),
+    criticHeadB: header.twinCritic ? null : needTensor("critic_head.bias"),
+  };
+
+  const actorBlockTraces: BlockTrace[] = [];
+  const criticBlockTraces: BlockTrace[] = [];
+  for (let b = 0; b < header.numBlocks; b += 1) {
+    actorBlockTraces.push({ out: new Float32Array(aDim), outNorm: 0, deltaNorm: 0 });
+    criticBlockTraces.push({ out: new Float32Array(cDim), outNorm: 0, deltaNorm: 0 });
+  }
+
   return {
     header,
     tensors,
+    resolved,
     totalParams,
     actorParams,
     criticParams,
@@ -227,20 +327,19 @@ export function parseVizbin(buffer: ArrayBuffer): VizModel {
       aOut: new Float32Array(aDim),
       aLogits: new Float32Array(actorLogitsLen),
       aProbs: new Float32Array(actorLogitsLen),
+      actorBlockTraces,
       cCur: new Float32Array(cDim),
       cLn: new Float32Array(cDim),
       cH1: new Float32Array(cDim),
       cDelta: new Float32Array(cDim),
       cOut: new Float32Array(cDim),
       cMid: new Float32Array(128),
+      criticBlockTraces,
+      cHeadLogits: new Float32Array(criticOutDim),
+      cShortProbs: new Float32Array(criticOutDim),
+      cLongProbs: new Float32Array(criticOutDim),
     },
   };
-}
-
-function need(model: VizModel, name: string): Float32Array {
-  const t = model.tensors.get(name);
-  if (!t) throw new Error(`필수 텐서 누락: ${name}`);
-  return t;
 }
 
 function linearInto(out: Float32Array, x: Float32Array, w: Float32Array, b: Float32Array): void {
@@ -293,8 +392,7 @@ function softmaxSliceInto(dst: Float32Array, src: Float32Array, start: number, l
 
 function normalizeObsInto(dst: Float32Array, rawObs: ArrayLike<number>, model: VizModel): void {
   const { normDim, dynObsSlots, obsDim } = model.header;
-  const obsMean = need(model, "obs_mean");
-  const obsVar = need(model, "obs_var");
+  const { obsMean, obsVar } = model.resolved;
 
   for (let i = 0; i < normDim; i += 1) {
     const raw = Number(rawObs[i] ?? 0);
@@ -328,61 +426,64 @@ function normalizeObsInto(dst: Float32Array, rawObs: ArrayLike<number>, model: V
 
 /** Pure-TS ResMlpPolicy forward pass matching kart-train/webclone/rl/resmlp_model.py verbatim. */
 export function forwardResMlp(model: VizModel, rawObs: ArrayLike<number>): ResMlpForwardResult {
-  const { header, scratch } = model;
+  const { header, resolved, scratch } = model;
   normalizeObsInto(scratch.normObs, rawObs, model);
 
-  // Actor forward
-  linearInto(scratch.aCur, scratch.normObs, need(model, "actor_stem.weight"), need(model, "actor_stem.bias"));
-  const actorBlocks: BlockTrace[] = [];
+  // Actor forward (zero Map lookups, zero per-step allocations)
+  linearInto(scratch.aCur, scratch.normObs, resolved.actorStemW, resolved.actorStemB);
+  const actorBlocks = scratch.actorBlockTraces;
   for (let b = 0; b < header.numBlocks; b += 1) {
-    const p = `actor_blocks.${b}`;
-    layerNormInto(scratch.aLn, scratch.aCur, need(model, `${p}.norm.weight`), need(model, `${p}.norm.bias`));
-    linearInto(scratch.aH1, scratch.aLn, need(model, `${p}.fc1.weight`), need(model, `${p}.fc1.bias`));
+    const bw = resolved.actorBlocks[b]!;
+    layerNormInto(scratch.aLn, scratch.aCur, bw.normW, bw.normB);
+    linearInto(scratch.aH1, scratch.aLn, bw.fc1W, bw.fc1B);
     siluInPlace(scratch.aH1);
-    linearInto(scratch.aDelta, scratch.aH1, need(model, `${p}.fc2.weight`), need(model, `${p}.fc2.bias`));
+    linearInto(scratch.aDelta, scratch.aH1, bw.fc2W, bw.fc2B);
     for (let i = 0; i < scratch.aCur.length; i += 1) scratch.aCur[i] = scratch.aCur[i]! + scratch.aDelta[i]!;
-    const snap = scratch.aCur.slice();
-    actorBlocks.push({ out: snap, outNorm: l2Norm(snap), deltaNorm: l2Norm(scratch.aDelta) });
+    const tr = actorBlocks[b]!;
+    tr.out.set(scratch.aCur);
+    tr.outNorm = l2Norm(tr.out);
+    tr.deltaNorm = l2Norm(scratch.aDelta);
   }
-  layerNormInto(scratch.aOut, scratch.aCur, need(model, "actor_norm.weight"), need(model, "actor_norm.bias"));
-  linearInto(scratch.aLogits, scratch.aOut, need(model, "actor_head.weight"), need(model, "actor_head.bias"));
+  layerNormInto(scratch.aOut, scratch.aCur, resolved.actorNormW, resolved.actorNormB);
+  linearInto(scratch.aLogits, scratch.aOut, resolved.actorHeadW, resolved.actorHeadB);
   let offset = 0;
   for (const hSize of header.heads) {
     softmaxSliceInto(scratch.aProbs, scratch.aLogits, offset, hSize);
     offset += hSize;
   }
 
-  // Critic forward
-  linearInto(scratch.cCur, scratch.normObs, need(model, "critic_stem.weight"), need(model, "critic_stem.bias"));
-  const criticBlocks: BlockTrace[] = [];
+  // Critic forward (zero Map lookups, zero per-step allocations)
+  linearInto(scratch.cCur, scratch.normObs, resolved.criticStemW, resolved.criticStemB);
+  const criticBlocks = scratch.criticBlockTraces;
   for (let b = 0; b < header.numBlocks; b += 1) {
-    const p = `critic_blocks.${b}`;
-    layerNormInto(scratch.cLn, scratch.cCur, need(model, `${p}.norm.weight`), need(model, `${p}.norm.bias`));
-    linearInto(scratch.cH1, scratch.cLn, need(model, `${p}.fc1.weight`), need(model, `${p}.fc1.bias`));
+    const bw = resolved.criticBlocks[b]!;
+    layerNormInto(scratch.cLn, scratch.cCur, bw.normW, bw.normB);
+    linearInto(scratch.cH1, scratch.cLn, bw.fc1W, bw.fc1B);
     siluInPlace(scratch.cH1);
-    linearInto(scratch.cDelta, scratch.cH1, need(model, `${p}.fc2.weight`), need(model, `${p}.fc2.bias`));
+    linearInto(scratch.cDelta, scratch.cH1, bw.fc2W, bw.fc2B);
     for (let i = 0; i < scratch.cCur.length; i += 1) scratch.cCur[i] = scratch.cCur[i]! + scratch.cDelta[i]!;
-    const snap = scratch.cCur.slice();
-    criticBlocks.push({ out: snap, outNorm: l2Norm(snap), deltaNorm: l2Norm(scratch.cDelta) });
+    const tr = criticBlocks[b]!;
+    tr.out.set(scratch.cCur);
+    tr.outNorm = l2Norm(tr.out);
+    tr.deltaNorm = l2Norm(scratch.cDelta);
   }
-  layerNormInto(scratch.cOut, scratch.cCur, need(model, "critic_norm.weight"), need(model, "critic_norm.bias"));
+  layerNormInto(scratch.cOut, scratch.cCur, resolved.criticNormW, resolved.criticNormB);
 
   const isHl = header.criticLoss === "hl_gauss" || header.criticLoss === "hl_gauss_popart";
   const isPopart = header.criticLoss === "hl_gauss_popart";
-  const outDim = isHl ? Math.max(2, header.criticBins) : 1;
+  const outDim = scratch.cHeadLogits.length;
 
-  const evalValue = (logits: Float32Array, headIdx: number): [number, Float32Array | null] => {
+  const evalValue = (logits: Float32Array, probsBuf: Float32Array, headIdx: number): [number, Float32Array | null] => {
     if (!isHl || !model.criticCenters) return [logits[0] ?? 0, null];
-    const probs = new Float32Array(outDim);
-    softmaxSliceInto(probs, logits, 0, outDim);
+    softmaxSliceInto(probsBuf, logits, 0, outDim);
     let zVal = 0;
-    for (let i = 0; i < outDim; i += 1) zVal += probs[i]! * model.criticCenters[i]!;
+    for (let i = 0; i < outDim; i += 1) zVal += probsBuf[i]! * model.criticCenters[i]!;
     if (isPopart) {
       const mu = model.popartMean[headIdx] ?? model.popartMean[0] ?? 0;
       const sd = model.popartStd[headIdx] ?? model.popartStd[0] ?? 1;
-      return [mu + sd * zVal, probs];
+      return [mu + sd * zVal, probsBuf];
     }
-    return [zVal, probs];
+    return [zVal, probsBuf];
   };
 
   let vShort: number | null = null;
@@ -391,26 +492,23 @@ export function forwardResMlp(model: VizModel, rawObs: ArrayLike<number>): ResMl
   let criticProbsLong: Float32Array | null = null;
 
   if (header.twinCritic) {
-    const sLogits = new Float32Array(outDim);
-    linearInto(scratch.cMid, scratch.cOut, need(model, "critic_head_short.0.weight"), need(model, "critic_head_short.0.bias"));
+    linearInto(scratch.cMid, scratch.cOut, resolved.criticShort0W!, resolved.criticShort0B!);
     siluInPlace(scratch.cMid);
-    linearInto(sLogits, scratch.cMid, need(model, "critic_head_short.2.weight"), need(model, "critic_head_short.2.bias"));
-    [vShort, criticProbsShort] = evalValue(sLogits, 0);
+    linearInto(scratch.cHeadLogits, scratch.cMid, resolved.criticShort2W!, resolved.criticShort2B!);
+    [vShort, criticProbsShort] = evalValue(scratch.cHeadLogits, scratch.cShortProbs, 0);
 
-    const lLogits = new Float32Array(outDim);
-    linearInto(scratch.cMid, scratch.cOut, need(model, "critic_head_long.0.weight"), need(model, "critic_head_long.0.bias"));
+    linearInto(scratch.cMid, scratch.cOut, resolved.criticLong0W!, resolved.criticLong0B!);
     siluInPlace(scratch.cMid);
-    linearInto(lLogits, scratch.cMid, need(model, "critic_head_long.2.weight"), need(model, "critic_head_long.2.bias"));
-    [vLong, criticProbsLong] = evalValue(lLogits, 1);
+    linearInto(scratch.cHeadLogits, scratch.cMid, resolved.criticLong2W!, resolved.criticLong2B!);
+    [vLong, criticProbsLong] = evalValue(scratch.cHeadLogits, scratch.cLongProbs, 1);
   } else {
-    const cLogits = new Float32Array(outDim);
-    linearInto(cLogits, scratch.cOut, need(model, "critic_head.weight"), need(model, "critic_head.bias"));
-    [vLong, criticProbsLong] = evalValue(cLogits, 0);
+    linearInto(scratch.cHeadLogits, scratch.cOut, resolved.criticHeadW!, resolved.criticHeadB!);
+    [vLong, criticProbsLong] = evalValue(scratch.cHeadLogits, scratch.cLongProbs, 0);
   }
 
   return {
-    actorLogits: scratch.aLogits.slice(),
-    actorProbs: scratch.aProbs.slice(),
+    actorLogits: scratch.aLogits,
+    actorProbs: scratch.aProbs,
     actorBlocks,
     criticBlocks,
     vShort,
@@ -471,19 +569,31 @@ function currentRaceMs(host: any, effectiveNowMs: number): number {
   return 0;
 }
 
-function divergingColor(v: number, clampAbs = 2.5): string {
-  const t = Math.max(-1, Math.min(1, v / clampAbs));
-  if (t >= 0) {
-    const r = Math.round(14 + (255 - 14) * t);
-    const g = Math.round(21 + (176 - 21) * t);
-    const b = Math.round(32 + (32 - 32) * t);
-    return `rgb(${r},${g},${b})`;
+// Precomputed 257-entry diverging color LUT (index 128 = exact neutral 0)
+const DIVERGING_LUT_MAX = 256;
+const DIVERGING_LUT: string[] = (() => {
+  const lut = new Array<string>(DIVERGING_LUT_MAX + 1);
+  for (let i = 0; i <= DIVERGING_LUT_MAX; i += 1) {
+    const t = i / 128 - 1;
+    if (t >= 0) {
+      const r = Math.round(14 + (255 - 14) * t);
+      const g = Math.round(21 + (176 - 21) * t);
+      const b = Math.round(32 + (32 - 32) * t);
+      lut[i] = `rgb(${r},${g},${b})`;
+    } else {
+      const u = -t;
+      const r = Math.round(14 + (47 - 14) * u);
+      const g = Math.round(21 + (136 - 21) * u);
+      const b = Math.round(32 + (255 - 32) * u);
+      lut[i] = `rgb(${r},${g},${b})`;
+    }
   }
-  const u = -t;
-  const r = Math.round(14 + (47 - 14) * u);
-  const g = Math.round(21 + (136 - 21) * u);
-  const b = Math.round(32 + (255 - 32) * u);
-  return `rgb(${r},${g},${b})`;
+  return lut;
+})();
+
+function divergingColor(v: number, clampAbs = 2.5): string {
+  const idx = Math.max(0, Math.min(DIVERGING_LUT_MAX, Math.round((v / clampAbs + 1) * 128)));
+  return DIVERGING_LUT[idx]!;
 }
 
 function ensureStyle(): void {
@@ -575,6 +685,38 @@ class AINetworkHudController {
   private lastFlowStepIdx = -1;
   private staticDrawn = false;
   private hydratedAI = new WeakSet<AIRaceRequest>();
+
+  // Persistent pill <span> nodes (update textContent only instead of innerHTML)
+  private pillArchEl: HTMLSpanElement;
+  private pillParamsEl: HTMLSpanElement;
+  private pillObsEl: HTMLSpanElement;
+  private pillBinsEl: HTMLSpanElement;
+  private pillSigmaEl: HTMLSpanElement;
+  private pillVsEl: HTMLSpanElement;
+  private pillVlEl: HTMLSpanElement;
+  private prevVsText = "";
+  private prevVlText = "";
+  private pillsInitialized = false;
+  private prevStatusTxt = "";
+  private prevActionStatusTxt = "";
+  private prevFlowSubTxt = "";
+
+  // ResizeObserver-cached canvas CSS widths (avoid layout reads per redraw)
+  private resizeObserver: ResizeObserver | null = null;
+  private actionCssW = 0;
+  private flowCssW = 0;
+  private weightCssW = 0;
+
+  // Cached static layers / gradients & reusable scratch array
+  private flowBgCanvas: HTMLCanvasElement | null = null;
+  private flowBgW = -1;
+  private flowBgH = -1;
+  private flowBgDpr = -1;
+  private flowBgMaxBlocks = -1;
+  private actionMeterGrads: CanvasGradient[] = [];
+  private actionMeterGradBx = -1;
+  private actionMeterGradBw = -1;
+  private criticDistVals = new Float32Array(20);
 
   constructor() {
     ensureStyle();
@@ -673,6 +815,20 @@ class AINetworkHudController {
 
     this.pillsEl = document.createElement("div");
     this.pillsEl.className = "ai-nhud-pills";
+    const mkPill = (extra?: string) => {
+      const s = document.createElement("span");
+      s.className = extra ? `ai-nhud-pill ${extra}` : "ai-nhud-pill";
+      s.style.display = "none";
+      this.pillsEl.appendChild(s);
+      return s;
+    };
+    this.pillArchEl = mkPill();
+    this.pillParamsEl = mkPill();
+    this.pillObsEl = mkPill();
+    this.pillBinsEl = mkPill();
+    this.pillSigmaEl = mkPill();
+    this.pillVsEl = mkPill("is-live-s");
+    this.pillVlEl = mkPill("is-live-l");
 
     this.statusEl = document.createElement("div");
     this.statusEl.className = "ai-nhud-status";
@@ -717,6 +873,27 @@ class AINetworkHudController {
 
     flowWrap.append(row, this.pillsEl, this.statusEl, this.emptyEl, this.noteEl, this.weightSecEl, this.flowSecEl);
     this.flowPanel.body.appendChild(flowWrap);
+
+    if (typeof ResizeObserver !== "undefined") {
+      this.resizeObserver = new ResizeObserver(entries => {
+        for (const entry of entries) {
+          const w = entry.contentRect.width;
+          if (entry.target === this.actionCanvas && w !== this.actionCssW) {
+            this.actionCssW = w;
+            this.lastActionStepIdx = -1;
+          } else if (entry.target === this.flowCanvas && w !== this.flowCssW) {
+            this.flowCssW = w;
+            this.lastFlowStepIdx = -1;
+          } else if (entry.target === this.weightCanvas && w !== this.weightCssW) {
+            this.weightCssW = w;
+            this.staticDrawn = false;
+          }
+        }
+      });
+      this.resizeObserver.observe(this.actionCanvas);
+      this.resizeObserver.observe(this.flowCanvas);
+      this.resizeObserver.observe(this.weightCanvas);
+    }
   }
 
   private resetCachedFrame(): void {
@@ -725,6 +902,9 @@ class AINetworkHudController {
     this.lastActionStepIdx = -1;
     this.lastFlowStepIdx = -1;
     this.staticDrawn = false;
+    this.pillsInitialized = false;
+    this.prevVsText = "";
+    this.prevVlText = "";
   }
 
   public loadModelBuffer(buf: ArrayBuffer, name: string): boolean {
@@ -775,6 +955,19 @@ class AINetworkHudController {
     this.loadObsText(text, file.name);
   }
 
+  private hideAllPills(): void {
+    this.pillArchEl.style.display = "none";
+    this.pillParamsEl.style.display = "none";
+    this.pillObsEl.style.display = "none";
+    this.pillBinsEl.style.display = "none";
+    this.pillSigmaEl.style.display = "none";
+    this.pillVsEl.style.display = "none";
+    this.pillVlEl.style.display = "none";
+    this.pillsInitialized = false;
+    this.prevVsText = "";
+    this.prevVlText = "";
+  }
+
   private clearAll(): void {
     this.model = null;
     this.modelName = "";
@@ -782,64 +975,104 @@ class AINetworkHudController {
     this.obsName = "";
     this.resetCachedFrame();
     this.clearBtn.disabled = true;
-    this.pillsEl.innerHTML = "";
+    this.hideAllPills();
     this.syncLayout();
     this.statusEl.classList.remove("is-err");
     this.statusEl.textContent = "모델 미로드";
+    this.prevStatusTxt = "모델 미로드";
     this.actionStatusEl.classList.remove("is-err");
     this.actionStatusEl.textContent = "모델 미로드";
+    this.prevActionStatusTxt = "모델 미로드";
   }
 
   private renderPills(vShort?: number | null, vLong?: number | null): void {
     if (!this.model) {
-      this.pillsEl.innerHTML = "";
+      this.hideAllPills();
       if (this.obsTrace && this.obsName) {
         const txt = `${this.obsName} (${this.obsTrace.steps.length}) · 모델 대기`;
         this.statusEl.classList.remove("is-err");
-        this.statusEl.textContent = txt;
+        if (txt !== this.prevStatusTxt) { this.prevStatusTxt = txt; this.statusEl.textContent = txt; }
         this.actionStatusEl.classList.remove("is-err");
-        this.actionStatusEl.textContent = txt;
+        if (txt !== this.prevActionStatusTxt) { this.prevActionStatusTxt = txt; this.actionStatusEl.textContent = txt; }
       } else {
         this.actionStatusEl.classList.remove("is-err");
-        this.actionStatusEl.textContent = "모델 미로드";
+        if (this.prevActionStatusTxt !== "모델 미로드") {
+          this.prevActionStatusTxt = "모델 미로드";
+          this.actionStatusEl.textContent = "모델 미로드";
+        }
       }
       return;
     }
-    const h = this.model.header;
-    const pills: string[] = [
-      `<span class="ai-nhud-pill">${h.arch}</span>`,
-      `<span class="ai-nhud-pill">${(this.model.totalParams / 1e6).toFixed(2)}M</span>`,
-      `<span class="ai-nhud-pill">${h.obsDim}d</span>`,
-      `<span class="ai-nhud-pill">${h.criticBins}b</span>`,
-    ];
-    if (h.criticZVmin !== null && h.criticZVmax !== null) {
-      pills.push(`<span class="ai-nhud-pill">±${Math.max(Math.abs(h.criticZVmin), Math.abs(h.criticZVmax)).toFixed(0)}σ</span>`);
+
+    if (!this.pillsInitialized) {
+      const h = this.model.header;
+      this.pillArchEl.textContent = h.arch;
+      this.pillArchEl.style.display = "";
+      this.pillParamsEl.textContent = `${(this.model.totalParams / 1e6).toFixed(2)}M`;
+      this.pillParamsEl.style.display = "";
+      this.pillObsEl.textContent = `${h.obsDim}d`;
+      this.pillObsEl.style.display = "";
+      this.pillBinsEl.textContent = `${h.criticBins}b`;
+      this.pillBinsEl.style.display = "";
+      if (h.criticZVmin !== null && h.criticZVmax !== null) {
+        this.pillSigmaEl.textContent = `±${Math.max(Math.abs(h.criticZVmin), Math.abs(h.criticZVmax)).toFixed(0)}σ`;
+        this.pillSigmaEl.style.display = "";
+      } else {
+        this.pillSigmaEl.style.display = "none";
+      }
+      this.pillsInitialized = true;
     }
+
     if (vShort !== null && vShort !== undefined) {
-      pills.push(`<span class="ai-nhud-pill is-live-s">Vs ${vShort.toFixed(1)}</span>`);
+      const vsTxt = `Vs ${vShort.toFixed(1)}`;
+      if (vsTxt !== this.prevVsText) {
+        this.prevVsText = vsTxt;
+        this.pillVsEl.textContent = vsTxt;
+      }
+      if (this.pillVsEl.style.display !== "") this.pillVsEl.style.display = "";
+    } else if (this.pillVsEl.style.display !== "none") {
+      this.pillVsEl.style.display = "none";
     }
+
     if (vLong !== null && vLong !== undefined) {
-      pills.push(`<span class="ai-nhud-pill is-live-l">Vl ${vLong.toFixed(1)}</span>`);
+      const vlTxt = `Vl ${vLong.toFixed(1)}`;
+      if (vlTxt !== this.prevVlText) {
+        this.prevVlText = vlTxt;
+        this.pillVlEl.textContent = vlTxt;
+      }
+      if (this.pillVlEl.style.display !== "") this.pillVlEl.style.display = "";
+    } else if (this.pillVlEl.style.display !== "none") {
+      this.pillVlEl.style.display = "none";
     }
-    this.pillsEl.innerHTML = pills.join("");
+
     const statusTxt = [this.modelName, this.obsName ? `${this.obsName} (${this.obsTrace?.steps.length ?? 0})` : "obs 대기"]
       .filter(Boolean).join(" · ");
     this.statusEl.classList.remove("is-err");
-    this.statusEl.textContent = statusTxt;
+    if (statusTxt !== this.prevStatusTxt) {
+      this.prevStatusTxt = statusTxt;
+      this.statusEl.textContent = statusTxt;
+    }
     if (this.lastStepIdx < 0) {
       this.actionStatusEl.classList.remove("is-err");
-      this.actionStatusEl.textContent = statusTxt;
+      if (statusTxt !== this.prevActionStatusTxt) {
+        this.prevActionStatusTxt = statusTxt;
+        this.actionStatusEl.textContent = statusTxt;
+      }
     }
   }
 
   private updateActionLiveStatus(step: ObsTraceStep): void {
     const total = this.obsTrace?.steps.length ?? 0;
-    this.actionStatusEl.classList.remove("is-err");
-    this.actionStatusEl.textContent = [
+    const txt = [
       this.modelName || null,
       `step ${step.step}/${total}`,
       `${(step.time_ms / 1000).toFixed(2)}s`,
     ].filter(Boolean).join(" · ");
+    this.actionStatusEl.classList.remove("is-err");
+    if (txt !== this.prevActionStatusTxt) {
+      this.prevActionStatusTxt = txt;
+      this.actionStatusEl.textContent = txt;
+    }
   }
 
   private syncLayout(): void {
@@ -906,7 +1139,20 @@ class AINetworkHudController {
     cssH: number,
     effDpr: number,
   ): [CanvasRenderingContext2D | null, number, number] {
-    const cssW = Math.max(120, Math.round(canvas.clientWidth || 306));
+    let cachedW = canvas === this.actionCanvas
+      ? this.actionCssW
+      : canvas === this.flowCanvas
+        ? this.flowCssW
+        : this.weightCssW;
+    if (cachedW <= 0) {
+      cachedW = canvas.clientWidth;
+      if (cachedW > 0) {
+        if (canvas === this.actionCanvas) this.actionCssW = cachedW;
+        else if (canvas === this.flowCanvas) this.flowCssW = cachedW;
+        else this.weightCssW = cachedW;
+      }
+    }
+    const cssW = Math.max(120, Math.round(cachedW || 306));
     const w = Math.round(cssW * effDpr);
     const h = Math.round(cssH * effDpr);
     if (canvas.width !== w) canvas.width = w;
@@ -988,14 +1234,18 @@ class AINetworkHudController {
 
     const drawArc = (startA: number, endA: number, prob: number, color: string, isBest: boolean) => {
       ctx.save();
+      ctx.lineCap = "round";
+      if (isBest) {
+        ctx.strokeStyle = color;
+        ctx.globalAlpha = 0.22;
+        ctx.lineWidth = 14;
+        ctx.beginPath();
+        ctx.arc(cx, cy, rOuter - 5, startA, endA);
+        ctx.stroke();
+      }
       ctx.strokeStyle = color;
       ctx.globalAlpha = 0.22 + prob * 0.78;
       ctx.lineWidth = isBest ? 9 : 6;
-      ctx.lineCap = "round";
-      if (isBest) {
-        ctx.shadowColor = color;
-        ctx.shadowBlur = 9;
-      }
       ctx.beginPath();
       ctx.arc(cx, cy, rOuter - 5, startA, endA);
       ctx.stroke();
@@ -1010,14 +1260,19 @@ class AINetworkHudController {
     const steerVec = pRight - pLeft;
     const arrowLen = Math.min(rOuter - 10, Math.abs(steerVec) * (rOuter - 8));
     if (arrowLen > 2) {
+      const endX = cx + Math.sign(steerVec) * arrowLen;
       ctx.save();
-      ctx.strokeStyle = "#42d4ff";
-      ctx.lineWidth = 2.6;
-      ctx.shadowColor = "#42d4ff";
-      ctx.shadowBlur = 6;
+      ctx.strokeStyle = "rgba(66,212,255,.28)";
+      ctx.lineWidth = 6;
       ctx.beginPath();
       ctx.moveTo(cx, cy);
-      ctx.lineTo(cx + Math.sign(steerVec) * arrowLen, cy);
+      ctx.lineTo(endX, cy);
+      ctx.stroke();
+      ctx.strokeStyle = "#42d4ff";
+      ctx.lineWidth = 2.6;
+      ctx.beginPath();
+      ctx.moveTo(cx, cy);
+      ctx.lineTo(endX, cy);
       ctx.stroke();
       ctx.restore();
     }
@@ -1066,24 +1321,30 @@ class AINetworkHudController {
     // 브레이크(좌 빨강)
     if (pDown > 0.005) {
       const dw = (rw / 2) * pDown;
-      ctx.save();
+      if (aBest === 2) {
+        ctx.fillStyle = "rgba(255,107,107,.24)";
+        ctx.beginPath();
+        ctx.roundRect(midX - dw - 1.5, 19.5, dw + 3, 17, [6, 0, 0, 6]);
+        ctx.fill();
+      }
       ctx.fillStyle = aBest === 2 ? "#ff6b6b" : "rgba(255,107,107,.5)";
-      if (aBest === 2) { ctx.shadowColor = "#ff6b6b"; ctx.shadowBlur = 7; }
       ctx.beginPath();
       ctx.roundRect(midX - dw, 21, dw, 14, [5, 0, 0, 5]);
       ctx.fill();
-      ctx.restore();
     }
     // 전진(우 초록)
     if (pUp > 0.005) {
       const uw = (rw / 2) * pUp;
-      ctx.save();
+      if (aBest === 1) {
+        ctx.fillStyle = "rgba(73,209,125,.24)";
+        ctx.beginPath();
+        ctx.roundRect(midX - 1.5, 19.5, uw + 3, 17, [0, 6, 6, 0]);
+        ctx.fill();
+      }
       ctx.fillStyle = aBest === 1 ? "#49d17d" : "rgba(73,209,125,.5)";
-      if (aBest === 1) { ctx.shadowColor = "#49d17d"; ctx.shadowBlur = 7; }
       ctx.beginPath();
       ctx.roundRect(midX, 21, uw, 14, [0, 5, 5, 0]);
       ctx.fill();
-      ctx.restore();
     }
     ctx.strokeStyle = "rgba(255,255,255,.35)";
     ctx.beginPath();
@@ -1099,10 +1360,26 @@ class AINetworkHudController {
 
     // 드리프트 / 부스터 / 익시드 글로우 미터 바
     const meterDefs = [
-      { label: "드리프트", headIdx: 2, color: "#ffd166", dark: "rgba(255,209,102,.25)" },
-      { label: "부스터", headIdx: 3, color: "#ff9f43", dark: "rgba(255,159,67,.25)" },
-      { label: "익시드", headIdx: 4, color: "#c792ea", dark: "rgba(199,146,234,.25)" },
+      { label: "드리프트", headIdx: 2, color: "#ffd166", dark: "rgba(255,209,102,.25)", glow: "rgba(255,209,102,.22)" },
+      { label: "부스터", headIdx: 3, color: "#ff9f43", dark: "rgba(255,159,67,.25)", glow: "rgba(255,159,67,.22)" },
+      { label: "익시드", headIdx: 4, color: "#c792ea", dark: "rgba(199,146,234,.25)", glow: "rgba(199,146,234,.22)" },
     ];
+    const meterBx = rx + 44;
+    const meterBw = rw - 74;
+    if (
+      this.actionMeterGrads.length !== meterDefs.length ||
+      this.actionMeterGradBx !== meterBx ||
+      this.actionMeterGradBw !== meterBw
+    ) {
+      this.actionMeterGrads = meterDefs.map(m => {
+        const g = ctx.createLinearGradient(meterBx, 0, meterBx + meterBw, 0);
+        g.addColorStop(0, m.dark);
+        g.addColorStop(1, m.color);
+        return g;
+      });
+      this.actionMeterGradBx = meterBx;
+      this.actionMeterGradBw = meterBw;
+    }
     let headOff = steerLen + aLen;
     meterDefs.forEach((m, mi) => {
       const hLen = heads[m.headIdx] ?? 2;
@@ -1115,25 +1392,23 @@ class AINetworkHudController {
       ctx.font = `${isOn ? "bold " : ""}9px system-ui, sans-serif`;
       ctx.fillText(m.label, rx, y + 9);
 
-      const bx = rx + 44;
-      const bw = rw - 74;
       ctx.fillStyle = "rgba(255,255,255,.07)";
       ctx.beginPath();
-      ctx.roundRect(bx, y + 1, bw, 11, 5);
+      ctx.roundRect(meterBx, y + 1, meterBw, 11, 5);
       ctx.fill();
 
-      const fillW = Math.max(0, bw * pOn);
+      const fillW = Math.max(0, meterBw * pOn);
       if (fillW > 1) {
-        const g = ctx.createLinearGradient(bx, 0, bx + bw, 0);
-        g.addColorStop(0, m.dark);
-        g.addColorStop(1, m.color);
-        ctx.save();
-        ctx.fillStyle = g;
-        if (isOn) { ctx.shadowColor = m.color; ctx.shadowBlur = 8; }
+        if (isOn) {
+          ctx.fillStyle = m.glow;
+          ctx.beginPath();
+          ctx.roundRect(meterBx - 1.5, y - 0.5, fillW + 3, 14, 6);
+          ctx.fill();
+        }
+        ctx.fillStyle = this.actionMeterGrads[mi]!;
         ctx.beginPath();
-        ctx.roundRect(bx, y + 1, fillW, 11, 5);
+        ctx.roundRect(meterBx, y + 1, fillW, 11, 5);
         ctx.fill();
-        ctx.restore();
       }
       ctx.fillStyle = isOn ? "#ffffff" : "#96adc8";
       ctx.font = "bold 8.5px ui-monospace, Consolas, monospace";
@@ -1142,12 +1417,129 @@ class AINetworkHudController {
     });
   }
 
+  private ensureFlowBgCache(
+    w: number,
+    h: number,
+    effDpr: number,
+    maxBlocks: number,
+    leftX: number,
+    inW: number,
+    blocksX: number,
+    availW: number,
+    outX: number,
+    outW: number,
+  ): HTMLCanvasElement | null {
+    if (
+      this.flowBgCanvas &&
+      this.flowBgW === w &&
+      this.flowBgH === h &&
+      this.flowBgDpr === effDpr &&
+      this.flowBgMaxBlocks === maxBlocks
+    ) {
+      return this.flowBgCanvas;
+    }
+    const bgCanvas = this.flowBgCanvas ?? document.createElement("canvas");
+    bgCanvas.width = Math.round(w * effDpr);
+    bgCanvas.height = Math.round(h * effDpr);
+    const bctx = bgCanvas.getContext("2d");
+    if (!bctx) return null;
+
+    const krFont = "'Pretendard', 'Malgun Gothic', system-ui, sans-serif";
+    const snapLine = (v: number) => Math.round(v) + 0.5;
+
+    bctx.setTransform(effDpr, 0, 0, effDpr, 0, 0);
+    bctx.fillStyle = "rgba(6,11,20,.92)";
+    bctx.fillRect(0, 0, w, h);
+
+    // 상단 컬럼 헤더 (각 단계 의미 표시)
+    bctx.fillStyle = "rgba(130,170,220,.08)";
+    bctx.fillRect(0, 0, w, 16);
+    bctx.strokeStyle = "rgba(130,170,220,.18)";
+    bctx.lineWidth = 1;
+    bctx.beginPath();
+    bctx.moveTo(0, snapLine(16));
+    bctx.lineTo(w, snapLine(16));
+    bctx.stroke();
+
+    bctx.textAlign = "center";
+    bctx.textBaseline = "middle";
+    bctx.font = `bold 7.5px ${krFont}`;
+    bctx.fillStyle = "#9ab2cf";
+    bctx.fillText("관측 입력", Math.round(leftX + inW * 0.5), 8.5);
+    bctx.fillStyle = "#b8cee8";
+    const blockRangeLabel = maxBlocks > 1 ? `ResBlock 은닉층 (B0~B${maxBlocks - 1})` : "ResBlock 은닉층 (B0)";
+    bctx.fillText(blockRangeLabel, Math.round(blocksX + availW * 0.5), 8.5);
+    bctx.fillStyle = "#9ab2cf";
+    bctx.fillText("최종 출력", Math.round(outX + outW * 0.5), 8.5);
+
+    // 액터 / 크리틱 구분선
+    bctx.strokeStyle = "rgba(130,170,220,.12)";
+    bctx.lineWidth = 1;
+    bctx.beginPath();
+    bctx.moveTo(6, snapLine(86));
+    bctx.lineTo(w - 6, snapLine(86));
+    bctx.stroke();
+
+    // 하단 범례 영역 (2줄 구성으로 100% / 150% 어디서도 겹침 없음!)
+    bctx.strokeStyle = "rgba(130,170,220,.18)";
+    bctx.lineWidth = 1;
+    bctx.beginPath();
+    bctx.moveTo(0, snapLine(156));
+    bctx.lineTo(w, snapLine(156));
+    bctx.stroke();
+
+    // Row 1: 활성값 컬러 스케일
+    const ly1 = 162;
+    const gradW = Math.min(112, Math.max(76, w * 0.36));
+    const scaleGrad = bctx.createLinearGradient(8, 0, 8 + gradW, 0);
+    scaleGrad.addColorStop(0, "#2f88ff");
+    scaleGrad.addColorStop(0.5, "#0e1520");
+    scaleGrad.addColorStop(1, "#ffb020");
+    bctx.fillStyle = scaleGrad;
+    bctx.fillRect(8, ly1, gradW, 6);
+    bctx.strokeStyle = "rgba(255,255,255,.18)";
+    bctx.lineWidth = 1;
+    bctx.strokeRect(8.5, ly1 + 0.5, Math.round(gradW) - 1, 5);
+
+    bctx.textAlign = "left";
+    bctx.textBaseline = "middle";
+    bctx.font = `600 7.5px ${krFont}`;
+    bctx.fillStyle = "#9ab2cf";
+    bctx.fillText("활성값 -2.5 ~ +2.5", Math.round(14 + gradW), ly1 + 3.5);
+
+    // Row 2: 게이지 바 범례 (‖h‖ 활성 크기, Δh 잔차 변화)
+    const ly2 = 179;
+    bctx.fillStyle = "#42d4ff";
+    bctx.fillRect(8, ly2 - 2.5, 5, 4);
+    bctx.fillStyle = "#ff9f43";
+    bctx.fillRect(14, ly2 - 2.5, 5, 4);
+    bctx.fillStyle = "#b8cee8";
+    bctx.font = `600 7.5px ${krFont}`;
+    bctx.fillText("‖h‖ 활성 크기", 23, ly2);
+
+    const deltaLegendX = 94;
+    bctx.fillStyle = "#ffd166";
+    bctx.fillRect(deltaLegendX, ly2 - 2.5, 10, 4);
+    bctx.fillStyle = "#b8cee8";
+    bctx.fillText("Δh 잔차 변화", deltaLegendX + 14, ly2);
+
+    bctx.textAlign = "right";
+    bctx.fillStyle = "#7e97b5";
+    bctx.font = `7px ${krFont}`;
+    bctx.fillText("하단 숫자: ‖h‖ / Δh", w - 8, ly2);
+
+    this.flowBgCanvas = bgCanvas;
+    this.flowBgW = w;
+    this.flowBgH = h;
+    this.flowBgDpr = effDpr;
+    this.flowBgMaxBlocks = maxBlocks;
+    return bgCanvas;
+  }
+
   /** Neural flow diagram: 관측 입력 -> ResBlock 은닉층 (B0~B3) -> 최종 출력 (행동 / 가치 S·L). */
   private drawFlowDiagram(model: VizModel, res: ResMlpForwardResult, effDpr: number): void {
     const [ctx, w, h] = this.resizeCanvas(this.flowCanvas, FLOW_CANVAS_H, effDpr);
     if (!ctx) return;
-    ctx.fillStyle = "rgba(6,11,20,.92)";
-    ctx.fillRect(0, 0, w, h);
 
     const krFont = "'Pretendard', 'Malgun Gothic', system-ui, sans-serif";
     const monoFont = "ui-monospace, Consolas, monospace";
@@ -1170,26 +1562,13 @@ class AINetworkHudController {
     const outX = blocksX + availW + colGap;
     const heatH = 28;
 
-    // 상단 컬럼 헤더 (각 단계 의미 표시)
-    ctx.fillStyle = "rgba(130,170,220,.08)";
-    ctx.fillRect(0, 0, w, 16);
-    ctx.strokeStyle = "rgba(130,170,220,.18)";
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    ctx.moveTo(0, snapLine(16));
-    ctx.lineTo(w, snapLine(16));
-    ctx.stroke();
-
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-    ctx.font = `bold 7.5px ${krFont}`;
-    ctx.fillStyle = "#9ab2cf";
-    ctx.fillText("관측 입력", Math.round(leftX + inW * 0.5), 8.5);
-    ctx.fillStyle = "#b8cee8";
-    const blockRangeLabel = maxBlocks > 1 ? `ResBlock 은닉층 (B0~B${maxBlocks - 1})` : "ResBlock 은닉층 (B0)";
-    ctx.fillText(blockRangeLabel, Math.round(blocksX + availW * 0.5), 8.5);
-    ctx.fillStyle = "#9ab2cf";
-    ctx.fillText("최종 출력", Math.round(outX + outW * 0.5), 8.5);
+    // Blit cached static chrome (header, dividers, legend, color scale gradient)
+    const bgCanvas = this.ensureFlowBgCache(w, h, effDpr, maxBlocks, leftX, inW, blocksX, availW, outX, outW);
+    if (bgCanvas) {
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.drawImage(bgCanvas, 0, 0);
+      ctx.setTransform(effDpr, 0, 0, effDpr, 0, 0);
+    }
 
     const drawArrow = (x0: number, x1: number, ay: number, accent: string) => {
       const y = snapLine(ay);
@@ -1275,7 +1654,8 @@ class AINetworkHudController {
 
       // Max-pool into 20 visual buckets so narrow HL-Gauss peaks never vanish to a 1px sliver.
       const buckets = Math.min(20, n);
-      const vals = new Float32Array(buckets);
+      const vals = this.criticDistVals;
+      for (let b = 0; b < buckets; b += 1) vals[b] = 0;
       let maxV = 1e-4;
       let expSum = 0;
       let probSum = 0;
@@ -1313,22 +1693,29 @@ class AINetworkHudController {
       }
       ctx.stroke();
 
-      // Glowing expectation marker
+      // Glowing expectation marker (flat halo instead of shadowBlur)
       const mx = innerX + meanFrac * innerW;
-      ctx.save();
+      ctx.strokeStyle = fillRgba;
+      ctx.lineWidth = 3.2;
+      ctx.beginPath();
+      ctx.moveTo(mx, innerTop + 1);
+      ctx.lineTo(mx, innerBottom);
+      ctx.stroke();
       ctx.strokeStyle = color;
       ctx.fillStyle = color;
-      ctx.shadowColor = color;
-      ctx.shadowBlur = 5;
       ctx.lineWidth = 1.1;
       ctx.beginPath();
       ctx.moveTo(mx, innerTop + 1);
       ctx.lineTo(mx, innerBottom);
       ctx.stroke();
+      ctx.fillStyle = fillRgba;
+      ctx.beginPath();
+      ctx.arc(mx, innerTop + 2.5, 4, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = color;
       ctx.beginPath();
       ctx.arc(mx, innerTop + 2.5, 2, 0, Math.PI * 2);
       ctx.fill();
-      ctx.restore();
     };
 
     const drawCriticOutput = (oy: number) => {
@@ -1510,66 +1897,13 @@ class AINetworkHudController {
     };
 
     drawStream(res.actorBlocks, 21, "#42d4ff", "입력", "액터(A)", "행동 출력", true);
-
-    // 액터 / 크리틱 구분선
-    ctx.strokeStyle = "rgba(130,170,220,.12)";
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    ctx.moveTo(6, snapLine(86));
-    ctx.lineTo(w - 6, snapLine(86));
-    ctx.stroke();
-
     drawStream(res.criticBlocks, 91, "#ff9f43", "입력", "크리틱(C)", "가치(S/L)", false);
 
-    // 하단 범례 영역 (2줄 구성으로 100% / 150% 어디서도 겹침 없음!)
-    ctx.strokeStyle = "rgba(130,170,220,.18)";
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    ctx.moveTo(0, snapLine(156));
-    ctx.lineTo(w, snapLine(156));
-    ctx.stroke();
-
-    // Row 1: 활성값 컬러 스케일
-    const ly1 = 162;
-    const gradW = Math.min(112, Math.max(76, w * 0.36));
-    const scaleGrad = ctx.createLinearGradient(8, 0, 8 + gradW, 0);
-    scaleGrad.addColorStop(0, "#2f88ff");
-    scaleGrad.addColorStop(0.5, "#0e1520");
-    scaleGrad.addColorStop(1, "#ffb020");
-    ctx.fillStyle = scaleGrad;
-    ctx.fillRect(8, ly1, gradW, 6);
-    ctx.strokeStyle = "rgba(255,255,255,.18)";
-    ctx.lineWidth = 1;
-    ctx.strokeRect(8.5, ly1 + 0.5, Math.round(gradW) - 1, 5);
-
-    ctx.textAlign = "left";
-    ctx.textBaseline = "middle";
-    ctx.font = `600 7.5px ${krFont}`;
-    ctx.fillStyle = "#9ab2cf";
-    ctx.fillText("활성값 -2.5 ~ +2.5", Math.round(14 + gradW), ly1 + 3.5);
-
-    // Row 2: 게이지 바 범례 (‖h‖ 활성 크기, Δh 잔차 변화)
-    const ly2 = 179;
-    ctx.fillStyle = "#42d4ff";
-    ctx.fillRect(8, ly2 - 2.5, 5, 4);
-    ctx.fillStyle = "#ff9f43";
-    ctx.fillRect(14, ly2 - 2.5, 5, 4);
-    ctx.fillStyle = "#b8cee8";
-    ctx.font = `600 7.5px ${krFont}`;
-    ctx.fillText("‖h‖ 활성 크기", 23, ly2);
-
-    const deltaLegendX = 94;
-    ctx.fillStyle = "#ffd166";
-    ctx.fillRect(deltaLegendX, ly2 - 2.5, 10, 4);
-    ctx.fillStyle = "#b8cee8";
-    ctx.fillText("Δh 잔차 변화", deltaLegendX + 14, ly2);
-
-    ctx.textAlign = "right";
-    ctx.fillStyle = "#7e97b5";
-    ctx.font = `7px ${krFont}`;
-    ctx.fillText("하단 숫자: ‖h‖ / Δh", w - 8, ly2);
-
-    this.flowSubEl.textContent = `A ${res.actorBlocks.length}×${res.actorBlocks[0]?.out.length ?? 0} · C ${res.criticBlocks.length}×${res.criticBlocks[0]?.out.length ?? 0}`;
+    const flowSubTxt = `A ${res.actorBlocks.length}×${res.actorBlocks[0]?.out.length ?? 0} · C ${res.criticBlocks.length}×${res.criticBlocks[0]?.out.length ?? 0}`;
+    if (flowSubTxt !== this.prevFlowSubTxt) {
+      this.prevFlowSubTxt = flowSubTxt;
+      this.flowSubEl.textContent = flowSubTxt;
+    }
   }
 
   public update(ai: AIRaceRequest, host: any, _cameraState: any, effectiveNowMs: number): void {
@@ -1648,6 +1982,10 @@ class AINetworkHudController {
   }
 
   public dispose(): void {
+    this.resizeObserver?.disconnect();
+    this.resizeObserver = null;
+    this.flowBgCanvas = null;
+    this.actionMeterGrads = [];
     this.actionPanel.dispose();
     this.flowPanel.dispose();
   }

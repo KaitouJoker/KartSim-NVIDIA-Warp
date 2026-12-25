@@ -110,6 +110,42 @@ def ray_tri_fraction_f32(
     return INF_F32
 
 
+@wp.func
+def ray_tri_fraction_vertical_f32(
+    a: wp.vec3,
+    b: wp.vec3,
+    c: wp.vec3,
+    origin: Any,
+    dy: float,
+) -> float:
+    """Bit-exact vertical specialization of ray_tri_fraction_f32 for movement=(0, dy, 0)."""
+    ab = b - a
+    ac = c - a
+    px = dy * ac[2]
+    pz = -dy * ac[0]
+    det = ab[0] * px + ab[2] * pz
+    if det > -PARALLEL_EPSILON and det < PARALLEL_EPSILON:
+        return INF_F32
+    inv = 1.0 / det
+    offset = _ray_offset(origin, a)
+    sx = offset[0]
+    sy = offset[1]
+    sz = offset[2]
+    u = (sx * px + sz * pz) * inv
+    if u < 0.0 or u > 1.0:
+        return INF_F32
+    cy = sz * ab[0] - sx * ab[2]
+    v = (dy * cy) * inv
+    if v < 0.0 or (u + v) > 1.0:
+        return INF_F32
+    cx = sy * ab[2] - sz * ab[1]
+    cz = sx * ab[1] - sy * ab[0]
+    frac = ((ac[0] * cx + ac[1] * cy) + ac[2] * cz) * inv
+    if frac >= 0.0 and frac <= 1.0:
+        return frac
+    return INF_F32
+
+
 # ---------------------------------------------------------------------------
 # Static ray queries: fast (wp.mesh_query_ray LBVH) & strict (CSR cell exact)
 # ---------------------------------------------------------------------------
@@ -207,6 +243,8 @@ def query_static_ray_strict(
             end = cell_offsets[cell + 1]
             for j in range(start, end):
                 ti = cell_tris[j]
+                if ti == best_tri:
+                    continue
                 if include_walls == 0:
                     ny = tri_normals[ti][1]
                     if wp.abs(ny) < FLOOR_NORMAL_Y:
@@ -228,6 +266,216 @@ def query_static_ray_strict(
                         continue
                 best_frac = frac
                 best_tri = ti
+    return wp.vec2(best_frac, float(best_tri))
+
+
+@wp.func
+def query_static_ray_strict_yb(
+    tri_verts: wp.array(dtype=wp.vec3),
+    tri_normals: wp.array(dtype=wp.vec3),
+    tri_min_y: wp.array(dtype=float),
+    tri_max_y: wp.array(dtype=float),
+    cell_x0: int,
+    cell_y0: int,
+    cell_w: int,
+    cell_h: int,
+    cell_offsets: wp.array(dtype=int),
+    cell_tris: wp.array(dtype=int),
+    cell_min_y: wp.array(dtype=float),
+    cell_max_y: wp.array(dtype=float),
+    origin: Any,
+    movement: wp.vec3,
+    include_walls: int,
+) -> wp.vec2:
+    """Bit-exact JS StaticTrackSurface.queryBest with tri_min_y/tri_max_y prefilter."""
+    if cell_w <= 0 or cell_h <= 0:
+        return wp.vec2(INF_F32, -1.0)
+    start_point = wp.vec3(origin)
+    end_point = start_point + movement
+    if not (
+        wp.isfinite(start_point[0])
+        and wp.isfinite(start_point[1])
+        and wp.isfinite(start_point[2])
+        and wp.isfinite(end_point[0])
+        and wp.isfinite(end_point[1])
+        and wp.isfinite(end_point[2])
+    ):
+        return wp.vec2(INF_F32, -1.0)
+    ray_min_y = wp.min(start_point[1], end_point[1]) - HEIGHT_EPSILON
+    ray_max_y = wp.max(start_point[1], end_point[1]) + HEIGHT_EPSILON
+
+    min_x = wp.max(cell_coord(wp.min(start_point[0], end_point[0])), cell_x0) - cell_x0
+    max_x = wp.min(cell_coord(wp.max(start_point[0], end_point[0])), cell_x0 + cell_w - 1) - cell_x0
+    min_y = wp.max(cell_coord(-wp.max(start_point[2], end_point[2])), cell_y0) - cell_y0
+    max_y = wp.min(cell_coord(-wp.min(start_point[2], end_point[2])), cell_y0 + cell_h - 1) - cell_y0
+    if min_x > max_x or min_y > max_y:
+        return wp.vec2(INF_F32, -1.0)
+
+    best_frac = INF_F32
+    best_tri = int(-1)
+    for cy in range(min_y, max_y + 1):
+        row_base = cy * cell_w
+        for cx in range(min_x, max_x + 1):
+            cell = row_base + cx
+            if cell_max_y[cell] < ray_min_y or ray_max_y < cell_min_y[cell]:
+                continue
+            start = cell_offsets[cell]
+            end = cell_offsets[cell + 1]
+            for j in range(start, end):
+                ti = cell_tris[j]
+                if ti == best_tri:
+                    continue
+                if tri_max_y[ti] < ray_min_y or ray_max_y < tri_min_y[ti]:
+                    continue
+                if include_walls == 0:
+                    ny = tri_normals[ti][1]
+                    if wp.abs(ny) < FLOOR_NORMAL_Y:
+                        continue
+                a = tri_verts[ti * 3 + 0]
+                b = tri_verts[ti * 3 + 1]
+                c = tri_verts[ti * 3 + 2]
+                frac = ray_tri_fraction_f32(a, b, c, origin, movement)
+                if frac > 1.0 or frac > best_frac:
+                    continue
+                if frac == best_frac and (cy != min_y or cx != min_x):
+                    key = first_cell_key_in_rect(
+                        ti, min_x, max_x, min_y, max_y, cell_w, cell_offsets, cell_tris
+                    )
+                    if key != pack_cell_key(cy - min_y, cx - min_x, j - start):
+                        continue
+                best_frac = frac
+                best_tri = ti
+    return wp.vec2(best_frac, float(best_tri))
+
+
+@wp.func
+def query_static_ray_floor_strict(
+    tri_verts: wp.array(dtype=wp.vec3),
+    tri_min_y: wp.array(dtype=float),
+    tri_max_y: wp.array(dtype=float),
+    cell_x0: int,
+    cell_y0: int,
+    cell_w: int,
+    cell_h: int,
+    floor_cell_offsets: wp.array(dtype=int),
+    floor_cell_tris: wp.array(dtype=int),
+    floor_cell_min_y: wp.array(dtype=float),
+    floor_cell_max_y: wp.array(dtype=float),
+    origin: Any,
+    movement: wp.vec3,
+) -> wp.vec2:
+    """Bit-exact include_walls=0 ray query over prefiltered floor-only CSR grid."""
+    if cell_w <= 0 or cell_h <= 0:
+        return wp.vec2(INF_F32, -1.0)
+    start_point = wp.vec3(origin)
+    end_point = start_point + movement
+    if not (
+        wp.isfinite(start_point[0])
+        and wp.isfinite(start_point[1])
+        and wp.isfinite(start_point[2])
+        and wp.isfinite(end_point[0])
+        and wp.isfinite(end_point[1])
+        and wp.isfinite(end_point[2])
+    ):
+        return wp.vec2(INF_F32, -1.0)
+    ray_min_y = wp.min(start_point[1], end_point[1]) - HEIGHT_EPSILON
+    ray_max_y = wp.max(start_point[1], end_point[1]) + HEIGHT_EPSILON
+
+    min_x = wp.max(cell_coord(wp.min(start_point[0], end_point[0])), cell_x0) - cell_x0
+    max_x = wp.min(cell_coord(wp.max(start_point[0], end_point[0])), cell_x0 + cell_w - 1) - cell_x0
+    min_y = wp.max(cell_coord(-wp.max(start_point[2], end_point[2])), cell_y0) - cell_y0
+    max_y = wp.min(cell_coord(-wp.min(start_point[2], end_point[2])), cell_y0 + cell_h - 1) - cell_y0
+    if min_x > max_x or min_y > max_y:
+        return wp.vec2(INF_F32, -1.0)
+
+    best_frac = INF_F32
+    best_tri = int(-1)
+    for cy in range(min_y, max_y + 1):
+        row_base = cy * cell_w
+        for cx in range(min_x, max_x + 1):
+            cell = row_base + cx
+            if floor_cell_max_y[cell] < ray_min_y or ray_max_y < floor_cell_min_y[cell]:
+                continue
+            start = floor_cell_offsets[cell]
+            end = floor_cell_offsets[cell + 1]
+            for j in range(start, end):
+                ti = floor_cell_tris[j]
+                if ti == best_tri:
+                    continue
+                if tri_max_y[ti] < ray_min_y or ray_max_y < tri_min_y[ti]:
+                    continue
+                a = tri_verts[ti * 3 + 0]
+                b = tri_verts[ti * 3 + 1]
+                c = tri_verts[ti * 3 + 2]
+                frac = ray_tri_fraction_f32(a, b, c, origin, movement)
+                if frac > 1.0 or frac > best_frac:
+                    continue
+                if frac == best_frac and (cy != min_y or cx != min_x):
+                    key = first_cell_key_in_rect(
+                        ti, min_x, max_x, min_y, max_y, cell_w, floor_cell_offsets, floor_cell_tris
+                    )
+                    if key != pack_cell_key(cy - min_y, cx - min_x, j - start):
+                        continue
+                best_frac = frac
+                best_tri = ti
+    return wp.vec2(best_frac, float(best_tri))
+
+
+@wp.func
+def query_static_ray_floor_vertical_strict(
+    tri_verts: wp.array(dtype=wp.vec3),
+    tri_min_y: wp.array(dtype=float),
+    tri_max_y: wp.array(dtype=float),
+    cell_x0: int,
+    cell_y0: int,
+    cell_w: int,
+    cell_h: int,
+    floor_cell_offsets: wp.array(dtype=int),
+    floor_cell_tris: wp.array(dtype=int),
+    floor_cell_min_y: wp.array(dtype=float),
+    floor_cell_max_y: wp.array(dtype=float),
+    origin: Any,
+    dy: float,
+) -> wp.vec2:
+    """Bit-exact vertical include_walls=0 ray query (movement=(0, dy, 0)) over floor-only CSR."""
+    if cell_w <= 0 or cell_h <= 0:
+        return wp.vec2(INF_F32, -1.0)
+    start_point = wp.vec3(origin)
+    end_y = start_point[1] + dy
+    if not (
+        wp.isfinite(start_point[0])
+        and wp.isfinite(start_point[1])
+        and wp.isfinite(start_point[2])
+        and wp.isfinite(end_y)
+    ):
+        return wp.vec2(INF_F32, -1.0)
+    cx = cell_coord(start_point[0]) - cell_x0
+    cy = cell_coord(-start_point[2]) - cell_y0
+    if cx < 0 or cx >= cell_w or cy < 0 or cy >= cell_h:
+        return wp.vec2(INF_F32, -1.0)
+    ray_min_y = wp.min(start_point[1], end_y) - HEIGHT_EPSILON
+    ray_max_y = wp.max(start_point[1], end_y) + HEIGHT_EPSILON
+    cell = cy * cell_w + cx
+    if floor_cell_max_y[cell] < ray_min_y or ray_max_y < floor_cell_min_y[cell]:
+        return wp.vec2(INF_F32, -1.0)
+    start = floor_cell_offsets[cell]
+    end = floor_cell_offsets[cell + 1]
+    best_frac = INF_F32
+    best_tri = int(-1)
+    for j in range(start, end):
+        ti = floor_cell_tris[j]
+        if ti == best_tri:
+            continue
+        if tri_max_y[ti] < ray_min_y or ray_max_y < tri_min_y[ti]:
+            continue
+        a = tri_verts[ti * 3 + 0]
+        b = tri_verts[ti * 3 + 1]
+        c = tri_verts[ti * 3 + 2]
+        frac = ray_tri_fraction_vertical_f32(a, b, c, origin, dy)
+        if frac > 1.0 or frac > best_frac:
+            continue
+        best_frac = frac
+        best_tri = ti
     return wp.vec2(best_frac, float(best_tri))
 
 
@@ -354,6 +602,13 @@ def triangle_intersects_obb(
     cyp = _proj_v(cx0, cz0, cy0, axis1, 1)
     czp = _proj_v(cx0, cz0, cy0, axis2, 0)
 
+    if wp.min(wp.min(axp, bxp), cxp) > hx or (-hx) > wp.max(wp.max(axp, bxp), cxp):
+        return 0
+    if wp.min(wp.min(ayp, byp), cyp) > hy or (-hy) > wp.max(wp.max(ayp, byp), cyp):
+        return 0
+    if wp.min(wp.min(azp, bzp), czp) > hz or (-hz) > wp.max(wp.max(azp, bzp), czp):
+        return 0
+
     abx = bxp - axp
     aby = byp - ayp
     abz = bzp - azp
@@ -381,13 +636,6 @@ def triangle_intersects_obb(
     if _edge_y(cax, caz, axp, azp, bxp, bzp, hx, hz) != 0:
         return 0
     if _edge_z(cax, cay, bxp, byp, cxp, cyp, hx, hy) != 0:
-        return 0
-
-    if wp.min(wp.min(axp, bxp), cxp) > hx or (-hx) > wp.max(wp.max(axp, bxp), cxp):
-        return 0
-    if wp.min(wp.min(ayp, byp), cyp) > hy or (-hy) > wp.max(wp.max(ayp, byp), cyp):
-        return 0
-    if wp.min(wp.min(azp, bzp), czp) > hz or (-hz) > wp.max(wp.max(azp, bzp), czp):
         return 0
 
     nx = aby * bcz - abz * bcy
@@ -708,7 +956,17 @@ class WarpScene:
             self.wp_floor_to_orig = wp.array(np.array([0], dtype=np.int32), dtype=wp.int32, device=device)
             self.mesh_floor = wp.Mesh(points=dummy_pts, indices=dummy_idx)
 
-        self.tri_normals = wp.array(np.ascontiguousarray(arr["tri_normals"], dtype=np.float32), dtype=wp.vec3, device=device)
+        tri_normals_np = np.ascontiguousarray(arr["tri_normals"], dtype=np.float32)
+        self.tri_normals = wp.array(tri_normals_np, dtype=wp.vec3, device=device)
+        if self.num_triangles > 0:
+            verts_f = verts_np.reshape(self.num_triangles, 3, 3)
+            tri_min_y_np = np.ascontiguousarray(verts_f[:, :, 1].min(axis=1), dtype=np.float32)
+            tri_max_y_np = np.ascontiguousarray(verts_f[:, :, 1].max(axis=1), dtype=np.float32)
+        else:
+            tri_min_y_np = np.zeros(1, dtype=np.float32)
+            tri_max_y_np = np.zeros(1, dtype=np.float32)
+        self.tri_min_y = wp.array(tri_min_y_np, dtype=wp.float32, device=device)
+        self.tri_max_y = wp.array(tri_max_y_np, dtype=wp.float32, device=device)
         self.tri_aux = wp.array(np.ascontiguousarray(arr["tri_aux"], dtype=np.float32), dtype=wp.vec3, device=device)
         self.tri_surface_code = wp.array(np.ascontiguousarray(arr["tri_surface_code"], dtype=np.int32), dtype=wp.int32, device=device)
         self.tri_road_factor = wp.array(np.ascontiguousarray(arr["tri_road_factor"], dtype=np.float32), dtype=wp.float32, device=device)
@@ -723,10 +981,10 @@ class WarpScene:
         self.cell_y0 = int(grid["y0"]) if grid["h"] > 0 else 0
         self.cell_w = int(grid["w"])
         self.cell_h = int(grid["h"])
-        self.cell_offsets = wp.array(np.ascontiguousarray(arr["cell_offsets"], dtype=np.int32), dtype=wp.int32, device=device)
-        cell_tris_np = np.ascontiguousarray(arr["cell_tris"], dtype=np.int32)
-        if cell_tris_np.size == 0:
-            cell_tris_np = np.zeros(1, dtype=np.int32)
+        raw_offsets_np = np.ascontiguousarray(arr["cell_offsets"], dtype=np.int32)
+        self.cell_offsets = wp.array(raw_offsets_np, dtype=wp.int32, device=device)
+        raw_cell_tris_np = np.ascontiguousarray(arr["cell_tris"], dtype=np.int32)
+        cell_tris_np = raw_cell_tris_np if raw_cell_tris_np.size > 0 else np.zeros(1, dtype=np.int32)
         self.cell_tris = wp.array(cell_tris_np, dtype=wp.int32, device=device)
         cell_min_y_np = np.ascontiguousarray(arr["cell_min_y"], dtype=np.float32)
         cell_max_y_np = np.ascontiguousarray(arr["cell_max_y"], dtype=np.float32)
@@ -735,6 +993,48 @@ class WarpScene:
             cell_max_y_np = np.array([-1e30], dtype=np.float32)
         self.cell_min_y = wp.array(cell_min_y_np, dtype=wp.float32, device=device)
         self.cell_max_y = wp.array(cell_max_y_np, dtype=wp.float32, device=device)
+
+        # Floor-only CSR grid (abs(ny) >= FLOOR_NORMAL_Y) preserving per-cell slot order
+        n_cells = self.cell_w * self.cell_h
+        if n_cells > 0 and raw_cell_tris_np.size > 0 and raw_offsets_np.size == n_cells + 1:
+            cell_counts = np.diff(raw_offsets_np)
+            cell_ids = np.repeat(np.arange(n_cells, dtype=np.int32), cell_counts)
+            if raw_cell_tris_np.size > 1:
+                packed_cr = (cell_ids.astype(np.int64) << 32) | raw_cell_tris_np.astype(np.uint32).astype(np.int64)
+                packed_cr.sort()
+                self.cell_has_same_cell_dups = int(np.any(packed_cr[1:] == packed_cr[:-1]))
+            else:
+                self.cell_has_same_cell_dups = 0
+            floor_eps = np.float32(0.6499999761581421)
+            is_floor_np = (
+                np.abs(tri_normals_np[:, 1]) >= floor_eps
+                if self.num_triangles > 0
+                else np.zeros(0, dtype=bool)
+            )
+            keep_floor = is_floor_np[raw_cell_tris_np]
+            floor_tris_np = np.ascontiguousarray(raw_cell_tris_np[keep_floor], dtype=np.int32)
+            floor_cell_ids = cell_ids[keep_floor]
+            floor_counts = np.bincount(floor_cell_ids, minlength=n_cells).astype(np.int32)
+            floor_offsets_np = np.empty(n_cells + 1, dtype=np.int32)
+            floor_offsets_np[0] = 0
+            np.cumsum(floor_counts, out=floor_offsets_np[1:])
+            floor_min_y_np = np.full(n_cells, np.float32(np.inf), dtype=np.float32)
+            floor_max_y_np = np.full(n_cells, np.float32(-np.inf), dtype=np.float32)
+            if floor_tris_np.size > 0:
+                np.minimum.at(floor_min_y_np, floor_cell_ids, tri_min_y_np[floor_tris_np])
+                np.maximum.at(floor_max_y_np, floor_cell_ids, tri_max_y_np[floor_tris_np])
+            if floor_tris_np.size == 0:
+                floor_tris_np = np.zeros(1, dtype=np.int32)
+        else:
+            self.cell_has_same_cell_dups = 0
+            floor_offsets_np = np.zeros(max(1, n_cells + 1), dtype=np.int32)
+            floor_tris_np = np.zeros(1, dtype=np.int32)
+            floor_min_y_np = np.full(max(1, n_cells), np.float32(np.inf), dtype=np.float32)
+            floor_max_y_np = np.full(max(1, n_cells), np.float32(-np.inf), dtype=np.float32)
+        self.floor_cell_offsets = wp.array(floor_offsets_np, dtype=wp.int32, device=device)
+        self.floor_cell_tris = wp.array(floor_tris_np, dtype=wp.int32, device=device)
+        self.floor_cell_min_y = wp.array(floor_min_y_np, dtype=wp.float32, device=device)
+        self.floor_cell_max_y = wp.array(floor_max_y_np, dtype=wp.float32, device=device)
 
         caps = meta["capabilities"]
         self.has_special = bool(caps.get("hasSpecial", False))

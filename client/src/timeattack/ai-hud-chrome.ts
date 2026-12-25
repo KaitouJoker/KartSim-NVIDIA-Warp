@@ -334,10 +334,11 @@ export function createFloatingHudPanel(opts: FloatingHudOptions): FloatingHudPan
     });
   };
 
-  const clampPos = (left: number, top: number): { left: number; top: number } => {
-    const rect = root.getBoundingClientRect();
-    const visibleW = Math.min(rect.width || opts.defaultWidth * state.scale, Math.max(80, window.innerWidth - 40));
-    const visibleH = Math.min(rect.height || 60, Math.max(40, window.innerHeight - 40));
+  const clampPos = (left: number, top: number, cachedW?: number, cachedH?: number): { left: number; top: number } => {
+    const rectW = cachedW ?? root.getBoundingClientRect().width;
+    const rectH = cachedH ?? root.getBoundingClientRect().height;
+    const visibleW = Math.min(rectW || opts.defaultWidth * state.scale, Math.max(80, window.innerWidth - 40));
+    const visibleH = Math.min(rectH || 60, Math.max(40, window.innerHeight - 40));
     const maxLeft = Math.max(0, window.innerWidth - visibleW);
     const maxTop = Math.max(0, window.innerHeight - visibleH);
     return {
@@ -425,6 +426,8 @@ export function createFloatingHudPanel(opts: FloatingHudOptions): FloatingHudPan
   let startY = 0;
   let originLeft = 0;
   let originTop = 0;
+  let dragRectW = 0;
+  let dragRectH = 0;
 
   head.addEventListener("pointerdown", (event) => {
     if (state.pinned || event.button !== 0) return;
@@ -438,8 +441,10 @@ export function createFloatingHudPanel(opts: FloatingHudOptions): FloatingHudPan
     startY = event.clientY;
     originLeft = rect.left;
     originTop = rect.top;
+    dragRectW = rect.width;
+    dragRectH = rect.height;
 
-    const clamped = clampPos(originLeft, originTop);
+    const clamped = clampPos(originLeft, originTop, dragRectW, dragRectH);
     state.left = clamped.left;
     state.top = clamped.top;
     root.style.right = "auto";
@@ -458,7 +463,7 @@ export function createFloatingHudPanel(opts: FloatingHudOptions): FloatingHudPan
       root.classList.remove("is-dragging");
       return;
     }
-    const clamped = clampPos(originLeft + (event.clientX - startX), originTop + (event.clientY - startY));
+    const clamped = clampPos(originLeft + (event.clientX - startX), originTop + (event.clientY - startY), dragRectW, dragRectH);
     state.left = clamped.left;
     state.top = clamped.top;
     root.style.left = `${clamped.left}px`;

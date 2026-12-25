@@ -188,21 +188,21 @@ def option(job, name, default=""):
     return args[args.index(name) + 1] if name in args[:-1] else default
 
 
-def races(job_name):
+def races(job_name, job=None):
     """(hours into the run, outcome, seconds) of every timed race in a job's log."""
-    log = model_store.output_path(job_name, "log.txt", runs_dir=farm.RUNS)
+    log = model_store.output_path(job_name, "log.txt", job=job, runs_dir=farm.RUNS)
     found = (RACE.match(line) for line in (log.read_text("utf-8", "replace").splitlines() if log.exists() else []))
     return [(float(match[1]), match[2], float(match[3])) for match in found if match]
 
 
-def race_collision_counts(job_name):
+def race_collision_counts(job_name, job=None):
     """Counts for the saved best race and latest evaluation; old logs stay unknown.
 
     RACE times have two decimal places, but the carried best= value has full
     precision. Use its improvements to distinguish checkpoints with tied display
     times, and keep a later evaluation's count out of an earlier best score.
     """
-    log = model_store.output_path(job_name, "log.txt", runs_dir=farm.RUNS)
+    log = model_store.output_path(job_name, "log.txt", job=job, runs_dir=farm.RUNS)
     best, latest, best_time = None, None, None
     for line in log.read_text("utf-8", "replace").splitlines() if log.exists() else []:
         match = RACE.match(line)
@@ -225,8 +225,8 @@ def race_collision_counts(job_name):
     return {"best": best, "last": latest}
 
 
-def best_seconds(job_name):
-    return min((seconds for _, outcome, seconds in races(job_name) if outcome == "finished"), default=None)
+def best_seconds(job_name, job=None):
+    return min((seconds for _, outcome, seconds in races(job_name, job=job) if outcome == "finished"), default=None)
 
 
 def old_rules(job):
@@ -767,14 +767,19 @@ def probe_driver(kart, repeat=None, race=None):
         + (frequency.tag(repeat) if repeat is not None else "")
 
 
-def replay_repeat(path, marked=None):
+def _read_replay_metadata(path):
+    try:
+        metadata = json.loads(path.with_suffix(".rules.json").read_text("utf-8"))
+        return metadata if isinstance(metadata, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def replay_repeat(path, marked=None, _metadata=None):
     """The rhythm a saved replay was driven at: filename marker, sidecar, then source job name."""
     if marked:
         return int(marked)
-    try:
-        metadata = json.loads(path.with_suffix(".rules.json").read_text("utf-8"))
-    except (OSError, ValueError):
-        metadata = {}
+    metadata = _read_replay_metadata(path) if _metadata is None else _metadata
     value = metadata.get("repeat") if isinstance(metadata, dict) else None
     if isinstance(value, int) and not isinstance(value, bool) and frequency.valid(value):
         return value
@@ -785,12 +790,9 @@ def replay_repeat(path, marked=None):
     return frequency.DEFAULT_REPEAT
 
 
-def replay_race(path, markers=None):
+def replay_race(path, markers=None, _metadata=None):
     """The race a saved replay was driven at: sidecar first, then its filename markers."""
-    try:
-        metadata = json.loads(path.with_suffix(".rules.json").read_text("utf-8"))
-    except (OSError, ValueError):
-        metadata = {}
+    metadata = _read_replay_metadata(path) if _metadata is None else _metadata
     if isinstance(metadata, dict):
         try:
             return race_options.from_row(metadata)
@@ -808,15 +810,21 @@ def _saved_replays(kart, track, driver, repeat, race=None, probe=False):
     markers = rf"(?:{race_options.TAG_PATTERN})(?:-{race_options.TAG_PATTERN})*"
     pattern = re.compile(rf"(?P<track>[A-Za-z0-9_]+)_{base}(?P<race>{markers})?"
                          rf"(?:-rpt(?P<repeat>\d+))?_(?P<ms>\d+)\.ksv")
+    target_race = race_options.normalize(*race) if race is not None else None
     for path in GHOSTS.glob(glob):
         match = pattern.fullmatch(path.name)
         if not match or (track is not None and match["track"] != track):
             continue
-        if repeat is not None and replay_repeat(path, match["repeat"]) != repeat:
+        meta = None
+        if repeat is not None and not match["repeat"]:
+            meta = _read_replay_metadata(path)
+        if repeat is not None and replay_repeat(path, match["repeat"], _metadata=meta) != repeat:
             continue
-        if race is not None and replay_race(path, race_options.split_markers(match["race"] or "")) \
-                != race_options.normalize(*race):
-            continue
+        if target_race is not None:
+            if meta is None:
+                meta = _read_replay_metadata(path)
+            if replay_race(path, race_options.split_markers(match["race"] or ""), _metadata=meta) != target_race:
+                continue
         yield path, match["track"], int(match["ms"])
 
 
@@ -959,14 +967,49 @@ def player_folder():
     return Path(documents.value) / GAME_FOLDER
 
 
+_DIGEST_CACHE = {}
+_MADE_CACHE = {"key": None, "value": frozenset()}
+
+
 def digest(path):
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+    path = Path(path)
+    try:
+        st = path.stat()
+        stamp_key = (st.st_mtime_ns, st.st_size)
+    except OSError:
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+    cache_key = str(path)
+    hit = _DIGEST_CACHE.get(cache_key)
+    if hit is not None and hit[0] == stamp_key:
+        return hit[1]
+    val = hashlib.sha256(path.read_bytes()).hexdigest()
+    _DIGEST_CACHE[cache_key] = (stamp_key, val)
+    return val
 
 
 def made():
     """Digests of every file made here for the game: what tells them from the player's own recordings."""
-    kept = set(json.loads(MADE.read_text("utf-8"))) if MADE.exists() else set()
-    return kept | {digest(path) for path in FOR_GAME.rglob("*.ksv")}
+    try:
+        st = MADE.stat()
+        made_stamp = (st.st_mtime_ns, st.st_size)
+    except OSError:
+        made_stamp = None
+    ksvs = []
+    if FOR_GAME.is_dir():
+        for path in FOR_GAME.rglob("*.ksv"):
+            try:
+                st = path.stat()
+                ksvs.append((path, (st.st_mtime_ns, st.st_size)))
+            except OSError:
+                continue
+    key = (made_stamp, tuple((str(p), s) for p, s in ksvs))
+    if _MADE_CACHE["key"] == key:
+        return _MADE_CACHE["value"]
+    kept = set(json.loads(MADE.read_text("utf-8"))) if made_stamp is not None else set()
+    result = kept | {digest(path) for path, _ in ksvs}
+    _MADE_CACHE["key"] = key
+    _MADE_CACHE["value"] = result
+    return result
 
 
 def game_recording(track):

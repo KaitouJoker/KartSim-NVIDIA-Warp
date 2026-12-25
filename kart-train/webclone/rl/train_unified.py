@@ -367,6 +367,73 @@ def _load_compute_gae_gpu():
     return None
 
 
+_WP_TRUNC_APPEND_CACHE: tuple[Any, Any, Any] | None = None
+
+
+def _load_trunc_append_kernels():
+    """Lazily initialize Warp kernels for zero-sync deferred truncation bootstrap enqueue."""
+    global _WP_TRUNC_APPEND_CACHE
+    if _WP_TRUNC_APPEND_CACHE is not None:
+        return _WP_TRUNC_APPEND_CACHE
+    try:
+        import warp as wp
+
+        wp.init()
+
+        @wp.kernel
+        def _trunc_append_i32_kernel(
+            done: wp.array(dtype=wp.int32),
+            final_obs: wp.array2d(dtype=float),
+            t_step: int,
+            B: int,
+            D: int,
+            cap: int,
+            trunc_obs_q: wp.array2d(dtype=float),
+            trunc_t_q: wp.array(dtype=wp.int32),
+            trunc_b_q: wp.array(dtype=wp.int32),
+            trunc_cnt: wp.array(dtype=wp.int32),
+        ):
+            b = wp.tid()
+            if b >= B:
+                return
+            if done[b] == 2:
+                slot = wp.atomic_add(trunc_cnt, 0, 1)
+                if slot < cap:
+                    trunc_t_q[slot] = t_step
+                    trunc_b_q[slot] = b
+                    for d in range(D):
+                        trunc_obs_q[slot, d] = final_obs[b, d]
+
+        @wp.kernel
+        def _trunc_append_i64_kernel(
+            done: wp.array(dtype=wp.int64),
+            final_obs: wp.array2d(dtype=float),
+            t_step: int,
+            B: int,
+            D: int,
+            cap: int,
+            trunc_obs_q: wp.array2d(dtype=float),
+            trunc_t_q: wp.array(dtype=wp.int32),
+            trunc_b_q: wp.array(dtype=wp.int32),
+            trunc_cnt: wp.array(dtype=wp.int32),
+        ):
+            b = wp.tid()
+            if b >= B:
+                return
+            if done[b] == wp.int64(2):
+                slot = wp.atomic_add(trunc_cnt, 0, 1)
+                if slot < cap:
+                    trunc_t_q[slot] = t_step
+                    trunc_b_q[slot] = b
+                    for d in range(D):
+                        trunc_obs_q[slot, d] = final_obs[b, d]
+
+        _WP_TRUNC_APPEND_CACHE = (wp, _trunc_append_i32_kernel, _trunc_append_i64_kernel)
+    except Exception:
+        _WP_TRUNC_APPEND_CACHE = (None, None, None)
+    return _WP_TRUNC_APPEND_CACHE
+
+
 def _make_adamw(params, device: torch.device, **kwargs) -> torch.optim.AdamW:
     """Create `AdamW`, enabling `fused=True` on CUDA without conflicting with `foreach`."""
     if device.type == "cuda":
@@ -651,6 +718,9 @@ class CohortEnvPool:
         }
 
     def step_all(self, actions: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, list[dict]]:
+        if len(self.slots) == 1 and self.use_warp:
+            nxt_obs, final_obs, rew, done = self.slots[0]["env"].step_gpu(actions)
+            return nxt_obs, rew, done, final_obs, []
         nxt_parts, rew_parts, done_parts, final_parts = [], [], [], []
         ep_summaries: list[dict] = []
         offset = 0
@@ -1408,6 +1478,9 @@ def main(args=None) -> None:
         resolved_backend = "node"
     use_warp = resolved_backend == "warp"
     _gae_gpu = _load_compute_gae_gpu() if (use_warp and device.type == "cuda") else None
+    _wp_trunc_mod, _trunc_k_i32, _trunc_k_i64 = (
+        _load_trunc_append_kernels() if (use_warp and device.type == "cuda") else (None, None, None)
+    )
 
     total_envs = int(args.workers) * int(args.envs)
     if use_warp and total_envs < 64 and not any(f in sys.argv for f in ("--envs", "--workers")):
@@ -1609,6 +1682,11 @@ def main(args=None) -> None:
         return (weight_dir / "STOP").exists() or (out_dir / "STOP").exists()
 
     rollout_buf_key = None
+    trunc_buf_key = None
+    trunc_cap = 0
+    trunc_cap_override = 0
+    trunc_obs_q = trunc_t_q = trunc_b_q = trunc_cnt = None
+    trunc_obs_q_wp = trunc_t_q_wp = trunc_b_q_wp = trunc_cnt_wp = None
     obs_buf = ep_start_buf = act_buf = logp_buf = rew_buf = done_buf = val_buf = trunc_buf = h0_buf = None
 
     try:
@@ -1696,6 +1774,36 @@ def main(args=None) -> None:
                 rollout_buf_key = desired_buf_key
             else:
                 trunc_buf.zero_()
+
+            use_deferred_trunc = (
+                (not spec.is_foundation)
+                and (not spec.uses_recurrent)
+                and (not spec.uses_window)
+                and (device.type == "cuda")
+                and (_wp_trunc_mod is not None)
+                and (_trunc_k_i32 is not None)
+                and (_trunc_k_i64 is not None)
+            )
+            if use_deferred_trunc:
+                ep_steps_est = max(1, int(getattr(args, "episode_steps", 0) or T))
+                desired_trunc_cap = min(
+                    T * B,
+                    max(trunc_cap_override, B * max(1, (T + ep_steps_est - 1) // ep_steps_est)),
+                )
+                desired_trunc_key = (desired_trunc_cap, D, device)
+                if trunc_buf_key != desired_trunc_key:
+                    trunc_obs_q = torch.empty((desired_trunc_cap, D), dtype=torch.float32, device=device)
+                    trunc_t_q = torch.empty((desired_trunc_cap,), dtype=torch.int32, device=device)
+                    trunc_b_q = torch.empty((desired_trunc_cap,), dtype=torch.int32, device=device)
+                    trunc_cnt = torch.zeros((1,), dtype=torch.int32, device=device)
+                    trunc_obs_q_wp = _wp_trunc_mod.from_torch(trunc_obs_q, requires_grad=False)
+                    trunc_t_q_wp = _wp_trunc_mod.from_torch(trunc_t_q, requires_grad=False)
+                    trunc_b_q_wp = _wp_trunc_mod.from_torch(trunc_b_q, requires_grad=False)
+                    trunc_cnt_wp = _wp_trunc_mod.from_torch(trunc_cnt, requires_grad=False)
+                    trunc_cap = desired_trunc_cap
+                    trunc_buf_key = desired_trunc_key
+                else:
+                    trunc_cnt.zero_()
 
             if spec.is_foundation:
                 max_infer_chunk = 512 if is_foundation_xl else 1024
@@ -1793,6 +1901,20 @@ def main(args=None) -> None:
                     vals.append(v_c)
                 return torch.cat(acts, dim=0), torch.cat(logps, dim=0), torch.cat(vals, dim=0)
 
+            def _value_pro_chunked(obs_in: torch.Tensor, win_in: torch.Tensor):
+                n_in = obs_in.shape[0]
+                if n_in <= max_infer_chunk:
+                    with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
+                        v_c = policy.value(obs_in, win_in)
+                    return v_c.float()
+                vals = []
+                for s0 in range(0, n_in, max_infer_chunk):
+                    s1 = min(n_in, s0 + max_infer_chunk)
+                    with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
+                        v_c = policy.value(obs_in[s0:s1], win_in[s0:s1])
+                    vals.append(v_c.float())
+                return torch.cat(vals, dim=0)
+
             def _act_recurrent_chunked(obs_in: torch.Tensor, h_in: torch.Tensor):
                 n_in = obs_in.shape[0]
                 if n_in <= max_infer_chunk:
@@ -1826,6 +1948,14 @@ def main(args=None) -> None:
 
             ep_m, ep_s, outcomes = [], [], [0] * 6
             policy.eval()
+            if hasattr(policy, "precompute_obs_inv_std"):
+                policy.precompute_obs_inv_std()
+            wp_trunc_dev = f"cuda:{device.index or 0}" if use_deferred_trunc else ""
+            wp_trunc_stream = (
+                _wp_trunc_mod.stream_from_torch(torch.cuda.current_stream(device))
+                if use_deferred_trunc
+                else None
+            )
             live_progress.update(
                 phase="rollout", phase_label="모델 훈련 (롤아웃 수집)", batch_size=T * B, minibatch=minibatch,
                 envs=B, rollout_steps=T, epochs=epochs, round_num=state["rounds"] + 1,
@@ -1891,37 +2021,73 @@ def main(args=None) -> None:
                                 state["ret_count"] = total_c
                     scale = math.sqrt(state["ret_var"]) + 1e-8
                     rew_buf[t] = (rew / scale).clamp(-10.0, 10.0)
+                    returns_acc = torch.where(done != 0, torch.zeros_like(returns_acc), returns_acc)
                 done_buf[t] = (done != 0).to(torch.float32)
 
-                trunc_mask = done == 2
-                if trunc_mask.any():
-                    with torch.no_grad():
-                        if spec.is_foundation and f_hist is not None:
-                            f_win, f_valid = f_hist.build_final_window(final_obs[trunc_mask], env_mask=trunc_mask)
-                            bval = _value_foundation_chunked(
-                                final_obs[trunc_mask],
-                                f_win,
-                                pool.veh_phys[trunc_mask],
-                                pool.veh_present[trunc_mask],
-                                f_valid,
-                            )
-                        elif spec.uses_recurrent and next_rec_hidden is not None:
-                            bval = _value_recurrent_chunked(final_obs[trunc_mask], next_rec_hidden[:, trunc_mask, :])
-                        elif spec.uses_window and hist is not None and win is not None:
-                            f_dyn = final_obs[trunc_mask].to(device).index_select(-1, hist.dyn_idx)
-                            f_win = torch.cat([win[trunc_mask, 1:, :], f_dyn.unsqueeze(1)], dim=1)
-                            with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
-                                _, _, bval = policy.act(final_obs[trunc_mask], f_win, deterministic=False)
-                            bval = bval.float()
-                        else:
-                            with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
-                                if hasattr(policy, "value"):
-                                    bval = policy.value(final_obs[trunc_mask])
-                                else:
-                                    _, _, bval = policy.act(final_obs[trunc_mask], deterministic=False)
-                            bval = bval.float()
-                        trunc_buf[t, trunc_mask] = bval
-                returns_acc = torch.where(done != 0, torch.zeros_like(returns_acc), returns_acc)
+                if (
+                    use_deferred_trunc
+                    and trunc_obs_q_wp is not None
+                    and trunc_t_q_wp is not None
+                    and trunc_b_q_wp is not None
+                    and trunc_cnt_wp is not None
+                    and final_obs.is_cuda
+                    and final_obs.dtype == torch.float32
+                    and final_obs.is_contiguous()
+                    and done.is_cuda
+                    and done.is_contiguous()
+                    and done.dtype in (torch.int32, torch.int64)
+                ):
+                    k_trunc = _trunc_k_i32 if done.dtype == torch.int32 else _trunc_k_i64
+                    _wp_trunc_mod.launch(
+                        k_trunc,
+                        dim=B,
+                        inputs=[
+                            _wp_trunc_mod.from_torch(done, requires_grad=False),
+                            _wp_trunc_mod.from_torch(final_obs, requires_grad=False),
+                            int(t),
+                            int(B),
+                            int(D),
+                            int(trunc_cap),
+                            trunc_obs_q_wp,
+                            trunc_t_q_wp,
+                            trunc_b_q_wp,
+                            trunc_cnt_wp,
+                        ],
+                        device=wp_trunc_dev,
+                        stream=wp_trunc_stream,
+                    )
+                else:
+                    trunc_mask = done == 2
+                    if trunc_mask.any():
+                        with torch.no_grad():
+                            if spec.is_foundation and f_hist is not None:
+                                f_win, f_valid = f_hist.build_final_window(final_obs[trunc_mask], env_mask=trunc_mask)
+                                bval = _value_foundation_chunked(
+                                    final_obs[trunc_mask],
+                                    f_win,
+                                    pool.veh_phys[trunc_mask],
+                                    pool.veh_present[trunc_mask],
+                                    f_valid,
+                                )
+                            elif spec.uses_recurrent and next_rec_hidden is not None:
+                                bval = _value_recurrent_chunked(final_obs[trunc_mask], next_rec_hidden[:, trunc_mask, :])
+                            elif spec.uses_window and hist is not None and win is not None:
+                                f_dyn = final_obs[trunc_mask].to(device).index_select(-1, hist.dyn_idx)
+                                f_win = torch.cat([win[trunc_mask, 1:, :], f_dyn.unsqueeze(1)], dim=1)
+                                with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
+                                    if hasattr(policy, "value"):
+                                        bval = policy.value(final_obs[trunc_mask], f_win)
+                                    else:
+                                        _, _, bval = policy.act(final_obs[trunc_mask], f_win, deterministic=False)
+                                bval = bval.float()
+                            else:
+                                with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
+                                    if hasattr(policy, "value"):
+                                        bval = policy.value(final_obs[trunc_mask])
+                                    else:
+                                        _, _, bval = policy.act(final_obs[trunc_mask], deterministic=False)
+                                bval = bval.float()
+                            trunc_buf[t, trunc_mask] = bval
 
                 obs = nxt_obs
                 if spec.uses_recurrent and next_rec_hidden is not None:
@@ -1942,6 +2108,41 @@ def main(args=None) -> None:
                     done_ops=t + 1, total_ops=T, unit="step", force=(t + 1 == T),
                 )
 
+            if use_deferred_trunc and trunc_cnt is not None and trunc_obs_q is not None and trunc_t_q is not None and trunc_b_q is not None:
+                n_trunc_raw = int(trunc_cnt.item())
+                if n_trunc_raw > 0:
+                    if n_trunc_raw > trunc_cap:
+                        print(
+                            f"[WARN] deferred trunc queue overflow ({n_trunc_raw} > {trunc_cap}); "
+                            f"clamping to {trunc_cap} and expanding next round",
+                            flush=True,
+                        )
+                        trunc_cap_override = min(T * B, max(trunc_cap * 2, n_trunc_raw))
+                    n_trunc = min(n_trunc_raw, trunc_cap)
+                    t_q = trunc_t_q[:n_trunc].long()
+                    b_q = trunc_b_q[:n_trunc].long()
+                    obs_q = trunc_obs_q[:n_trunc]
+                    with torch.no_grad():
+                        if n_trunc <= max_infer_chunk:
+                            with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
+                                if hasattr(policy, "value"):
+                                    bval_all = policy.value(obs_q)
+                                else:
+                                    _, _, bval_all = policy.act(obs_q, deterministic=False)
+                            bval_all = bval_all.float()
+                        else:
+                            bvals = []
+                            for s0 in range(0, n_trunc, max_infer_chunk):
+                                s1 = min(n_trunc, s0 + max_infer_chunk)
+                                with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
+                                    if hasattr(policy, "value"):
+                                        bv = policy.value(obs_q[s0:s1])
+                                    else:
+                                        _, _, bv = policy.act(obs_q[s0:s1], deterministic=False)
+                                bvals.append(bv.float())
+                            bval_all = torch.cat(bvals, dim=0)
+                        trunc_buf[t_q, b_q] = bval_all
+
             with torch.no_grad():
                 if spec.is_foundation:
                     last_val = _value_foundation_chunked(
@@ -1954,7 +2155,10 @@ def main(args=None) -> None:
                 elif spec.uses_recurrent and rec_hidden is not None:
                     last_val = _value_recurrent_chunked(obs, rec_hidden)
                 elif spec.uses_window:
-                    _, _, last_val = _act_pro_chunked(obs, win)
+                    if hasattr(policy, "value"):
+                        last_val = _value_pro_chunked(obs, win)
+                    else:
+                        _, _, last_val = _act_pro_chunked(obs, win)
                 else:
                     with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
                         if hasattr(policy, "value"):
@@ -2020,6 +2224,37 @@ def main(args=None) -> None:
             else:
                 flat_ret_target = flat_ret
 
+            has_eval_tuple = hasattr(policy, "evaluate_with_critic_tuple")
+            has_eval_logits = hasattr(policy, "evaluate_with_critic_logits")
+            has_critic_loss_fn = hasattr(policy, "critic_loss_from_logits")
+            can_prenorm_obs = (
+                (not spec.uses_window)
+                and (not spec.uses_recurrent)
+                and (not spec.is_foundation)
+                and getattr(policy, "dyn_obs_slots", 0) == 0
+                and (has_eval_tuple or has_eval_logits)
+                and hasattr(policy, "norm_obs_inplace")
+                and (
+                    (not update_norm)
+                    or (hasattr(policy, "compute_norm_batch_stats") and hasattr(policy, "commit_norm_batch_stats"))
+                )
+            )
+            pending_norm_stats = None
+            if can_prenorm_obs:
+                if update_norm:
+                    pending_norm_stats = policy.compute_norm_batch_stats(flat_obs)
+                policy.norm_obs_inplace(obs_buf)
+            split_actor_params, split_critic_params = (
+                _split_actor_critic_params(policy)
+                if (split_grad_clip and train_mode != "lora")
+                else ([], [])
+            )
+            clip_params = (
+                list(lora_mod.trainable_parameters(policy))
+                if train_mode == "lora"
+                else list(policy.parameters())
+            ) if not (split_grad_clip and train_mode != "lora") else []
+
             policy.train()
             kls, v_losses, entropies = [], [], []
             stop_early = False
@@ -2058,16 +2293,15 @@ def main(args=None) -> None:
                         idx_c = perm_c[start_c : start_c + mb_chunks]
                         mb_c_len = int(idx_c.numel())
                         optim.zero_grad(set_to_none=True)
-                        kl_acc = 0.0
-                        vloss_acc = 0.0
-                        ent_acc = 0.0
-                        aborted_kl = False
-                        aborted_nonfinite = False
+                        kl_acc_t = torch.zeros((), dtype=torch.float64, device=device)
+                        vloss_acc_t = torch.zeros((), dtype=torch.float64, device=device)
+                        ent_acc_t = torch.zeros((), dtype=torch.float64, device=device)
+                        loss_finite_t = torch.ones((), dtype=torch.bool, device=device)
                         for c_start in range(0, mb_c_len, micro_chunks):
                             c_idx = idx_c[c_start : c_start + micro_chunks]
                             c_w = float(c_idx.numel()) / float(mb_c_len)
                             c_h0 = seq_h0[c_idx].transpose(0, 1).contiguous()
-                            use_rec_logits = hasattr(policy, "evaluate_seq_with_critic_logits") and hasattr(policy, "critic_loss_from_logits")
+                            use_rec_logits = hasattr(policy, "evaluate_seq_with_critic_logits") and has_critic_loss_fn
                             with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
                                 if use_rec_logits:
                                     new_logp, ent, val = policy.evaluate_seq_with_critic_logits(
@@ -2079,16 +2313,13 @@ def main(args=None) -> None:
                                     )
                             new_logp_f = new_logp.float().reshape(-1)
                             ent_f = ent.float().reshape(-1)
+                            ent_mean = ent_f.mean()
                             old_logp_f = seq_logp[c_idx].reshape(-1)
                             mb_adv_f = seq_adv[c_idx].reshape(-1)
                             mb_ret_f = seq_ret[c_idx].reshape(-1, 2) if spec.twin_critic else seq_ret[c_idx].reshape(-1)
                             log_ratio = (new_logp_f - old_logp_f).clamp(-20.0, 20.0)
                             ratio = log_ratio.exp()
                             kl = ((ratio - 1.0) - log_ratio).mean()
-                            kl_val = float(kl.item())
-                            if max_kl_limit > 0 and mb_c_len <= micro_chunks and kl_val > max_kl_limit * 1.5:
-                                aborted_kl = True
-                                break
                             pg_loss = -torch.min(
                                 ratio * mb_adv_f, ratio.clamp(1.0 - clip, 1.0 + clip) * mb_adv_f
                             ).mean()
@@ -2102,36 +2333,35 @@ def main(args=None) -> None:
                             else:
                                 val_f = val.float().reshape(-1, 2) if spec.twin_critic else val.float().reshape(-1)
                                 v_loss = 0.5 * (val_f - mb_ret_f).pow(2).mean()
-                            loss = pg_loss + vf_coef * v_loss - entropy_coef * ent_f.mean()
-                            if not torch.isfinite(loss):
-                                aborted_nonfinite = True
-                                break
+                            loss = pg_loss + vf_coef * v_loss - entropy_coef * ent_mean
+                            loss_finite_t = loss_finite_t & torch.isfinite(loss.detach())
                             (loss * c_w).backward()
-                            kl_acc += kl_val * c_w
-                            vloss_acc += float(v_loss.item()) * c_w
-                            ent_acc += float(ent_f.mean().item()) * c_w
-                        if aborted_nonfinite:
+                            kl_acc_t = kl_acc_t + kl.detach().to(torch.float64) * c_w
+                            vloss_acc_t = vloss_acc_t + v_loss.detach().to(torch.float64) * c_w
+                            ent_acc_t = ent_acc_t + ent_mean.detach().to(torch.float64) * c_w
+                        stats_vec = torch.stack([kl_acc_t, vloss_acc_t, ent_acc_t, loss_finite_t.to(torch.float64)]).cpu().tolist()
+                        kl_acc, vloss_acc, ent_acc, loss_ok = stats_vec[0], stats_vec[1], stats_vec[2], (stats_vec[3] > 0.5)
+                        if not loss_ok:
                             optim.zero_grad(set_to_none=True)
                             print(f"[WARN] non-finite loss skipped (recurrent round={state['rounds'] + 1})", flush=True)
                             continue
-                        if aborted_kl or (max_kl_limit > 0 and kl_acc > max_kl_limit * 1.5):
+                        if max_kl_limit > 0 and kl_acc > max_kl_limit * 1.5:
                             optim.zero_grad(set_to_none=True)
                             stop_early = True
                             break
-                        grads_finite = True
                         if split_grad_clip and train_mode != "lora":
-                            actor_params, critic_params = _split_actor_critic_params(policy)
-                            if actor_params:
-                                g_act = nn.utils.clip_grad_norm_(actor_params, 0.5)
-                                grads_finite = grads_finite and bool(torch.isfinite(g_act).all().item())
-                            if critic_params:
-                                g_crit = nn.utils.clip_grad_norm_(critic_params, 0.5)
-                                grads_finite = grads_finite and bool(torch.isfinite(g_crit).all().item())
+                            fin_t = None
+                            if split_actor_params:
+                                g_act = nn.utils.clip_grad_norm_(split_actor_params, 0.5)
+                                fin_t = torch.isfinite(g_act)
+                            if split_critic_params:
+                                g_crit = nn.utils.clip_grad_norm_(split_critic_params, 0.5)
+                                fin_crit = torch.isfinite(g_crit)
+                                fin_t = fin_crit if fin_t is None else (fin_t & fin_crit)
+                            grads_finite = True if fin_t is None else bool(fin_t.item())
                         else:
-                            g_all = nn.utils.clip_grad_norm_(
-                                lora_mod.trainable_parameters(policy) if train_mode == "lora" else policy.parameters(), 0.5
-                            )
-                            grads_finite = bool(torch.isfinite(g_all).all().item())
+                            g_all = nn.utils.clip_grad_norm_(clip_params, 0.5)
+                            grads_finite = bool(torch.isfinite(g_all).item())
                         if not grads_finite:
                             optim.zero_grad(set_to_none=True)
                             print(f"[WARN] non-finite gradient skipped (recurrent round={state['rounds'] + 1})", flush=True)
@@ -2180,7 +2410,7 @@ def main(args=None) -> None:
                                 (0.5 * v_loss * c_w).backward()
                                 vloss_acc += float(v_loss.item()) * c_w
                             g_fw = nn.utils.clip_grad_norm_(lora_mod.trainable_parameters(policy), 0.5)
-                            if not math.isfinite(vloss_acc) or not bool(torch.isfinite(g_fw).all().item()):
+                            if not math.isfinite(vloss_acc) or not bool(torch.isfinite(g_fw).item()):
                                 optim.zero_grad(set_to_none=True)
                                 print(f"[WARN] non-finite warmup step skipped (round={state['rounds'] + 1})", flush=True)
                                 continue
@@ -2199,12 +2429,11 @@ def main(args=None) -> None:
                         # Automatic microbatch gradient accumulation: mathematically identical to full
                         # minibatch update while capping GPU activation VRAM on large minibatches.
                         optim.zero_grad(set_to_none=True)
-                        kl_acc = 0.0
-                        vloss_acc = 0.0
-                        ent_acc = 0.0
+                        kl_acc_t = torch.zeros((), dtype=torch.float64, device=device)
+                        vloss_acc_t = torch.zeros((), dtype=torch.float64, device=device)
+                        ent_acc_t = torch.zeros((), dtype=torch.float64, device=device)
+                        loss_finite_t = torch.ones((), dtype=torch.bool, device=device)
                         max_kl_limit = float(getattr(args, "max_kl", 0.03))
-                        aborted_kl = False
-                        aborted_nonfinite = False
                         for c_start in range(0, mb_len, max_train_micro):
                             c_idx = idx[c_start : c_start + max_train_micro]
                             c_w = float(c_idx.numel()) / float(mb_len)
@@ -2223,63 +2452,73 @@ def main(args=None) -> None:
                                     )
                                 elif spec.uses_window and use_pro_win_gather:
                                     mb_win = _gather_pro_windows(c_idx)
-                                    if hasattr(policy, "evaluate_with_critic_logits"):
+                                    if has_eval_logits:
                                         new_logp, ent, val = policy.evaluate_with_critic_logits(flat_obs[c_idx], mb_win, flat_act[c_idx])
                                     else:
                                         new_logp, ent, val = policy.evaluate(flat_obs[c_idx], mb_win, flat_act[c_idx])
                                 else:
-                                    if hasattr(policy, "evaluate_with_critic_logits"):
-                                        new_logp, ent, val = policy.evaluate_with_critic_logits(flat_obs[c_idx], flat_act[c_idx])
+                                    if has_eval_tuple:
+                                        new_logp, ent, val = policy.evaluate_with_critic_tuple(
+                                            flat_obs[c_idx], flat_act[c_idx], obs_already_normed=can_prenorm_obs
+                                        )
+                                    elif has_eval_logits:
+                                        if can_prenorm_obs:
+                                            new_logp, ent, val = policy.evaluate_with_critic_logits(
+                                                flat_obs[c_idx], flat_act[c_idx], obs_already_normed=True
+                                            )
+                                        else:
+                                            new_logp, ent, val = policy.evaluate_with_critic_logits(
+                                                flat_obs[c_idx], flat_act[c_idx]
+                                            )
                                     else:
                                         new_logp, ent, val = policy.evaluate(flat_obs[c_idx], flat_act[c_idx])
                             new_logp = new_logp.float()
                             ent = ent.float()
-                            val = val.float()
+                            ent_mean = ent.mean()
+                            if not isinstance(val, tuple):
+                                val = val.float()
                             log_ratio = (new_logp - flat_logp[c_idx]).clamp(-20.0, 20.0)
                             ratio = log_ratio.exp()
                             kl = ((ratio - 1.0) - log_ratio).mean()
-                            kl_val = float(kl.item())
-                            if max_kl_limit > 0 and mb_len <= max_train_micro and kl_val > max_kl_limit * 1.5:
-                                aborted_kl = True
-                                break
                             mb_adv = flat_adv[c_idx]
                             pg_loss = -torch.min(ratio * mb_adv, ratio.clamp(1.0 - clip, 1.0 + clip) * mb_adv).mean()
                             if spec.is_foundation:
                                 v_loss = (val - flat_ret_target[c_idx]).pow(2).mean()
-                            elif hasattr(policy, "critic_loss_from_logits"):
+                            elif has_critic_loss_fn:
                                 v_loss = policy.critic_loss_from_logits(val, flat_ret_target[c_idx])
                             else:
                                 v_loss = 0.5 * (val - flat_ret_target[c_idx]).pow(2).mean()
-                            loss = pg_loss + vf_coef * v_loss - entropy_coef * ent.mean()
-                            if not torch.isfinite(loss):
-                                aborted_nonfinite = True
-                                break
+                            loss = pg_loss + vf_coef * v_loss - entropy_coef * ent_mean
+                            loss_finite_t = loss_finite_t & torch.isfinite(loss.detach())
                             (loss * c_w).backward()
-                            kl_acc += kl_val * c_w
-                            vloss_acc += float(v_loss.item()) * c_w
-                            ent_acc += float(ent.mean().item()) * c_w
-                        if aborted_nonfinite:
+                            kl_acc_t = kl_acc_t + kl.detach().to(torch.float64) * c_w
+                            vloss_acc_t = vloss_acc_t + v_loss.detach().to(torch.float64) * c_w
+                            ent_acc_t = ent_acc_t + ent_mean.detach().to(torch.float64) * c_w
+                        stats_vec = torch.stack([kl_acc_t, vloss_acc_t, ent_acc_t, loss_finite_t.to(torch.float64)]).cpu().tolist()
+                        kl_acc, vloss_acc, ent_acc, loss_ok = stats_vec[0], stats_vec[1], stats_vec[2], (stats_vec[3] > 0.5)
+                        if not loss_ok:
                             optim.zero_grad(set_to_none=True)
                             print(f"[WARN] non-finite loss skipped (round={state['rounds'] + 1})", flush=True)
                             continue
-                        if aborted_kl or (max_kl_limit > 0 and kl_acc > max_kl_limit * 1.5):
+                        if max_kl_limit > 0 and kl_acc > max_kl_limit * 1.5:
                             optim.zero_grad(set_to_none=True)
                             stop_early = True
                             break
-                        grads_finite = True
                         if split_grad_clip and train_mode != "lora" and not spec.is_foundation:
-                            actor_params, critic_params = _split_actor_critic_params(policy)
-                            if actor_params:
-                                g_act = nn.utils.clip_grad_norm_(actor_params, 0.5)
-                                grads_finite = grads_finite and bool(torch.isfinite(g_act).all().item())
-                            if critic_params:
-                                g_crit = nn.utils.clip_grad_norm_(critic_params, 0.5)
-                                grads_finite = grads_finite and bool(torch.isfinite(g_crit).all().item())
+                            fin_t = None
+                            if split_actor_params:
+                                g_act = nn.utils.clip_grad_norm_(split_actor_params, 0.5)
+                                fin_t = torch.isfinite(g_act)
+                            if split_critic_params:
+                                g_crit = nn.utils.clip_grad_norm_(split_critic_params, 0.5)
+                                fin_crit = torch.isfinite(g_crit)
+                                fin_t = fin_crit if fin_t is None else (fin_t & fin_crit)
+                            grads_finite = True if fin_t is None else bool(fin_t.item())
                         else:
                             g_all = nn.utils.clip_grad_norm_(
-                                lora_mod.trainable_parameters(policy) if train_mode == "lora" else policy.parameters(), 0.5
+                                lora_mod.trainable_parameters(policy) if train_mode == "lora" else (clip_params or policy.parameters()), 0.5
                             )
-                            grads_finite = bool(torch.isfinite(g_all).all().item())
+                            grads_finite = bool(torch.isfinite(g_all).item())
                         if not grads_finite:
                             optim.zero_grad(set_to_none=True)
                             print(f"[WARN] non-finite gradient skipped (round={state['rounds'] + 1})", flush=True)
@@ -2298,7 +2537,11 @@ def main(args=None) -> None:
                         break
 
                 # P0 fix: update running observation statistics AFTER PPO epochs so epoch-0 ratio == 1.0
-            if update_norm:
+            if can_prenorm_obs:
+                if update_norm:
+                    policy.commit_norm_batch_stats(pending_norm_stats)
+                pending_norm_stats = None
+            elif update_norm:
                 policy.update_norm(obs_buf.reshape(-1, D))
             flat_obs = flat_act = flat_logp = flat_adv = flat_ret = flat_ret_target = None
             adv = ret = adv_s = ret_s = adv_l = ret_l = None
