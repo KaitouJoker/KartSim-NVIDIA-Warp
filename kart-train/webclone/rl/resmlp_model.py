@@ -579,6 +579,481 @@ if _wp is not None:
         _ln_dwb_reduce_impl(part_dw, part_db, dw, db, G, F)
 
     # ------------------------------------------------------------------
+    # Item 1b: 2-warp uint4 (8x BF16) fused Add+LayerNorm & plain LayerNorm
+    # ------------------------------------------------------------------
+    @_wp.func_native("""
+        const int tid = threadIdx.x;
+        const int lane = tid & 31;
+        const int half = (tid >> 5) & 1;
+        const int grp_in_blk = tid >> 6;
+        const int grps_per_blk = blockDim.x >> 6;
+        const int row = blockIdx.x * grps_per_blk + grp_in_blk;
+        const int row_valid = (row < N);
+
+        const int F8 = F >> 3;
+        const int f8 = (half << 5) + lane;
+        const int active = row_valid && (f8 < F8);
+        const float inv_F = 1.0f / (float)F;
+        const long long vidx = (long long)row * F8 + f8;
+
+        const uint4* ap = (const uint4*)a.data;
+        const uint4* bp_in = (const uint4*)b_in.data;
+        uint4* sump = (uint4*)sum_out.data;
+        uint4* yp = (uint4*)y.data;
+        const float4* wp_ptr = (const float4*)w.data;
+        const float4* bias_ptr = (const float4*)bias.data;
+
+        float xv[8];
+        float s = 0.0f;
+        if (active) {
+            uint4 av = __ldg(&ap[vidx]);
+            const unsigned short* as = (const unsigned short*)&av;
+            if (has_b) {
+                uint4 bv = __ldg(&bp_in[vidx]);
+                const unsigned short* bs = (const unsigned short*)&bv;
+                uint4 sv;
+                unsigned short* ss = (unsigned short*)&sv;
+                #pragma unroll
+                for (int k = 0; k < 8; ++k) {
+                    float vf = __uint_as_float(((unsigned int)as[k]) << 16)
+                             + __uint_as_float(((unsigned int)bs[k]) << 16);
+                    xv[k] = vf;
+                    s += vf;
+                    if (write_sum) {
+                        unsigned int u = __float_as_uint(vf);
+                        if ((u & 0x7f800000u) == 0x7f800000u && (u & 0x007fffffu) != 0u) {
+                            ss[k] = (unsigned short)((u >> 16) | 0x0040u);
+                        } else {
+                            ss[k] = (unsigned short)((u + (0x00007fffu + ((u >> 16) & 1u))) >> 16);
+                        }
+                    }
+                }
+                if (write_sum) sump[vidx] = sv;
+            } else {
+                #pragma unroll
+                for (int k = 0; k < 8; ++k) {
+                    float vf = __uint_as_float(((unsigned int)as[k]) << 16);
+                    xv[k] = vf;
+                    s += vf;
+                }
+            }
+        }
+        #pragma unroll
+        for (int off = 16; off > 0; off >>= 1) s += __shfl_xor_sync(0xffffffffu, s, off);
+
+        __shared__ float s_sum[4][2];
+        __shared__ float s_var[4][2];
+        if (lane == 0) s_sum[grp_in_blk][half] = s;
+        __syncthreads();
+        const float mean = (s_sum[grp_in_blk][0] + s_sum[grp_in_blk][1]) * inv_F;
+
+        float v = 0.0f;
+        if (active) {
+            #pragma unroll
+            for (int k = 0; k < 8; ++k) {
+                float d = xv[k] - mean;
+                v += d * d;
+            }
+        }
+        #pragma unroll
+        for (int off = 16; off > 0; off >>= 1) v += __shfl_xor_sync(0xffffffffu, v, off);
+        if (lane == 0) s_var[grp_in_blk][half] = v;
+        __syncthreads();
+        const float rstd = rsqrtf((s_var[grp_in_blk][0] + s_var[grp_in_blk][1]) * inv_F + eps);
+
+        if (row_valid && write_stats && half == 0 && lane == 0) {
+            mean_out[row] = mean;
+            rstd_out[row] = rstd;
+        }
+        if (active) {
+            float4 w0 = __ldg(&wp_ptr[f8 * 2]);
+            float4 w1 = __ldg(&wp_ptr[f8 * 2 + 1]);
+            float4 bi0 = __ldg(&bias_ptr[f8 * 2]);
+            float4 bi1 = __ldg(&bias_ptr[f8 * 2 + 1]);
+            float ws_l[8] = {w0.x, w0.y, w0.z, w0.w, w1.x, w1.y, w1.z, w1.w};
+            float bis[8] = {bi0.x, bi0.y, bi0.z, bi0.w, bi1.x, bi1.y, bi1.z, bi1.w};
+            uint4 yv;
+            unsigned short* ys = (unsigned short*)&yv;
+            #pragma unroll
+            for (int k = 0; k < 8; ++k) {
+                float out_f = (xv[k] - mean) * rstd * ws_l[k] + bis[k];
+                unsigned int u = __float_as_uint(out_f);
+                if ((u & 0x7f800000u) == 0x7f800000u && (u & 0x007fffffu) != 0u) {
+                    ys[k] = (unsigned short)((u >> 16) | 0x0040u);
+                } else {
+                    ys[k] = (unsigned short)((u + (0x00007fffu + ((u >> 16) & 1u))) >> 16);
+                }
+            }
+            yp[vidx] = yv;
+        }
+    """)
+    def _add_ln_bf16out_fwd_vec8_impl(
+        a: _wp.array(dtype=_wp.uint16),
+        b_in: _wp.array(dtype=_wp.uint16),
+        w: _wp.array(dtype=float),
+        bias: _wp.array(dtype=float),
+        sum_out: _wp.array(dtype=_wp.uint16),
+        y: _wp.array(dtype=_wp.uint16),
+        mean_out: _wp.array(dtype=float),
+        rstd_out: _wp.array(dtype=float),
+        N: int,
+        F: int,
+        eps: float,
+        has_b: int,
+        write_sum: int,
+        write_stats: int,
+    ): ...
+
+    @_wp.kernel
+    def _add_ln_bf16out_fwd_vec8_kernel(
+        a: _wp.array(dtype=_wp.uint16),
+        b_in: _wp.array(dtype=_wp.uint16),
+        w: _wp.array(dtype=float),
+        bias: _wp.array(dtype=float),
+        sum_out: _wp.array(dtype=_wp.uint16),
+        y: _wp.array(dtype=_wp.uint16),
+        mean_out: _wp.array(dtype=float),
+        rstd_out: _wp.array(dtype=float),
+        N: int,
+        F: int,
+        eps: float,
+        has_b: int,
+        write_sum: int,
+        write_stats: int,
+    ):
+        _add_ln_bf16out_fwd_vec8_impl(
+            a, b_in, w, bias, sum_out, y, mean_out, rstd_out,
+            N, F, eps, has_b, write_sum, write_stats,
+        )
+
+    @_wp.func_native("""
+        const int tid = threadIdx.x;
+        const int lane = tid & 31;
+        const int half = (tid >> 5) & 1;
+        const int grp_in_blk = tid >> 6;
+        const int grps_per_blk = blockDim.x >> 6;
+        const int f8 = (half << 5) + lane;
+        const int F8 = F >> 3;
+        const int col_active = (f8 < F8);
+        const int bid = blockIdx.x;
+        const int row_step = gridDim.x * grps_per_blk;
+        const float inv_F = 1.0f / (float)F;
+
+        const float4* wp_ptr = (const float4*)w.data;
+        const uint4* xp = (const uint4*)x.data;
+        const uint4* dyp = (const uint4*)dy.data;
+        const uint4* dsip = (const uint4*)d_sum_in.data;
+        uint4* dxp = (uint4*)dx.data;
+
+        float dw_acc[8] = {0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f};
+        float db_acc[8] = {0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f};
+        float w0x=0.f, w0y=0.f, w0z=0.f, w0w=0.f, w1x=0.f, w1y=0.f, w1z=0.f, w1w=0.f;
+        if (col_active) {
+            float4 w0 = __ldg(&wp_ptr[f8 * 2]);
+            float4 w1 = __ldg(&wp_ptr[f8 * 2 + 1]);
+            w0x=w0.x; w0y=w0.y; w0z=w0.z; w0w=w0.w;
+            w1x=w1.x; w1y=w1.y; w1z=w1.z; w1w=w1.w;
+        }
+
+        __shared__ float s_c1[4][2];
+        __shared__ float s_c2[4][2];
+
+        // Iterate by row_blk so every thread in the block executes every __syncthreads().
+        for (int row_blk = bid * grps_per_blk; row_blk < N; row_blk += row_step) {
+            const int row = row_blk + grp_in_blk;
+            const int row_valid = (row < N);
+            const int active = row_valid && col_active;
+            const long long vidx = (long long)row * F8 + f8;
+            const float mean_r = row_valid ? mean[row] : 0.0f;
+            const float rstd_r = row_valid ? rstd[row] : 0.0f;
+
+            uint4 xv, dyv;
+            float c1 = 0.0f;
+            float c2 = 0.0f;
+            if (active) {
+                xv = __ldg(&xp[vidx]);
+                dyv = __ldg(&dyp[vidx]);
+                const unsigned short* xs = (const unsigned short*)&xv;
+                const unsigned short* dys = (const unsigned short*)&dyv;
+                float ws_l[8] = {w0x, w0y, w0z, w0w, w1x, w1y, w1z, w1w};
+                #pragma unroll
+                for (int k = 0; k < 8; ++k) {
+                    float xvf = __uint_as_float(((unsigned int)xs[k]) << 16);
+                    float dyvf = __uint_as_float(((unsigned int)dys[k]) << 16);
+                    float xh = (xvf - mean_r) * rstd_r;
+                    float g = dyvf * ws_l[k];
+                    c1 += g;
+                    c2 += g * xh;
+                    dw_acc[k] += dyvf * xh;
+                    db_acc[k] += dyvf;
+                }
+            }
+            #pragma unroll
+            for (int off = 16; off > 0; off >>= 1) {
+                c1 += __shfl_xor_sync(0xffffffffu, c1, off);
+                c2 += __shfl_xor_sync(0xffffffffu, c2, off);
+            }
+            if (lane == 0) {
+                s_c1[grp_in_blk][half] = c1;
+                s_c2[grp_in_blk][half] = c2;
+            }
+            __syncthreads();
+            c1 = (s_c1[grp_in_blk][0] + s_c1[grp_in_blk][1]) * inv_F;
+            c2 = (s_c2[grp_in_blk][0] + s_c2[grp_in_blk][1]) * inv_F;
+
+            if (active) {
+                uint4 dsi_v;
+                const unsigned short* dsis = (const unsigned short*)&dsi_v;
+                if (has_dsum) dsi_v = __ldg(&dsip[vidx]);
+                const unsigned short* xs = (const unsigned short*)&xv;
+                const unsigned short* dys = (const unsigned short*)&dyv;
+                float ws_l[8] = {w0x, w0y, w0z, w0w, w1x, w1y, w1z, w1w};
+                uint4 dxv;
+                unsigned short* dxs = (unsigned short*)&dxv;
+                #pragma unroll
+                for (int k = 0; k < 8; ++k) {
+                    float xvf = __uint_as_float(((unsigned int)xs[k]) << 16);
+                    float dyvf = __uint_as_float(((unsigned int)dys[k]) << 16);
+                    float xh = (xvf - mean_r) * rstd_r;
+                    float g = dyvf * ws_l[k];
+                    float dxv_f = rstd_r * (g - c1 - xh * c2);
+                    if (has_dsum) {
+                        dxv_f += __uint_as_float(((unsigned int)dsis[k]) << 16);
+                    }
+                    unsigned int u = __float_as_uint(dxv_f);
+                    if ((u & 0x7f800000u) == 0x7f800000u && (u & 0x007fffffu) != 0u) {
+                        dxs[k] = (unsigned short)((u >> 16) | 0x0040u);
+                    } else {
+                        dxs[k] = (unsigned short)((u + (0x00007fffu + ((u >> 16) & 1u))) >> 16);
+                    }
+                }
+                dxp[vidx] = dxv;
+            }
+            __syncthreads();
+        }
+
+        __shared__ float s_dw[4][512];
+        __shared__ float s_db[4][512];
+        if (col_active) {
+            const int f0 = f8 << 3;
+            #pragma unroll
+            for (int k = 0; k < 8; ++k) {
+                s_dw[grp_in_blk][f0 + k] = dw_acc[k];
+                s_db[grp_in_blk][f0 + k] = db_acc[k];
+            }
+        }
+        __syncthreads();
+        for (int f = tid; f < F; f += blockDim.x) {
+            float tw = 0.0f, tb = 0.0f;
+            for (int gi = 0; gi < grps_per_blk; ++gi) {
+                tw += s_dw[gi][f];
+                tb += s_db[gi][f];
+            }
+            part_dw[(long long)bid * F + f] = tw;
+            part_db[(long long)bid * F + f] = tb;
+        }
+    """)
+    def _add_ln_bf16out_bwd_vec8_impl(
+        x: _wp.array(dtype=_wp.uint16),
+        dy: _wp.array(dtype=_wp.uint16),
+        d_sum_in: _wp.array(dtype=_wp.uint16),
+        w: _wp.array(dtype=float),
+        mean: _wp.array(dtype=float),
+        rstd: _wp.array(dtype=float),
+        dx: _wp.array(dtype=_wp.uint16),
+        part_dw: _wp.array(dtype=float),
+        part_db: _wp.array(dtype=float),
+        N: int,
+        F: int,
+        has_dsum: int,
+    ): ...
+
+    @_wp.kernel
+    def _add_ln_bf16out_bwd_vec8_kernel(
+        x: _wp.array(dtype=_wp.uint16),
+        dy: _wp.array(dtype=_wp.uint16),
+        d_sum_in: _wp.array(dtype=_wp.uint16),
+        w: _wp.array(dtype=float),
+        mean: _wp.array(dtype=float),
+        rstd: _wp.array(dtype=float),
+        dx: _wp.array(dtype=_wp.uint16),
+        part_dw: _wp.array(dtype=float),
+        part_db: _wp.array(dtype=float),
+        N: int,
+        F: int,
+        has_dsum: int,
+    ):
+        _add_ln_bf16out_bwd_vec8_impl(
+            x, dy, d_sum_in, w, mean, rstd, dx, part_dw, part_db, N, F, has_dsum,
+        )
+
+    # ------------------------------------------------------------------
+    # Item 1c: Vectorized uint4 Bias + SiLU (used in training fwd+bwd only)
+    # Eliminates PyTorch's extra dy.sum(0) dbias reduction pass in backward.
+    # ------------------------------------------------------------------
+    @_wp.func_native("""
+        const int tid = threadIdx.x;
+        const int F8 = F >> 3;
+        const int sub_rows = blockDim.x / F8;
+        const int sr = tid / F8;
+        if (sr >= sub_rows) return;
+        const int f8 = tid - sr * F8;
+
+        const uint4* xp = (const uint4*)x.data;
+        const float4* bp = (const float4*)b.data;
+        uint4* yp = (uint4*)y.data;
+
+        float4 b0 = __ldg(&bp[f8 * 2]);
+        float4 b1 = __ldg(&bp[f8 * 2 + 1]);
+        float bs[8] = {b0.x, b0.y, b0.z, b0.w, b1.x, b1.y, b1.z, b1.w};
+
+        const int row_step = gridDim.x * sub_rows;
+        for (int row = blockIdx.x * sub_rows + sr; row < N; row += row_step) {
+            const long long vidx = (long long)row * F8 + f8;
+            uint4 xv = __ldg(&xp[vidx]);
+            const unsigned short* xs = (const unsigned short*)&xv;
+            uint4 yv;
+            unsigned short* ys = (unsigned short*)&yv;
+            #pragma unroll
+            for (int k = 0; k < 8; ++k) {
+                float z = __uint_as_float(((unsigned int)xs[k]) << 16) + bs[k];
+                float out_f = z / (1.0f + __expf(-z));
+                unsigned int u = __float_as_uint(out_f);
+                if ((u & 0x7f800000u) == 0x7f800000u && (u & 0x007fffffu) != 0u) {
+                    ys[k] = (unsigned short)((u >> 16) | 0x0040u);
+                } else {
+                    ys[k] = (unsigned short)((u + (0x00007fffu + ((u >> 16) & 1u))) >> 16);
+                }
+            }
+            yp[vidx] = yv;
+        }
+    """)
+    def _bias_silu_fwd_vec8_impl(
+        x: _wp.array(dtype=_wp.uint16),
+        b: _wp.array(dtype=float),
+        y: _wp.array(dtype=_wp.uint16),
+        N: int,
+        F: int,
+    ): ...
+
+    @_wp.kernel
+    def _bias_silu_fwd_vec8_kernel(
+        x: _wp.array(dtype=_wp.uint16),
+        b: _wp.array(dtype=float),
+        y: _wp.array(dtype=_wp.uint16),
+        N: int,
+        F: int,
+    ):
+        _bias_silu_fwd_vec8_impl(x, b, y, N, F)
+
+    @_wp.func_native("""
+        const int tid = threadIdx.x;
+        const int bid = blockIdx.x;
+        const int F8 = F >> 3;
+        const int sub_rows = blockDim.x / F8;
+        const int sr = tid / F8;
+        const int active = (sr < sub_rows);
+        const int f8 = active ? (tid - sr * F8) : 0;
+
+        const uint4* xp = (const uint4*)x.data;
+        const uint4* dyp = (const uint4*)dy.data;
+        const float4* bp = (const float4*)b.data;
+        uint4* dxp = (uint4*)dx.data;
+
+        float bs[8];
+        float db_acc[8] = {0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f};
+        if (active) {
+            float4 b0 = __ldg(&bp[f8 * 2]);
+            float4 b1 = __ldg(&bp[f8 * 2 + 1]);
+            bs[0]=b0.x; bs[1]=b0.y; bs[2]=b0.z; bs[3]=b0.w;
+            bs[4]=b1.x; bs[5]=b1.y; bs[6]=b1.z; bs[7]=b1.w;
+
+            const int row_step = gridDim.x * sub_rows;
+            for (int row = bid * sub_rows + sr; row < N; row += row_step) {
+                const long long vidx = (long long)row * F8 + f8;
+                uint4 xv = __ldg(&xp[vidx]);
+                uint4 dyv = __ldg(&dyp[vidx]);
+                const unsigned short* xs = (const unsigned short*)&xv;
+                const unsigned short* dys = (const unsigned short*)&dyv;
+                uint4 dxv;
+                unsigned short* dxs = (unsigned short*)&dxv;
+                #pragma unroll
+                for (int k = 0; k < 8; ++k) {
+                    float z = __uint_as_float(((unsigned int)xs[k]) << 16) + bs[k];
+                    float g = __uint_as_float(((unsigned int)dys[k]) << 16);
+                    float sig = 1.0f / (1.0f + __expf(-z));
+                    float dz = g * sig * (1.0f + z * (1.0f - sig));
+                    db_acc[k] += dz;
+                    unsigned int u = __float_as_uint(dz);
+                    if ((u & 0x7f800000u) == 0x7f800000u && (u & 0x007fffffu) != 0u) {
+                        dxs[k] = (unsigned short)((u >> 16) | 0x0040u);
+                    } else {
+                        dxs[k] = (unsigned short)((u + (0x00007fffu + ((u >> 16) & 1u))) >> 16);
+                    }
+                }
+                dxp[vidx] = dxv;
+            }
+        }
+
+        __shared__ float smem[4][512];
+        if (active) {
+            const int col0 = f8 << 3;
+            #pragma unroll
+            for (int k = 0; k < 8; ++k) smem[sr][col0 + k] = db_acc[k];
+        }
+        __syncthreads();
+        for (int f = tid; f < F; f += blockDim.x) {
+            float s = 0.0f;
+            for (int r = 0; r < sub_rows; ++r) s += smem[r][f];
+            part_db[(long long)bid * F + f] = s;
+        }
+    """)
+    def _bias_silu_bwd_vec8_impl(
+        x: _wp.array(dtype=_wp.uint16),
+        dy: _wp.array(dtype=_wp.uint16),
+        b: _wp.array(dtype=float),
+        dx: _wp.array(dtype=_wp.uint16),
+        part_db: _wp.array(dtype=float),
+        N: int,
+        F: int,
+    ): ...
+
+    @_wp.kernel
+    def _bias_silu_bwd_vec8_kernel(
+        x: _wp.array(dtype=_wp.uint16),
+        dy: _wp.array(dtype=_wp.uint16),
+        b: _wp.array(dtype=float),
+        dx: _wp.array(dtype=_wp.uint16),
+        part_db: _wp.array(dtype=float),
+        N: int,
+        F: int,
+    ):
+        _bias_silu_bwd_vec8_impl(x, dy, b, dx, part_db, N, F)
+
+    @_wp.func_native("""
+        const int f = blockIdx.x * blockDim.x + threadIdx.x;
+        if (f >= F) return;
+        float s = 0.0f;
+        for (int b = 0; b < G; ++b) s += part_db[(long long)b * F + f];
+        db[f] = s;
+    """)
+    def _bias_silu_db_reduce_impl(
+        part_db: _wp.array(dtype=float),
+        db: _wp.array(dtype=float),
+        G: int,
+        F: int,
+    ): ...
+
+    @_wp.kernel
+    def _bias_silu_db_reduce_kernel(
+        part_db: _wp.array(dtype=float),
+        db: _wp.array(dtype=float),
+        G: int,
+        F: int,
+    ):
+        _bias_silu_db_reduce_impl(part_db, db, G, F)
+
+    # ------------------------------------------------------------------
     # Item 6: Banded HL-Gauss Cross-Entropy (zero dense target tensor!)
     # ------------------------------------------------------------------
     @_wp.func_native("""
@@ -1017,6 +1492,62 @@ def _as_wp_i32_view(t: torch.Tensor):
     return _wp.array(ptr=t.data_ptr(), dtype=_wp.int32, shape=(max(1, t.numel()),), device=f"cuda:{t.device.index or 0}")
 
 
+def _can_wp_vec8_bf16(t: torch.Tensor, F_dim: int) -> bool:
+    return (
+        t.dtype == torch.bfloat16
+        and F_dim > 0
+        and F_dim <= 512
+        and (F_dim & 7) == 0
+        and (t.data_ptr() & 15) == 0
+    )
+
+
+def _ensure_aligned16(t: torch.Tensor) -> torch.Tensor:
+    return t if (t.data_ptr() & 15) == 0 else t.clone()
+
+
+def _launch_ln_bwd_dwb_reduce(
+    part_dw: torch.Tensor,
+    part_db: torch.Tensor,
+    grid: int,
+    F_dim: int,
+    w_dtype: torch.dtype,
+    b_dtype: torch.dtype,
+    need_dw: bool,
+    need_db: bool,
+    dev: torch.device,
+    wp_dev: str,
+    wp_stream,
+):
+    dw = None
+    db = None
+    if need_dw or need_db:
+        dw_f = torch.empty((F_dim,), dtype=torch.float32, device=dev)
+        db_f = torch.empty((F_dim,), dtype=torch.float32, device=dev)
+        r_bdim = 128
+        r_grid = max(1, (F_dim + r_bdim - 1) // r_bdim)
+        _wp.launch(
+            _ln_dwb_reduce_kernel,
+            dim=r_grid * r_bdim,
+            block_dim=r_bdim,
+            inputs=[
+                _wp.from_torch(part_dw.reshape(-1), requires_grad=False),
+                _wp.from_torch(part_db.reshape(-1), requires_grad=False),
+                _wp.from_torch(dw_f, requires_grad=False),
+                _wp.from_torch(db_f, requires_grad=False),
+                grid,
+                F_dim,
+            ],
+            device=wp_dev,
+            stream=wp_stream,
+        )
+        if need_dw:
+            dw = dw_f if dw_f.dtype == w_dtype else dw_f.to(w_dtype)
+        if need_db:
+            db = db_f if db_f.dtype == b_dtype else db_f.to(b_dtype)
+    return dw, db
+
+
 class _LayerNormBF16OutFn(torch.autograd.Function):
     @staticmethod
     def forward(ctx, x: torch.Tensor, weight: torch.Tensor, bias: torch.Tensor, eps: float) -> torch.Tensor:
@@ -1036,28 +1567,59 @@ class _LayerNormBF16OutFn(torch.autograd.Function):
         y_2d = torch.empty((N, F_dim), dtype=torch.bfloat16, device=dev)
         mean = torch.empty((N,), dtype=torch.float32, device=dev)
         rstd = torch.empty((N,), dtype=torch.float32, device=dev)
-        warps_per_blk = 4
-        bdim = warps_per_blk * 32
-        grid = max(1, (N + warps_per_blk - 1) // warps_per_blk)
-        _wp.launch(
-            _ln_bf16out_fwd_kernel,
-            dim=grid * bdim,
-            block_dim=bdim,
-            inputs=[
-                _as_wp_u16_view(x_2d),
-                _wp.from_torch(w_f, requires_grad=False),
-                _wp.from_torch(b_f, requires_grad=False),
-                _as_wp_u16_view(y_2d),
-                _wp.from_torch(mean, requires_grad=False),
-                _wp.from_torch(rstd, requires_grad=False),
-                N,
-                F_dim,
-                float(eps),
-                1 if x_2d.dtype == torch.bfloat16 else 0,
-            ],
-            device=wp_dev,
-            stream=wp_stream,
-        )
+        if _can_wp_vec8_bf16(x_2d, F_dim):
+            w_f = _ensure_aligned16(w_f)
+            b_f = _ensure_aligned16(b_f)
+            grps = 4
+            bdim = grps * 64
+            grid = max(1, (N + grps - 1) // grps)
+            x_v = _as_wp_u16_view(x_2d)
+            _wp.launch(
+                _add_ln_bf16out_fwd_vec8_kernel,
+                dim=grid * bdim,
+                block_dim=bdim,
+                inputs=[
+                    x_v,
+                    x_v,
+                    _wp.from_torch(w_f, requires_grad=False),
+                    _wp.from_torch(b_f, requires_grad=False),
+                    _as_wp_u16_view(y_2d),
+                    _as_wp_u16_view(y_2d),
+                    _wp.from_torch(mean, requires_grad=False),
+                    _wp.from_torch(rstd, requires_grad=False),
+                    N,
+                    F_dim,
+                    float(eps),
+                    0,
+                    0,
+                    1,
+                ],
+                device=wp_dev,
+                stream=wp_stream,
+            )
+        else:
+            warps_per_blk = 4
+            bdim = warps_per_blk * 32
+            grid = max(1, (N + warps_per_blk - 1) // warps_per_blk)
+            _wp.launch(
+                _ln_bf16out_fwd_kernel,
+                dim=grid * bdim,
+                block_dim=bdim,
+                inputs=[
+                    _as_wp_u16_view(x_2d),
+                    _wp.from_torch(w_f, requires_grad=False),
+                    _wp.from_torch(b_f, requires_grad=False),
+                    _as_wp_u16_view(y_2d),
+                    _wp.from_torch(mean, requires_grad=False),
+                    _wp.from_torch(rstd, requires_grad=False),
+                    N,
+                    F_dim,
+                    float(eps),
+                    1 if x_2d.dtype == torch.bfloat16 else 0,
+                ],
+                device=wp_dev,
+                stream=wp_stream,
+            )
         ctx.save_for_backward(x_2d, w_f, mean, rstd)
         ctx.orig_shape = orig_shape
         ctx.w_dtype = weight.dtype
@@ -1075,61 +1637,212 @@ class _LayerNormBF16OutFn(torch.autograd.Function):
         dev = x_2d.device
         wp_dev = f"cuda:{dev.index or 0}"
         wp_stream = _wp.stream_from_torch(torch.cuda.current_stream(dev))
-        warps_per_blk = 4
-        bdim = warps_per_blk * 32
-        grid = min(256, max(1, (N + warps_per_blk - 1) // warps_per_blk))
         dx_2d = torch.empty_like(x_2d)
-        part_dw = torch.empty((grid, F_dim), dtype=torch.float32, device=dev)
-        part_db = torch.empty((grid, F_dim), dtype=torch.float32, device=dev)
-        _wp.launch(
-            _ln_bf16out_bwd_kernel,
-            dim=grid * bdim,
-            block_dim=bdim,
-            inputs=[
-                _as_wp_u16_view(x_2d),
-                _as_wp_u16_view(dy_2d),
-                _wp.from_torch(w_f, requires_grad=False),
-                _wp.from_torch(mean, requires_grad=False),
-                _wp.from_torch(rstd, requires_grad=False),
-                _as_wp_u16_view(dx_2d),
-                _wp.from_torch(part_dw.reshape(-1), requires_grad=False),
-                _wp.from_torch(part_db.reshape(-1), requires_grad=False),
-                N,
-                F_dim,
-                1 if x_2d.dtype == torch.bfloat16 else 0,
-                1 if dy_2d.dtype == torch.bfloat16 else 0,
-            ],
-            device=wp_dev,
-            stream=wp_stream,
-        )
-        dw = None
-        db = None
-        if ctx.needs_input_grad[1] or ctx.needs_input_grad[2]:
-            dw_f = torch.empty((F_dim,), dtype=torch.float32, device=dev)
-            db_f = torch.empty((F_dim,), dtype=torch.float32, device=dev)
-            r_bdim = 128
-            r_grid = max(1, (F_dim + r_bdim - 1) // r_bdim)
+        if _can_wp_vec8_bf16(x_2d, F_dim) and dy_2d.dtype == torch.bfloat16 and (dy_2d.data_ptr() & 15) == 0:
+            grps = 2
+            bdim = grps * 64
+            grid = min(340, max(1, (N + grps - 1) // grps))
+            part_dw = torch.empty((grid, F_dim), dtype=torch.float32, device=dev)
+            part_db = torch.empty((grid, F_dim), dtype=torch.float32, device=dev)
+            dx_v = _as_wp_u16_view(dx_2d)
             _wp.launch(
-                _ln_dwb_reduce_kernel,
-                dim=r_grid * r_bdim,
-                block_dim=r_bdim,
+                _add_ln_bf16out_bwd_vec8_kernel,
+                dim=grid * bdim,
+                block_dim=bdim,
                 inputs=[
+                    _as_wp_u16_view(x_2d),
+                    _as_wp_u16_view(dy_2d),
+                    dx_v,
+                    _wp.from_torch(w_f, requires_grad=False),
+                    _wp.from_torch(mean, requires_grad=False),
+                    _wp.from_torch(rstd, requires_grad=False),
+                    dx_v,
                     _wp.from_torch(part_dw.reshape(-1), requires_grad=False),
                     _wp.from_torch(part_db.reshape(-1), requires_grad=False),
-                    _wp.from_torch(dw_f, requires_grad=False),
-                    _wp.from_torch(db_f, requires_grad=False),
-                    grid,
+                    N,
                     F_dim,
+                    0,
                 ],
                 device=wp_dev,
                 stream=wp_stream,
             )
-            if ctx.needs_input_grad[1]:
-                dw = dw_f if dw_f.dtype == ctx.w_dtype else dw_f.to(ctx.w_dtype)
-            if ctx.needs_input_grad[2]:
-                db = db_f if db_f.dtype == ctx.b_dtype else db_f.to(ctx.b_dtype)
+        else:
+            warps_per_blk = 4
+            bdim = warps_per_blk * 32
+            grid = min(256, max(1, (N + warps_per_blk - 1) // warps_per_blk))
+            part_dw = torch.empty((grid, F_dim), dtype=torch.float32, device=dev)
+            part_db = torch.empty((grid, F_dim), dtype=torch.float32, device=dev)
+            _wp.launch(
+                _ln_bf16out_bwd_kernel,
+                dim=grid * bdim,
+                block_dim=bdim,
+                inputs=[
+                    _as_wp_u16_view(x_2d),
+                    _as_wp_u16_view(dy_2d),
+                    _wp.from_torch(w_f, requires_grad=False),
+                    _wp.from_torch(mean, requires_grad=False),
+                    _wp.from_torch(rstd, requires_grad=False),
+                    _as_wp_u16_view(dx_2d),
+                    _wp.from_torch(part_dw.reshape(-1), requires_grad=False),
+                    _wp.from_torch(part_db.reshape(-1), requires_grad=False),
+                    N,
+                    F_dim,
+                    1 if x_2d.dtype == torch.bfloat16 else 0,
+                    1 if dy_2d.dtype == torch.bfloat16 else 0,
+                ],
+                device=wp_dev,
+                stream=wp_stream,
+            )
+        dw, db = _launch_ln_bwd_dwb_reduce(
+            part_dw, part_db, grid, F_dim, ctx.w_dtype, ctx.b_dtype,
+            bool(ctx.needs_input_grad[1]), bool(ctx.needs_input_grad[2]),
+            dev, wp_dev, wp_stream,
+        )
         dx = dx_2d.view(orig_shape) if ctx.needs_input_grad[0] else None
         return dx, dw, db, None
+
+
+class _AddLayerNormBF16OutFn(torch.autograd.Function):
+    """Fused residual add + LayerNorm (FP32 accum -> BF16 sum_out & BF16 ln_out).
+
+    In backward, d_a == d_b == d_sum_in + d_ln(sum_out), computed once in registers
+    and returned as a shared tensor to both input branches with zero extra add kernel.
+    """
+
+    @staticmethod
+    def forward(
+        ctx,
+        a: torch.Tensor,
+        b: torch.Tensor,
+        weight: torch.Tensor,
+        bias: torch.Tensor,
+        eps: float,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        orig_shape = a.shape
+        F_dim = int(orig_shape[-1])
+        a_2d = _ensure_aligned16(a.reshape(-1, F_dim).contiguous())
+        b_2d = _ensure_aligned16(b.reshape(-1, F_dim).contiguous())
+        N = int(a_2d.shape[0])
+        w_f = weight.contiguous()
+        b_f = bias.contiguous()
+        if w_f.dtype != torch.float32:
+            w_f = w_f.float()
+        if b_f.dtype != torch.float32:
+            b_f = b_f.float()
+        w_f = _ensure_aligned16(w_f)
+        b_f = _ensure_aligned16(b_f)
+        dev = a_2d.device
+        wp_dev = f"cuda:{dev.index or 0}"
+        wp_stream = _wp.stream_from_torch(torch.cuda.current_stream(dev))
+        sum_2d = torch.empty((N, F_dim), dtype=torch.bfloat16, device=dev)
+        y_2d = torch.empty((N, F_dim), dtype=torch.bfloat16, device=dev)
+        mean = torch.empty((N,), dtype=torch.float32, device=dev)
+        rstd = torch.empty((N,), dtype=torch.float32, device=dev)
+        grps = 4
+        bdim = grps * 64
+        grid = max(1, (N + grps - 1) // grps)
+        _wp.launch(
+            _add_ln_bf16out_fwd_vec8_kernel,
+            dim=grid * bdim,
+            block_dim=bdim,
+            inputs=[
+                _as_wp_u16_view(a_2d),
+                _as_wp_u16_view(b_2d),
+                _wp.from_torch(w_f, requires_grad=False),
+                _wp.from_torch(b_f, requires_grad=False),
+                _as_wp_u16_view(sum_2d),
+                _as_wp_u16_view(y_2d),
+                _wp.from_torch(mean, requires_grad=False),
+                _wp.from_torch(rstd, requires_grad=False),
+                N,
+                F_dim,
+                float(eps),
+                1,
+                1,
+                1,
+            ],
+            device=wp_dev,
+            stream=wp_stream,
+        )
+        ctx.save_for_backward(sum_2d, w_f, mean, rstd)
+        ctx.orig_shape = orig_shape
+        ctx.w_dtype = weight.dtype
+        ctx.b_dtype = bias.dtype
+        return sum_2d.view(orig_shape), y_2d.view(orig_shape)
+
+    @staticmethod
+    def backward(ctx, grad_sum: torch.Tensor | None, grad_out: torch.Tensor | None):
+        sum_2d, w_f, mean, rstd = ctx.saved_tensors
+        orig_shape = ctx.orig_shape
+        N, F_dim = int(sum_2d.shape[0]), int(sum_2d.shape[1])
+        need_ab = bool(ctx.needs_input_grad[0] or ctx.needs_input_grad[1])
+        need_w = bool(ctx.needs_input_grad[2])
+        need_b = bool(ctx.needs_input_grad[3])
+        if grad_out is None:
+            if not need_ab:
+                return None, None, None, None, None
+            gs = grad_sum.reshape(orig_shape) if grad_sum is not None else None
+            return (
+                gs if ctx.needs_input_grad[0] else None,
+                gs if ctx.needs_input_grad[1] else None,
+                None,
+                None,
+                None,
+            )
+        dy_2d = grad_out.reshape(N, F_dim).contiguous()
+        if dy_2d.dtype != torch.bfloat16:
+            dy_2d = dy_2d.to(torch.bfloat16)
+        dy_2d = _ensure_aligned16(dy_2d)
+        has_dsum = grad_sum is not None
+        if has_dsum:
+            ds_2d = grad_sum.reshape(N, F_dim).contiguous()
+            if ds_2d.dtype != torch.bfloat16:
+                ds_2d = ds_2d.to(torch.bfloat16)
+            ds_2d = _ensure_aligned16(ds_2d)
+        dev = sum_2d.device
+        wp_dev = f"cuda:{dev.index or 0}"
+        wp_stream = _wp.stream_from_torch(torch.cuda.current_stream(dev))
+        dsum_2d = torch.empty((N, F_dim), dtype=torch.bfloat16, device=dev)
+        grps = 2
+        bdim = grps * 64
+        grid = min(340, max(1, (N + grps - 1) // grps))
+        part_dw = torch.empty((grid, F_dim), dtype=torch.float32, device=dev)
+        part_db = torch.empty((grid, F_dim), dtype=torch.float32, device=dev)
+        dsum_v = _as_wp_u16_view(dsum_2d)
+        dsi_v = _as_wp_u16_view(ds_2d) if has_dsum else dsum_v
+        _wp.launch(
+            _add_ln_bf16out_bwd_vec8_kernel,
+            dim=grid * bdim,
+            block_dim=bdim,
+            inputs=[
+                _as_wp_u16_view(sum_2d),
+                _as_wp_u16_view(dy_2d),
+                dsi_v,
+                _wp.from_torch(w_f, requires_grad=False),
+                _wp.from_torch(mean, requires_grad=False),
+                _wp.from_torch(rstd, requires_grad=False),
+                dsum_v,
+                _wp.from_torch(part_dw.reshape(-1), requires_grad=False),
+                _wp.from_torch(part_db.reshape(-1), requires_grad=False),
+                N,
+                F_dim,
+                1 if has_dsum else 0,
+            ],
+            device=wp_dev,
+            stream=wp_stream,
+        )
+        dw, db = _launch_ln_bwd_dwb_reduce(
+            part_dw, part_db, grid, F_dim, ctx.w_dtype, ctx.b_dtype,
+            need_w, need_b, dev, wp_dev, wp_stream,
+        )
+        d_ab = dsum_2d.view(orig_shape) if need_ab else None
+        return (
+            d_ab if ctx.needs_input_grad[0] else None,
+            d_ab if ctx.needs_input_grad[1] else None,
+            dw,
+            db,
+            None,
+        )
 
 
 def _fast_layer_norm_bf16out(x: torch.Tensor, norm: nn.LayerNorm) -> torch.Tensor:
@@ -1145,8 +1858,245 @@ def _fast_layer_norm_bf16out(x: torch.Tensor, norm: nn.LayerNorm) -> torch.Tenso
         and torch.get_autocast_dtype("cuda") == torch.bfloat16
         and _ensure_wp_norm()
     ):
+        if not torch.is_grad_enabled() and _can_wp_vec8_bf16(x, int(x.shape[-1])) and x.is_contiguous():
+            orig_shape = x.shape
+            F_dim = int(orig_shape[-1])
+            x_2d = x.reshape(-1, F_dim)
+            N = int(x_2d.shape[0])
+            w_f = norm.weight.contiguous()
+            b_f = norm.bias.contiguous()
+            if w_f.dtype != torch.float32:
+                w_f = w_f.float()
+            if b_f.dtype != torch.float32:
+                b_f = b_f.float()
+            w_f = _ensure_aligned16(w_f)
+            b_f = _ensure_aligned16(b_f)
+            dev = x_2d.device
+            y_2d = torch.empty((N, F_dim), dtype=torch.bfloat16, device=dev)
+            dummy_s = torch.empty((1,), dtype=torch.float32, device=dev)
+            grps = 4
+            bdim = grps * 64
+            grid = max(1, (N + grps - 1) // grps)
+            x_v = _as_wp_u16_view(x_2d)
+            _wp.launch(
+                _add_ln_bf16out_fwd_vec8_kernel,
+                dim=grid * bdim,
+                block_dim=bdim,
+                inputs=[
+                    x_v,
+                    x_v,
+                    _wp.from_torch(w_f, requires_grad=False),
+                    _wp.from_torch(b_f, requires_grad=False),
+                    _as_wp_u16_view(y_2d),
+                    _as_wp_u16_view(y_2d),
+                    _wp.from_torch(dummy_s, requires_grad=False),
+                    _wp.from_torch(dummy_s, requires_grad=False),
+                    N,
+                    F_dim,
+                    float(norm.eps),
+                    0,
+                    0,
+                    0,
+                ],
+                device=f"cuda:{dev.index or 0}",
+                stream=_wp.stream_from_torch(torch.cuda.current_stream(dev)),
+            )
+            return y_2d.view(orig_shape)
         return _LayerNormBF16OutFn.apply(x, norm.weight, norm.bias, norm.eps)
     return norm(x)
+
+
+class _BiasSiLUFn(torch.autograd.Function):
+    """Fused (x + bias) -> SiLU in BF16 (training only; avoids PyTorch dy.sum(0) dbias pass)."""
+
+    @staticmethod
+    def forward(ctx, x: torch.Tensor, bias: torch.Tensor) -> torch.Tensor:
+        orig_shape = x.shape
+        F_dim = int(orig_shape[-1])
+        x_2d = _ensure_aligned16(x.reshape(-1, F_dim).contiguous())
+        N = int(x_2d.shape[0])
+        b_f = bias.contiguous()
+        if b_f.dtype != torch.float32:
+            b_f = b_f.float()
+        b_f = _ensure_aligned16(b_f)
+        dev = x_2d.device
+        wp_dev = f"cuda:{dev.index or 0}"
+        wp_stream = _wp.stream_from_torch(torch.cuda.current_stream(dev))
+        y_2d = torch.empty((N, F_dim), dtype=torch.bfloat16, device=dev)
+        F8 = F_dim >> 3
+        bdim = F8 * 4
+        grid = min(1024, max(1, (N + 3) // 4))
+        _wp.launch(
+            _bias_silu_fwd_vec8_kernel,
+            dim=grid * bdim,
+            block_dim=bdim,
+            inputs=[
+                _as_wp_u16_view(x_2d),
+                _wp.from_torch(b_f, requires_grad=False),
+                _as_wp_u16_view(y_2d),
+                N,
+                F_dim,
+            ],
+            device=wp_dev,
+            stream=wp_stream,
+        )
+        ctx.save_for_backward(x_2d, b_f)
+        ctx.orig_shape = orig_shape
+        ctx.b_dtype = bias.dtype
+        return y_2d.view(orig_shape)
+
+    @staticmethod
+    def backward(ctx, grad_out: torch.Tensor):
+        x_2d, b_f = ctx.saved_tensors
+        orig_shape = ctx.orig_shape
+        N, F_dim = int(x_2d.shape[0]), int(x_2d.shape[1])
+        dy_2d = grad_out.reshape(N, F_dim).contiguous()
+        if dy_2d.dtype != torch.bfloat16:
+            dy_2d = dy_2d.to(torch.bfloat16)
+        dy_2d = _ensure_aligned16(dy_2d)
+        dev = x_2d.device
+        wp_dev = f"cuda:{dev.index or 0}"
+        wp_stream = _wp.stream_from_torch(torch.cuda.current_stream(dev))
+        dx_2d = torch.empty((N, F_dim), dtype=torch.bfloat16, device=dev)
+        F8 = F_dim >> 3
+        bdim = F8 * 4
+        grid = min(340 if F_dim <= 384 else 170, max(1, (N + 3) // 4))
+        part_db = torch.empty((grid, F_dim), dtype=torch.float32, device=dev)
+        _wp.launch(
+            _bias_silu_bwd_vec8_kernel,
+            dim=grid * bdim,
+            block_dim=bdim,
+            inputs=[
+                _as_wp_u16_view(x_2d),
+                _as_wp_u16_view(dy_2d),
+                _wp.from_torch(b_f, requires_grad=False),
+                _as_wp_u16_view(dx_2d),
+                _wp.from_torch(part_db.reshape(-1), requires_grad=False),
+                N,
+                F_dim,
+            ],
+            device=wp_dev,
+            stream=wp_stream,
+        )
+        db = None
+        if ctx.needs_input_grad[1]:
+            db_f = torch.empty((F_dim,), dtype=torch.float32, device=dev)
+            r_bdim = 128
+            r_grid = max(1, (F_dim + r_bdim - 1) // r_bdim)
+            _wp.launch(
+                _bias_silu_db_reduce_kernel,
+                dim=r_grid * r_bdim,
+                block_dim=r_bdim,
+                inputs=[
+                    _wp.from_torch(part_db.reshape(-1), requires_grad=False),
+                    _wp.from_torch(db_f, requires_grad=False),
+                    grid,
+                    F_dim,
+                ],
+                device=wp_dev,
+                stream=wp_stream,
+            )
+            db = db_f if db_f.dtype == ctx.b_dtype else db_f.to(ctx.b_dtype)
+        dx = dx_2d.view(orig_shape) if ctx.needs_input_grad[0] else None
+        return dx, db
+
+
+def _fast_linear_bias_silu(x: torch.Tensor, fc: nn.Linear, act: nn.Module) -> torch.Tensor:
+    """Use fused Bias+SiLU only during grad-enabled BF16 training (wins on bwd & fwd+bwd)."""
+    out_f = int(fc.out_features)
+    if (
+        torch.is_grad_enabled()
+        and x.is_cuda
+        and x.numel() > 0
+        and x.dtype == torch.bfloat16
+        and fc.bias is not None
+        and (fc.bias.requires_grad or x.requires_grad or fc.weight.requires_grad)
+        and out_f <= 512
+        and (out_f & 63) == 0
+        and (fc.weight.dtype in (torch.bfloat16, torch.float32))
+        and (fc.bias.dtype in (torch.bfloat16, torch.float32))
+        and torch.is_autocast_enabled("cuda")
+        and torch.get_autocast_dtype("cuda") == torch.bfloat16
+        and isinstance(act, nn.SiLU)
+        and _ensure_wp_norm()
+    ):
+        mm = F.linear(x, fc.weight, None)
+        if mm.dtype == torch.bfloat16 and (mm.data_ptr() & 15) == 0:
+            return _BiasSiLUFn.apply(mm, fc.bias)
+        return act(mm + fc.bias)
+    return act(fc(x))
+
+
+def _fast_add_layer_norm_bf16out(
+    a: torch.Tensor,
+    b: torch.Tensor,
+    norm: nn.LayerNorm,
+    *,
+    need_sum: bool = True,
+) -> tuple[torch.Tensor | None, torch.Tensor]:
+    """Fused (a + b, LayerNorm(a + b)) under CUDA bf16 autocast; exact fallback otherwise."""
+    if (
+        a.is_cuda
+        and b.is_cuda
+        and a.numel() > 0
+        and a.shape == b.shape
+        and _can_wp_vec8_bf16(a, int(a.shape[-1]))
+        and _can_wp_vec8_bf16(b, int(b.shape[-1]))
+        and norm.weight is not None
+        and norm.bias is not None
+        and torch.is_autocast_enabled("cuda")
+        and torch.get_autocast_dtype("cuda") == torch.bfloat16
+        and _ensure_wp_norm()
+    ):
+        if not torch.is_grad_enabled() and a.is_contiguous() and b.is_contiguous():
+            orig_shape = a.shape
+            F_dim = int(orig_shape[-1])
+            a_2d = a.reshape(-1, F_dim)
+            b_2d = b.reshape(-1, F_dim)
+            N = int(a_2d.shape[0])
+            w_f = norm.weight.contiguous()
+            b_f = norm.bias.contiguous()
+            if w_f.dtype != torch.float32:
+                w_f = w_f.float()
+            if b_f.dtype != torch.float32:
+                b_f = b_f.float()
+            w_f = _ensure_aligned16(w_f)
+            b_f = _ensure_aligned16(b_f)
+            dev = a_2d.device
+            y_2d = torch.empty((N, F_dim), dtype=torch.bfloat16, device=dev)
+            sum_2d = torch.empty((N, F_dim), dtype=torch.bfloat16, device=dev) if need_sum else y_2d
+            dummy_s = torch.empty((1,), dtype=torch.float32, device=dev)
+            grps = 4
+            bdim = grps * 64
+            grid = max(1, (N + grps - 1) // grps)
+            _wp.launch(
+                _add_ln_bf16out_fwd_vec8_kernel,
+                dim=grid * bdim,
+                block_dim=bdim,
+                inputs=[
+                    _as_wp_u16_view(a_2d),
+                    _as_wp_u16_view(b_2d),
+                    _wp.from_torch(w_f, requires_grad=False),
+                    _wp.from_torch(b_f, requires_grad=False),
+                    _as_wp_u16_view(sum_2d),
+                    _as_wp_u16_view(y_2d),
+                    _wp.from_torch(dummy_s, requires_grad=False),
+                    _wp.from_torch(dummy_s, requires_grad=False),
+                    N,
+                    F_dim,
+                    float(norm.eps),
+                    1,
+                    1 if need_sum else 0,
+                    0,
+                ],
+                device=f"cuda:{dev.index or 0}",
+                stream=_wp.stream_from_torch(torch.cuda.current_stream(dev)),
+            )
+            return (sum_2d.view(orig_shape) if need_sum else None), y_2d.view(orig_shape)
+        if a.is_contiguous() and b.is_contiguous():
+            return _AddLayerNormBF16OutFn.apply(a, b, norm.weight, norm.bias, norm.eps)
+    s = a + b
+    return (s if need_sum else None), _fast_layer_norm_bf16out(s, norm)
 
 
 class _HLGaussBandedCEFn(torch.autograd.Function):
@@ -1902,17 +2852,30 @@ class ResMlpPolicy(nn.Module):
         toks_flat = toks.reshape(*x.shape[:-1], self.dyn_obs_slots * 12)
         return torch.cat([base_out, toks_flat], dim=-1)
 
+    def _forward_trunk(
+        self,
+        h: torch.Tensor,
+        blocks: nn.ModuleList,
+        final_norm: nn.LayerNorm,
+    ) -> torch.Tensor:
+        if len(blocks) == 0:
+            return _fast_layer_norm_bf16out(h, final_norm)
+        b0 = blocks[0]
+        h_ln = _fast_layer_norm_bf16out(h, b0.norm)
+        res = b0.fc2(_fast_linear_bias_silu(h_ln, b0.fc1, b0.act))
+        for idx in range(1, len(blocks)):
+            blk = blocks[idx]
+            h, h_ln = _fast_add_layer_norm_bf16out(h, res, blk.norm, need_sum=True)
+            res = blk.fc2(_fast_linear_bias_silu(h_ln, blk.fc1, blk.act))
+        _, h_out = _fast_add_layer_norm_bf16out(h, res, final_norm, need_sum=False)
+        return h_out
+
     def _actor_logits(self, x: torch.Tensor) -> torch.Tensor:
-        h = self.actor_stem(x)
-        for blk in self.actor_blocks:
-            h = blk(h)
-        return self.actor_head(_fast_layer_norm_bf16out(h, self.actor_norm))
+        h = self._forward_trunk(self.actor_stem(x), self.actor_blocks, self.actor_norm)
+        return self.actor_head(h)
 
     def _critic_raw(self, x: torch.Tensor, *, as_tuple: bool = False):
-        h = self.critic_stem(x)
-        for blk in self.critic_blocks:
-            h = blk(h)
-        h = _fast_layer_norm_bf16out(h, self.critic_norm)
+        h = self._forward_trunk(self.critic_stem(x), self.critic_blocks, self.critic_norm)
         if self.twin_critic:
             v_s = self.critic_head_short(h)
             v_l = self.critic_head_long(h)
