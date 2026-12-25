@@ -5293,7 +5293,7 @@ class Handler(BaseHTTPRequestHandler):
                 if not job_name:
                     return self.reply(400, {"ok": False, "error": "작업 이름이 필요합니다."})
                 raw_job = (hub_data().get("jobs") or {}).get(job_name)
-                summary = _summarize_critic_trace(trace_path, raw_trace, include_probs=True)
+                summary = job_heatmap_summary(job_name, job=raw_job, include_probs=True)
                 if summary is None:
                     return self.reply(200, {"ok": True, "available": False, "job": job_name})
                 self.reply(200, {"ok": True, "available": True, "job": job_name, "heatmap": summary})
