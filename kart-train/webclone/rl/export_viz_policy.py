@@ -10,6 +10,7 @@ Binary layout ("KVIZ"):
 Supported architectures:
     - resmlp_82_silu
     - resmlp_82_twin
+    - resmlp_96_link
     - resmlp_obs_twin
 
 CLI usage:
@@ -37,7 +38,7 @@ from resmlp_model import ResMlpPolicy
 
 MAGIC = b"KVIZ"
 FORMAT_ID = "kart-resmlp-viz-v1"
-SUPPORTED_ARCHS = ("resmlp_82_silu", "resmlp_82_twin", "resmlp_obs_twin")
+SUPPORTED_ARCHS = ("resmlp_82_silu", "resmlp_82_twin", "resmlp_96_link", "resmlp_obs_twin")
 
 
 def _encode_header_aligned(header: dict[str, Any]) -> tuple[bytes, int, bytes]:

@@ -343,7 +343,7 @@ class Worker:
                  mini_boost_reward=0.0, low_speed_exceed_reward=0.0, reverse_start=False, shortcut_reward=0.0,
                  shortcut_penalty=0.0, shortcut_practice=0.0, shortcut_walls=False,
                  race=race_options.DEFAULT, ksv_reference="", ksv_time_reward=0.0, ksv_route_reward=0.0,
-                 virtual_wall_file="", remote=None):
+                 virtual_wall_file="", link_obs=False, remote=None):
         # kart=0 is the practice kart (original path); a positive itemId selects an ordinary kart from the CSV catalog.
         # Position 14 of the argv is read by env-server.ts as kartArg; 0/absent keeps byte-for-byte old behaviour.
         argv = [track, "practiceV1-param.xml", str(n), str(seed), mode,
@@ -367,6 +367,8 @@ class Worker:
             argv.append(build)
         if pet:
             argv.append(str(pet))
+        if link_obs:
+            argv.append("--link-obs")
         # A remote env process is the same env-server, started by `--sim-for` on another computer and reached over TCP.
         self.sock = remote
         if remote is None:
@@ -385,7 +387,7 @@ class Worker:
             self.close()
             raise SystemExit(f"env server did not start (track {track}); run it by hand with mode 'bench' to see why")
         self.n, self.obs_dim, self.n_actions, self.lap_length = struct.unpack("<iiif", header[4:])
-        if self.obs_dim not in (82, 137, 9464):
+        if self.obs_dim not in (82, 96, 137, 9464):
             self.close()
             raise SystemExit("env server observation version differs from this task; refresh the training package")
         if self.n_actions < steer_choices * 24:
@@ -1213,6 +1215,10 @@ def main():
             _probe_ckpt = torch.load(args.init, map_location="cpu", weights_only=False)
             if isinstance(_probe_ckpt, dict) and (_probe_ckpt.get("arch", "mlp_82") != "mlp_82" or _probe_ckpt.get("pro_version")):
                 _delegate_unified = True
+            elif isinstance(_probe_ckpt, dict):
+                import model_registry as _mr
+                if _mr.infer_arch(_probe_ckpt) != "mlp_82":
+                    _delegate_unified = True
         except Exception:
             pass
     if _delegate_unified:

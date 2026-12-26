@@ -29,6 +29,7 @@ from .foundation_sensors import (
 from .kernels_input_frame import launch_frame_begin, launch_frame_end
 from .kernels_obstacles_rail import prepare_obstacle_templates
 from .kernels_rl import (
+    LINK_OBS_DIM_FULL,
     PRO_OBS_DIM_FULL,
     RL_OBS_DIM,
     WarpRlState,
@@ -335,6 +336,7 @@ class WarpKartVecEnv:
         dual_boost: str = "auto",
         min_repress_ticks: int = 0,
         pro_obs: bool = False,
+        link_obs: bool = False,
         foundation_obs: bool = False,
         obs_dynamic_tokens: bool = False,
         time_penalty: float = 0.0,
@@ -366,9 +368,12 @@ class WarpKartVecEnv:
         self.total = self.B
         self.obs_dynamic_tokens = bool(obs_dynamic_tokens)
         self.foundation_obs = bool(foundation_obs)
+        self.link_obs = bool(link_obs)
         self.pro_obs = bool(pro_obs or self.foundation_obs)
-        if self.obs_dynamic_tokens and self.pro_obs:
-            raise ValueError("obs_dynamic_tokens cannot be combined with pro_obs or foundation_obs")
+        if self.link_obs and self.pro_obs:
+            raise ValueError("link_obs cannot be combined with pro_obs or foundation_obs")
+        if self.obs_dynamic_tokens and (self.pro_obs or self.link_obs):
+            raise ValueError("obs_dynamic_tokens cannot be combined with pro_obs, foundation_obs, or link_obs")
         self.min_repress_ticks = max(0, int(min_repress_ticks))
         self.obs_dim = (
             FOUNDATION_NATIVE_OBS_DIM
@@ -376,7 +381,11 @@ class WarpKartVecEnv:
             else (
                 PRO_OBS_DIM_FULL
                 if self.pro_obs
-                else (RL_OBS_DIM + OBS_TOKENS_DIM if self.obs_dynamic_tokens else RL_OBS_DIM)
+                else (
+                    LINK_OBS_DIM_FULL
+                    if self.link_obs
+                    else (RL_OBS_DIM + OBS_TOKENS_DIM if self.obs_dynamic_tokens else RL_OBS_DIM)
+                )
             )
         )
         self.workers: list[Any] = []  # VecEnv compatibility for train.py race() watchdog
@@ -444,6 +453,7 @@ class WarpKartVecEnv:
             "ksv_time_reward": float(ksv_time_reward),
             "ksv_route_reward": float(ksv_route_reward),
             "pro_obs": self.pro_obs,
+            "link_obs": self.link_obs,
             "min_repress_ticks": self.min_repress_ticks,
             "time_penalty": float(time_penalty),
             "kinetic_shaping": float(kinetic_shaping),

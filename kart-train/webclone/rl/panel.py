@@ -107,7 +107,7 @@ HEATMAP_STYLE = HEATMAP_VIEWER / "style.css"
 HEATMAP_BUNDLE = config.CACHE / "workspace" / "heatmap" / "viewer.js"
 HEATMAP_BUILD_LOCK = threading.Lock()
 CRITIC_TRACE_LOCK = threading.Lock()
-VIZBIN_SUPPORTED_ARCHS = ("resmlp_82_silu", "resmlp_82_twin", "resmlp_obs_twin")
+VIZBIN_SUPPORTED_ARCHS = ("resmlp_82_silu", "resmlp_82_twin", "resmlp_obs_twin", "resmlp_96_link")
 OWN_ORIGINS = {f"http://127.0.0.1:{PORT}", f"http://localhost:{PORT}"}
 
 
@@ -4686,9 +4686,11 @@ def act(body):
             if not advised:
                 return {"ok": False, "text": "이 학습에 대한 AI 코치의 조언을 찾을 수 없습니다. 먼저 '코치 분석 요청'을 눌러 주세요."}
             settings, switches = coach_ai.apply(advised["advice"], settings, switches)
+        job_arch = str(newmap.option(job, "--arch", "") or "").strip()
         job_critic_loss = newmap.option(job, "--critic-loss", "mse")
         result = act({"action": "custom", "track": job_track, "machine": machine, "hours": hours, "kart": kart,
                       "start": start, "settings": settings, "switches": switches, "repeat": repeat,
+                      **({"arch": job_arch} if job_arch and job_arch != "mlp_82" else {}),
                       **({"criticLoss": job_critic_loss} if job_critic_loss in ("hl_gauss", "hl_gauss_popart") else {}),
                       **race_options.fields(race),
                       **({"tag": "coach"} if advised else {})})

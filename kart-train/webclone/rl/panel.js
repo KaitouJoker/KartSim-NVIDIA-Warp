@@ -232,7 +232,7 @@ function localTimestamp() {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}_${p(d.getHours())}-${p(d.getMinutes())}-${p(d.getSeconds())}`;
 }
 
-const VIZBIN_ARCHS = new Set(["resmlp_82_silu", "resmlp_82_twin", "resmlp_obs_twin"]);
+const VIZBIN_ARCHS = new Set(["resmlp_82_silu", "resmlp_82_twin", "resmlp_obs_twin", "resmlp_96_link"]);
 
 /** Export a supported ResMlpPolicy checkpoint (.pt) as a single-file `.vizbin` bundle. */
 async function downloadVizbin(button, jobOverride = "", whichOverride = "") {
@@ -1785,6 +1785,10 @@ function customCopy(name, like) {
     }
   }
   c.switches = Object.fromEntries(job.switches.filter(flag => S.d.switches.some(item => item.name === flag)).map(flag => [flag, true]));
+  if (job.arch) {
+    S.singleArch = String(job.arch).trim() || "mlp_82";
+    localStorage.setItem("panel.singleArch", S.singleArch);
+  }
   S.taskDraft = { ...defaultTaskDraft(S.track, S.kart), ...(S.taskDraft || {}), track: S.track, kart: S.kart,
     freq: taskFrequencyFromRepeat(job.repeat ?? 2), mode: job.mode || TASK_DEFAULTS.mode,
     speedVersion: job.speedVersion || TASK_DEFAULTS.speedVersion, speedTier: job.speedTier || TASK_DEFAULTS.speedTier };

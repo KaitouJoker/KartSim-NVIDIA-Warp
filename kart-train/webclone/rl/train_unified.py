@@ -510,6 +510,7 @@ def _make_node_env(
         else "0"
     )
     env_vars["KART_OBS_TOKENS"] = "1" if spec.dynamic_obs else "0"
+    env_vars["KART_LINK_OBS"] = "1" if spec.link_obs else "0"
     if spec.pro_obs:
         env_vars["KART_PRO_OBS"] = "1"
         env_vars["KART_DUAL_BOOST"] = "keys"
@@ -555,6 +556,7 @@ def _make_node_env(
             finish_drift_guard=bool(getattr(args, "finish_drift_guard", False)),
             race=race_setting,
             virtual_wall_file=str(vwall) if vwall else "",
+            link_obs=bool(getattr(spec, "link_obs", False)),
         )
         for i in range(workers_n)
     ]
@@ -632,6 +634,7 @@ class CohortEnvPool:
                 pro_obs=self.spec.pro_obs,
                 foundation_obs=self.use_native_obs,
                 obs_dynamic_tokens=self.spec.dynamic_obs,
+                link_obs=bool(getattr(self.spec, "link_obs", False)),
                 time_penalty=float(getattr(self.args, "time_penalty", 6.0 if self.spec.pro_obs else 0.0)),
                 kinetic_shaping=float(getattr(self.args, "kinetic_shaping", 0.35 if self.spec.pro_obs else 0.0)),
                 nitro_shaping=float(getattr(self.args, "nitro_shaping", 14.0 if self.spec.pro_obs else 0.0)),
@@ -670,7 +673,7 @@ class CohortEnvPool:
                 pres_parts.append(torch.zeros((env.total,), dtype=torch.bool, device=self.device))
         self.total = total
         self.obs_dim = self.slots[0]["env"].obs_dim
-        if self.spec.dynamic_obs and self.obs_dim != self.spec.obs_dim:
+        if (self.spec.dynamic_obs or self.spec.link_obs) and self.obs_dim != self.spec.obs_dim:
             raise ValueError(
                 f"{self.spec.id} expects obs_dim={self.spec.obs_dim}, got env obs_dim={self.obs_dim}"
             )
@@ -1223,6 +1226,8 @@ def main(args=None) -> None:
             arch = model_registry.infer_arch(base_ckpt)
         elif getattr(args, "init", "") and Path(args.init).is_file():
             arch = model_registry.infer_arch(torch.load(args.init, map_location="cpu", weights_only=False))
+        elif getattr(args, "resume", "") and Path(str(args.resume)).is_file():
+            arch = model_registry.infer_arch(torch.load(str(args.resume), map_location="cpu", weights_only=False))
         else:
             arch = "pro_137" if train_mode == "base" else "mlp_82"
     args.arch = arch

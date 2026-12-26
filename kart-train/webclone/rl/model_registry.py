@@ -34,6 +34,8 @@ from pro_model import (
 )
 from resmlp_model import ResMlpPolicy
 
+LINK_OBS_DIM = 96
+
 
 class WideMlpPolicy(nn.Module):
     """High-capacity 82-dim Tanh MLP (512x3) compatible with both Warp/Node and live-policy.ts."""
@@ -201,6 +203,7 @@ class BackboneSpec:
     is_foundation: bool = False
     foundation_obs: bool = False
     dynamic_obs: bool = False
+    link_obs: bool = False
     uses_recurrent: bool = False
     recurrent_hidden_dim: int = 0
 
@@ -216,6 +219,7 @@ class BackboneSpec:
             "proObs": self.pro_obs,
             "foundationObs": self.foundation_obs,
             "dynamicObs": self.dynamic_obs,
+            "linkObs": self.link_obs,
             "twinCritic": self.twin_critic,
             "isFoundation": self.is_foundation,
             "minRepressTicks": self.min_repress_ticks,
@@ -270,8 +274,11 @@ def infer_arch(ckpt: dict) -> str:
             stem_w = state.get("actor_stem.weight")
             if not isinstance(stem_w, torch.Tensor):
                 stem_w = state.get("actor_stem.base.weight")
-            if isinstance(stem_w, torch.Tensor) and stem_w.ndim == 2 and int(stem_w.shape[1]) == 154:
-                return "resmlp_obs_twin"
+            if isinstance(stem_w, torch.Tensor) and stem_w.ndim == 2:
+                if int(stem_w.shape[1]) == 154:
+                    return "resmlp_obs_twin"
+                if int(stem_w.shape[1]) == LINK_OBS_DIM:
+                    return "resmlp_96_link"
             return "resmlp_82_twin"
         return "resmlp_82_silu"
     if "actor_body.stem.0.weight" in state or ckpt.get("pro_version"):
@@ -406,6 +413,19 @@ def _build_resmlp_82_silu(heads: Sequence[int], reverse_start: bool = False, **k
 def _build_resmlp_82_twin(heads: Sequence[int], reverse_start: bool = False, **kwargs) -> nn.Module:
     return ResMlpPolicy(
         obs_dim=82,
+        heads=list(heads),
+        actor_dim=384,
+        critic_dim=512,
+        num_blocks=4,
+        twin_critic=True,
+        reverse_start=reverse_start,
+        **_critic_kwargs(kwargs),
+    )
+
+
+def _build_resmlp_96_link(heads: Sequence[int], reverse_start: bool = False, **kwargs) -> nn.Module:
+    return ResMlpPolicy(
+        obs_dim=LINK_OBS_DIM,
         heads=list(heads),
         actor_dim=384,
         critic_dim=512,
@@ -559,6 +579,22 @@ register_backbone(BackboneSpec(
     params_hint="~1.6M",
     recommended_for=("single", "base", "lora"),
     builder=_build_resmlp_82_twin,
+))
+
+register_backbone(BackboneSpec(
+    id="resmlp_96_link",
+    label="잔차 MLP 링크 특화 (96차원 · Twin-Gamma · SiLU)",
+    description="82차원 기본 관측에 14차원 링크 드리프트 상태(이전 틱 입력 마스크 7·B50/B44 타이머·듀얼부스터 대기/잔여·accDriftStarted·예약 2)를 추가한 96차원 Pre-LN SiLU 4블록 잔차 MLP + Twin-Gamma Critic 모델입니다.",
+    obs_dim=LINK_OBS_DIM,
+    uses_window=False,
+    pro_obs=False,
+    link_obs=True,
+    twin_critic=True,
+    min_repress_ticks=0,
+    supports_live_driver=False,
+    params_hint="~3.5M",
+    recommended_for=("single", "base", "lora"),
+    builder=_build_resmlp_96_link,
 ))
 
 register_backbone(BackboneSpec(

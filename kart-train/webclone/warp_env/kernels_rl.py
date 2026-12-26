@@ -99,6 +99,7 @@ PENALTY_TICKS = wp.constant(2.0)
 ROUTE_REWIND_M = wp.constant(20.0)
 OBS_DIM_FULL = 82
 RL_OBS_DIM = 82
+LINK_OBS_DIM_FULL = 96
 PRO_OBS_DIM_FULL = 137
 
 # Outcome codes matching kartrl.ts OUTCOME
@@ -137,6 +138,7 @@ class RlConfig:
     shortcut_penalty: float
     shortcut_practice: float
     pro_obs: int
+    link_obs: int
     min_repress_ticks: int
     shaping_gamma: float
     has_ksv_ref: int
@@ -200,7 +202,12 @@ def build_rl_config(route: RouteGpuData, opts: dict[str, Any], ksv_data: dict[st
     c.shortcut_reward = float(opts.get("shortcut_reward", 0.0))
     c.shortcut_penalty = float(opts.get("shortcut_penalty", 0.0))
     c.shortcut_practice = float(opts.get("shortcut_practice", 0.0))
-    c.pro_obs = 1 if opts.get("pro_obs", False) else 0
+    pro_obs = bool(opts.get("pro_obs", False))
+    link_obs = bool(opts.get("link_obs", False))
+    if pro_obs and link_obs:
+        raise ValueError("link_obs and pro_obs are mutually exclusive")
+    c.pro_obs = 1 if pro_obs else 0
+    c.link_obs = 1 if link_obs else 0
     c.min_repress_ticks = max(0, int(opts.get("min_repress_ticks", 0)))
     c.shaping_gamma = float(opts.get("shaping_gamma", 0.9992))
 
@@ -1072,6 +1079,32 @@ def _write_obs_non_lidar(
             obs_out[e, bi2 + 4] = gn2[0] * rx + gn2[2] * rz
 
 
+@wp.func
+def _write_link_obs(
+    e: int,
+    tuning: VehicleTuning,
+    num: wp.array2d(dtype=float),
+    i32: wp.array2d(dtype=int),
+    held_mask: wp.array(dtype=int),
+    acc_drift_started: wp.array(dtype=int),
+    obs_out: wp.array2d(dtype=float),
+):
+    hm_cur = held_mask[e]
+    for k in range(7):
+        obs_out[e, 82 + k] = 1.0 if (hm_cur & (1 << k)) != 0 else 0.0
+    ps = i32[I_PHYSICS_STATE, e]
+    obs_out[e, 89] = wp.clamp(num[N_DRIFT_B50, e] / 0.5, 0.0, 1.0)
+    obs_out[e, 90] = wp.clamp(num[N_DRIFT_B44, e] / 0.5, 0.0, 1.0) if ps == 2 else 0.0
+    obs_out[e, 91] = 1.0 if ((ps == 3 or ps == 4) and i32[I_DUAL_STATE, e] == 8) else 0.0
+    nb_ms = float(tuning.normal_booster_time) if tuning.normal_booster_time > 0 else 3000.0
+    if nb_ms < 1.0:
+        nb_ms = 1.0
+    obs_out[e, 92] = wp.clamp(1.0 - float(i32[I_STATE_REM_MS, e]) / nb_ms, 0.0, 1.0) if (ps == 3 or ps == 4) else 0.0
+    obs_out[e, 93] = 1.0 if acc_drift_started[e] != 0 else 0.0
+    obs_out[e, 94] = 0.0
+    obs_out[e, 95] = 0.0
+
+
 # ---------------------------------------------------------------------------
 # Kernel 1: Decode 5-head policy action + applyFinishDriftDistanceGuard
 # ---------------------------------------------------------------------------
@@ -1692,6 +1725,7 @@ def rl_decision_end_and_obs_kernel(
     route_dist: wp.array(dtype=float),
     rescues: wp.array(dtype=int),
     held_mask: wp.array(dtype=int),
+    acc_drift_started: wp.array(dtype=int),
     repress_cd: wp.array2d(dtype=int),
     # RL state
     dec_steer: wp.array(dtype=int),
@@ -1923,7 +1957,7 @@ def rl_decision_end_and_obs_kernel(
         rl_best[e] = pot
         rl_best_step[e] = steps
 
-    # Write 0..57, 80..81 (& 82..136 when pro_obs) into obs_out (58..79 already filled by RayGrid lidar)
+    # Write 0..57, 80..81 (& 82..95 when link_obs, or 82..136 when pro_obs) into obs_out (58..79 already filled by RayGrid lidar)
     _write_obs_non_lidar(
         e, cfg, tuning, pos, vel, ang, right, fwd, ground_y, num, i32, flg,
         state_drifting, drift_time, drift_dir, nitro, boost_time, clock_now_ms, start_at_ms,
@@ -1932,6 +1966,8 @@ def rl_decision_end_and_obs_kernel(
         next_sec, shortcut_pref, gate_in_c, gate_out_c, gate_out_n,
         jump_hint, finish_reg, finish_fin, held_mask, repress_cd, obs_out,
     )
+    if cfg.link_obs != 0:
+        _write_link_obs(e, tuning, num, i32, held_mask, acc_drift_started, obs_out)
 
     mg = 0 if below_frac[e] <= 1.0 else (rl_missing_ground[e] + 1)
     rl_missing_ground[e] = mg
@@ -2005,7 +2041,11 @@ def rl_decision_end_and_obs_kernel(
         tail_out[e, 5] = float(rl_race_ms[e])
 
     if done != 0:
-        obs_d = PRO_OBS_DIM_FULL if cfg.pro_obs != 0 else RL_OBS_DIM
+        obs_d = RL_OBS_DIM
+        if cfg.pro_obs != 0:
+            obs_d = PRO_OBS_DIM_FULL
+        elif cfg.link_obs != 0:
+            obs_d = LINK_OBS_DIM_FULL
         for k in range(obs_d):
             final_obs_out[e, k] = obs_out[e, k]
         reset_mask[e] = 1
@@ -2987,6 +3027,39 @@ def rl_write_obs_masked_kernel(
 
 
 @wp.kernel
+def rl_write_link_obs_masked_kernel(
+    use_reset_queue: int,
+    q_grid_dim: int,
+    num_envs: int,
+    reset_queue_cap: int,
+    reset_ids: wp.array(dtype=int),
+    reset_count: wp.array(dtype=int),
+    tuning: VehicleTuning,
+    reset_mask: wp.array(dtype=int),
+    num: wp.array2d(dtype=float),
+    i32: wp.array2d(dtype=int),
+    held_mask: wp.array(dtype=int),
+    acc_drift_started: wp.array(dtype=int),
+    obs_out: wp.array2d(dtype=float),
+):
+    tid = wp.tid()
+    n_iter = int(1)
+    use_ids = int(0)
+    if use_reset_queue != 0:
+        n_rst = reset_count[0]
+        if n_rst <= reset_queue_cap:
+            use_ids = 1
+            n_iter = ((n_rst - tid - 1) // q_grid_dim) + 1 if tid < n_rst else 0
+        else:
+            n_iter = ((num_envs - tid - 1) // q_grid_dim) + 1 if tid < num_envs else 0
+    for _it in range(n_iter):
+        e = reset_ids[tid + _it * q_grid_dim] if use_ids != 0 else (tid + _it * q_grid_dim)
+        if use_ids == 0 and reset_mask[e] == 0:
+            continue
+        _write_link_obs(e, tuning, num, i32, held_mask, acc_drift_started, obs_out)
+
+
+@wp.kernel
 def rl_update_reward_weights_kernel(
     gauge_r: float,
     time_p: float,
@@ -3177,7 +3250,7 @@ def launch_rl_decision_end(
             st.num, st.i32, st.flg, st.state_drifting, st.drift_time, st.drift_dir,
             st.nitro, st.boost_time, st.clock_now_ms, st.start_at_ms,
             st.route_sec, st.route_lap, st.route_local_d, st.route_dist, st.rescues,
-            st.held_mask, st.repress_cd,
+            st.held_mask, st.acc_drift_started, st.repress_cd,
             rl.dec_steer, rl.dec_accel, rl.dec_drift, rl.dec_boost, rl.dec_exceed,
             rl.rl_section, rl.rl_section_before, rl.rl_steps, rl.rl_outcome, rl.rl_official,
             rl.rl_wall, rl.rl_ended, rl.rl_race_ms, rl.rl_best_step, rl.rl_missing_ground,
@@ -3366,3 +3439,16 @@ def launch_rl_auto_reset(
         device=st.device,
         stream=stream,
     )
+    if rl.cfg.link_obs != 0:
+        wp.launch(
+            rl_write_link_obs_masked_kernel,
+            dim=q_dim,
+            block_dim=128,
+            inputs=[
+                use_q, q_dim, st.B, rl.reset_queue_cap, rl.reset_ids, rl.reset_count,
+                st.tuning, rl.reset_mask,
+                st.num, st.i32, st.held_mask, st.acc_drift_started, obs_wp,
+            ],
+            device=st.device,
+            stream=stream,
+        )

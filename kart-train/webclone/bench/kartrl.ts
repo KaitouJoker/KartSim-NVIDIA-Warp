@@ -27,6 +27,7 @@ const CAR_DIM = 33;
 export const OBS_DIM = CAR_DIM + N_GATES * 5 + RAY_DEG.length * 2;
 export const OBS_TOKENS_DIM = 72;
 export const OBS_TOKENS_OBS_DIM = FINISH_OBS_DIM + OBS_TOKENS_DIM; // 154
+export const LINK_OBS_DIM = FINISH_OBS_DIM + KEY_ORDER.length + 7; // 96
 export const PRO_OBS_DIM = FINISH_OBS_DIM + KEY_ORDER.length * 2 + 6 + PRO_FAR_GATE_STEPS.length * 5; // 137
 // steer(none,left,right,both) x accel(none,forward,back) x drift x booster x exceed = 96.
 
@@ -265,6 +266,8 @@ export interface RlOptions {
   ksvRouteReward?: number;
   /** Append key states, per-key cooldowns, hidden boost timers, and 7 far-field gates (137 total dims). */
   proObs?: boolean;
+  /** Append held key mask and drift/boost lifecycle state (96 total dims, matching Warp resmlp_96_link). */
+  linkObs?: boolean;
   /** Emit full 9464-dim native multimodal `foundation_obs_v1` packet (2-layer BEV + 84-dim veh_phys + 64-dim dyn + routes + obstacles). */
   foundationObs?: boolean;
   /** Append 6x12 (72-dim) dynamic-obstacle tokens to the 82-dim base observation (154 total dims). */
@@ -358,12 +361,15 @@ export class RlEnv {
   private readonly down7: Vec = { x: 0, y: -7, z: 0 }; private readonly downFall: Vec = { x: 0, y: -FALL_PROBE_M, z: 0 };
 
   constructor(shared: KartEnv, readonly info: TrackInfo, readonly options: RlOptions) {
+    if (options.linkObs && (options.proObs || options.foundationObs || options.obsTokens)) {
+      throw new Error("linkObs cannot be combined with proObs, foundationObs, or obsTokens");
+    }
     if (options.obsTokens && (options.proObs || options.foundationObs)) {
       throw new Error("obsTokens cannot be combined with proObs or foundationObs");
     }
     const dim = options.foundationObs
       ? FOUNDATION_NATIVE_OBS_DIM
-      : (options.proObs ? PRO_OBS_DIM : (options.obsTokens ? OBS_TOKENS_OBS_DIM : FINISH_OBS_DIM));
+      : (options.proObs ? PRO_OBS_DIM : (options.linkObs ? LINK_OBS_DIM : (options.obsTokens ? OBS_TOKENS_OBS_DIM : FINISH_OBS_DIM)));
     this.obs = new Float32Array(dim);
     this.env = new KartEnv({ track: "", param: "", laps: shared.laps, share: shared });
     this.surface = shared.world.surface;
@@ -847,6 +853,22 @@ export class RlEnv {
           o[j++] = gate.n.x * rx + gate.n.z * rz;
         }
       }
+    } else if (this.options.linkObs) {
+      let j = 82;
+      for (let k = 0; k < KEY_ORDER.length; k++) {
+        const [name] = KEY_ORDER[k]!;
+        o[j + k] = env.held[name] ? 1 : 0;
+      }
+      j += KEY_ORDER.length; // 89
+      o[j++] = Math.min(1, Math.max(0, (Number(v.runtime.driftLifecycleB50) || 0) / 0.5));
+      o[j++] = phase === 2 ? Math.min(1, Math.max(0, (Number(v.runtime.driftLifecycleB44) || 0) / 0.5)) : 0;
+      o[j++] = (phase === 3 || phase === 4) && v.runtime.dualBoosterState === 8 ? 1 : 0;
+      const normalBoostMs = Math.max(1, Number(v.tuning.normalBoosterTime) || 3000);
+      o[j++] = (phase === 3 || phase === 4)
+        ? Math.max(0, Math.min(1, 1 - (Number(v.runtime.stateRemainingMs) || 0) / normalBoostMs)) : 0;
+      o[j++] = env.acc.driftStartedThisHold ? 1 : 0;
+      o[j++] = 0;
+      o[j++] = 0;
     }
     if (useFoundation) {
       this.foundationCtx!.fillNativeObs(
