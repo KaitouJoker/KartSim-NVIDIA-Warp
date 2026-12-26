@@ -133,6 +133,7 @@ class RlConfig:
     wall_speed_penalty: float
     gauge_reward: float
     mini_boost_reward: float
+    link_min_kmh: float
     low_speed_exceed_reward: float
     shortcut_reward: float
     shortcut_penalty: float
@@ -198,6 +199,7 @@ def build_rl_config(route: RouteGpuData, opts: dict[str, Any], ksv_data: dict[st
     c.wall_speed_penalty = float(opts.get("wall_speed_penalty", 0.0))
     c.gauge_reward = float(opts.get("gauge_reward", 0.0))
     c.mini_boost_reward = float(opts.get("mini_boost_reward", 0.0))
+    c.link_min_kmh = float(opts.get("link_min_kmh", 180.0))
     c.low_speed_exceed_reward = float(opts.get("low_speed_exceed_reward", 0.0))
     c.shortcut_reward = float(opts.get("shortcut_reward", 0.0))
     c.shortcut_penalty = float(opts.get("shortcut_penalty", 0.0))
@@ -264,12 +266,13 @@ class WarpRlState:
         ksv_data = load_ksv_reference_arrays(ksv_path) if ksv_path else None
         self.cfg = build_rl_config(sim.route, opts, ksv_data)
 
-        # Live CUDA-Graph-safe curriculum weights: [gauge_reward, time_penalty, kinetic_shaping, nitro_shaping]
+        # Live CUDA-Graph-safe curriculum weights: [gauge_reward, time_penalty, kinetic_shaping, nitro_shaping, link_reward]
         init_dyn = np.array([
             float(opts.get("gauge_reward", 0.0)),
             float(opts.get("time_penalty", 0.0)),
             float(opts.get("kinetic_shaping", 0.0)),
             float(opts.get("nitro_shaping", 0.0)),
+            float(opts.get("link_reward", 0.0)),
         ], dtype=np.float32)
         self.dyn_weights = wp.array(init_dyn, dtype=wp.float32, device=dev)
         self.rl_shaping_pot = wp.zeros(B, dtype=wp.float32, device=dev)
@@ -360,12 +363,14 @@ class WarpRlState:
         self.stat_outcomes = wp.zeros(6, dtype=wp.int32, device=dev)
         self.stat_ep_m_sum = wp.zeros(1, dtype=wp.float32, device=dev)
         self.stat_ep_s_sum = wp.zeros(1, dtype=wp.float32, device=dev)
+        self.stat_ep_links_sum = wp.zeros(1, dtype=wp.float32, device=dev)
 
     def zero_round_stats(self, stream=None) -> None:
         self.stat_ep_count.zero_()
         self.stat_outcomes.zero_()
         self.stat_ep_m_sum.zero_()
         self.stat_ep_s_sum.zero_()
+        self.stat_ep_links_sum.zero_()
 
 
 # ---------------------------------------------------------------------------
@@ -1777,6 +1782,8 @@ def rl_decision_end_and_obs_kernel(
     ksv_anchor_race_ms: wp.array(dtype=float),
     dyn_weights: wp.array(dtype=float),
     rl_shaping_pot: wp.array(dtype=float),
+    rl_link_step: wp.array(dtype=int),
+    rl_link_count: wp.array(dtype=int),
     # Outputs
     obs_out: wp.array2d(dtype=float),
     final_obs_out: wp.array2d(dtype=float),
@@ -1790,6 +1797,7 @@ def rl_decision_end_and_obs_kernel(
     stat_outcomes: wp.array(dtype=int),
     stat_ep_m_sum: wp.array(dtype=float),
     stat_ep_s_sum: wp.array(dtype=float),
+    stat_ep_links_sum: wp.array(dtype=float),
 ):
     e = wp.tid()
     steps = rl_steps[e] + 1
@@ -1915,6 +1923,12 @@ def rl_decision_end_and_obs_kernel(
     if cfg.mini_boost_reward != 0.0 and mb != 0 and rl_mini_boost_act[e] == 0:
         reward = reward + REWARD_PER_M * cfg.mini_boost_reward
     rl_mini_boost_act[e] = mb
+
+    # Link-drift reward (live-annealable via dyn_weights[4], speed-gated; clear unconditionally for sparse reset queue)
+    link_r = dyn_weights[4]
+    if link_r != 0.0 and rl_link_step[e] != 0 and wall == 0 and kmh_after >= cfg.link_min_kmh:
+        reward = reward + REWARD_PER_M * link_r
+    rl_link_step[e] = 0
 
     # ExceedRewardTracker (exceed-reward.ts)
     ex_now = 1 if flg[F_INSTANT_ACCEL_ACTIVE, e] != 0 else 0
@@ -2056,6 +2070,7 @@ def rl_decision_end_and_obs_kernel(
         wp.atomic_add(stat_outcomes, outcome, 1)
         wp.atomic_add(stat_ep_m_sum, 0, prog)
         wp.atomic_add(stat_ep_s_sum, 0, float(steps * cfg.repeat) * 0.016)
+        wp.atomic_add(stat_ep_links_sum, 0, float(rl_link_count[e]))
     else:
         reset_mask[e] = 0
 
@@ -2271,6 +2286,8 @@ def rl_auto_reset_kernel(
     sc_awarded_lap: wp.array2d(dtype=int),
     dyn_weights: wp.array(dtype=float),
     rl_shaping_pot: wp.array(dtype=float),
+    rl_link_step: wp.array(dtype=int),
+    rl_link_count: wp.array(dtype=int),
 ):
     tid = wp.tid()
     n_iter = int(1)
@@ -2504,6 +2521,8 @@ def rl_auto_reset_kernel(
         rl_gauge[e] = wp.min(bg, 1.0)
         rl_boosters[e] = nitro[e]
         rl_mini_boost_act[e] = 1 if i32[I_PHYSICS_STATE, e] == 2 else 0
+        rl_link_step[e] = 0
+        rl_link_count[e] = 0
         ex = 1 if flg[F_INSTANT_ACCEL_ACTIVE, e] != 0 else 0
         rl_exceeding[e] = ex
         exc_active[e] = ex
@@ -3065,6 +3084,7 @@ def rl_update_reward_weights_kernel(
     time_p: float,
     kin_w: float,
     nit_w: float,
+    link_r: float,
     cfg: RlConfig,
     tuning: VehicleTuning,
     rl_section: wp.array(dtype=int),
@@ -3090,6 +3110,7 @@ def rl_update_reward_weights_kernel(
         dyn_weights[1] = time_p
         dyn_weights[2] = kin_w
         dyn_weights[3] = nit_w
+        dyn_weights[4] = link_r
     rl_shaping_pot[e] = _compute_shaping_potential(
         e, kin_w, nit_w, cfg, tuning, rl_section[e], vel[e], num, i32, nitro, boost_time,
         route_sec[e], route_lap[e], route_local_d[e],
@@ -3107,6 +3128,7 @@ def launch_rl_update_reward_weights(
     time_penalty: float,
     kinetic_shaping: float,
     nitro_shaping: float,
+    link_reward: float = 0.0,
     stream=None,
 ) -> None:
     st = rl.sim
@@ -3117,6 +3139,7 @@ def launch_rl_update_reward_weights(
         block_dim=128,
         inputs=[
             float(gauge_reward), float(time_penalty), float(kinetic_shaping), float(nitro_shaping),
+            float(link_reward),
             rl.cfg, st.tuning,
             rl.rl_section, st.vel, st.num, st.i32, st.nitro, st.boost_time,
             st.route_sec, st.route_lap, st.route_local_d,
@@ -3262,9 +3285,11 @@ def launch_rl_decision_end(
             rl.exc_active, rl.exc_win, rl.exc_cd, rl.exc_start_kmh, rl.exc_peak_kmh,
             rl.ksv_anchor_ms, rl.ksv_anchor_race_ms,
             rl.dyn_weights, rl.rl_shaping_pot,
+            st.rl_link_step, st.rl_link_count,
             obs_wp, final_obs_wp, rew_wp, done_wp, tail_wp, rl.reset_mask,
             rl.reset_ids, rl.reset_count,
             rl.stat_ep_count, rl.stat_outcomes, rl.stat_ep_m_sum, rl.stat_ep_s_sum,
+            rl.stat_ep_links_sum,
         ],
         device=st.device,
         stream=stream,
@@ -3336,6 +3361,7 @@ def launch_rl_auto_reset(
             rl.exc_active, rl.exc_win, rl.exc_cd, rl.exc_start_kmh, rl.exc_peak_kmh,
             rl.ksv_anchor_ms, rl.ksv_anchor_race_ms, rl.sc_awarded_lap,
             rl.dyn_weights, rl.rl_shaping_pot,
+            st.rl_link_step, st.rl_link_count,
         ],
         device=st.device,
         stream=stream,

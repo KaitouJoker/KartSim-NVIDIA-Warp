@@ -321,10 +321,39 @@ function pathMetres(src: number, dst: number, exits: number[][], metres: number[
   return -1;
 }
 
+/**
+ * Exact link-drift start predicate mirrored from Warp's k0_frame_begin_kernel.
+ * Evaluated per 16 ms physics tick across env.step(keys):
+ * - before step: !wasDriftStarted && b50Before > 0 && prevUp
+ * - after step: curUp && curDrift && driftStartedAfter
+ * Checking driftStartedAfter and curDrift after the full key frame update prevents
+ * the phantom-link false positive when DRIFT is released and LEFT/RIGHT is pressed
+ * on the same tick.
+ */
+export function isLinkDriftStart(
+  wasDriftStarted: boolean,
+  driftStartedAfter: boolean,
+  b50Before: number,
+  prevUp: boolean,
+  curUp: boolean,
+  curDrift: boolean,
+  gripRaceMode = false,
+): boolean {
+  return (
+    !gripRaceMode &&
+    !wasDriftStarted &&
+    driftStartedAfter &&
+    b50Before > 0 &&
+    prevUp &&
+    curUp &&
+    curDrift
+  );
+}
+
 export class RlEnv {
   readonly obs: Float32Array;
   readonly env: KartEnv;
-  steps = 0; progress = 0; outcome = 0; raceMs = 0; speedKmh = 0;
+  steps = 0; progress = 0; outcome = 0; raceMs = 0; speedKmh = 0; epLinks = 0;
   /** Diagnostic only: the KSV part of the last decision's reward. */
   ksvReward = 0;
   /** Diagnostic only: whether each KSV term ran in the last decision. */
@@ -463,7 +492,7 @@ export class RlEnv {
     }
     this.section = this.env.world.getRouteState(this.env.v).section;
     this.base = 0; this.steps = 0; this.outcome = 0; this.raceMs = 0; this.wall = false; this.missingGroundSteps = 0;
-    this.ksvReward = 0;
+    this.ksvReward = 0; this.epLinks = 0;
     this.shortcutBonus = 0; this.shortcutAwarded.clear();
     this.ksvAnchorMs = NaN; this.ksvAnchorRaceMs = NaN;
     this.rescuesSeen = this.env.rescues; this.rescues = 0;
@@ -552,7 +581,21 @@ export class RlEnv {
     const sectionBefore = this.section;
     let wall = false, ended = "";
     for (let i = 0; i < this.options.repeat; i++) {
+      const wasDriftStarted = !!this.env.acc.driftStartedThisHold;
+      const b50Before = Number(this.env.v.runtime.driftLifecycleB50) || 0;
+      const prevUp = !!this.env.held.up;
       const o = this.env.step(keys);
+      if (isLinkDriftStart(
+        wasDriftStarted,
+        !!this.env.acc.driftStartedThisHold,
+        b50Before,
+        prevUp,
+        !!this.env.held.up,
+        !!this.env.held.drift,
+        this.env.v.speedRaceMode?.kind === "grip",
+      )) {
+        this.epLinks++;
+      }
       if (this.options.recordTrajectory) {
         this.recordedTicks.push({
           tick: this.tickCounter,

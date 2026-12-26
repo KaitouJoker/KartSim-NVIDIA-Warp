@@ -573,6 +573,7 @@ POPART_RESET_MINOR_KEYS = (
     "local_wall_penalty",
     "local_section_start",
     "local_section_end",
+    "link_reward",
 )
 
 

@@ -55,6 +55,7 @@ def zero_rl_stats_kernel(
     stat_outcomes: wp.array(dtype=int),
     stat_ep_m_sum: wp.array(dtype=float),
     stat_ep_s_sum: wp.array(dtype=float),
+    stat_ep_links_sum: wp.array(dtype=float),
     t_base: wp.array(dtype=int),
 ):
     if wp.tid() == 0:
@@ -63,6 +64,7 @@ def zero_rl_stats_kernel(
             stat_outcomes[i] = 0
         stat_ep_m_sum[0] = 0.0
         stat_ep_s_sum[0] = 0.0
+        stat_ep_links_sum[0] = 0.0
         t_base[0] = 0
 
 
@@ -233,6 +235,7 @@ def pack_round_stats_kernel(
     stat_outcomes: wp.array(dtype=int),
     stat_ep_m_sum: wp.array(dtype=float),
     stat_ep_s_sum: wp.array(dtype=float),
+    stat_ep_links_sum: wp.array(dtype=float),
     ret_var: wp.array(dtype=wp.float64),
     ret_count: wp.array(dtype=wp.float64),
     out_f64: wp.array(dtype=wp.float64),
@@ -245,6 +248,7 @@ def pack_round_stats_kernel(
         out_f64[8] = wp.float64(stat_ep_s_sum[0])
         out_f64[9] = ret_var[0]
         out_f64[10] = ret_count[0]
+        out_f64[11] = wp.float64(stat_ep_links_sum[0])
 
 
 # ---------------------------------------------------------------------------
@@ -320,6 +324,8 @@ class WarpKartVecEnv:
         equal_branch_progress: bool = False,
         wall_speed_penalty: float = 0.0,
         mini_boost_reward: float = 0.0,
+        link_reward: float = 0.0,
+        link_min_kmh: float = 180.0,
         low_speed_exceed_reward: float = 0.0,
         reverse_start: bool = False,
         shortcut_reward: float = 0.0,
@@ -444,6 +450,8 @@ class WarpKartVecEnv:
             "finish_aware": bool(finish_aware),
             "finish_drift_guard": bool(finish_drift_guard),
             "mini_boost_reward": float(mini_boost_reward),
+            "link_reward": float(link_reward),
+            "link_min_kmh": float(link_min_kmh),
             "low_speed_exceed_reward": float(low_speed_exceed_reward),
             "reverse_start": bool(reverse_start),
             "shortcut_reward": float(shortcut_reward),
@@ -516,12 +524,14 @@ class WarpKartVecEnv:
         time_penalty: float,
         kinetic_shaping: float,
         nitro_shaping: float,
+        link_reward: float = 0.0,
         stream=None,
     ) -> None:
         """Update live curriculum reward weights & recompute PBRS potentials in-place on GPU."""
         wp_stream = self._default_wp_stream(stream)
         launch_rl_update_reward_weights(
-            self.rl, gauge_reward, time_penalty, kinetic_shaping, nitro_shaping, stream=wp_stream,
+            self.rl, gauge_reward, time_penalty, kinetic_shaping, nitro_shaping,
+            link_reward=link_reward, stream=wp_stream,
         )
 
     def reset_gpu(self, force_mode: int | None = None, stream=None) -> torch.Tensor:
@@ -638,6 +648,7 @@ class WarpKartVecEnv:
         self.rl.stat_outcomes.zero_()
         self.rl.stat_ep_m_sum.zero_()
         self.rl.stat_ep_s_sum.zero_()
+        self.rl.stat_ep_links_sum.zero_()
 
     def drain_round_stats(self) -> dict[str, Any]:
         """Read and reset GPU-accumulated episode outcome/distance/time counters (call once per round)."""
@@ -649,15 +660,18 @@ class WarpKartVecEnv:
         outcomes = [int(x) for x in self.rl.stat_outcomes.numpy().tolist()]
         ep_m_sum = float(self.rl.stat_ep_m_sum.numpy()[0])
         ep_s_sum = float(self.rl.stat_ep_s_sum.numpy()[0])
+        ep_links_sum = float(self.rl.stat_ep_links_sum.numpy()[0])
         self.rl.stat_ep_count.zero_()
         self.rl.stat_outcomes.zero_()
         self.rl.stat_ep_m_sum.zero_()
         self.rl.stat_ep_s_sum.zero_()
+        self.rl.stat_ep_links_sum.zero_()
         return {
             "ep_count": ep_count,
             "outcomes": outcomes,
             "ep_m_sum": ep_m_sum,
             "ep_s_sum": ep_s_sum,
+            "ep_links_sum": ep_links_sum,
         }
 
     def close(self) -> None:
@@ -793,9 +807,9 @@ class RolloutGraphRunner:
         self.ret_var_t = torch.tensor([1.0 if self.disable_ret_norm else float(ret_var)], dtype=torch.float64, device=self.device)
         self.ret_count_t = torch.tensor([float(ret_count)], dtype=torch.float64, device=self.device)
 
-        # Single round-end pinned D2H buffer (11 float64 = 88 bytes once per round)
-        self.stats_gpu_t = torch.zeros((11,), dtype=torch.float64, device=self.device)
-        self.stats_pin_t = torch.empty((11,), dtype=torch.float64, pin_memory=True)
+        # Single round-end pinned D2H buffer (12 float64 = 96 bytes once per round)
+        self.stats_gpu_t = torch.zeros((12,), dtype=torch.float64, device=self.device)
+        self.stats_pin_t = torch.empty((12,), dtype=torch.float64, pin_memory=True)
 
         # Persistent zero-copy Warp views (created ONCE before capture!)
         self.obs_buf_wp = wp.from_torch(self.obs_buf, requires_grad=False)
@@ -828,6 +842,22 @@ class RolloutGraphRunner:
             self.ret_count_t.fill_(float(ret_count))
             if reset_acc:
                 self.returns_acc_t.zero_()
+
+    def update_reward_weights(
+        self,
+        gauge_reward: float,
+        time_penalty: float,
+        kinetic_shaping: float,
+        nitro_shaping: float,
+        link_reward: float = 0.0,
+    ) -> None:
+        default_stream = torch.cuda.current_stream(self.device)
+        self.stream.wait_stream(default_stream)
+        with torch.cuda.stream(self.stream):
+            self.env.update_reward_weights(
+                gauge_reward, time_penalty, kinetic_shaping, nitro_shaping,
+                link_reward=link_reward, stream=self.wp_stream,
+            )
 
     def _update_ret_var_parallel(self, gamma_f64: float) -> None:
         """Parallel exact float64 return-variance update (replaces dim=1 serial loop; CUDA-Graph safe)."""
@@ -973,6 +1003,7 @@ class RolloutGraphRunner:
                     self.env.rl.stat_outcomes,
                     self.env.rl.stat_ep_m_sum,
                     self.env.rl.stat_ep_s_sum,
+                    self.env.rl.stat_ep_links_sum,
                     self.t_base_wp,
                 ],
                 device=self.wp_device,
@@ -999,6 +1030,7 @@ class RolloutGraphRunner:
                     self.env.rl.stat_outcomes,
                     self.env.rl.stat_ep_m_sum,
                     self.env.rl.stat_ep_s_sum,
+                    self.env.rl.stat_ep_links_sum,
                     self.ret_var_wp,
                     self.ret_count_wp,
                     self.stats_gpu_wp,
@@ -1017,7 +1049,7 @@ class RolloutGraphRunner:
         )
 
     def read_round_stats_after_sync(self) -> dict[str, Any]:
-        """Read the 88-byte pinned round summary (call AFTER stream synchronize)."""
+        """Read the 96-byte pinned round summary (call AFTER stream synchronize)."""
         arr = self.stats_pin_t.numpy()
         ep_count = int(round(float(arr[0])))
         outcomes = np.array([int(round(float(arr[1 + i]))) for i in range(6)], dtype=np.int64)
@@ -1025,12 +1057,14 @@ class RolloutGraphRunner:
         ep_s_sum = float(arr[8])
         ret_var = float(arr[9])
         ret_count = float(arr[10])
+        ep_links_sum = float(arr[11])
         sim_s = float(self.ev_rollout_start.elapsed_time(self.ev_rollout_end)) / 1000.0
         return {
             "ep_count": ep_count,
             "outcomes": outcomes,
             "ep_m_sum": ep_m_sum,
             "ep_s_sum": ep_s_sum,
+            "ep_links_sum": ep_links_sum,
             "ret_var": ret_var,
             "ret_count": ret_count,
             "sim_s": sim_s,
@@ -1109,9 +1143,9 @@ class ProRolloutGraphRunner:
         self.ret_var_t = torch.tensor([float(ret_var)], dtype=torch.float64, device=self.device)
         self.ret_count_t = torch.tensor([float(ret_count)], dtype=torch.float64, device=self.device)
 
-        # Single round-end pinned D2H buffer (11 float64 = 88 bytes once per round)
-        self.stats_gpu_t = torch.zeros((11,), dtype=torch.float64, device=self.device)
-        self.stats_pin_t = torch.empty((11,), dtype=torch.float64, pin_memory=True)
+        # Single round-end pinned D2H buffer (12 float64 = 96 bytes once per round)
+        self.stats_gpu_t = torch.zeros((12,), dtype=torch.float64, device=self.device)
+        self.stats_pin_t = torch.empty((12,), dtype=torch.float64, pin_memory=True)
 
         # Persistent zero-copy Warp views (created ONCE before capture)
         self.win_wp = wp.from_torch(self.win_t, requires_grad=False)
@@ -1152,12 +1186,14 @@ class ProRolloutGraphRunner:
         time_penalty: float,
         kinetic_shaping: float,
         nitro_shaping: float,
+        link_reward: float = 0.0,
     ) -> None:
         default_stream = torch.cuda.current_stream(self.device)
         self.stream.wait_stream(default_stream)
         with torch.cuda.stream(self.stream):
             self.env.update_reward_weights(
-                gauge_reward, time_penalty, kinetic_shaping, nitro_shaping, stream=self.wp_stream,
+                gauge_reward, time_penalty, kinetic_shaping, nitro_shaping,
+                link_reward=link_reward, stream=self.wp_stream,
             )
 
     def _update_ret_var_parallel(self, gamma_f64: float) -> None:
@@ -1296,6 +1332,7 @@ class ProRolloutGraphRunner:
                     self.env.rl.stat_outcomes,
                     self.env.rl.stat_ep_m_sum,
                     self.env.rl.stat_ep_s_sum,
+                    self.env.rl.stat_ep_links_sum,
                     self.t_base_wp,
                 ],
                 device=self.wp_device,
@@ -1320,6 +1357,7 @@ class ProRolloutGraphRunner:
                     self.env.rl.stat_outcomes,
                     self.env.rl.stat_ep_m_sum,
                     self.env.rl.stat_ep_s_sum,
+                    self.env.rl.stat_ep_links_sum,
                     self.ret_var_wp,
                     self.ret_count_wp,
                     self.stats_gpu_wp,
@@ -1344,12 +1382,14 @@ class ProRolloutGraphRunner:
         ep_s_sum = float(arr[8])
         ret_var = float(arr[9])
         ret_count = float(arr[10])
+        ep_links_sum = float(arr[11])
         sim_s = float(self.ev_rollout_start.elapsed_time(self.ev_rollout_end)) / 1000.0
         return {
             "ep_count": ep_count,
             "outcomes": outcomes,
             "ep_m_sum": ep_m_sum,
             "ep_s_sum": ep_s_sum,
+            "ep_links_sum": ep_links_sum,
             "ret_var": ret_var,
             "ret_count": ret_count,
             "sim_s": sim_s,

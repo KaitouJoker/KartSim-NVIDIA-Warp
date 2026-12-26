@@ -343,7 +343,7 @@ class Worker:
                  mini_boost_reward=0.0, low_speed_exceed_reward=0.0, reverse_start=False, shortcut_reward=0.0,
                  shortcut_penalty=0.0, shortcut_practice=0.0, shortcut_walls=False,
                  race=race_options.DEFAULT, ksv_reference="", ksv_time_reward=0.0, ksv_route_reward=0.0,
-                 virtual_wall_file="", link_obs=False, remote=None):
+                 virtual_wall_file="", link_obs=False, link_tail=False, remote=None):
         # kart=0 is the practice kart (original path); a positive itemId selects an ordinary kart from the CSV catalog.
         # Position 14 of the argv is read by env-server.ts as kartArg; 0/absent keeps byte-for-byte old behaviour.
         argv = [track, "practiceV1-param.xml", str(n), str(seed), mode,
@@ -369,6 +369,11 @@ class Worker:
             argv.append(str(pet))
         if link_obs:
             argv.append("--link-obs")
+        use_link_tail = remote is None and (bool(link_tail) or bool(env and env.get("KART_LINK_TAIL") == "1"))
+        if remote is None and link_tail and (env is None or env.get("KART_LINK_TAIL") != "1"):
+            env = dict(os.environ if env is None else env)
+            env["KART_LINK_TAIL"] = "1"
+        self.tail_cols = 7 if use_link_tail else 6
         # A remote env process is the same env-server, started by `--sim-for` on another computer and reached over TCP.
         self.sock = remote
         if remote is None:
@@ -510,10 +515,11 @@ class VecEnv:
         n, d = self.n, self.obs_dim
         nxt, final, tail = [], [], []
         for w in self.workers[start:stop]:
-            data = w.read(n * (2 * d + 6))
+            tc = int(getattr(w, "tail_cols", 6))
+            data = w.read(n * (2 * d + tc))
             nxt.append(data[:n * d].reshape(n, d))
             final.append(data[n * d:2 * n * d].reshape(n, d))
-            tail.append(data[2 * n * d:].reshape(n, 6))
+            tail.append(data[2 * n * d:].reshape(n, tc))
         return np.concatenate(nxt), np.concatenate(final), np.concatenate(tail)
 
     def close(self):

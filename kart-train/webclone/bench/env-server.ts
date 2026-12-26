@@ -3,9 +3,9 @@
 //   node env-server.mjs <track.1s> <param.xml> <numEnvs> <seed> <train|eval|bench> [repeat=2] [maxSteps=1000] [officialProb=0.25] [laps=2] [gaugeReward=0] [flyingStart=0] [wallPenalty=0.4] [startSection=-1] [kart=0] [localWallPenalty=0] [localSectionStart=-1] [localSectionEnd=-1] [equalBranches=0] [wallSpeedPenalty=0] [finishAware=0] [miniBoostReward=0] [lowSpeedExceedReward=0] [reverseStart=0] [shortcutReward=0] [shortcutPenalty=0] [shortcutPractice=0] [shortcutWalls=0] [raceBooster=0] [raceSpeed=7] [raceVersion=国服] [ksvReference=] [ksvTimeReward=0] [ksvRouteReward=0] [virtualWalls=] [kartBuild=]
 // Protocol: on start the server writes a header ("KRL1", int32 numEnvs, int32 obsDim, int32 nActions, float32 lapLength).
 //   'R'               -> float32[numEnvs*obsDim]                      (reset all)
-//   'S' + numEnvs u8  -> float32[numEnvs*(2*obsDim + 6)]              (step all)
+//   'S' + numEnvs u8  -> float32[numEnvs*(2*obsDim + 6)]              (step all; +7 with KART_LINK_TAIL=1)
 //        per block: next obs (after auto-reset), final obs (before reset), then per env
-//        reward, done (0 run, 1 terminated, 2 truncated), outcome, episode progress m, episode steps, race ms
+//        reward, done (0 run, 1 terminated, 2 truncated), outcome, episode progress m, episode steps, race ms[, epLinks]
 //   'Q'               -> exit
 import { readFileSync, readSync, writeFileSync, writeSync } from "node:fs";
 import { KartEnv, type DualBoost } from "./kartenv";
@@ -280,8 +280,10 @@ function recordGhost(e: RlEnv, done: number): void {
   ghostFile = undefined;
 }
 
+const linkTail = process.env.KART_LINK_TAIL === "1";
+const tailCols = linkTail ? 7 : 6;
 const resetOut = new Float32Array(N * obsDim);
-const stepOut = new Float32Array(N * (2 * obsDim + 6));
+const stepOut = new Float32Array(N * (2 * obsDim + tailCols));
 const bytes = (a: Float32Array) => new Uint8Array(a.buffer, a.byteOffset, a.byteLength);
 for (;;) {
   const cmd = readExact(1);
@@ -304,8 +306,9 @@ for (;;) {
       const [reward, done] = e.step(actions[i]!);
       if (i === 0) { recordGhost(e, done); saveTrajectory(e, done); recordEvalPose(e, reward, done); }
       stepOut.set(e.obs, (N + i) * obsDim);
-      const t = tail + i * 6;
+      const t = tail + i * tailCols;
       stepOut[t] = reward; stepOut[t + 1] = done; stepOut[t + 2] = e.outcome; stepOut[t + 3] = e.progress; stepOut[t + 4] = e.steps; stepOut[t + 5] = e.raceMs;
+      if (linkTail) stepOut[t + 6] = e.epLinks;
       if (done) { e.reset(); if (i === 0) startGhost(); }
       stepOut.set(e.obs, i * obsDim);
     });

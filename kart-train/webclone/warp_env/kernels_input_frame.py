@@ -425,6 +425,8 @@ def k0_frame_begin_kernel(
     drift_dir: wp.array(dtype=int),
     min_repress_ticks: int,
     repress_cd: wp.array2d(dtype=int),
+    rl_link_step: wp.array(dtype=int),
+    rl_link_count: wp.array(dtype=int),
 ):
     e = wp.tid()
     if active_in_decision[e] == 0 or done_code[e] != DONE_NONE:
@@ -502,6 +504,7 @@ def k0_frame_begin_kernel(
         acc_rev_src[e] = w_dn
 
     # (c) LEFT (SteerLeft)
+    was_drift_started = acc_drift_started[e]
     w_lt = 1 if (km & KEY_LEFT) != 0 else 0
     h_lt = 1 if (hm & KEY_LEFT) != 0 else 0
     if w_lt != h_lt:
@@ -542,6 +545,19 @@ def k0_frame_begin_kernel(
             e, w_dr, tuning, acc_raw_drift, acc_derived_drift, acc_drift_started, acc_raw_steer,
             wheel_grounded, wheel_obs_hit, wheel_surf_code, num, flg, drift_dir,
         )
+
+    # Link-drift start detection (evaluated after (e) so same-tick DRIFT release + steer cannot trigger a phantom link)
+    if (
+        was_drift_started == 0
+        and acc_drift_started[e] != 0
+        and w_dr != 0
+        and num[N_DRIFT_B50, e] > 0.0
+        and h_up != 0
+        and w_up != 0
+        and tuning.grip_race_mode == 0
+    ):
+        rl_link_step[e] = 1
+        rl_link_count[e] = rl_link_count[e] + 1
 
     # (f) BOOST (UseItemOrBooster)
     w_bo = 1 if (km & KEY_BOOST) != 0 else 0
@@ -1098,6 +1114,7 @@ def launch_frame_begin(state: WarpSimState, keys_mask: wp.array, tick_ms: int = 
             state.num, state.i32, state.flg, state.speed_slots, state.speed_slot_disabled,
             state.nitro, state.boost_time, state.drift_dir,
             state.min_repress_ticks, state.repress_cd,
+            state.rl_link_step, state.rl_link_count,
         ],
         device=state.device,
         stream=stream,

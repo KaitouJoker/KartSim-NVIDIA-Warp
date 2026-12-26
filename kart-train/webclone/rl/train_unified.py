@@ -17,6 +17,7 @@ import csv
 import json
 import math
 import os
+import re
 import shutil
 import sys
 import time
@@ -473,6 +474,53 @@ def _resolve_use_native_obs(
     return True
 
 
+def _compute_annealed_link_reward(
+    base_reward: float,
+    anneal: bool,
+    round_idx: int,
+    max_rounds: int,
+    elapsed_hours: float,
+    target_hours: float,
+) -> float:
+    base = float(base_reward)
+    if not anneal or base <= 0.0:
+        return base
+    if max_rounds > 0:
+        progress = float(round_idx) / float(max_rounds)
+    elif target_hours > 0.0:
+        progress = float(elapsed_hours) / float(target_hours)
+    else:
+        progress = 0.0
+    progress = min(1.0, max(0.0, progress))
+    return base * max(0.0, 1.0 - progress)
+
+
+def _check_resume_repeat(ckpt: dict | None, requested_repeat: int) -> None:
+    if not isinstance(ckpt, dict):
+        return
+    saved_args = ckpt.get("args")
+    if not isinstance(saved_args, dict) or saved_args.get("repeat") is None:
+        base_meta = ckpt.get("base_meta")
+        meta_args = base_meta.get("args") if isinstance(base_meta, dict) else None
+        if isinstance(meta_args, dict) and meta_args.get("repeat") is not None:
+            saved_args = meta_args
+    if not isinstance(saved_args, dict) or saved_args.get("repeat") is None:
+        return
+    ckpt_repeat = int(saved_args["repeat"])
+    if ckpt_repeat != int(requested_repeat):
+        raise ValueError(
+            f"--resume must keep the checkpoint's --repeat (saved={ckpt_repeat}, got={int(requested_repeat)}); "
+            "use --init and a new --name to change the decision rhythm"
+        )
+
+
+def _extract_links(did: str) -> int | None:
+    if not did:
+        return None
+    m = re.search(r"(?:^|\s)links=(\d+)(?=\s|\||$)", did)
+    return int(m.group(1)) if m else None
+
+
 def _make_node_env(
     entry: dict,
     num_envs: int,
@@ -530,6 +578,8 @@ def _make_node_env(
         env_vars["KART_TRAJECTORY_PARTIAL"] = "1"
     if mode == "eval" and pose_path is not None:
         env_vars["KART_EVAL_POSE"] = str(pose_path.resolve())
+    if mode == "eval":
+        env_vars["KART_LINK_TAIL"] = "1"
 
     max_steps = int(300.0 / (args.repeat * base.TICK_S)) if mode == "eval" else int(args.episode_steps)
     workers_n = 1 if mode == "eval" else max(1, min(int(args.workers), num_envs))
@@ -557,6 +607,7 @@ def _make_node_env(
             race=race_setting,
             virtual_wall_file=str(vwall) if vwall else "",
             link_obs=bool(getattr(spec, "link_obs", False)),
+            link_tail=(mode == "eval"),
         )
         for i in range(workers_n)
     ]
@@ -616,6 +667,8 @@ class CohortEnvPool:
                 official_prob=self.args.official,
                 laps=laps,
                 gauge_reward=float(getattr(self.args, "gauge_reward", 0.0)),
+                link_reward=float(getattr(self.args, "link_reward", 0.0)),
+                link_min_kmh=float(getattr(self.args, "link_min_kmh", 180.0)),
                 flying_start=bool(getattr(self.args, "flying_start", False)),
                 wall_penalty=float(getattr(self.args, "wall_penalty", 0.4)),
                 start_section=int(getattr(self.args, "start_section", -1)),
@@ -696,12 +749,27 @@ class CohortEnvPool:
             obs_list.append(o)
         return torch.cat(obs_list, dim=0)
 
+    def update_reward_weights(self, link_reward: float | None = None) -> None:
+        if not self.use_warp:
+            return
+        gauge_r = float(getattr(self.args, "gauge_reward", 0.0))
+        time_p = float(getattr(self.args, "time_penalty", 6.0 if self.spec.pro_obs else 0.0))
+        kin_s = float(getattr(self.args, "kinetic_shaping", 0.35 if self.spec.pro_obs else 0.0))
+        nit_s = float(getattr(self.args, "nitro_shaping", 14.0 if self.spec.pro_obs else 0.0))
+        link_r = float(getattr(self.args, "link_reward", 0.0) if link_reward is None else link_reward)
+        for slot in self.slots:
+            env = slot["env"]
+            if hasattr(env, "update_reward_weights"):
+                env.update_reward_weights(gauge_r, time_p, kin_s, nit_s, link_reward=link_r)
+
     def drain_round_stats(self) -> dict[str, Any]:
         """Drain GPU-accumulated episode stats across all active Warp slots once per round."""
         ep_count = 0
         outcomes = [0] * 6
         ep_m_sum = 0.0
         ep_s_sum = 0.0
+        ep_links_sum = 0.0
+        has_links = False
         if self.use_warp:
             for slot in self.slots:
                 env = slot["env"]
@@ -711,6 +779,9 @@ class CohortEnvPool:
                 ep_count += int(st["ep_count"])
                 ep_m_sum += float(st["ep_m_sum"])
                 ep_s_sum += float(st["ep_s_sum"])
+                if st.get("ep_links_sum") is not None:
+                    ep_links_sum += float(st["ep_links_sum"])
+                    has_links = True
                 for oi in range(min(6, len(st["outcomes"]))):
                     outcomes[oi] += int(st["outcomes"][oi])
         return {
@@ -718,6 +789,7 @@ class CohortEnvPool:
             "outcomes": outcomes,
             "ep_m_sum": ep_m_sum,
             "ep_s_sum": ep_s_sum,
+            "ep_links_sum": ep_links_sum if has_links else None,
         }
 
     def step_all(self, actions: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, list[dict]]:
@@ -871,11 +943,14 @@ def _eval_one_target(
                 outcome = base.OUTCOMES[int(tail[0, 2])]
                 sec = float(tail[0, 5]) / 1000.0 if outcome == "finished" else float(tail[0, 4]) * args.repeat * base.TICK_S
                 prog = float(tail[0, 3])
+                links = int(round(float(tail[0, 6]))) if tail.ndim == 2 and tail.shape[1] >= 7 else None
                 did = (
                     f"boosters={counts['boosters']} dual={counts['dual']} mini={counts['mini']} "
                     f"exceeds={counts['exceeds']} drifting={drifting / max(steps, 1):.0%} "
                     f"collisions={collisions} mean_kmh={speed_sum / max(steps, 1):.1f}"
                 )
+                if links is not None and links >= 0:
+                    did += f" links={links}"
                 if len(cur) > 12:
                     did += f" end_nitro={round(float(cur[12]) * 2)} end_gauge={float(cur[11]):.3f}"
                 if has_finish_obs:
@@ -1115,6 +1190,9 @@ def main(args=None) -> None:
         ap.add_argument("--episode-steps", type=int, default=1000)
         ap.add_argument("--official", type=float, default=0.25)
         ap.add_argument("--gauge-reward", type=float, default=0.0)
+        ap.add_argument("--link-reward", type=float, default=0.0)
+        ap.add_argument("--link-reward-anneal", action="store_true")
+        ap.add_argument("--link-min-kmh", type=float, default=180.0)
         ap.add_argument("--flying-start", action="store_true")
         ap.add_argument("--wall-penalty", type=float, default=0.4)
         ap.add_argument("--wall-speed-penalty", type=float, default=0.0)
@@ -1203,6 +1281,11 @@ def main(args=None) -> None:
         ap.add_argument("--critic-include-obs", action="store_true")
         ap.add_argument("--steer-choices", type=int, choices=(3, 4), default=4)
         args = ap.parse_args()
+
+    if float(getattr(args, "link_reward", 0.0)) < 0.0:
+        raise ValueError(f"--link-reward must be >= 0.0 (got {args.link_reward})")
+    if float(getattr(args, "link_min_kmh", 180.0)) < 0.0:
+        raise ValueError(f"--link-min-kmh must be >= 0.0 (got {args.link_min_kmh})")
 
     train_mode = str(getattr(args, "train_mode", "single") or "single")
     models_dir = str(getattr(args, "models_dir", "") or "")
@@ -1337,6 +1420,7 @@ def main(args=None) -> None:
         critic_cfg = model_registry.infer_critic_config(base_ckpt)
     elif train_mode != "lora" and resume_path is not None:
         r_ckpt_preloaded = torch.load(resume_path, map_location="cpu", weights_only=False)
+        _check_resume_repeat(r_ckpt_preloaded, args.repeat)
         critic_cfg = model_registry.infer_critic_config(r_ckpt_preloaded)
     args.critic_loss = critic_cfg["critic_loss"]
     args.critic_bins = critic_cfg["critic_bins"]
@@ -1386,6 +1470,7 @@ def main(args=None) -> None:
             policy.critic.reset_domain_count()
         if resume_path is not None:
             r_ckpt = torch.load(resume_path, map_location="cpu", weights_only=False)
+            _check_resume_repeat(r_ckpt, args.repeat)
             if "lora_tensors" in r_ckpt:
                 lora_mod.load_lora_state(policy, r_ckpt)
                 resumed_state = (r_ckpt.get("base_meta") or {}).get("state")
@@ -1525,6 +1610,9 @@ def main(args=None) -> None:
         "build": str(entries[0].get("build") or ""),
         "pet": int(entries[0].get("pet") or 0),
         "cohortSummary": cohort_summary,
+        "linkReward": float(getattr(args, "link_reward", 0.0)),
+        "linkRewardAnneal": bool(getattr(args, "link_reward_anneal", False)),
+        "linkMinKmh": float(getattr(args, "link_min_kmh", 180.0)),
         "modelDir": model_store.rel_display(weight_dir),
         "outputDir": model_store.rel_display(out_dir),
     }
@@ -1576,6 +1664,12 @@ def main(args=None) -> None:
             if is_hl_gauss_loss(critic_cfg['critic_loss']) else ""
         )
         + f" vfCoef={vf_coef:g} splitClip={int(split_grad_clip)} minRepressTicks={int(args.min_repress_ticks)} "
+        + (
+            f"linkReward={float(getattr(args, 'link_reward', 0.0)):g}"
+            f"(minKmh={float(getattr(args, 'link_min_kmh', 180.0)):g}"
+            f"{',anneal' if getattr(args, 'link_reward_anneal', False) else ''}) "
+            if float(getattr(args, "link_reward", 0.0)) > 0.0 else ""
+        )
         + (
             f"parity={getattr(args, 'warp_parity', 'fast')} fastLidar={int(bool(getattr(args, 'fast_lidar', False)))} "
             f"physicsRayMode={0 if bool(getattr(args, 'fast_physics_rays', False)) else 1} "
@@ -1725,6 +1819,19 @@ def main(args=None) -> None:
                     win, hvalid = None, None
                 rec_hidden = policy.init_hidden(B, device) if spec.uses_recurrent else None
                 returns_acc = torch.zeros(B, dtype=torch.float64, device=device)
+
+            base_link_reward = float(getattr(args, "link_reward", 0.0))
+            link_reward_anneal = bool(getattr(args, "link_reward_anneal", False))
+            cur_link_reward = _compute_annealed_link_reward(
+                base_link_reward,
+                link_reward_anneal,
+                int(state["rounds"]),
+                max_rounds,
+                max(0.0, (time.time() - started) / 3600.0),
+                float(getattr(args, "hours", 0.0)),
+            )
+            if link_reward_anneal and base_link_reward > 0.0:
+                pool.update_reward_weights(link_reward=cur_link_reward)
 
             if f_hist is not None:
                 f_hist.begin_rollout(T)
@@ -2562,12 +2669,15 @@ def main(args=None) -> None:
                 ep_count = int(w_stats["ep_count"])
                 ep_m_sum = float(w_stats["ep_m_sum"])
                 ep_s_sum = float(w_stats["ep_s_sum"])
+                ep_links_sum = w_stats.get("ep_links_sum")
                 for oi in range(min(6, len(w_stats["outcomes"]))):
                     outcomes[oi] += int(w_stats["outcomes"][oi])
             else:
                 ep_count = len(ep_m)
                 ep_m_sum = float(np.sum(ep_m)) if ep_m else 0.0
                 ep_s_sum = float(np.sum(ep_s)) if ep_s else 0.0
+                ep_links_sum = None
+            ep_links_mean = (float(ep_links_sum) / ep_count) if (ep_links_sum is not None and ep_count > 0) else None
             mean_ep_m = ep_m_sum / ep_count if ep_count > 0 else 0.0
             speed = ep_m_sum / max(ep_s_sum, 1e-6) if ep_count > 0 else 0.0
             episodes = max(1, ep_count)
@@ -2584,6 +2694,10 @@ def main(args=None) -> None:
                 f"round {state['rounds']:4d} decisions={state['steps'] / 1e6:6.2f}M fps={fps:6.0f} "
                 f"speed={speed * 3.6:5.1f} km/h episode={mean_ep_m:5.0f} m entropy={avg_ent:.2f} kl={avg_kl:.4f}"
             )
+            if ep_links_mean is not None:
+                line += f" ep_links={ep_links_mean:.2f}"
+            if link_reward_anneal and base_link_reward > 0.0:
+                line += f" link_r={cur_link_reward:.3f}"
             if is_popart_hl:
                 line += format_popart_log(policy, clip_rate=locals().get("popart_clip_rate"))
 
@@ -2649,12 +2763,16 @@ def main(args=None) -> None:
                         done_ops=1, total_ops=1, unit="eval", force=True,
                     )
                     row += [outcome, f"{sec:.2f}", f"{prog:.0f}", state["best"] or ""]
+                    eval_links = _extract_links(did)
                     line += f"\nRACE round={state['rounds']} hours={hours:.2f} {outcome} {sec:.2f} s ({prog:.0f} m) {did} | best={state['best']}"
                     with metrics_path.open("a", encoding="utf-8") as mf:
                         mf.write(json.dumps({
                             "round": state["rounds"], "hours": round(hours, 4), "mode": train_mode,
                             "target": entries[0]["key"], "outcome": outcome, "seconds": round(sec, 3),
                             "progress": round(prog, 1), "best": state["best"],
+                            **({"links": eval_links} if eval_links is not None else {}),
+                            **({"ep_links": round(ep_links_mean, 3)} if ep_links_mean is not None else {}),
+                            **({"link_reward": round(cur_link_reward, 6)} if base_link_reward > 0.0 else {}),
                             **({"popart": _popart_diag} if _popart_diag else {}),
                         }, ensure_ascii=False) + "\n")
                 else:
@@ -2673,9 +2791,11 @@ def main(args=None) -> None:
                             envs=B, rollout_steps=T, epochs=epochs, round_num=state["rounds"],
                             done_ops=eval_idx, total_ops=len(eval_batch), unit="target", force=(eval_idx == len(eval_batch)),
                         )
+                        links_t = _extract_links(did_t)
                         per_target.append({"key": tgt["key"], "track": tgt["track"], "kart": tgt["kart"], "pet": tgt.get("pet", 0),
-                                           "outcome": out_t, "seconds": round(sec_t, 3), "progress": round(prog_t, 1)})
-                        line += f"\nEVAL_TARGET {tgt['track']} k{tgt['kart']} pet={tgt.get('pet', 0)} {out_t} {sec_t:.2f} s ({prog_t:.0f} m)"
+                                           "outcome": out_t, "seconds": round(sec_t, 3), "progress": round(prog_t, 1),
+                                           **({"links": links_t} if links_t is not None else {})})
+                        line += f"\nEVAL_TARGET {tgt['track']} k{tgt['kart']} pet={tgt.get('pet', 0)} {out_t} {sec_t:.2f} s ({prog_t:.0f} m)" + (f" links={links_t}" if links_t is not None else "")
                     finished_list = [r for r in per_target if r["outcome"] == "finished"]
                     mean_prog = float(np.mean([r["progress"] for r in per_target]))
                     all_fin = len(finished_list) == len(per_target)
@@ -2692,16 +2812,23 @@ def main(args=None) -> None:
                         _save_checkpoints(policy, optim, state, args, heads, arch, train_mode, base_name, lora_cfg, weight_dir, "farthest")
                         if not (weight_dir / "best.pt").is_file():
                             _save_checkpoints(policy, optim, state, args, heads, arch, train_mode, base_name, lora_cfg, weight_dir, "best")
+                    links_list = [r["links"] for r in per_target if isinstance(r.get("links"), int)]
+                    summary_links = int(round(float(np.mean(links_list)))) if len(links_list) == len(per_target) and links_list else None
                     row += [summary_outcome, f"{summary_sec:.2f}", f"{mean_prog:.0f}", state["best"] or ""]
                     line += (
                         f"\nRACE round={state['rounds']} hours={hours:.2f} {summary_outcome} {summary_sec:.2f} s "
-                        f"({mean_prog:.0f} m) finish_rate={len(finished_list)}/{len(per_target)} | best={state['best']}"
+                        f"({mean_prog:.0f} m) finish_rate={len(finished_list)}/{len(per_target)}"
+                        + (f" links={summary_links}" if summary_links is not None else "")
+                        + f" | best={state['best']}"
                     )
                     with metrics_path.open("a", encoding="utf-8") as mf:
                         mf.write(json.dumps({
                             "round": state["rounds"], "hours": round(hours, 4), "mode": train_mode,
                             "finishRate": len(finished_list) / len(per_target), "meanProgress": round(mean_prog, 1),
                             "best": state["best"], "targets": per_target,
+                            **({"links": summary_links} if summary_links is not None else {}),
+                            **({"ep_links": round(ep_links_mean, 3)} if ep_links_mean is not None else {}),
+                            **({"link_reward": round(cur_link_reward, 6)} if base_link_reward > 0.0 else {}),
                         }, ensure_ascii=False) + "\n")
 
                 model_store.write_manifest(weight_dir, {

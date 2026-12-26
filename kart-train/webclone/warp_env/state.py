@@ -675,6 +675,8 @@ class WarpSimState:
         self.active_in_decision = wp.ones(B, dtype=wp.int32, device=device)
         self.wall_hits_decision = wp.zeros(B, dtype=wp.int32, device=device)
         self.wall_speed_loss_decision = wp.zeros(B, dtype=wp.float32, device=device)
+        self.rl_link_step = wp.zeros(B, dtype=wp.int32, device=device)
+        self.rl_link_count = wp.zeros(B, dtype=wp.int32, device=device)
 
         # Scratch OBB ordering buffers (SoA (32, B) window coalesced across env threads)
         self.obb_win_tris = wp.zeros((32, B), dtype=wp.int32, device=device)

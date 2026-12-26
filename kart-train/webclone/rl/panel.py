@@ -2284,14 +2284,16 @@ def pace(name, job):
 
 _OBSDIM_RE = re.compile(r"\bobsDim=(76|78)\b")
 _COLLISIONS_RE = re.compile(r"\bcollisions=(\d+)(?=\s|\||$)")
+_LINKS_RE = re.compile(r"\blinks=(\d+)(?=\s|\||$)")
 _BEST_EXACT_RE = re.compile(r"\|\s*best=([\d.]+)(?=\s|$)")
 _RESOURCE_RES = {key: re.compile(rf"\b{key}=(\S+)") for key in finish_stats.FIELDS}
 
 
 def _parse_run_log(log_path, recent=RECENT):
-    """Single-pass parser for log.txt returning races, collisions, resource stats, and last obsDim."""
+    """Single-pass parser for log.txt returning races, collisions, links, resource stats, and last obsDim."""
     races = []
     best_col = latest_col = best_col_time = None
+    best_links = latest_links = best_links_time = None
     best_res = latest_res = best_res_time = None
     evaluations = []
     last_obs_dim = None
@@ -2307,6 +2309,8 @@ def _parse_run_log(log_path, recent=RECENT):
             races.append((float(match[1]), outcome, seconds))
             count = _COLLISIONS_RE.search(line)
             latest_col = int(count[1]) if count else None
+            link_match = _LINKS_RE.search(line)
+            latest_links = int(link_match[1]) if link_match else None
             latest_res = {"outcome": outcome, **dict.fromkeys(finish_stats.FIELDS)}
             for key, pat in _RESOURCE_RES.items():
                 found = pat.search(line)
@@ -2326,12 +2330,17 @@ def _parse_run_log(log_path, recent=RECENT):
                 if best_col_time is None or seconds_best < best_col_time:
                     best_col = latest_col if abs(seconds - seconds_best) <= 0.00501 else None
                     best_col_time = seconds_best
+                if best_links_time is None or seconds_best < best_links_time:
+                    best_links = latest_links if abs(seconds - seconds_best) <= 0.00501 else None
+                    best_links_time = seconds_best
                 if best_res_time is None or seconds_best < best_res_time:
                     best_res = latest_res if abs(seconds - seconds_best) <= 0.00501 else None
                     best_res_time = seconds_best
             else:
                 if best_col_time is None or seconds < best_col_time:
                     best_col_time, best_col = seconds, latest_col
+                if best_links_time is None or seconds < best_links_time:
+                    best_links_time, best_links = seconds, latest_links
                 if best_res_time is None or seconds < best_res_time:
                     best_res_time, best_res = seconds, latest_res
     finished = [row for row in evaluations[-recent:] if row["outcome"] == "finished"]
@@ -2340,6 +2349,7 @@ def _parse_run_log(log_path, recent=RECENT):
     return {
         "races": races,
         "collisions": {"best": best_col, "last": latest_col},
+        "links": {"best": best_links, "last": latest_links},
         "resources": {
             "best": best_res,
             "last": latest_res,
@@ -2391,11 +2401,13 @@ def jobs(data):
             log_stamp = None
             races = []
             collisions = {"best": None, "last": None}
+            links = {"best": None, "last": None}
         else:
             log_stamp = stamp(run_log)
             parsed_log = cached(("parsed_log", name), log_stamp, lambda p=run_log: _parse_run_log(p, RECENT))
             races = parsed_log["races"]
             collisions = parsed_log["collisions"]
+            links = parsed_log.get("links") or {"best": None, "last": None}
         finished = [seconds for _, outcome, seconds in races if outcome == "finished"]
         seed = newmap.option(job, "--seed")
         try:
@@ -2480,7 +2492,7 @@ def jobs(data):
                      "started": job.get("started"), "ended": job.get("ended"),
                      "active": status in farm.ACTIVE, "planned": float(newmap.option(job, "--hours", "1")),
                       "hours": live_pace["hours"] if live_pace else (races[-1][0] if races else 0.0),
-                      "best": min(finished, default=None), "races": races, "collisions": collisions,
+                      "best": min(finished, default=None), "races": races, "collisions": collisions, "links": links,
                      "finishMode": finish_mode, "resources": resources,
                      "model": has_best, "extras": extras, "seed": seed,
                      "evolution": evolution,
@@ -2499,7 +2511,7 @@ def overview_job(row, kart_names, map_names):
     """The compact task preview shared by current and history pages."""
     result = {key: row.get(key) for key in (
         "name", "map", "kart", "machine", "status", "statusText", "active", "planned",
-        "hours", "best", "seed", "started", "ended", "stage", "recent", "collisions", "resources",
+        "hours", "best", "seed", "started", "ended", "stage", "recent", "collisions", "links", "resources",
         "oldRules", "model", "last", "imported", "extras", "finishMode", "repeat", "frequency", "error",
         "mode", "speedVersion", "speedTier", "build", "buildLabel", "pet", "petLabel", "speed", "evolution",
         "trainMode", "arch", "baseModel", "loraRank", "cohortSummary", "modelDir", "outputDir",
@@ -3566,7 +3578,7 @@ def overview(kart=0, global_only=False, race=race_options.DEFAULT):
     active_jobs = [{key: row.get(key) for key in (
                         "name", "map", "kart", "machine", "best", "hours", "planned", "seed", "started",
                         "stage", "status", "statusText", "extras", "finishMode", "pace", "live", "recent",
-                        "collisions", "resources", "oldRules", "init", "start", "imported", "last",
+                        "collisions", "links", "resources", "oldRules", "init", "start", "imported", "last",
                         "model", "lastUpdate", "repeat", "frequency", "mode", "speedVersion", "speedTier",
                         "build", "buildLabel", "pet", "petLabel", "speed", "evolution",
                         "trainMode", "arch", "baseModel", "loraRank", "cohortSummary", "modelDir", "outputDir",
@@ -4782,6 +4794,21 @@ def act(body):
             def_vmin, def_vmax = (-5.0, 5.0) if critic_loss == "hl_gauss_popart" else (-10.0, 10.0)
             if (critic_vmin_val if critic_vmin_val is not None else def_vmin) >= (critic_vmax_val if critic_vmax_val is not None else def_vmax):
                 return {"ok": False, "text": "HL-Gauss 가치 하한(vmin)은 상한(vmax)보다 작아야 합니다."}
+        link_args = []
+        raw_link_reward = body.get("linkReward")
+        if raw_link_reward is not None and raw_link_reward != "":
+            if isinstance(raw_link_reward, bool) or not isinstance(raw_link_reward, (int, float)) or not math.isfinite(raw_link_reward) or not 0.0 <= float(raw_link_reward) <= 50.0:
+                return {"ok": False, "text": "연계 드리프트 보상(linkReward)은 0~50 사이의 숫자여야 합니다."}
+            if float(raw_link_reward) > 0.0:
+                link_args += ["--link-reward", f"{float(raw_link_reward):g}"]
+        raw_link_min_kmh = body.get("linkMinKmh")
+        if raw_link_min_kmh is not None and raw_link_min_kmh != "":
+            if isinstance(raw_link_min_kmh, bool) or not isinstance(raw_link_min_kmh, (int, float)) or not math.isfinite(raw_link_min_kmh) or not 0.0 <= float(raw_link_min_kmh) <= 500.0:
+                return {"ok": False, "text": "연계 드리프트 최소 속도(linkMinKmh)는 0~500 사이의 숫자여야 합니다."}
+            if float(raw_link_min_kmh) != 180.0:
+                link_args += ["--link-min-kmh", f"{float(raw_link_min_kmh):g}"]
+        if body.get("linkRewardAnneal"):
+            link_args.append("--link-reward-anneal")
         args = [action, track, body["machine"], f"{hours:g}"]
         args += race_options.cli_args(*race)
         if repeat != frequency.DEFAULT_REPEAT:
@@ -4832,6 +4859,7 @@ def act(body):
                 if isinstance(raw_mrt, bool) or not 0 <= mrt_val <= 60:
                     return {"ok": False, "text": "키 입력 쿨다운(틱)은 0~60 사이의 정수여야 합니다."}
                 direct_args += ["--min-repress-ticks", str(mrt_val)]
+            direct_args += link_args
             farm.pack([track])
             farm.ask({"cmd": "submit", "worker": body["machine"], "job": job_slug, "args": direct_args})
             mdir = model_store.resolve_model_dir(job_slug, {"train_mode": "single", "arch": arch}, runs_dir=farm.RUNS, create=True)
@@ -4871,6 +4899,7 @@ def act(body):
                 args += ["--critic-vmax", f"{critic_vmax_val:g}"]
             if critic_loss == "hl_gauss_popart" and critic_popart_reset != "auto":
                 args += ["--critic-popart-reset", critic_popart_reset]
+        args += link_args
         seed = body.get("seed")
         if seed is None:
             seed = secrets.randbelow(1_000_000)

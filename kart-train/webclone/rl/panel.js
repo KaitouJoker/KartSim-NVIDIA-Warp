@@ -1840,12 +1840,13 @@ function filterButtons() {
 }
 function renderTaskFilters() { put("taskFilters", filterButtons()); }
 
-function raceResultCard(kind, seconds, row, collisions, outcome, delta = "", hours = null) {
+function raceResultCard(kind, seconds, row, collisions, outcome, delta = "", hours = null, links = null) {
   const finished = outcome === "finished" && Number.isFinite(seconds);
   const gauge = Number.isFinite(row?.end_gauge) ? row.end_gauge * 100 : null;
   const split = Number.isFinite(row?.final_500_s) ? row.final_500_s : null;
   const crashes = Number.isInteger(collisions) && collisions >= 0 ? collisions : null;
   const nitro = Number.isInteger(row?.end_nitro) && row.end_nitro >= 0 ? row.end_nitro : null;
+  const linkCount = Number.isInteger(links) && links > 0 ? links : null;
   const crashTone = crashes == null ? "" : crashes === 0 ? "clean" : crashes <= 3 ? "warn" : "bad";
   const gaugeTone = gauge == null ? "" : gauge >= 50 ? "good" : gauge >= 20 ? "warn" : "bad";
   return `<div class="raceMini ${kind}">
@@ -1855,6 +1856,7 @@ function raceResultCard(kind, seconds, row, collisions, outcome, delta = "", hou
       <span class="raceMetric gauge ${gaugeTone}" title="${outcome === "finished" ? "결승선 통과 시" : "종료 시"} 잔여 부스터 게이지 (이전 로그에는 미기록일 수 있음)"><span class="raceMetricHead">게이지</span><b>${gauge == null ? "—" : `${gauge.toFixed(1)}%`}${gauge == null ? "" : `<i class="miniGauge"><em style="width:${Math.min(100, Math.max(0, gauge))}%"></em></i>`}</b></span>
       <span class="raceMetric split" title="마지막 500m 소요 시간"><span class="raceMetricHead">막판 500m</span><b>${split == null ? "—" : `${split.toFixed(3)}초`}</b></span>
       <span class="raceMetric nitro" title="결승선 통과 시 잔여 부스터 보유 수"><span class="raceMetricHead">보유 부스터</span><b>${nitro == null ? "—" : `${nitro}개`}</b></span>
+      ${linkCount == null ? "" : `<span class="raceMetric link" title="연계 드리프트(B50 창 내 가속 유지 재진입) 횟수"><span class="raceMetricHead">연계</span><b>${linkCount}회</b></span>`}
     </div>
   </div>`;
 }
@@ -2028,8 +2030,8 @@ function jobCardHTML(j, history = false) {
       <section class="runPerformance" aria-label="기록 현황">
         <div class="runSectionHead"><span class="runSectionTitle">기록</span></div>
         <div class="runRaceGrid">
-          ${raceResultCard("best", j.best, j.resources?.best, j.collisions?.best, j.best == null ? null : "finished", parentDelta)}
-          ${raceResultCard("last", lastFinished ? last[2] : null, j.resources?.last, j.collisions?.last, last?.[1] || null, lastDelta, last?.[0])}
+          ${raceResultCard("best", j.best, j.resources?.best, j.collisions?.best, j.best == null ? null : "finished", parentDelta, null, j.links?.best)}
+          ${raceResultCard("last", lastFinished ? last[2] : null, j.resources?.last, j.collisions?.last, last?.[1] || null, lastDelta, last?.[0], j.links?.last)}
         </div>
       </section>
       <section class="runStatusPanel" aria-label="훈련 상태">
@@ -2364,8 +2366,8 @@ function renderAnalysisDialog() {
     </section>
     <section class="analysisBlock"><div class="analysisBlockHead"><h3>최고 기록 및 최근 기록</h3><span class="dim">리플레이는 현재 최고 모델로 단독 주행합니다</span></div>
       <div class="runRaceGrid analysisRaceGrid">
-        ${raceResultCard("best", best, job.resources?.best, job.collisions?.best, job.bestRace?.[1] || null)}
-        ${raceResultCard("last", lastSeconds, job.resources?.last, job.collisions?.last, last?.[1] || null, lastDelta, last?.[0])}
+        ${raceResultCard("best", best, job.resources?.best, job.collisions?.best, job.bestRace?.[1] || null, "", null, job.links?.best)}
+        ${raceResultCard("last", lastSeconds, job.resources?.last, job.collisions?.last, last?.[1] || null, lastDelta, last?.[0], job.links?.last)}
       </div>
     </section>
     <section class="analysisBlock"><div class="analysisBlockHead"><h3>기록 곡선</h3><span class="dim">전체 훈련 과정 · 낮을수록 우수</span></div>
@@ -2702,6 +2704,12 @@ function collisionLabel(count) {
   return `<small class="collisionCount${known && count === 0 ? " clean" : ""}" title="${known ? "연속 벽 충돌은 1회로 합산되며, 벽에서 떨어진 뒤 다시 닿으면 새 충돌로 집계됩니다 (기본 1틱 32ms)." : "이전 로그에 충돌 횟수가 기록되지 않았으며 무충돌을 의미하지는 않습니다."}">${known ? `충돌 ${count}회` : "충돌 미기록"}</small>`;
 }
 
+function linkBadge(count) {
+  return Number.isInteger(count) && count > 0
+    ? `<small class="collisionCount linkCount" title="연계 드리프트(B50 창 내 가속 유지 재진입) 횟수">연계 ${count}회</small>`
+    : "";
+}
+
 function lineageValue(value, key) {
   if (value == null) return "미지정";
   if (typeof value === "boolean") return value ? "켜짐" : "꺼짐";
@@ -2803,9 +2811,9 @@ function renderJobs() {
       <td class="jobParameters"><span class="jobOrigin">${esc(from)}</span><div class="jobParameterTags"><span class="seedBadge" title="${job.seed == null ? "작업 파라미터에 --seed가 없어 기본값 1을 사용합니다" : "훈련 랜덤 시드"}">${job.seed == null ? "기본 1" : `시드 ${job.seed}`}</span>${job.extras?.length ? job.extras.map(extra => `<span class="paramChip">${esc(extra)}</span>`).join("") : `<span class="paramDefault">기본 파라미터</span>`}<span class="paramChip" title="훈련 설정 또는 실행 로그 기준입니다. 기존 작업 이어서 훈련 시 기존 관측을 유지하며, 새 작업은 기본적으로 결승선 정보를 활성화합니다.">${esc(finishModeLabel(job.finishMode))}</span></div></td>
       <td><span class="state ${jobStatusTone(job.status)}"${job.error ? ` title="${esc(job.error)}"` : ""}>${esc(job.statusText)}</span>${job.active && job.pace ? `<span class="pace" title="상세 시뮬레이션 진행 상황은 '더보기'에서 확인하세요">${job.pace.speedup}× 시뮬 속도</span>` : ""}</td>
       <td class="num">${job.hours.toFixed(2)} <span class="dim">/ ${job.planned} h</span><span class="bar" role="img" aria-label="훈련 계획 완료 ${Math.round(Math.min(job.hours / (job.planned || 1) * 100, 100))}%"><i style="width:${Math.max(0, Math.min(job.hours / (job.planned || 1) * 100, 100))}%"></i></span></td>
-      <td class="num jobScore" title="${job.best == null ? "기록 없음" : sec(job.best) + "초"}">${raceTime(job.best)}${job.best == null ? "" : collisionLabel(job.collisions?.best) + resourceSummary(job.resources?.best)}${job.oldRules ? "<small>구 규칙</small>" : ""}</td>
+      <td class="num jobScore" title="${job.best == null ? "기록 없음" : sec(job.best) + "초"}">${raceTime(job.best)}${job.best == null ? "" : collisionLabel(job.collisions?.best) + linkBadge(job.links?.best) + resourceSummary(job.resources?.best)}${job.oldRules ? "<small>구 규칙</small>" : ""}</td>
       <td class="num">${raceTime(recent.median)}${recent.finished < recent.races ? `<small>${recent.races}회 중 ${recent.finished}회 완주</small>` : ""}${job.resources?.recent?.recorded ? `<small class="finishInfo" title="최근 ${S.d.recent}회 평가 중 부스터 잔량 기록이 있는 완주만 집계합니다 (미기록은 0으로 계산하지 않음).">잔여 0: ${job.resources.recent.zero} / ${job.resources.recent.recorded}회</small>` : ""}</td>
-      <td class="num">${!last ? "—" : (last[1] === "finished" ? raceTime(last[2]) : `<span class="dim">미완주</span>`) + collisionLabel(job.collisions?.last) + resourceSummary(job.resources?.last)}</td>
+      <td class="num">${!last ? "—" : (last[1] === "finished" ? raceTime(last[2]) : `<span class="dim">미완주</span>`) + collisionLabel(job.collisions?.last) + linkBadge(job.links?.last) + resourceSummary(job.resources?.last)}</td>
       <td><div class="jobActions">${!S.d.outdated && job.model ? `<button class="small" data-act="export-model" data-job="${esc(job.name)}" data-which="best" title="이 작업의 최고 모델 PT 다운로드">최고 PT 내보내기</button>` : ""}${!S.d.outdated && job.last ? `<button class="small" data-act="export-model" data-job="${esc(job.name)}" data-which="last" title="이 작업의 마지막 모델 PT 다운로드">마지막 PT 내보내기</button>` : ""}${!S.d.outdated && (job.model || job.last) && VIZBIN_ARCHS.has(job.arch) ? `<button class="small" data-act="export-vizbin" data-job="${esc(job.name)}" data-which="${job.model ? "best" : "last"}" title="실시간 신경망 시각화용 .vizbin(f16) 번들 다운로드">신경망(.vizbin)</button>` : ""}${!S.d.outdated && job.model ? `<button class="small" data-act="export-keys" data-job="${esc(job.name)}" title="최고 모델로 로컬에서 1회 주행(수 초 소요)해 틱별 키 입력 및 차량 상태 JSON 다운로드">키 입력 내보내기</button>` : ""}${!S.d.outdated && (job.model || job.last) ? `<button class="small" data-act="critic-trace-eval" data-job="${esc(job.name)}" data-which="${job.model ? "best" : "last"}" title="이 모델(.pt)을 1회 평가해 *-critic-trace.json을 생성하고 3D 히트맵 분석 탭에서 바로 엽니다">히트맵 평가</button>` : ""}${!S.d.outdated && (job.model || job.last) ? `<button class="small" data-act="export-critic-obs" data-job="${esc(job.name)}" data-which="${job.model ? "best" : "last"}" title="틱별 obs 벡터가 포함된 크리틱 트레이스 JSON 다운로드 (기존 트레이스에 obs가 없으면 1회 평가 후 다운로드)">obs 크리틱 JSON</button>` : ""}${!S.d.outdated && (job.model || job.last) ? `<button class="small" data-act="export-ai-bundle" data-job="${esc(job.name)}" data-which="${job.model ? "best" : "last"}" title="동기화된 키 입력(keys.json), obs 크리틱(critic-obs.json), 신경망(model.vizbin), manifest.json을 한 번에 .zip으로 다운로드">AI 패키지(.zip)</button>` : ""}${more}${job.active ? `${extendControlHtml(job)}<button class="small danger" data-act="stop" data-job="${esc(job.name)}" data-kart="${job.kart}">중지</button>` : ""}</div></td></tr>${historyCurve}`;
   }).join("")}</tbody></table></div>${jobs.some(job => job.oldRules) ? `<p class="dim" style="margin-top:10px;font-size:12px">"구 규칙" 기록은 이전 훈련 규칙의 결과이므로 새 규칙 기록과 구분해 비교하세요.</p>` : ""}`
     : `<div class="jobsEmpty">${allDetailJobs().length ? S.jobFilter === "running" ? "현재 트랙에 진행 중인 작업이 없습니다. '전체' 또는 '기록'으로 전환해 기존 기록을 확인하세요." : "현재 필터에 해당하는 작업이 없습니다." : "이 트랙에는 아직 훈련 작업이 없습니다."}</div>`));

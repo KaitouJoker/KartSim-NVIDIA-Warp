@@ -86,6 +86,8 @@ KNOBS = [
     ("--local-wall-penalty", "선택 구간 추가 벽 페널티", float, 0.0, 0, 50, "트랙 맵에서 강조된 구간 내에서만 벽 충돌 시 틱당 추가로 차감하는 진행도(m). 0은 미사용"),
     ("--local-section-start", "페널티 구간 시작", int, -1, -1, 9999, "트랙 맵에서 주황색으로 강조되는 추가 페널티 구간의 시작점"),
     ("--local-section-end", "페널티 구간 끝", int, -1, -1, 9999, "트랙 맵에서 주황색으로 강조되는 추가 페널티 구간의 끝점"),
+    ("--link-reward", "연계 드리프트 보상", float, 0.0, 0, 50, "연계 드리프트(B50 창 내 가속 유지 재진입) 시작 시 무충돌·기준 속도 이상일 때 부여하는 진행도(m). 0은 미사용"),
+    ("--link-min-kmh", "연계 드리프트 최소 속도 (km/h)", float, 180.0, 0, 500, "연계 드리프트 보상을 인정하는 최소 속도(km/h). 기본 180"),
 ]
 # On/off options of a custom run: (train.py option, name, what it does, the only map it works on or None).
 SWITCHES = [
@@ -97,6 +99,7 @@ SWITCHES = [
     ("--bf16", "BF16 혼합정밀도 가속", "기본 꺼짐(FP32/TF32). 켜면 Policy MLP 연산만 BF16 Autocast로 가속하고 손실·KL·Adam은 FP32를 유지합니다.", None),
     ("--fast-lidar", "LiDAR 고속 스캔 (단일 BVH)", "기본 꺼짐(이중 스캔). 켜면 fast 모드에서 도로 밖 레이 미스 시 strict 폴백 스캔을 생략해 속도를 높입니다.", None),
     ("--split-grad-clip", "액터/크리틱 기울기 클리핑 분리", "기본 꺼짐(전체 합산 0.5 클리핑). 켜면 액터와 크리틱을 각각 0.5로 독립 클리핑해 HL-Gauss 등 큰 크리틱 기울기가 액터 보폭을 누르는 현상을 방지합니다.", None),
+    ("--link-reward-anneal", "연계 드리프트 보상 선형 감쇠", "기본 꺼짐. 켜면 훈련 진행률에 따라 연계 드리프트 보상(--link-reward)을 0까지 선형 감소시킵니다.", None),
 ]
 TAG = re.compile(r"[A-Za-z][A-Za-z0-9]{0,15}")
 POPART_RESET_MODES = ("auto", "stats", "full", "keep")
@@ -521,7 +524,8 @@ def kart_suffix(kart):
 
 def cmd_train(command, key, machine, hours, local, kart=0, borrow_kart=None, from_first=None, seed=None,
               repeat=frequency.DEFAULT_REPEAT, race=race_options.DEFAULT, bf16=False, minibatch=None, lr=None,
-              critic_loss="mse", critic_bins=None, critic_vmin=None, critic_vmax=None, critic_popart_reset="auto"):
+              critic_loss="mse", critic_bins=None, critic_vmin=None, critic_vmax=None, critic_popart_reset="auto",
+              link_reward=None, link_min_kmh=None, link_reward_anneal=False):
     row = find_map(key)
     size = free_machine(machine, local)
     suffix = kart_suffix(kart) + race_options.tag(*race)
@@ -557,6 +561,20 @@ def cmd_train(command, key, machine, hours, local, kart=0, borrow_kart=None, fro
         raise SystemExit("--critic-popart-reset 값은 auto, stats, full 또는 keep여야 합니다.")
     if critic_loss == "hl_gauss_popart" and popart_reset != "auto":
         args += ["--critic-popart-reset", popart_reset]
+    if link_reward is not None:
+        lr_w = float(link_reward)
+        if not 0.0 <= lr_w <= 50.0:
+            raise SystemExit("연계 드리프트 보상(--link-reward) 값은 0~50 범위여야 합니다.")
+        if lr_w > 0.0:
+            args += ["--link-reward", f"{lr_w:g}"]
+    if link_min_kmh is not None:
+        lmk = float(link_min_kmh)
+        if not 0.0 <= lmk <= 500.0:
+            raise SystemExit("연계 드리프트 최소 속도(--link-min-kmh) 값은 0~500 범위여야 합니다.")
+        if lmk != 180.0:
+            args += ["--link-min-kmh", f"{lmk:g}"]
+    if link_reward_anneal:
+        args.append("--link-reward-anneal")
     if command == "start":
         farm.pack([row["track"]])
         job = submit(machine, f"{row['track']}-s1{suffix}{rhythm}", [*args, "--gauge-reward", str(GAUGE_REWARD)])
@@ -1169,10 +1187,38 @@ def main():
     train_critic_vmin = None
     train_critic_vmax = None
     train_critic_popart_reset = "auto"
+    train_link_reward = None
+    train_link_min_kmh = None
+    train_link_reward_anneal = False
     if command in HOURS:
         if "--bf16" in rest:
             train_bf16 = True
             rest = [a for a in rest if a != "--bf16"]
+        if "--link-reward-anneal" in rest:
+            train_link_reward_anneal = True
+            rest = [a for a in rest if a != "--link-reward-anneal"]
+        if "--link-reward" in rest:
+            at = rest.index("--link-reward")
+            if at + 1 >= len(rest):
+                raise SystemExit("--link-reward 뒤에 숫자를 지정해야 합니다.")
+            try:
+                train_link_reward = float(rest[at + 1])
+            except ValueError:
+                raise SystemExit("--link-reward 뒤에 숫자를 지정해야 합니다.")
+            if not 0.0 <= train_link_reward <= 50.0:
+                raise SystemExit("--link-reward 값은 0~50 범위여야 합니다.")
+            rest = rest[:at] + rest[at + 2:]
+        if "--link-min-kmh" in rest:
+            at = rest.index("--link-min-kmh")
+            if at + 1 >= len(rest):
+                raise SystemExit("--link-min-kmh 뒤에 숫자를 지정해야 합니다.")
+            try:
+                train_link_min_kmh = float(rest[at + 1])
+            except ValueError:
+                raise SystemExit("--link-min-kmh 뒤에 숫자를 지정해야 합니다.")
+            if not 0.0 <= train_link_min_kmh <= 500.0:
+                raise SystemExit("--link-min-kmh 값은 0~500 범위여야 합니다.")
+            rest = rest[:at] + rest[at + 2:]
         if "--minibatch" in rest:
             at = rest.index("--minibatch")
             if at + 1 >= len(rest):
@@ -1327,7 +1373,9 @@ def main():
                   local, kart, borrow_kart, from_first, seed, repeat, race,
                   bf16=train_bf16, minibatch=train_minibatch, lr=train_lr, critic_loss=train_critic_loss,
                   critic_bins=train_critic_bins, critic_vmin=train_critic_vmin, critic_vmax=train_critic_vmax,
-                  critic_popart_reset=train_critic_popart_reset)
+                  critic_popart_reset=train_critic_popart_reset,
+                  link_reward=train_link_reward, link_min_kmh=train_link_min_kmh,
+                  link_reward_anneal=train_link_reward_anneal)
     elif command == "status" and len(rest) <= 1:
         cmd_status(*rest)
     elif command == "replay" and (len(rest) == 1 or len(rest) == 3 and rest[1] == "--job"):
