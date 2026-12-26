@@ -2030,22 +2030,25 @@ def karts():
         profiles = newmap.CLIENT / "kart-profiles.json"
         profile_data = json.loads(profiles.read_text("utf-8"))["profiles"] if profiles.is_file() else {}
         ready = set(profile_data) if profiles.is_file() else None
-        physics = set()
-        for path in data_dir.glob("vehicle-physics-*.csv"):
-            with path.open(encoding="utf-8-sig") as handle:
-                next(handle, None)
-                for line in handle:
-                    cols = line.strip().split(",")
-                    if len(cols) >= 2 and cols[1] in ("4", "7"):
-                        physics.add(cols[0])
+        # BodyParam imports (e.g. TW karts 51501) live in kart-profiles.json, not vehicle-physics-*.csv.
+        physics = None
+        if ready is None:
+            physics = set()
+            for path in data_dir.glob("vehicle-physics-*.csv"):
+                with path.open(encoding="utf-8-sig") as handle:
+                    next(handle, None)
+                    for line in handle:
+                        cols = line.strip().split(",")
+                        if len(cols) >= 2 and cols[1] in ("4", "7"):
+                            physics.add(cols[0])
         rarity = kart_rarity()
         rows = [{"id": 0, "name": "연습 카트 V1", "grade": profile_data.get("0", {}).get("engineGrade"),
                  "rarity": rarity.get("0")}]
         try:
             shop = json.loads(catalog.read_text("utf-8"))
             for item in shop.get("items", []):
-                if item.get("kind") == "kart" and str(item.get("itemId")) in physics \
-                        and (ready is None or str(item.get("itemId")) in ready):
+                item_id = str(item.get("itemId"))
+                if item.get("kind") == "kart" and (item_id in ready if ready is not None else item_id in physics):
                     row = {"id": item["itemId"], "name": item.get("name", f"카트 {item['itemId']}"),
                            "grade": item.get("engineGrade"), "type": item.get("kartType"),
                            "rarity": rarity.get(str(item["itemId"]))}

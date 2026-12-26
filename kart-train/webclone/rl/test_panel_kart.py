@@ -155,6 +155,25 @@ class KartGenerationMetadataTest(unittest.TestCase):
         self.assertEqual(rows["尖锋 SR-R"]["type"], 2)
         self.assertEqual(rows["博特 Z7+"]["grade"], 3)
 
+    def test_taiwan_import_karts_included_from_profiles_and_csv_fallback_retained(self):
+        rows = {row["id"]: row for row in panel.karts()}
+        self.assertIn(51501, rows)
+        self.assertIn("等離子 FXT-R", rows[51501]["name"])
+        self.assertEqual(rows[51501]["grade"], 1)
+        self.assertEqual(rows[51501]["type"], 2)
+        self.assertNotIn(323, rows)
+        self.assertNotIn(330, rows)
+        tw_ids = [kid for kid in rows if 50000 <= kid < 55000]
+        self.assertEqual(len(tw_ids), 102)
+        self.assertEqual(len(rows) - 1, 1645)
+
+        with tempfile.TemporaryDirectory() as folder:
+            with patch.object(newmap, "CLIENT", Path(folder)), \
+                    patch.object(panel, "cached", side_effect=lambda _key, _stamp, fn: fn()):
+                fallback_rows = {row["id"]: row for row in panel.karts()}
+            self.assertNotIn(51501, fallback_rows)
+            self.assertIn(1430, fallback_rows)
+
 
 if __name__ == "__main__":
     unittest.main()
