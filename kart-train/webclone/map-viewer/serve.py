@@ -131,7 +131,9 @@ def make_handler(resource_root, bundle, sections, default_track="beach_R04", vir
     catalog = json.dumps({"defaultTrack": default_track, "discovery": "native-resource-library",
                           "referenceTracks": list(sections)}, separators=(",", ":")).encode("utf-8")
     resource_dirs = [resource_root / "webclone" / "site",
-                     resource_root / "webclone" / "KartSim-src" / "mirror"]
+                     resource_root / "webclone" / "KartSim-src" / "mirror",
+                     resource_root / "webclone" / "KartSim-src" / "client",
+                     resource_root.parent / "client"]
     local_files = {"/": HERE / "index.html", "/index.html": HERE / "index.html",
                    "/style.css": HERE / "style.css", "/viewer.js": bundle,
                    "/map-viewer.js": bundle.parent / "map-viewer.js"}

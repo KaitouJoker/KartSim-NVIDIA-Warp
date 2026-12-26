@@ -31,7 +31,8 @@ def load_race(replay_path, node):
 def make_handler(resource_root, bundle, replay_path, node=None):
     raw = load_race(replay_path, node or shutil.which('node'))
     compressed = gzip.compress(raw, compresslevel=5)
-    resource_dirs = [resource_root / 'webclone' / 'site', resource_root / 'webclone' / 'KartSim-src' / 'mirror']
+    resource_dirs = [resource_root / 'webclone' / 'site', resource_root / 'webclone' / 'KartSim-src' / 'mirror',
+                     resource_root / 'webclone' / 'KartSim-src' / 'client', resource_root.parent / 'client']
     files = {'/': HERE / 'index.html', '/index.html': HERE / 'index.html',
              '/style.css': HERE / 'style.css', '/viewer.js': bundle}
     # Upstream source uses the release worker name; the installed build fingerprints it again.
