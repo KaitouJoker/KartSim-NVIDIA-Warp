@@ -592,7 +592,7 @@ export class RlEnv {
         prevUp,
         !!this.env.held.up,
         !!this.env.held.drift,
-        this.env.v.speedRaceMode?.kind === "grip",
+        this.env.speedGrade === 4 || this.env.v.speedRaceMode?.kind === "grip",
       )) {
         this.epLinks++;
       }
