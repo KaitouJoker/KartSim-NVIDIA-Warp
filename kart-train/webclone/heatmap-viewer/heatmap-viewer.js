@@ -21,7 +21,7 @@ import { processSections } from '../map-viewer/section-work.mjs';
 import { prepareViewerResources } from '../map-viewer/viewer-resources.mjs';
 import { replayTrackBase, conventionalTrackAsset } from '../race-viewer/track-asset.mjs';
 import { raceKartIdentity } from '../race-viewer/native-kart.js';
-import { updateVisibleWorldMatrices } from '@game/multiplayer/race-presenter-participants.ts';
+import { updateVisibleWorldMatrices } from '@game/resources/visible-world-matrices.ts';
 
 const TICK = 10000;
 const MAX_KART_GHOSTS = 5000;
