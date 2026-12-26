@@ -1,3 +1,4 @@
+import { drawAtlasUv } from "./atlas-slice";
 import { roomChatInputRect, syncRoomEmotionControl } from "./multiplayer-chat-controls";
 import { tr } from "../i18n/locale";
 import type { WindowFrame, WindowNode, WindowSprite } from "./multiplayer-window-assets";
@@ -213,10 +214,8 @@ export function drawMultiplayerWindowNode(
     if (node.name === "ImageButton")
       dependencies.paintImageButton(host.context, sprite, rect);
     else if (attribute(node, "uvRect") !== undefined) {
-      const [left, top, right, bottom] = dependencies.numbers(
-        attribute(node, "uvRect"), 4, "uvRect");
-      host.context.drawImage(sprite.image, left!, top!, right! - left!,
-        bottom! - top!, rect.x, rect.y, rect.width, rect.height);
+      const uv = dependencies.numbers(attribute(node, "uvRect"), 4, "uvRect");
+      drawAtlasUv(host.context, sprite.image, uv, rect);
     } else
       host.context.drawImage(sprite.image, rect.x, rect.y, rect.width, rect.height);
   }

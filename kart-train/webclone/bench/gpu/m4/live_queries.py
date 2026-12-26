@@ -31,6 +31,16 @@ SURFACE_CODES = {None: 0, "MR": 1, "HW": 2, "dirt": 3, "slip": 4, "bcharge": 5,
                  "점프": 6, "리셋": 7}
 
 
+def surface_code_from_tag(tag: str | None) -> int:
+    if tag is None:
+        return 0
+    if tag.startswith("MR"):
+        return 1
+    if tag.startswith("HW"):
+        return 2
+    return SURFACE_CODES.get(tag, 9)
+
+
 def _triangle_normal(a, b, c):
     ab = (b - a).astype(np.float32)
     ac = (c - a).astype(np.float32)
@@ -63,7 +73,7 @@ class Scene:
                         for t in tris["triangles"]]
         self.rail = [t[11] if len(t) > 11 and isinstance(t[11], str) else None
                      for t in tris["triangles"]]
-        self.code = np.asarray([SURFACE_CODES.get(tag, 9) for tag in self.surface],
+        self.code = np.asarray([surface_code_from_tag(tag) for tag in self.surface],
                                np.int32)
         self.factor = np.asarray([road_factor_from_tag(tag) for tag in self.surface],
                                  np.float32)

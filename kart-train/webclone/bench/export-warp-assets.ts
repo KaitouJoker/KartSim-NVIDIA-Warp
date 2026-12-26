@@ -16,6 +16,13 @@ const SURFACE_CODES: Record<string, number> = {
   MR: 1, HW: 2, dirt: 3, slip: 4, bcharge: 5, "점프": 6, "리셋": 7,
 };
 
+function surfaceCodeFromTag(tag: string | null): number {
+  if (!tag) return 0;
+  if (tag.startsWith("MR")) return 1;
+  if (tag.startsWith("HW")) return 2;
+  return SURFACE_CODES[tag] ?? 0;
+}
+
 function roadFactorFromTag(tag: string | null): number {
   if (!tag || tag.length !== 5 || tag.slice(0, 2) !== "DF" || tag[3] !== ".") return 1.0;
   const tens = tag.charCodeAt(2) - 48;
@@ -339,7 +346,7 @@ for (let i = 0; i < F; i++) {
   const rail = getAttr(t, "rail");
   surfaceCounts[surf ?? "<none>"] = (surfaceCounts[surf ?? "<none>"] ?? 0) + 1;
 
-  const sc = surf ? (SURFACE_CODES[surf] ?? 0) : 0;
+  const sc = surfaceCodeFromTag(surf);
   triSurfaceCode[i] = sc;
   if (sc === 1 || sc === 2) hasSpecial = true;
 
@@ -707,7 +714,7 @@ const officialStartTemplate = {
     auxiliaryDirection: vec3List(w.auxiliaryDirection),
     grounded: w.grounded ? 1 : 0,
     obstacleRayHit: w.obstacleRayHit ? 1 : 0,
-    surfaceCode: wSurfTag ? (SURFACE_CODES[wSurfTag] ?? 0) : 0,
+    surfaceCode: surfaceCodeFromTag(wSurfTag),
     roadFactor: roadFactorFromTag(wSurfTag),
     rail: w.railContactDescriptor ? 1 : 0,
     railId: wRailTag ? (railNameToId.get(wRailTag) ?? 1) : 0,
