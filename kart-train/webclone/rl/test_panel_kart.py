@@ -1,4 +1,5 @@
 """Regression tests for kart selection. Run with python webclone/rl/test_panel_kart.py."""
+import json
 import threading
 import tempfile
 import unittest
@@ -11,12 +12,15 @@ from unittest.mock import patch
 import newmap
 import panel
 
+_REAL_VEHICLE_PREVIEWS = panel.VEHICLE_PREVIEWS
+
 
 class KartImageHttpTest(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         (self.root / "1587.webp").write_bytes(b"native-kart-card")
         self.enterContext(patch.object(panel, "KART_IMG", self.root))
+        self.enterContext(patch.object(panel, "VEHICLE_PREVIEWS", self.root / "missing-previews"))
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), panel.Handler)
         self.base = f"http://127.0.0.1:{self.server.server_port}"
         self.enterContext(patch.object(panel, "OWN_ORIGINS", {self.base}))
@@ -37,6 +41,45 @@ class KartImageHttpTest(unittest.TestCase):
             with self.assertRaises(urllib.error.HTTPError) as caught:
                 urllib.request.urlopen(self.base + path, timeout=3)
             self.assertEqual(caught.exception.code, 404)
+
+    def test_vehicle_preview_fallback_for_tw_imports(self):
+        real_previews = _REAL_VEHICLE_PREVIEWS
+        real_kart_img = Path(panel.__file__).resolve().parent / "kart-img"
+        self.assertTrue(real_previews.is_dir(), f"VEHICLE_PREVIEWS missing: {real_previews}")
+        with patch.object(panel, "KART_IMG", real_kart_img), \
+                patch.object(panel, "VEHICLE_PREVIEWS", real_previews):
+            with urllib.request.urlopen(self.base + "/kart-img/51501.webp", timeout=3) as response:
+                data = response.read()
+                self.assertEqual(response.headers["Content-Type"], "image/webp")
+                self.assertEqual(data[:4], b"RIFF")
+                self.assertEqual(data[8:12], b"WEBP")
+                self.assertEqual(data, (real_previews / "27716e4432e0c84a7bf5660f.webp").read_bytes())
+
+            # All 102 TW imports resolve to real .webp files inside vehicle-previews.
+            tw_ids = [row["id"] for row in panel.karts() if 50000 <= row["id"] < 55000]
+            self.assertEqual(len(tw_ids), 102)
+            root = real_previews.resolve()
+            for kid in tw_ids:
+                resolved = panel.kart_image_path(f"{kid}.webp")
+                self.assertIsNotNone(resolved, f"missing icon for {kid}")
+                self.assertEqual(resolved.resolve().parent, root)
+                self.assertTrue(resolved.is_file())
+
+            # Existing CN icon still prefers KART_IMG over vehicle-previews.
+            self.assertEqual(panel.kart_image_path("1449.webp"), real_kart_img / "1449.webp")
+            # Unknown ID returns None / 404.
+            self.assertIsNone(panel.kart_image_path("999999.webp"))
+            with self.assertRaises(urllib.error.HTTPError) as caught:
+                urllib.request.urlopen(self.base + "/kart-img/999999.webp", timeout=3)
+            self.assertEqual(caught.exception.code, 404)
+
+        # Malicious traversal entry inside index.json is rejected.
+        bad_dir = self.root / "bad-previews"
+        bad_dir.mkdir()
+        (self.root / "secret.webp").write_bytes(b"secret")
+        (bad_dir / "index.json").write_text(json.dumps({"catalog:3:51501": "../secret.webp"}), encoding="utf-8")
+        with patch.object(panel, "VEHICLE_PREVIEWS", bad_dir):
+            self.assertIsNone(panel.kart_image_path("51501.webp"))
 
 
 class PanelKartTest(unittest.TestCase):

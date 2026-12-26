@@ -74,6 +74,7 @@ PORT = DEFAULT_PORT
 STARTED = time.time()
 TRACK_IMG = HERE / "track-img"  # unpacked xt_trackCard previews, served at /img/<track id>
 KART_IMG = HERE / "kart-img"  # native garage card renders, served at /kart-img/<kart id>.webp
+VEHICLE_PREVIEWS = HERE.parents[2] / "server-go" / "admin-ui" / "src" / "assets" / "vehicle-previews"
 KART_RARITY = config.API / "kart-rarity.json"  # itemTable uniqueLevel for kart name colors
 LIVE_PORT = config.LIVE_PORT  # unified offline driving page: manual / AI / trajectory playback
 WORKER_DASHBOARD_PORT = config.WORKER_DASHBOARD_PORT
@@ -2064,6 +2065,37 @@ def karts():
     return cached("karts", (stamp(catalog), stamp(newmap.CLIENT / "kart-profiles.json"), stamp(builds) if builds else None,
                             stamp(KART_RARITY) if KART_RARITY.is_file() else None,
                             tuple(stamp(p) for p in data_dir.glob("vehicle-physics-*.csv"))), read)
+
+
+def _vehicle_preview_index():
+    index_path = VEHICLE_PREVIEWS / "index.json"
+    if not index_path.is_file():
+        return {}
+
+    def read():
+        try:
+            data = json.loads(index_path.read_text("utf-8"))
+            return data if isinstance(data, dict) else {}
+        except (OSError, ValueError):
+            return {}
+    return cached(("vehicle_preview_index", str(VEHICLE_PREVIEWS)), stamp(index_path), read)
+
+
+def kart_image_path(name):
+    """Resolve /kart-img/<id>.webp from KART_IMG first, else admin-ui vehicle-previews."""
+    if not re.fullmatch(r"\d{1,6}\.webp", name):
+        return None
+    image = KART_IMG / name
+    if image.is_file():
+        return image
+    filename = _vehicle_preview_index().get(f"catalog:3:{name[:-5]}")
+    if not isinstance(filename, str) or not re.fullmatch(r"[A-Za-z0-9._-]+\.webp", filename):
+        return None
+    root = VEHICLE_PREVIEWS.resolve()
+    candidate = (root / filename).resolve()
+    if candidate.parent != root or not candidate.is_file():
+        return None
+    return candidate
 
 
 def race_tracks():
@@ -5511,12 +5543,9 @@ class Handler(BaseHTTPRequestHandler):
             elif url.path.startswith("/kart-img/"):
                 # Only a bare numeric kart id, so no path traversal.
                 name = url.path[len("/kart-img/"):].strip()
-                if re.fullmatch(r"\d{1,6}\.webp", name):
-                    image = KART_IMG / name
-                    if image.is_file():
-                        self.reply(200, image.read_bytes(), "image/webp")
-                    else:
-                        self.reply(404, b"", "image/webp")
+                image = kart_image_path(name)
+                if image is not None:
+                    self.reply(200, image.read_bytes(), "image/webp")
                 else:
                     self.reply(404, b"", "image/webp")
             else:
