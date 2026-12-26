@@ -1,5 +1,6 @@
 import type { AIRaceRequest } from "./ai-race";
 import type { DrivingInputEvent } from "../input/driving-input";
+import { registerBackquoteRestore } from "./ai-hud-chrome";
 
 const STYLE_ID = "kartsim-ai-telemetry-hud-style";
 const STORAGE_PREFS_KEY = "kartsim.ai.telemetryHudPrefs.v1";
@@ -145,13 +146,13 @@ interface HudPrefs {
 
 const HUD_CSS = `
 /* kart-train/webclone/race-viewer/style.css (임베드 모드) 동일 디자인 + 드래그·스케일·핀 고정 */
-.ai-key-hud, .ai-mechanic-hud, .ai-hud-pill {
+.ai-key-hud, .ai-mechanic-hud {
   font-family: Inter, "Pretendard", "Malgun Gothic", system-ui, sans-serif;
   box-sizing: border-box;
   user-select: none;
 }
 .ai-key-hud *, .ai-mechanic-hud * { box-sizing: border-box; }
-.ai-key-hud[hidden], .ai-mechanic-hud[hidden], .ai-hud-pill[hidden] { display: none !important; }
+.ai-key-hud[hidden], .ai-mechanic-hud[hidden] { display: none !important; }
 
 /* 좌측 하단 키 뷰어 HUD */
 .ai-key-hud {
@@ -355,18 +356,6 @@ const HUD_CSS = `
 .ai-mechanic-note-line { color: #b9c9cc; }
 .ai-mechanic-next-line { color: #819599; }
 .ai-mechanic-next-line.is-pulse { color: #ffd166; font-weight: 600; }
-
-/* HUD가 꺼져 있을 때 코너에 표시되는 개별 켜기 버튼 */
-.ai-hud-pill {
-  position: fixed; bottom: 12px; z-index: 41;
-  pointer-events: auto; cursor: pointer;
-  padding: 5px 10px; font-size: 11px; font-weight: 600;
-  color: #cfe0e3; background: #0a1218e8; border: 1px solid #ffffff2e; border-radius: 7px;
-  box-shadow: 0 4px 16px #0006; backdrop-filter: blur(5px);
-}
-.ai-hud-pill:hover { background: #17252b; border-color: #637e86; color: #ffffff; }
-.ai-hud-pill-left { left: 12px; }
-.ai-hud-pill-right { right: 12px; }
 `;
 
 function ensureStyles(): void {
@@ -559,7 +548,6 @@ function changeText(prevMask: number, nextMask: number): string {
 
 class AITelemetryHud {
   private readonly keyRoot: HTMLDivElement;
-  private readonly keyShowBtn: HTMLButtonElement;
   private readonly keyScaleBtn: HTMLButtonElement;
   private readonly keyPinBtn: HTMLButtonElement;
   private readonly keyComboEl: HTMLElement;
@@ -571,7 +559,6 @@ class AITelemetryHud {
   private readonly keyTrack: KeyTrack;
 
   private readonly mechRoot: HTMLDivElement;
-  private readonly mechShowBtn: HTMLButtonElement;
   private readonly mechScaleBtn: HTMLButtonElement;
   private readonly mechPinBtn: HTMLButtonElement;
   private readonly mechChips = new Map<MechanicChipKind, HTMLSpanElement>();
@@ -609,6 +596,7 @@ class AITelemetryHud {
   private lastActiveMask = 0;
   private disposed = false;
   private readonly onWindowResize: () => void;
+  private readonly unregisterBackquote: () => void;
 
   // Cached canvas dimensions & draw gating (avoid per-frame forced reflow and redundant redraws)
   private keyCanvasObserver: ResizeObserver | null = null;
@@ -726,12 +714,6 @@ class AITelemetryHud {
 
     this.keyRoot.append(keyHead, capsWrap, keyInfo, keyNextRow, keyRoll);
 
-    this.keyShowBtn = document.createElement("button");
-    this.keyShowBtn.type = "button";
-    this.keyShowBtn.className = "ai-hud-pill ai-hud-pill-left";
-    this.keyShowBtn.textContent = "키 뷰어 켜기";
-    this.keyShowBtn.addEventListener("click", () => this.setVisible("key", true));
-
     // 2. 우측 하단 메커니즘 HUD
     this.mechRoot = document.createElement("div");
     this.mechRoot.className = "ai-mechanic-hud";
@@ -837,13 +819,21 @@ class AITelemetryHud {
       notesBox,
     );
 
-    this.mechShowBtn = document.createElement("button");
-    this.mechShowBtn.type = "button";
-    this.mechShowBtn.className = "ai-hud-pill ai-hud-pill-right";
-    this.mechShowBtn.textContent = "메커니즘 켜기";
-    this.mechShowBtn.addEventListener("click", () => this.setVisible("mech", true));
+    container.append(this.keyRoot, this.mechRoot);
 
-    container.append(this.keyRoot, this.keyShowBtn, this.mechRoot, this.mechShowBtn);
+    this.unregisterBackquote = registerBackquoteRestore(() => {
+      if (this.disposed) return false;
+      let restored = false;
+      if (!this.prefs.key.visible) {
+        this.setVisible("key", true);
+        restored = true;
+      }
+      if (!this.prefs.mech.visible) {
+        this.setVisible("mech", true);
+        restored = true;
+      }
+      return restored;
+    });
 
     // 드래그 & 드롭 이동 (고정 시 차단) 및 더블클릭 기본 위치 복원
     this.enableDrag(this.keyRoot, "key");
@@ -1009,12 +999,10 @@ class AITelemetryHud {
   private applyPanelState(which: "key" | "mech"): void {
     const pref = this.prefs[which];
     const el = which === "key" ? this.keyRoot : this.mechRoot;
-    const showBtn = which === "key" ? this.keyShowBtn : this.mechShowBtn;
     const scaleBtn = which === "key" ? this.keyScaleBtn : this.mechScaleBtn;
     const pinBtn = which === "key" ? this.keyPinBtn : this.mechPinBtn;
 
     el.hidden = !pref.visible;
-    showBtn.hidden = pref.visible;
     el.style.setProperty("--hud-scale", String(pref.scale));
     scaleBtn.textContent = `${Math.round(pref.scale * 100)}%`;
 
@@ -1621,13 +1609,12 @@ class AITelemetryHud {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.unregisterBackquote();
     this.keyCanvasObserver?.disconnect();
     this.keyCanvasObserver = null;
     window.removeEventListener("resize", this.onWindowResize);
     this.keyRoot.remove();
-    this.keyShowBtn.remove();
     this.mechRoot.remove();
-    this.mechShowBtn.remove();
   }
 }
 

@@ -38,6 +38,7 @@ const SCALE_STEP = 0.1;
 
 let topZIndex = 42;
 const activePanels = new Set<FloatingHudPanel>();
+const restoreHandlers = new Set<() => boolean>();
 let backquoteListenerAttached = false;
 
 function isEditableTarget(target: EventTarget | null): boolean {
@@ -67,25 +68,45 @@ function onBackquote(e: KeyboardEvent): void {
       panel.setHidden(false);
     }
   }
+  for (const handler of restoreHandlers) {
+    if (handler()) {
+      hadHidden = true;
+    }
+  }
   if (hadHidden) {
     e.preventDefault();
   }
 }
 
-function registerActivePanel(panel: FloatingHudPanel): void {
-  activePanels.add(panel);
-  if (!backquoteListenerAttached && typeof window !== "undefined") {
+function syncBackquoteListener(): void {
+  if (typeof window === "undefined") return;
+  const shouldAttach = activePanels.size + restoreHandlers.size > 0;
+  if (shouldAttach && !backquoteListenerAttached) {
     window.addEventListener("keydown", onBackquote);
     backquoteListenerAttached = true;
+  } else if (!shouldAttach && backquoteListenerAttached) {
+    window.removeEventListener("keydown", onBackquote);
+    backquoteListenerAttached = false;
   }
+}
+
+export function registerBackquoteRestore(handler: () => boolean): () => void {
+  restoreHandlers.add(handler);
+  syncBackquoteListener();
+  return () => {
+    restoreHandlers.delete(handler);
+    syncBackquoteListener();
+  };
+}
+
+function registerActivePanel(panel: FloatingHudPanel): void {
+  activePanels.add(panel);
+  syncBackquoteListener();
 }
 
 function unregisterActivePanel(panel: FloatingHudPanel): void {
   activePanels.delete(panel);
-  if (activePanels.size === 0 && backquoteListenerAttached && typeof window !== "undefined") {
-    window.removeEventListener("keydown", onBackquote);
-    backquoteListenerAttached = false;
-  }
+  syncBackquoteListener();
 }
 
 const XHUD_CSS = `
