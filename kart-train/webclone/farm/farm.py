@@ -66,6 +66,7 @@ UPLOADS = {
 }
 RECORD_UPLOAD = re.compile(r"^records/[A-Za-z0-9_][A-Za-z0-9_.-]*\.(?:ksv|json)$")
 MAX_UPLOAD = 64 << 20
+STORED_SUFFIXES = (".pt", ".pth", ".ckpt", ".zip", ".gz", ".png", ".jpg", ".jpeg", ".webp", ".vizbin", ".ksv")
 ACTIVE = ("queued", "running", "stopping")
 LOOPBACK = ("127.0.0.1", "::1")
 # Temporary single-computer mode. Set KART_FARM_LOCAL_ONLY=0 only when the
@@ -498,6 +499,7 @@ class Hub:
     def __init__(self):
         STATE.mkdir(exist_ok=True)
         self.lock = threading.Lock()
+        self.pack_lock = threading.Lock()
         self.path = STATE / "hub.json"
         self.data = json.loads(self.path.read_text("utf-8")) if self.path.exists() else {"workers": {}, "jobs": {}}
         self.packed = (None, "", b"")
@@ -531,8 +533,7 @@ class Hub:
                     raise
                 time.sleep(0.02)
 
-    def package(self):
-        """(version, zip bytes) of farm/pack, rebuilt when a file changes."""
+    def _package_entries(self):
         entries = []
         if PACK.exists():
             for p in sorted(p for p in PACK.iterdir() if p.is_file()):
@@ -541,16 +542,52 @@ class Hub:
             if warp_dir.is_dir():
                 for p in sorted(p for p in warp_dir.iterdir() if p.is_file() and p.suffix == ".py"):
                     entries.append((f"warp_env/{p.name}", p))
-        stamp = [(arc, p.stat().st_mtime_ns, p.stat().st_size) for arc, p in entries]
-        if stamp != self.packed[0]:
-            buffer, digest = io.BytesIO(), hashlib.sha256()
-            with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
-                for arc, p in entries:
-                    content = p.read_bytes()
-                    digest.update(arc.encode() + b"\0" + content)
-                    archive.writestr(arc, content)
-            self.packed = (stamp, digest.hexdigest()[:16] if entries else "", buffer.getvalue())
-        return self.packed[1], self.packed[2]
+        return entries
+
+    @staticmethod
+    def _package_stamp(entries):
+        stamp = []
+        for arc, p in entries:
+            try:
+                st = p.stat()
+            except OSError:
+                continue
+            stamp.append((arc, st.st_mtime_ns, st.st_size))
+        return stamp
+
+    @staticmethod
+    def _stamp_version(stamp):
+        if not stamp:
+            return ""
+        digest = hashlib.sha256()
+        for arc, mtime_ns, size in stamp:
+            digest.update(f"{arc}\0{mtime_ns}\0{size}\n".encode())
+        return digest.hexdigest()[:16]
+
+    def package_version(self):
+        """Lightweight version string of farm/pack from file stats only (safe under hub.lock)."""
+        return self._stamp_version(self._package_stamp(self._package_entries()))
+
+    def package(self):
+        """(version, zip bytes) of farm/pack, rebuilt under pack_lock without holding hub.lock."""
+        with self.pack_lock:
+            entries = self._package_entries()
+            stamp = self._package_stamp(entries)
+            if stamp != self.packed[0]:
+                present = {arc for arc, _, _ in stamp}
+                buffer = io.BytesIO()
+                with zipfile.ZipFile(buffer, "w") as archive:
+                    for arc, p in entries:
+                        if arc not in present:
+                            continue
+                        try:
+                            content = p.read_bytes()
+                        except OSError:
+                            continue
+                        compress = zipfile.ZIP_STORED if arc.lower().endswith(STORED_SUFFIXES) else zipfile.ZIP_DEFLATED
+                        archive.writestr(arc, content, compress_type=compress)
+                self.packed = (stamp, self._stamp_version(stamp), buffer.getvalue())
+            return self.packed[1], self.packed[2]
 
     def worker(self, name, key):
         """The approved worker record for these credentials, else None."""
@@ -698,10 +735,11 @@ class Hub:
             assigned.append({"name": job_name, "args": jobs[job_name]["args"], "reserve_percent": 0})
         extend_hours = {n: mine[n]["extended_hours"] for n in active
                         if mine[n]["status"] == "running" and mine[n].get("extended_hours") is not None}
-        reply = ({"package": self.package()[0], "jobs": assigned, "stop": stop, "slots": count,
+        pack_version = self.package_version()
+        reply = ({"package": pack_version, "jobs": assigned, "stop": stop, "slots": count,
                   "resource_wait": record.get("resource_wait", ""), "load_profiles": profiles,
                   "extend_hours": extend_hours}
-                 if multiple else {"package": self.package()[0], "job": assigned[0] if assigned else None,
+                 if multiple else {"package": pack_version, "job": assigned[0] if assigned else None,
                                    "stop": bool(stop), "extend_hours": extend_hours})
         if self.stopping and name == socket.gethostname():
             reply["shutdown"] = True
@@ -957,8 +995,11 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, (HERE.parent / "diagnostics.py").read_bytes(), "text/plain; charset=utf-8")
         if url.path == "/package":
             with hub.lock:
-                allowed, data = hub.worker(*self.credentials()), hub.package()[1]
-            return self.reply(200, data, "application/zip") if allowed else self.reply(403, {"error": "not approved"})
+                allowed = hub.worker(*self.credentials())
+            if not allowed:
+                return self.reply(403, {"error": "not approved"})
+            data = hub.package()[1]
+            return self.reply(200, data, "application/zip")
         self.reply(404, {"error": "not found"})
 
     def do_POST(self):
@@ -1077,7 +1118,11 @@ def ask(body):
     try:
         with urllib.request.urlopen(request, timeout=10) as response:
             answer = json.loads(response.read())
+    except TimeoutError as error:
+        raise SystemExit(f"the hub is busy or request timed out (port {PORT}): {error}")
     except OSError as error:
+        if isinstance(getattr(error, "reason", None), TimeoutError):
+            raise SystemExit(f"the hub is busy or request timed out (port {PORT}): {error}")
         raise SystemExit(f"the hub is not running on this computer (python farm.py serve): {error}")
     if "error" in answer:
         raise SystemExit("ERROR " + answer["error"])
