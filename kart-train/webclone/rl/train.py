@@ -1051,6 +1051,12 @@ def main():
                     help="metres of progress credited when a mini-boost starts (0 = off)")
     ap.add_argument("--low-speed-exceed-reward", type=float, default=0.0,
                     help="metres of progress per km/h gained above 8 km/h in the 0.4 s after a successful exceed start (gain capped at 80 km/h); at most once per second (0 = off)")
+    ap.add_argument("--link-reward", type=float, default=0.0,
+                    help="metres of progress credited for link-drift transitions on unified backbones (0 = off)")
+    ap.add_argument("--link-reward-anneal", action="store_true",
+                    help="linearly anneal --link-reward down to 0 over the run (unified backbones)")
+    ap.add_argument("--link-min-kmh", type=float, default=180.0,
+                    help="minimum speed in km/h required for link-drift reward (default: 180.0, unified backbones)")
     ap.add_argument("--flying-start", action="store_true",
                     help="practice starts begin mid-race: moving, with some gauge and boosters in stock")
     ap.add_argument("--wall-penalty", type=float, default=0.4,
@@ -1237,6 +1243,13 @@ def main():
     # option so resume/race can inherit the checkpoint's observation layout.
     if args.finish_aware and "--finish-aware" not in sys.argv and "--no-finish-aware" not in sys.argv:
         args.finish_aware = None
+
+    if args.link_reward < 0.0:
+        ap.error(f"--link-reward must be >= 0.0 (got {args.link_reward})")
+    if args.link_min_kmh < 0.0:
+        ap.error(f"--link-min-kmh must be >= 0.0 (got {args.link_min_kmh})")
+    if args.link_reward > 0.0 or args.link_reward_anneal:
+        ap.error("--link-reward / --link-reward-anneal requires the unified backend (e.g. --arch resmlp_96_link or --train-mode base/lora)")
 
     if args.resume_last and not args.resume:
         ap.error("--resume-last requires --resume")
