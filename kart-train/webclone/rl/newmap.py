@@ -475,7 +475,7 @@ def existing_job_names(used=None):
     return names
 
 
-def submit(machine, base, args):
+def submit(machine, base, args, after=None, after_which="best"):
     # Persist the new-run default in the job, so queued work has a reviewable mode.
     if not any(flag in args for flag in ("--resume", "--finish-aware", "--no-finish-aware")):
         args = [*args, "--finish-aware"]
@@ -483,7 +483,14 @@ def submit(machine, base, args):
     max_len = getattr(farm, "MAX_NAME_LEN", 128)
     candidates = (_fit_job_name(base, suffix, max_len) for suffix in ("", *(f"-{n}" for n in range(2, 1000))))
     job = next(name for name in candidates if name not in used)
-    farm.ask({"cmd": "submit", "worker": machine, "job": job, "args": args})
+    payload = {"cmd": "submit", "worker": machine, "job": job, "args": args}
+    after = str(after or "").strip() or None
+    if after:
+        if after_which not in ("best", "last"):
+            raise SystemExit("--after-which 값은 best 또는 last여야 합니다.")
+        payload["after"] = after
+        payload["after_which"] = after_which
+    farm.ask(payload)
     return job
 
 
@@ -644,7 +651,7 @@ def cmd_drill(key, machine, section, hours, local, flying=False, entropy=None, k
 
 def cmd_custom(key, machine, hours, local, kart=0, start=None, settings=None, switches=(), tag="", queue=False, dry_run=False,
                repeat=frequency.DEFAULT_REPEAT, race=race_options.DEFAULT, ksv_reference=None, critic_loss="mse",
-               arch="", min_repress_ticks=None, critic_popart_reset="auto"):
+               arch="", min_repress_ticks=None, critic_popart_reset="auto", after=None, after_which="best"):
     """自己配的一次训练：从哪起步、练多久、KNOBS 和 SWITCHES 里的设置都自己定，没给的和标准两步一样。
 
     With nothing set it submits exactly what start (no `start`) or next (a `start`) would, under another job name.
@@ -652,6 +659,10 @@ def cmd_custom(key, machine, hours, local, kart=0, start=None, settings=None, sw
     row = find_map(key)
     data, settings = hub(), dict(settings or {})
     labels = {name: label for name, label, *_ in KNOBS}
+    after = str(after or "").strip() or None
+    after_which = str(after_which or "best").strip() or "best"
+    if after and after_which not in ("best", "last"):
+        raise SystemExit("--after-which 값은 best 또는 last여야 합니다.")
     if tag and not TAG.fullmatch(tag):
         raise SystemExit("--tag 는 영문자로 시작하는 영문자·숫자 조합으로 최대 16자여야 합니다(예: wsp2).")
     for name, label, _, _, low, high, _ in KNOBS:
@@ -663,10 +674,14 @@ def cmd_custom(key, machine, hours, local, kart=0, start=None, settings=None, sw
     for name, label, _, only in SWITCHES:
         if name in switches and only and only.lower() != base_track.lower():
             raise SystemExit(f"{label}({name}) 옵션은 {only} 트랙에서만 사용할 수 있습니다.")
-    source, which, model = model_of(start, row["track"], kart, data, repeat=repeat, race=race) if start else (None, None, None)
+    if after:
+        source, which, model = None, None, None
+        queue = True
+    else:
+        source, which, model = model_of(start, row["track"], kart, data, repeat=repeat, race=race) if start else (None, None, None)
     size = free_machine(machine, local, queue)
     waiting = [name for name, entry in data["jobs"].items() if entry["worker"] == machine and entry["status"] in farm.ACTIVE]
-    settings.setdefault("--gauge-reward", standard("--gauge-reward", bool(source)))
+    settings.setdefault("--gauge-reward", standard("--gauge-reward", bool(source or after)))
     ksv_weights = (settings.get("--ksv-time-reward", 0) or 0) + (settings.get("--ksv-route-reward", 0) or 0)
     if ksv_weights > 0 and not ksv_reference:
         raise SystemExit("KSV 속도 보상 또는 경로 보상이 0보다 크지만 --ksv-reference 참고 파일이 지정되지 않았습니다.")
@@ -738,11 +753,13 @@ def cmd_custom(key, machine, hours, local, kart=0, start=None, settings=None, sw
         print(f"RESULT 드라이런 결과이며 실제 배포되지 않았습니다. {machine}에 배포될 작업(이름 {base}, 중복 시 번호 추가): {' '.join(args)}")
         return
     farm.pack([row["track"]])
-    if source:
+    if source and not after:
         shutil.copyfile(model, farm.PACK / args[args.index("--init") + 1])
-    job = submit(machine, base, args)
+    job = submit(machine, base, args, after=after, after_which=after_which)
     seconds = best_seconds(source) if source and which == "best" else None
-    origin = ("처음부터 시작" if not source else f"{source}의 " + ("마지막 모델" if which == "last" else "최고 기록 모델")
+    origin = (f"{after} 완료 후 " + ("마지막 모델" if after_which == "last" else "최고 기록 모델") + "에서 시작 예정"
+              if after else "처음부터 시작" if not source
+              else f"{source}의 " + ("마지막 모델" if which == "last" else "최고 기록 모델")
               + (f"({seconds:.2f}초)" if seconds is not None else "") + "에서 시작")
     print(f"RESULT {machine}에 배포됨: 작업 {job} ({row['name']}, 커스텀, {hours:g}시간), {origin}."
           + (f" 기본 설정과의 차이: {', '.join(changed)}." if changed else " 기본 설정과 동일합니다.")
@@ -1328,7 +1345,7 @@ def main():
         if borrow_kart is not None:
             raise SystemExit("custom 에서는 다른 카트의 모델을 빌려올 수 없습니다. 다른 카트의 주행 라인을 빌려오려면 next 에 --borrow-kart 를 사용하세요.")
         kinds = {name: kind for name, _, kind, *_ in KNOBS}
-        settings, switches, parts, chosen, words = {}, [], [], {"--from": None, "--tag": "", "--ksv-reference": None, "--critic-loss": "mse", "--critic-popart-reset": "auto", "--arch": "", "--min-repress-ticks": None}, iter(rest)
+        settings, switches, parts, chosen, words = {}, [], [], {"--from": None, "--after": None, "--after-which": "best", "--tag": "", "--ksv-reference": None, "--critic-loss": "mse", "--critic-popart-reset": "auto", "--arch": "", "--min-repress-ticks": None}, iter(rest)
         for word in words:
             if word in kinds or word in chosen:
                 value = next(words, None)
@@ -1362,10 +1379,13 @@ def main():
                 raise SystemExit("--min-repress-ticks 뒤에 0~60 사이의 정수를 지정해야 합니다.")
             if not 0 <= mrt_val <= 60:
                 raise SystemExit("--min-repress-ticks 값은 0~60 범위여야 합니다.")
+        if chosen["--after-which"] not in ("best", "last"):
+            raise SystemExit("--after-which 값은 best 또는 last여야 합니다.")
         cmd_custom(parts[0], parts[1], float(parts[2]) if len(parts) == 3 else 1.0, local, kart, chosen["--from"], settings, switches,
                    chosen["--tag"], "--queue" in flags, "--dry-run" in flags, repeat, race, chosen["--ksv-reference"],
                    critic_loss=chosen["--critic-loss"], arch=str(chosen["--arch"] or "").strip(), min_repress_ticks=mrt_val,
-                   critic_popart_reset=chosen["--critic-popart-reset"])
+                   critic_popart_reset=chosen["--critic-popart-reset"],
+                   after=chosen["--after"], after_which=chosen["--after-which"])
     elif command in HOURS and len(rest) in (2, 3):
         if borrow_kart == kart and not race_options.build_of(race):
             raise SystemExit("자기 자신에게 빌려올 수는 없습니다. --borrow-kart 에는 다른 카트 번호를 입력하세요.")

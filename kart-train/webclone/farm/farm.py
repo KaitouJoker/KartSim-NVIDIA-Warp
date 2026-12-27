@@ -38,6 +38,7 @@ import sys
 import threading
 import time
 import urllib.request
+import uuid
 import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -68,6 +69,24 @@ RECORD_UPLOAD = re.compile(r"^records/[A-Za-z0-9_][A-Za-z0-9_.-]*\.(?:ksv|json)$
 MAX_UPLOAD = 64 << 20
 STORED_SUFFIXES = (".pt", ".pth", ".ckpt", ".zip", ".gz", ".png", ".jpg", ".jpeg", ".webp", ".vizbin", ".ksv")
 ACTIVE = ("queued", "running", "stopping")
+_DEP_FAIL_LABELS = {"failed": "실패", "stopped": "중지", "killed": "강제 종료"}
+
+
+def _replace_init_arg(args, init_name):
+    """Remove any existing --init option(s) and append --init <init_name>."""
+    result = []
+    idx = 0
+    while idx < len(args):
+        arg = args[idx]
+        if arg == "--init":
+            idx += 2
+        elif isinstance(arg, str) and arg.startswith("--init="):
+            idx += 1
+        else:
+            result.append(arg)
+            idx += 1
+    result.extend(("--init", init_name))
+    return result
 LOOPBACK = ("127.0.0.1", "::1")
 # Temporary single-computer mode. Set KART_FARM_LOCAL_ONLY=0 only when the
 # distributed worker path is intentionally being brought back.
@@ -564,6 +583,22 @@ class Hub:
             digest.update(f"{arc}\0{mtime_ns}\0{size}\n".encode())
         return digest.hexdigest()[:16]
 
+    def _stage_dependency_checkpoint(self, job_name, ckpt, fname):
+        """Atomically stage a parent checkpoint into PACK without exposing partial writes."""
+        PACK.mkdir(parents=True, exist_ok=True)
+        tmp = PACK.parent / f".stage-{job_name}-{uuid.uuid4().hex[:8]}.pt"
+        try:
+            shutil.copyfile(ckpt, tmp)
+            with self.pack_lock:
+                os.replace(tmp, PACK / fname)
+        except Exception:
+            try:
+                if tmp.exists():
+                    tmp.unlink()
+            except OSError:
+                pass
+            raise
+
     def package_version(self):
         """Lightweight version string of farm/pack from file stats only (safe under hub.lock)."""
         return self._stamp_version(self._package_stamp(self._package_entries()))
@@ -664,9 +699,78 @@ class Hub:
         if isinstance(runtime, dict) and runtime:
             record["python_runtime"] = {key: str(runtime.get(key, ""))[:500]
                                         for key in ("python", "torch", "device", "gpu")}
+        now = time.time()
+
+        def _cascade_failures():
+            while True:
+                flipped = False
+                for dep_job_name, dep_job in jobs.items():
+                    dep = dep_job.get("after")
+                    if dep_job.get("status") != "queued" or not dep:
+                        continue
+                    parent = jobs.get(dep)
+                    if parent is None:
+                        state_text = "없음"
+                    elif parent.get("status") in _DEP_FAIL_LABELS:
+                        state_text = _DEP_FAIL_LABELS[parent["status"]]
+                    else:
+                        continue
+                    dep_job["status"] = "failed"
+                    dep_job["ended"] = now
+                    dep_job["error"] = f"선행 작업 {dep} {state_text}"
+                    flipped = True
+                if not flipped:
+                    break
+
+        _cascade_failures()
         start_count = max(0, count - len(active))
+        can_start = not (body.get("draining") or python_wait or python_pending or self.stopping)
+        max_start = start_count if can_start else 0
         queued = sorted((job["submitted"], job_name) for job_name, job in mine.items() if job["status"] == "queued")
-        starting = queued[:0 if body.get("draining") or python_wait or python_pending or self.stopping else start_count]
+        starting = []
+        for submitted, job_name in queued:
+            if len(starting) >= max_start:
+                break
+            job = jobs[job_name]
+            if job.get("status") != "queued":
+                continue
+            dep = job.get("after")
+            if not dep:
+                starting.append((submitted, job_name))
+                continue
+            parent = jobs.get(dep)
+            if parent is None or parent.get("status") in _DEP_FAIL_LABELS:
+                _cascade_failures()
+                continue
+            if parent.get("status") in ACTIVE:
+                continue
+            if parent.get("status") != "done":
+                job["status"] = "failed"
+                job["ended"] = now
+                job["error"] = f"선행 작업 {dep} 상태 이상 ({parent.get('status')})"
+                _cascade_failures()
+                continue
+            which = job.get("after_which") or "best"
+            ckpt = model_store.weight_path(dep, f"{which}.pt", job=parent, runs_dir=RUNS)
+            if ckpt is None or not Path(ckpt).is_file():
+                job["status"] = "failed"
+                job["ended"] = now
+                job["error"] = f"선행 작업 {dep}의 {which}.pt 파일을 찾을 수 없습니다."
+                _cascade_failures()
+                continue
+            fname = f"{dep}{'-last' if which == 'last' else ''}.pt"
+            try:
+                self._stage_dependency_checkpoint(job_name, ckpt, fname)
+            except OSError as exc:
+                job["status"] = "failed"
+                job["ended"] = now
+                job["error"] = f"선행 작업 {dep}의 {which}.pt 스테이징 실패: {exc}"
+                _cascade_failures()
+                continue
+            job["args"] = _replace_init_arg(job.get("args", []), fname)
+            job.pop("after_pending", None)
+            job["after_resolved"] = True
+            starting.append((submitted, job_name))
         gpu_prof = load_gpu_profile(record, precision="fp32")
         gpu_prof_bf16 = load_gpu_profile(record, precision="bf16")
         _arch_prof_cache = {}
@@ -854,13 +958,49 @@ class Hub:
                 return {"error": "외부 학습 PC 기능이 비활성화되어 있어 로컬 워커에만 작업을 배정할 수 있습니다."}
             if not NAME.match(job or "") or job in jobs:
                 return {"error": f"job name {job} is invalid or already used"}
+            raw_after = body.get("after")
+            after = ""
+            after_which = None
+            if raw_after is not None and raw_after != "":
+                if not isinstance(raw_after, str):
+                    return {"error": "after must be a job name string"}
+                after = raw_after.strip()
+                if not after:
+                    return {"error": "after must be a valid job name"}
+                if after == job:
+                    return {"error": f"job {job} cannot depend on itself"}
+                if after not in jobs:
+                    return {"error": f"dependency job {after} not found"}
+                seen = {job}
+                cursor = after
+                while isinstance(cursor, str) and cursor:
+                    if cursor in seen:
+                        return {"error": f"dependency cycle detected involving {cursor}"}
+                    seen.add(cursor)
+                    parent_rec = jobs.get(cursor)
+                    cursor = parent_rec.get("after") if isinstance(parent_rec, dict) else None
+                parent = jobs[after]
+                if parent.get("status") in _DEP_FAIL_LABELS:
+                    return {"error": f"dependency {after} already {parent['status']}"}
+                raw_which = body.get("after_which", "best")
+                if raw_which is None:
+                    raw_which = "best"
+                if not isinstance(raw_which, str) or raw_which not in ("best", "last"):
+                    return {"error": "after_which must be best or last"}
+                after_which = raw_which
+            elif body.get("after_which") not in (None, "", "best", "last"):
+                return {"error": "after_which must be best or last"}
             args = [str(a) for a in body.get("args", [])]
             # Explicit job options (including benchmarks) override the machine defaults.
             for key, value in training_profile(workers[worker]).items():
                 flag = "--" + key.replace("_", "-")
                 if not any(arg == flag or arg.startswith(flag + "=") for arg in args):
                     args += [flag, str(value)]
-            jobs[job] = {"worker": worker, "args": args, "status": "queued", "submitted": now}
+            job_rec = {"worker": worker, "args": args, "status": "queued", "submitted": now}
+            if after:
+                job_rec["after"] = after
+                job_rec["after_which"] = after_which
+            jobs[job] = job_rec
             self.save()
             self.wake_workers()
             return {"lines": [f"queued {job} on {worker}"]}

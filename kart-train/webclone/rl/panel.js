@@ -1029,6 +1029,42 @@ function ensureCustomPhaseInit() {
   }
 }
 
+function workerSlotsSelectHTML(machine) {
+  const slots = Math.min(4, Math.max(1, Number(machine.slots) || 1));
+  const disabled = !machine.approved || !machine.online;
+  return `<select class="workerSlotsSelect" data-act="worker-slots" data-machine="${esc(machine.name)}" data-prev-slots="${slots}" aria-label="${esc(machine.name)} 동시 작업 수" title="동시 실행 가능한 최대 작업 수 (1~4개)" style="width:auto;min-width:0;padding:2px 6px;font-size:12px" ${disabled ? "disabled" : ""}>${[1, 2, 3, 4].map(n => `<option value="${n}" ${n === slots ? "selected" : ""}>동시 ${n}개</option>`).join("")}</select>`;
+}
+
+async function changeWorkerSlots(selectEl) {
+  const machine = selectEl.dataset.machine;
+  const slots = Number(selectEl.value);
+  const prev = selectEl.dataset.prevSlots || String(slots);
+  if (!machine || !Number.isInteger(slots) || slots < 1 || slots > 4) {
+    selectEl.value = prev;
+    return;
+  }
+  selectEl.disabled = true;
+  try {
+    const result = await postJsonResult("/api/do", { action: "worker-slots", machine, slots });
+    const text = (result.text || result.error || "").trim();
+    if (!result.ok) {
+      selectEl.value = prev;
+      note(false, text || "동시 작업 수 변경에 실패했습니다.");
+      return;
+    }
+    const nextSlots = String(result.slots ?? slots);
+    selectEl.dataset.prevSlots = nextSlots;
+    selectEl.value = nextSlots;
+    note(true, text || `${machine} 동시 작업 수를 ${nextSlots}개로 변경했습니다.`);
+    await refresh();
+  } catch (error) {
+    selectEl.value = prev;
+    note(false, "패널 프로그램 응답 없음: " + error.message);
+  } finally {
+    selectEl.disabled = false;
+  }
+}
+
 function renderTrain() {
   const o = S.o, d = S.d, hasModel = d.jobs.some(job => jobAtSelection(job) && job.model && job.best != null);
   const machines = panelMachines(o);
@@ -1047,7 +1083,7 @@ function renderTrain() {
       <div class="machineActions"><div><span>자동 부하 분산</span><span class="dim">${esc(m.loadBalance || (m.adaptive ? "단일 작업 시 전체 리소스 사용, 다중 작업 시 공유" : "워커 재시작 후 동적 조절 활성화"))}</span></div>
         <button class="small monitorOpen" data-open="worker-monitor" data-name="${esc(m.name)}" ${!m.online ? 'disabled title="PC 오프라인"' : workerMonitorUrl(m) ? `title="${esc(workerMonitorUrl(m))}"` : 'disabled title="PC IP 미확인"'}>모니터링 열기</button></div>
       ${ready ? `<div class="machineSlots" role="img" aria-label="훈련 슬롯 ${slots}개 중 ${running}개 사용, ${freeSlots(m)}개 여유">${Array.from({ length: slots }, (_, index) => `<i class="machineSlot ${index < running ? "busy" : ""}" title="${index < running ? "훈련 중" : "여유 슬롯"}"></i>`).join("")}</div>
-        <div class="machineSummary"><span><strong>${running}/${slots}</strong> 훈련 중</span><span class="free">여유 ${freeSlots(m)}</span>${m.queued ? `<span>대기 ${m.queued}</span>` : ""}</div>` : ""}
+        <div class="machineSummary"><span><strong>${running}/${slots}</strong> 훈련 중</span><span class="free">여유 ${freeSlots(m)}</span>${m.queued ? `<span>대기 ${m.queued}</span>` : ""}${workerSlotsSelectHTML(m)}</div>` : `<div class="machineSummary">${workerSlotsSelectHTML(m)}</div>`}
       ${jobs.length ? `<details data-machine-details="${esc(m.name)}"><summary>작업 ${jobs.length}개 보기</summary>${jobs.map(j => `<span class="machineJob" title="${esc(j.name)} · ${esc(kartLabel(j.kart))}">${j.status === "queued" ? "대기 · " : "● "}${esc(j.name)}</span>`).join("")}</details>` : ""}
       ${m.resourceWait ? `<span class="dim">${esc(m.resourceWait)}</span>` : ""}
       ${m.approved ? `<button class="small" data-act="worker-environment" data-name="${esc(m.name)}" ${!m.online || !m.environmentManage || environmentBusy ? "disabled" : ""} title="${m.environmentManage ? 'CUDA 또는 CPU 환경을 자동 선택합니다. 진행 중인 훈련이 있으면 종료 후 실행됩니다' : '프로젝트 업데이트 및 백그라운드 서비스 재시작 후 여기서 환경을 준비할 수 있습니다'}">${m.environmentPending ? "설치 대기" : m.environmentState === "preparing" ? "환경 준비 중…" : m.environmentState === "failed" ? "환경 설치 재시도" : "훈련 환경 설치/검사"}</button>${!m.environmentManage ? '<span class="dim">워커 버전이 오래되었습니다. 업데이트 후 백그라운드 서비스를 재시작하세요</span>' : ""}` : ""}</div>`;
@@ -1114,13 +1150,65 @@ function renderTrain() {
 }
 
 // ---- 고급 훈련 설정 ----
-// [value, label] of every model of this map and kart a run can start from, the fastest job first.
-function customStarts() {
-  return [...S.d.jobs].filter(job => jobAtSelection(job))
+const isChainedStart = value => {
+  const s = String(value || "");
+  return s === "__prev_best__" || s === "__prev_last__" || s.startsWith("after:");
+};
+function parseChainedStart(value) {
+  const s = String(value || "");
+  if (s === "__prev_best__" || s === "__prev_last__") {
+    return { kind: "prev", start: s, after: null, afterWhich: s === "__prev_last__" ? "last" : "best" };
+  }
+  if (s.startsWith("after:")) {
+    const rest = s.slice("after:".length);
+    const sep = rest.lastIndexOf(":");
+    if (sep > 0) {
+      const suffix = rest.slice(sep + 1);
+      if (suffix === "best" || suffix === "last") {
+        return { kind: "after", start: "", after: rest.slice(0, sep), afterWhich: suffix };
+      }
+    }
+    return { kind: "after", start: "", after: rest, afterWhich: "best" };
+  }
+  return null;
+}
+function customModelStarts() {
+  return [...(S.d?.jobs || [])].filter(job => jobAtSelection(job))
     .sort((a, b) => (a.best ?? 1e9) - (b.best ?? 1e9)).flatMap(job => [
     job.model && job.imported ? [job.name, `가져옴 · ${job.imported.filename} (파일명 기록, 미검증)`] :
     job.model && job.best != null ? [job.name, `${job.name} · 최고 기록 ${sec(job.best)}초`] : null,
     job.last ? [job.name + ":last", job.imported ? `가져옴 · ${job.imported.filename} (마지막 모델, 미검증)` : `${job.name} · 마지막 네트워크`] : null]).filter(Boolean);
+}
+function customChainedJobs() {
+  const byName = new Map();
+  for (const job of [...(S.d?.jobs || []), ...(S.o?.activeJobs || [])]) {
+    if (!job || !job.name) continue;
+    byName.set(job.name, job);
+  }
+  return [...byName.values()]
+    .filter(job => (job.status === "queued" || job.status === "running" || job.status === "stopping")
+      && job.trainMode !== "base"
+      && (job.map == null || job.map === S.track)
+      && (job.kart == null || Number(job.kart) === Number(S.kart))
+      && jobAtSelection(job))
+    .sort((a, b) => (Number(b.submitted) || jobStart(b)) - (Number(a.submitted) || jobStart(a))
+      || String(b.name).localeCompare(String(a.name)));
+}
+function customChainedStarts() {
+  const jobs = customChainedJobs();
+  if (!jobs.length) return [];
+  return [
+    ["__prev_best__", "[이전 큐 작업의 best 모델로 계속]"],
+    ["__prev_last__", "[이전 큐 작업의 last 모델로 계속]"],
+    ...jobs.flatMap(job => [
+      [`after:${job.name}:best`, `${job.name} · 완료 후 best 모델로 계속`],
+      [`after:${job.name}:last`, `${job.name} · 완료 후 last 모델로 계속`],
+    ]),
+  ];
+}
+// [value, label] of every model or chained active/queued job of this map and kart a run can start from.
+function customStarts() {
+  return [...customModelStarts(), ...customChainedStarts()];
 }
 
 async function importModel(file) {
@@ -1153,7 +1241,7 @@ async function importModel(file) {
 }
 const customMachines = () => panelMachines(S.o).filter(m => m.approved && m.online);
 // The value the standard steps give a setting: only the gauge reward depends on where the run starts.
-const customStandard = knob => knob.name === "--gauge-reward" ? (S.custom.start ? 0 : S.d.gauge) : knob.standard;
+const customStandard = knob => knob.name === "--gauge-reward" ? (isChainedStart(S.custom.start) || S.custom.start ? 0 : S.d.gauge) : knob.standard;
 const customValue = knob => { const text = S.custom.values[knob.name]; return text == null || text === "" ? null : Number(text); };
 const isPopartLossNow = () => (typeof taskCriticLossNow === "function" ? taskCriticLossNow() : "mse") === "hl_gauss_popart";
 const isPopartManagedKnob = knob => isPopartLossNow() && (knob.name === "--critic-vmin" || knob.name === "--critic-vmax");
@@ -1525,9 +1613,9 @@ function choosePosition(id) {
 
 function renderCustom() {
   ensureCustomPhaseInit();
-  const d = S.d, c = S.custom, starts = customStarts(), machines = customMachines();
+  const d = S.d, c = S.custom, modelStarts = customModelStarts(), chainedStarts = customChainedStarts(), starts = [...modelStarts, ...chainedStarts], machines = customMachines();
   if (d.outdated) return put("custom", `<h2>고급 훈련 설정</h2><p class="warnText" style="margin-top:8px">업데이트 이전에 실행된 패널 프로그램입니다. 콘솔 창을 닫고 start.bat을 다시 실행해야 이 영역과 작업 표의 새 버튼을 사용할 수 있습니다 (진행 중인 훈련에는 영향 없음).</p>`);
-  if (c.start === undefined || (c.start && !starts.some(([value]) => value === c.start))) c.start = starts.length ? starts[0][0] : "";
+  if (c.start === undefined || (c.start && !starts.some(([value]) => value === c.start))) c.start = modelStarts.length ? modelStarts[0][0] : "";
   if (!machines.some(m => m.name === c.machine)) c.machine = (machines.find(m => freeSlots(m) > 0) || machines[0] || {}).name || null;
   const machineOptions = machines.map(m => `<option value="${esc(m.name)}" ${m.name === c.machine ? "selected" : ""}>${esc(workerAddress(m) || "로컬")} · ${esc(m.name)} · ${freeSlots(m) > 0 ? `여유 슬롯 ${freeSlots(m)}개` : "슬롯 가득 참, 새 작업 대기열 등록"}</option>`).join("") || `<option value="">로컬 워커 오프라인</option>`;
   const popartActive = isPopartLossNow();
@@ -1551,8 +1639,9 @@ function renderCustom() {
     <p class="dim">위 두 버튼은 고정 방식입니다. 여기서는 시작점, 훈련 시간, 보상 설정을 직접 지정할 수 있습니다. 랜덤 시드를 제외한 빈 칸은 기본값이 적용되며, 시드를 비워두면 실행마다 자동 랜덤, 정수를 입력하면 재현 가능합니다. 특정 항목의 효과를 검증하려면 해당 항목만 바꾼 작업과 기본 대조 작업을 함께 실행해 "최근 ${d.recent}회 중앙값"을 비교하세요. 최고 기록만 비교하면 운에 따른 편차가 클 수 있습니다.</p>
     <div class="fields">
       <div class="field"><div class="fieldHead"><label for="customStart"><b>이어서 훈련할 모델</b></label><button class="small" data-act="custom-refresh" aria-label="모델 목록 새로고침" ${S.listsRefreshing ? "disabled" : ""}>${S.listsRefreshing ? "새로고침 중…" : "새로고침"}</button></div><select id="customStart"><option value="" ${c.start === "" ? "selected" : ""}>처음부터 시작 (1단계와 동일)</option>
-        ${starts.map(([value, label]) => `<option value="${esc(value)}" ${value === c.start ? "selected" : ""}>${esc(label)}</option>`).join("")}</select>
-        <span>기본적으로 최고 기록 모델에서 이어가며, 가져온 PT나 마지막 모델도 선택 가능합니다.</span></div>
+        ${modelStarts.map(([value, label]) => `<option value="${esc(value)}" ${value === c.start ? "selected" : ""}>${esc(label)}</option>`).join("")}
+        ${chainedStarts.length ? `<optgroup label="진행/대기 중 작업 완료 후 이어서 훈련">${chainedStarts.map(([value, label]) => `<option value="${esc(value)}" ${value === c.start ? "selected" : ""}>${esc(label)}</option>`).join("")}</optgroup>` : ""}</select>
+        <span>${isChainedStart(c.start) ? "선행 작업이 완료되고 체크포인트가 저장된 뒤 자동 시작됩니다. 선행 작업이 실패/중지되면 이 작업도 자동 중단됩니다." : "기본적으로 최고 기록 모델에서 이어가며, 가져온 PT나 마지막 모델도 선택 가능합니다."}</span></div>
       <div class="field"><div class="fieldHead"><label for="customMachine"><b>로컬 실행 위치</b></label><button class="small" data-act="custom-refresh" aria-label="로컬 워커 상태 새로고침" ${S.listsRefreshing ? "disabled" : ""}>${S.listsRefreshing ? "새로고침 중…" : "새로고침"}</button></div><select id="customMachine">${machineOptions}</select>
         <span>슬롯이 가득 차도 대기열에 등록되어 이전 작업 종료 후 자동 시작됩니다.</span></div>
       <label class="field"><b>훈련 시간 (시간)</b><input type="number" id="customHours" min="0.05" max="24" step="0.5" value="${esc(isFinite(c.hours) ? c.hours : "")}">
@@ -1715,19 +1804,26 @@ function customSubmit(button, track, name) {
   if (c.ksvRef?.id && ksvWeights <= 0) problems.push("참고 KSV가 업로드되었습니다. KSV 속도 보상 또는 경로 보상 중 하나 이상을 0보다 크게 설정하세요");
   if (problems.length) return note(false, problems.join("; ") + ".");
   const machine = panelMachines(S.o).find(m => m.name === c.machine), rows = customChanges();
+  const chained = parseChainedStart(c.start);
   const start = c.start ? (customStarts().find(([value]) => value === c.start) || [c.start, c.start])[1] : "처음부터 시작";
+  const startPayload = chained?.kind === "prev"
+    ? { start: chained.start, afterWhich: chained.afterWhich, queue: true }
+    : chained?.kind === "after"
+      ? { start: "", after: chained.after, afterWhich: chained.afterWhich, queue: true }
+      : { start: c.start || null, queue: Boolean(machine && freeSlots(machine) === 0) };
   const minRepressTicks = taskMinRepressTicks();
-  act(button, { action: "custom", track, machine: c.machine, hours: c.hours, kart: S.kart, start: c.start || null, settings,
+  act(button, { action: "custom", track, machine: c.machine, hours: c.hours, kart: S.kart, ...startPayload, settings,
                 ...(c.ksvRef?.id ? { ksvReference: c.ksvRef.id } : {}),
                 repeat: taskRepeatNow(), ...taskRaceNow(),
                 ...(criticLoss !== "mse" ? { criticLoss } : {}),
                 ...(popartActive && popartReset !== "auto" ? { criticPopartReset: popartReset } : {}),
                 ...(minRepressTicks !== null ? { minRepressTicks } : {}),
                 ...(S.singleArch && S.singleArch !== "mlp_82" ? { arch: S.singleArch } : {}),
-                switches: d.switches.filter(item => c.switches[item.name]).map(item => item.name), tag: c.tag, queue: Boolean(machine && freeSlots(machine) === 0) },
+                switches: d.switches.filter(item => c.switches[item.name]).map(item => item.name), tag: c.tag },
     `로컬에서 고급 훈련을 시작할까요?\n[${name}] · ${kartName()} · ${taskRaceLabel()} · ${c.hours}시간 · ${taskFrequencyNow()} Hz · 크리틱: ${taskCriticLossLabel()}${popartActive && popartReset !== "auto" ? ` · PopArt 처리: ${popartResetLabel(popartReset)}` : ""}${S.singleArch && S.singleArch !== "mlp_82" ? ` · 아키텍처: ${S.singleArch}` : ""}\n시작점: ${start}\n`
       + (rows.length ? `기본 설정과 다른 항목: ${rows.join("; ")}` : "기본 설정과 동일")
-      + (machine && freeSlots(machine) === 0 ? "\n로컬 슬롯이 모두 사용 중이므로 대기열 등록 후 자동 시작됩니다." : ""));
+      + (chained ? "\n선행 작업이 완료되고 체크포인트가 저장된 뒤 대기열에서 자동 시작됩니다."
+        : machine && freeSlots(machine) === 0 ? "\n로컬 슬롯이 모두 사용 중이므로 대기열 등록 후 자동 시작됩니다." : ""));
 }
 
 // Fill the form from a job of the table. like: its own start and settings, so that changing one box gives a run that
@@ -1909,6 +2005,12 @@ function curveLegendHTML(scope, color) {
   return `<div class="curveLegend" aria-label="기록 곡선 범례"><span><i class="best" style="background:${color}"></i>최고 기록</span><span><i class="median"></i>${scope} 중앙값</span><span><i class="average"></i>${scope} 평균</span></div>`;
 }
 function runOriginText(job) {
+  if (job.after) {
+    const which = job.afterWhich === "last" ? "last" : "best";
+    return job.afterResolved
+      ? `${job.after} ${which} 모델에서 이어받음`
+      : `${job.after} 완료 후 ${which} 모델에서 시작 예정`;
+  }
   if (job.parent) return `이전 세대의 ${job.parent.which === "last" ? "마지막" : "최고"} 모델에서 이어서 훈련`;
   if (job.start) return `[${job.start[0]}]의 ${job.start[1] === "last" ? "마지막" : "최고"} 모델에서 시작`;
   if (job.imported) return `가져온 모델: ${job.imported.filename || job.imported.which || "가져옴"}`;
@@ -2013,6 +2115,9 @@ function jobCardHTML(j, history = false) {
     : "";
   const loraExportBtns = (j.hasLoraBest ? `<button class="small" data-act="export-model" data-job="${esc(j.name)}" data-which="best_lora" title="경량 LoRA 어댑터 가중치 다운로드 (best_lora.pt)">경량 LoRA 내보내기</button>` : "")
     + (j.hasLoraLast && !j.hasLoraBest ? `<button class="small" data-act="export-model" data-job="${esc(j.name)}" data-which="last_lora" title="마지막 경량 LoRA 어댑터 가중치 다운로드 (last_lora.pt)">경량 LoRA 내보내기</button>` : "");
+  const waitBadge = j.waitReason || (j.after && !j.afterResolved && j.status === "queued")
+    ? `<span class="state warn" title="${esc(j.after ? `${j.after} 완료 후 ${j.afterWhich === "last" ? "last" : "best"} 모델에서 자동 시작` : (j.waitReason || ""))}">${esc(j.waitReason || `선행 대기 · ${j.after}`)}</span>`
+    : "";
   return `<article class="runCard">
     <div class="runCardHead">
       <div class="runArt">
@@ -2020,7 +2125,7 @@ function jobCardHTML(j, history = false) {
         <span class="runPick runKartPick" title="카트: ${esc(j.kartName || `카트 ${j.kart}`)}"><span class="runPickImage"><b class="runArtGlyph" aria-hidden="true">카</b><img src="${kartUrl}" alt="" loading="lazy" draggable="false" onerror="this.style.display='none'"></span><span class="runPickName">${esc(j.kartName || `카트 ${j.kart}`)}</span></span>
       </div>
       <div class="runTitleBlock">
-        <div class="runNameRow"><span class="runCardName" title="${esc(j.name)}">${esc(j.name)}</span>${modeBadge}<span class="state ${jobStatusTone(j.status)}"${j.error ? ` title="${esc(j.error)}"` : ""}>${esc(j.statusText || (finished ? "완료" : "훈련 중"))}</span></div>
+        <div class="runNameRow"><span class="runCardName" title="${esc(j.name)}">${esc(j.name)}</span>${modeBadge}<span class="state ${jobStatusTone(j.status)}"${j.error ? ` title="${esc(j.error)}"` : ""}>${esc(j.statusText || (finished ? "완료" : "훈련 중"))}</span>${waitBadge}</div>
         <div class="runRaceSettings" aria-label="경기 설정"><span class="runSetting mode"><span>모드</span><b>${esc(race.mode)}</b></span><span class="runSetting speed"><span>속도</span><b>${esc(race.speed)}</b></span><span class="runSetting"><span>빈도</span><b>${esc(race.frequency)}</b></span>${petSetting}</div>
         <div class="runCardMeta">${meta}</div>
       </div>
@@ -2070,10 +2175,12 @@ function renderActiveJobs() {
   const running = [...(S.o?.activeJobs || [])].sort((a, b) =>
     (Number.isFinite(a.best) ? a.best : Infinity) - (Number.isFinite(b.best) ? b.best : Infinity)
     || a.name.localeCompare(b.name));
-  const sig = running.map(j => `${j.name}:${j.status}`).join("|");
+  const onlineMachines = panelMachines(S.o).filter(m => m.approved && m.online);
+  const slotsSig = onlineMachines.map(m => `${m.name}:${Number(m.slots) || 1}`).join(",");
+  const sig = running.map(j => `${j.name}:${j.status}:${j.afterResolved ? 1 : 0}:${j.waitReason || ""}`).join("|") + "#" + slotsSig;
   const changed = S._activeJobsSig !== sig;
   S._activeJobsSig = sig;
-  if (!changed && document.activeElement?.matches?.(".extendHours")) return;
+  if (!changed && (document.activeElement?.matches?.(".extendHours") || document.activeElement?.matches?.(".workerSlotsSelect"))) return;
   const activeEl = $("#activeJobs");
   activeEl.ariaBusy = "false";
   captureJobHeatmapScrolls();
@@ -2092,7 +2199,8 @@ function renderActiveJobs() {
   }
   const cards = running.map(job => jobCardHTML(job, false)
     .replace('<div class="runActions">', `<div class="runActions">${evolutionButton(job)}`)).join("");
-  put("activeJobs", `<div class="runningBox"><div class="runningHead"><div class="runningTitle"><h2>현재 작업</h2><span class="runningSub">진행 중 <span class="runningCount"><b>${running.length}</b>개</span></span></div><div class="runningActions">${driverUpdateControls()}</div></div>
+  const slotControls = onlineMachines.map(m => `<label class="workerSlotsInline" style="display:inline-flex;align-items:center;gap:4px;font-size:12px;color:var(--muted,#9aa4b2)"><span>${esc(m.name)}</span>${workerSlotsSelectHTML(m)}</label>`).join("");
+  put("activeJobs", `<div class="runningBox"><div class="runningHead"><div class="runningTitle"><h2>현재 작업</h2><span class="runningSub">진행 중 <span class="runningCount"><b>${running.length}</b>개</span></span></div><div class="runningActions">${slotControls}${driverUpdateControls()}</div></div>
     ${running.length ? `<div class="runCards">${cards}</div>` : '<div class="runningEmpty" role="status"><b>진행 중인 작업이 없습니다</b><span>“새 작업” 탭에서 트랙과 카트를 선택해 훈련을 시작하면 여기에 표시됩니다.</span></div>'}</div>`, changed);
   if (preservedHeatmaps.size) {
     document.querySelectorAll("#activeJobs [data-job-heatmap-body]").forEach(slot => {
@@ -3405,6 +3513,7 @@ document.addEventListener("click", event => {
   if (workerCard && !panelMachines(S.o).find(machine => machine.name === workerCard.dataset.worker)?.online) return;
   if (!event.target.closest(".jobMore")) for (const menu of document.querySelectorAll(".jobMore[open]")) menu.open = false;
   if (event.target.closest(".machine details")) return;
+  if (event.target.closest('select[data-act="worker-slots"]')) return;
   const target = event.target.closest("button, [data-machine], [data-position-id]");
   if (!target) return;
   const data = target.dataset;
@@ -3665,11 +3774,12 @@ document.addEventListener("keydown", event => {
   }
   const position = event.target.closest("[data-position-id]");
   if (position && ["Enter", " "].includes(event.key)) { event.preventDefault(); choosePosition(Number(position.dataset.positionId)); }
-  if (event.target.matches("[data-machine]") && ["Enter", " "].includes(event.key)) { event.preventDefault(); event.target.click(); }
+  if (event.target.matches("[data-machine]:not(select)") && ["Enter", " "].includes(event.key)) { event.preventDefault(); event.target.click(); }
   if (event.key === "Escape") for (const menu of document.querySelectorAll(".jobMore[open]")) menu.open = false;
 });
 document.addEventListener("change", event => {
   if (typeof handleModeChange === "function" && handleModeChange(event)) return;
+  if (event.target.matches?.('select[data-act="worker-slots"]')) { changeWorkerSlots(event.target); return; }
   if (["mapPickerItem", "mapPickerSpeed"].includes(event.target.id)) { renderMapPicker(true); }
   else if (event.target.dataset?.build) { const field = event.target.dataset.build, value = event.target.value; event.target.blur(); changeKartBuild(field, value); }
   else if (event.target.id === "bestKsvJob") { S.transferJob = event.target.value; event.target.blur(); renderKsvTools(); }

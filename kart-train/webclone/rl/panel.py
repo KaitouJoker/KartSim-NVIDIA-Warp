@@ -2470,6 +2470,12 @@ def jobs(data):
             evolution = spectate.evolution_count(name, data, evolution_chains)
         except ValueError:
             evolution = 0
+        dep = job.get("after") or None
+        dep_status = (data["jobs"].get(dep) or {}).get("status") if dep else None
+        after_resolved = bool(job.get("after_resolved"))
+        wait_reason = (f"선행 대기 · {dep}"
+                       if status == "queued" and dep and not after_resolved and dep_status in farm.ACTIVE
+                       else None)
         cohort_summary = manifest.get("cohortSummary")
         rows.append({"name": name, "map": newmap.option(job, "--map", "village_R01"), "kart": newmap.kart_of(job),
                      "repeat": repeat, "frequency": frequency.label(repeat),
@@ -2490,6 +2496,7 @@ def jobs(data):
                      "error": job.get("error"),
                      "imported": job.get("imported"),
                      "started": job.get("started"), "ended": job.get("ended"),
+                     "submitted": job.get("submitted"),
                      "active": status in farm.ACTIVE, "planned": float(newmap.option(job, "--hours", "1")),
                       "hours": live_pace["hours"] if live_pace else (races[-1][0] if races else 0.0),
                       "best": min(finished, default=None), "races": races, "collisions": collisions, "links": links,
@@ -2498,6 +2505,10 @@ def jobs(data):
                      "evolution": evolution,
                      "last": has_last, "settings": settings, "switches": switches,
                      "init": newmap.option(job, "--init"), "start": newmap.start_of(job, data["jobs"]),
+                     "after": dep,
+                     "afterWhich": (job.get("after_which") or "best") if dep else None,
+                     "afterResolved": after_resolved,
+                     "waitReason": wait_reason,
                      "recent": {"median": round(statistics.median(recent), 3) if recent else None, "finished": len(recent),
                                 "races": len(races[-RECENT:])},
                       "oldRules": newmap.old_rules(job),
@@ -2511,11 +2522,11 @@ def overview_job(row, kart_names, map_names):
     """The compact task preview shared by current and history pages."""
     result = {key: row.get(key) for key in (
         "name", "map", "kart", "machine", "status", "statusText", "active", "planned",
-        "hours", "best", "seed", "started", "ended", "stage", "recent", "collisions", "links", "resources",
+        "hours", "best", "seed", "submitted", "started", "ended", "stage", "recent", "collisions", "links", "resources",
         "oldRules", "model", "last", "imported", "extras", "finishMode", "repeat", "frequency", "error",
         "mode", "speedVersion", "speedTier", "build", "buildLabel", "pet", "petLabel", "speed", "evolution",
         "trainMode", "arch", "baseModel", "loraRank", "cohortSummary", "modelDir", "outputDir",
-        "hasLoraBest", "hasLoraLast")}
+        "hasLoraBest", "hasLoraLast", "after", "afterWhich", "afterResolved", "waitReason")}
     result.update({
         "kartName": kart_names.get(row["kart"], f"카트 {row['kart']}"),
         "mapName": map_names.get(row["map"].lower(), row["map"]),
@@ -3582,13 +3593,13 @@ def overview(kart=0, global_only=False, race=race_options.DEFAULT):
     # when no draft map or kart is selected. Carry the same training facts the
     # detail table uses, plus a compact view of the parent task they started from.
     active_jobs = [{key: row.get(key) for key in (
-                        "name", "map", "kart", "machine", "best", "hours", "planned", "seed", "started",
+                        "name", "map", "kart", "machine", "best", "hours", "planned", "seed", "submitted", "started",
                         "stage", "status", "statusText", "extras", "finishMode", "pace", "live", "recent",
                         "collisions", "links", "resources", "oldRules", "init", "start", "imported", "last",
                         "model", "lastUpdate", "repeat", "frequency", "mode", "speedVersion", "speedTier",
                         "build", "buildLabel", "pet", "petLabel", "speed", "evolution",
                         "trainMode", "arch", "baseModel", "loraRank", "cohortSummary", "modelDir", "outputDir",
-                        "hasLoraBest", "hasLoraLast")}
+                        "hasLoraBest", "hasLoraLast", "after", "afterWhich", "afterResolved", "waitReason")}
                     | {"active": True, "lastRace": row["races"][-1] if row.get("races") else None,
                        "races": row.get("races") or [],
                        "recentTimes": [seconds for _, outcome, seconds in (row.get("races") or [])
@@ -4592,6 +4603,87 @@ def submit_lora_job(body, data):
     }
 
 
+def _resolve_custom_after(body, data, track, kart, race, repeat):
+    """Resolve optional chained dependency (after, after_which) for custom training."""
+    raw_after = body.get("after")
+    after = None
+    after_which = str(body.get("afterWhich") or "best").strip() or "best"
+    if isinstance(raw_after, str) and raw_after.strip():
+        after = raw_after.strip()
+    elif body.get("start"):
+        start_text = str(body.get("start")).strip()
+        if start_text in ("__prev_best__", "__prev_last__"):
+            after_which = "last" if start_text == "__prev_last__" else "best"
+            machine = str(body.get("machine") or "").strip()
+            matches = [
+                (job_name, entry)
+                for job_name, entry in data["jobs"].items()
+                if entry.get("status") in farm.ACTIVE
+                and newmap.option(entry, "--train-mode", "single") != "base"
+                and newmap.option(entry, "--map", "village_R01").lower() == track.lower()
+                and newmap.kart_of(entry) == kart
+                and job_race(entry) == race
+                and job_repeat(entry) == repeat
+            ]
+            if machine:
+                pinned = [item for item in matches if item[1].get("worker") == machine]
+                if pinned:
+                    matches = pinned
+            if not matches:
+                raise ValueError("이어 받을 진행/대기 중 작업이 없습니다.")
+            after = max(matches, key=lambda item: (item[1].get("submitted") or 0, item[0]))[0]
+        elif start_text.startswith("after:"):
+            rest = start_text[6:]
+            if ":" in rest:
+                after, _, after_which = rest.partition(":")
+            else:
+                after = rest
+            after = after.strip()
+    if after is None:
+        return None, None
+    if after_which not in ("best", "last"):
+        raise ValueError("선행 모델 선택(afterWhich)은 best 또는 last여야 합니다.")
+    if not after:
+        raise ValueError("선행 작업 이름이 비어 있습니다.")
+    dep_job = data["jobs"].get(after)
+    if not dep_job:
+        raise ValueError(f"선행 작업 '{after}'을(를) 찾을 수 없습니다.")
+    dep_status = newmap.status_of(dep_job)
+    if dep_status not in (*farm.ACTIVE, "done"):
+        raise ValueError(f"선행 작업 '{after}'의 상태({newmap.status_text(dep_job)})에서는 이어 받을 수 없습니다.")
+    return after, after_which
+
+
+def _set_worker_slots(body, data):
+    """Validate and update a worker's parallel slot count via hub admin API."""
+    machine = body.get("machine")
+    if not isinstance(machine, str) or not machine.strip():
+        raise ValueError("워커 이름을 지정해 주세요.")
+    machine = machine.strip()
+    worker = data["workers"].get(machine)
+    if not worker or not worker.get("approved") or worker.get("retired"):
+        raise ValueError("승인된 워커를 찾을 수 없습니다.")
+    raw_slots = body.get("slots")
+    if isinstance(raw_slots, bool) or isinstance(raw_slots, float):
+        raise ValueError("동시 작업 수는 1~4 사이의 정수여야 합니다.")
+    if isinstance(raw_slots, int):
+        slots = raw_slots
+    elif isinstance(raw_slots, str) and re.fullmatch(r"\s*[+-]?\d+\s*", raw_slots):
+        slots = int(raw_slots.strip())
+    else:
+        raise ValueError("동시 작업 수는 1~4 사이의 정수여야 합니다.")
+    if not 1 <= slots <= 4:
+        raise ValueError("동시 작업 수는 1~4 사이의 정수여야 합니다.")
+    import panel_services
+    try:
+        panel_services.admin({"cmd": "slots", "name": machine, "slots": slots})
+    except SystemExit as err:
+        raise ValueError(str(err) or "동시 작업 수 변경 실패") from None
+    except (OSError, RuntimeError) as error:
+        raise ValueError(str(error) or "동시 작업 수 변경 실패") from None
+    return {"ok": True, "slots": slots, "text": f"{machine} 동시 작업 수를 {slots}개로 변경했습니다."}
+
+
 def act(body):
     action = body.get("action")
     if action in ("live-stop", "live-restart"):
@@ -4943,7 +5035,13 @@ def act(body):
             args += ["--repeat", str(repeat)]
         if kart:
             args += ["--kart", str(kart)]
-        if body.get("start"):
+        try:
+            after, after_which = _resolve_custom_after(body, data, track, kart, race, repeat)
+        except ValueError as error:
+            return {"ok": False, "text": str(error)}
+        if after:
+            args += ["--after", after, "--after-which", after_which]
+        elif body.get("start"):
             name, _, which = str(body["start"]).partition(":")
             if name not in data["jobs"] or which not in ("", "last"):
                 return {"ok": False, "text": "패널에서 시작점 작업을 찾을 수 없습니다. 페이지를 새로고침한 뒤 다시 선택해 주세요."}
@@ -5006,7 +5104,7 @@ def act(body):
             args += ["--critic-loss", critic_loss]
             if critic_loss == "hl_gauss_popart" and critic_popart_reset != "auto":
                 args += ["--critic-popart-reset", critic_popart_reset]
-        if body.get("queue"):
+        if body.get("queue") or after:
             args.append("--queue")
         return run(*args)
     if action == "stop" and body.get("job") in data["jobs"]:
@@ -5038,6 +5136,11 @@ def act(body):
             result = panel_services.admin({"cmd": "prepare-python", "name": body.get("machine")})
             return {"ok": True, "text": "\n".join(result["lines"])}
         except (OSError, RuntimeError) as error:
+            return {"ok": False, "text": str(error)}
+    if action == "worker-slots":
+        try:
+            return _set_worker_slots(body, data)
+        except ValueError as error:
             return {"ok": False, "text": str(error)}
     if action == "restore" and row:
         return run(action, track)
