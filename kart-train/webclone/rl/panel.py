@@ -3267,7 +3267,10 @@ def trash_job(job_name):
     removed_hub_job = None
     if hub_job is not None:
         if port_status(farm.PORT):
-            resp = farm.ask({"cmd": "delete-job", "job": job_name})
+            try:
+                resp = farm.ask({"cmd": "delete-job", "job": job_name})
+            except SystemExit as err:
+                raise ValueError(str(err) or "작업 허브 요청 실패") from None
             if isinstance(resp, dict) and resp.get("error"):
                 raise ValueError(resp["error"])
             removed_hub_job = resp.get("job") if isinstance(resp, dict) else hub_job
@@ -3472,7 +3475,10 @@ def restore_trash_item(trash_id):
         restored_files += 1
     if hub_job is not None:
         if port_status(farm.PORT):
-            resp = farm.ask({"cmd": "restore-job", "job": job_name, "record": hub_job})
+            try:
+                resp = farm.ask({"cmd": "restore-job", "job": job_name, "record": hub_job})
+            except SystemExit as err:
+                raise ValueError(str(err) or "작업 허브 요청 실패") from None
             if isinstance(resp, dict) and resp.get("error"):
                 raise ValueError(resp["error"])
         else:
@@ -5128,6 +5134,10 @@ class Handler(BaseHTTPRequestHandler):
             self.close_connection = True
         except StopIteration:
             self.reply(404, {"error": "해당 트랙을 찾을 수 없습니다."})
+        except SystemExit as error:
+            message = re.sub(r"[A-Za-z]:\\[^\s'\"]*", "…", f"{type(error).__name__}: {error}")
+            print(f"요청 {self.path} 실패: {message}", flush=True)
+            self.reply(500, {"error": message})
         except Exception as error:  # the page shows it; folders are cut out because they name the Windows user
             message = re.sub(r"[A-Za-z]:\\[^\s'\"]*", "…", f"{type(error).__name__}: {error}")
             print(f"요청 {self.path} 실패: {message}", flush=True)
