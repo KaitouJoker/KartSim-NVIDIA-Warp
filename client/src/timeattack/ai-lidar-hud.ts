@@ -76,6 +76,30 @@ const LIDAR_CSS = `
   border-radius: 1px;
   transform: rotate(45deg);
 }
+.ai-lidar-nodata {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  min-height: 112px;
+  padding: 14px 10px;
+  border: 1px dashed rgba(130, 170, 220, 0.28);
+  border-radius: 6px;
+  background: rgba(8, 14, 24, 0.55);
+  text-align: center;
+}
+.ai-lidar-nodata strong {
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.3px;
+  color: #cfe0e3;
+}
+.ai-lidar-nodata span {
+  font-size: 9.5px;
+  line-height: 1.35;
+  color: #8fa6ab;
+}
 `;
 
 function ensureLidarStyles(): void {
@@ -166,7 +190,9 @@ interface LidarFrame {
 
 class AILidarHud {
   private readonly panel: FloatingHudPanel;
+  private readonly noDataEl: HTMLDivElement;
   private readonly canvas: HTMLCanvasElement;
+  private readonly legendEl: HTMLDivElement;
   private readonly dists = new Float32Array(RAY_DEG.length);
   private readonly drops = new Uint8Array(RAY_DEG.length);
   private readonly hitX = new Float32Array(RAY_DEG.length);
@@ -188,6 +214,7 @@ class AILidarHud {
   private lastSampleMs = -Infinity;
   private lastScale = -1;
   private lastEffDpr = -1;
+  private showingNoData: boolean | null = null;
   private disposed = false;
 
   constructor() {
@@ -205,18 +232,27 @@ class AILidarHud {
       defaultHidden: true,
     });
 
+    this.noDataEl = document.createElement("div");
+    this.noDataEl.className = "ai-lidar-nodata";
+    this.noDataEl.style.display = "none";
+    const noDataTitle = document.createElement("strong");
+    noDataTitle.textContent = "No Data";
+    const noDataHint = document.createElement("span");
+    noDataHint.textContent = "OBS 데이터 없음 (.zip 필요)";
+    this.noDataEl.append(noDataTitle, noDataHint);
+
     this.canvas = document.createElement("canvas");
     this.canvas.className = "ai-lidar-canvas";
 
-    const legend = document.createElement("div");
-    legend.className = "ai-lidar-legend";
-    legend.innerHTML =
+    this.legendEl = document.createElement("div");
+    this.legendEl.className = "ai-lidar-legend";
+    this.legendEl.innerHTML =
       `<span><i style="background:linear-gradient(90deg,#ff4d4f,#ffd166,#69db7c);width:16px;border-radius:3px"></i>벽 거리</span>` +
       `<span><i class="is-bar" style="background:#5ec8ff"></i>게이트</span>` +
       `<span><i style="background:#ff9f43"></i>장애물</span>` +
       `<span><i class="is-diamond" style="background:#e599f7"></i>낙하</span>`;
 
-    this.panel.body.append(this.canvas, legend);
+    this.panel.body.append(this.noDataEl, this.canvas, this.legendEl);
 
     if (typeof ResizeObserver !== "undefined") {
       this.resizeObserver = new ResizeObserver(entries => {
@@ -235,8 +271,21 @@ class AILidarHud {
     return Math.min(4, Math.max(1, baseDpr) * Math.max(1, scale));
   }
 
-  update(host: any, effectiveNowMs: number): void {
-    if (this.disposed || this.panel.isHidden()) return;
+  private setNoDataMode(noData: boolean): void {
+    if (this.showingNoData === noData) return;
+    this.showingNoData = noData;
+    this.noDataEl.style.display = noData ? "flex" : "none";
+    this.canvas.style.display = noData ? "none" : "block";
+    this.legendEl.style.display = noData ? "none" : "flex";
+    if (!noData) {
+      this.lastSampleMs = -Infinity;
+    }
+  }
+
+  update(host: any, effectiveNowMs: number, hasData = true): void {
+    if (this.disposed) return;
+    this.setNoDataMode(!hasData);
+    if (!hasData || this.panel.isHidden()) return;
     const scale = this.panel.getScale();
     const effDpr = this.computeEffDpr();
     const scaleChanged = scale !== this.lastScale || effDpr !== this.lastEffDpr;
@@ -1075,6 +1124,7 @@ class AILidarHud {
 const hudByAI = new WeakMap<AIRaceRequest, AILidarHud>();
 const hydratedByAI = new WeakSet<AIRaceRequest>();
 let activeHud: AILidarHud | undefined;
+let activeOwner: AIRaceRequest | undefined;
 
 export function updateAILidarHud(
   ai: AIRaceRequest,
@@ -1086,9 +1136,11 @@ export function updateAILidarHud(
   let hud = hudByAI.get(ai);
   if (!hud) {
     activeHud?.dispose();
+    if (activeOwner) hudByAI.delete(activeOwner);
     hud = new AILidarHud();
     hudByAI.set(ai, hud);
     activeHud = hud;
+    activeOwner = ai;
 
     const originalRestore = ai.restore.bind(ai);
     ai.restore = () => {
@@ -1098,9 +1150,9 @@ export function updateAILidarHud(
   }
   if (!hydratedByAI.has(ai)) {
     hydratedByAI.add(ai);
-    if (ai.vizBundle && !hud.hasSavedHidden()) hud.setHidden(false);
+    if (!hud.hasSavedHidden()) hud.setHidden(false);
   }
-  hud.update(host, effectiveNowMs);
+  hud.update(host, effectiveNowMs, Boolean(ai.vizBundle));
 }
 
 export function disposeAILidarHud(ai?: AIRaceRequest): void {
@@ -1109,10 +1161,17 @@ export function disposeAILidarHud(ai?: AIRaceRequest): void {
     if (hud) {
       hud.dispose();
       hudByAI.delete(ai);
-      if (activeHud === hud) activeHud = undefined;
+      if (activeHud === hud) {
+        activeHud = undefined;
+        activeOwner = undefined;
+      }
     }
     return;
   }
   activeHud?.dispose();
+  if (activeOwner) {
+    hudByAI.delete(activeOwner);
+    activeOwner = undefined;
+  }
   activeHud = undefined;
 }

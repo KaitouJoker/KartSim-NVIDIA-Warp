@@ -358,8 +358,15 @@ function ensureStyle(): void {
 .ai-chud-status { font-size:9.5px; color:#9eb2cc; line-height:1.3; word-break:break-all; }
 .ai-chud-status.is-err { color:#ff8a80; }
 .ai-chud-empty {
-  border:1px dashed rgba(130,170,220,.3); border-radius:8px; padding:10px;
-  color:#a8bbd4; line-height:1.45; background:rgba(8,14,24,.5); font-size:10.5px; text-align:center;
+  display:flex; flex-direction:column; align-items:center; justify-content:center; gap:3px;
+  border:1px dashed rgba(130,170,220,.28); border-radius:6px; padding:12px 10px;
+  color:#a8bbd4; line-height:1.35; background:rgba(8,14,24,.55); font-size:10px; text-align:center;
+}
+.ai-chud-empty-title {
+  font-size:13px; font-weight:700; letter-spacing:0.3px; color:#cfe0e3;
+}
+.ai-chud-empty-hint {
+  font-size:9.5px; color:#8fa6ab; line-height:1.35;
 }
 .ai-chud-card {
   border:1px solid rgba(120,160,210,.2); border-radius:8px; padding:4px;
@@ -392,6 +399,17 @@ function ensureStyle(): void {
 .ai-chud-toggle .ai-chud-btn { padding:1px 5px; font-size:9px; border-radius:5px; }
 `;
   document.head.appendChild(style);
+}
+
+function setCriticEmptyContent(el: HTMLElement, hint: string): void {
+  el.textContent = "";
+  const title = document.createElement("strong");
+  title.className = "ai-chud-empty-title";
+  title.textContent = "No Data";
+  const sub = document.createElement("span");
+  sub.className = "ai-chud-empty-hint";
+  sub.textContent = hint;
+  el.append(title, sub);
 }
 
 interface Palette {
@@ -525,7 +543,7 @@ class AICriticHudController {
     longWrap.className = "ai-chud-wrap";
     this.longEmptyEl = document.createElement("div");
     this.longEmptyEl.className = "ai-chud-empty";
-    this.longEmptyEl.textContent = "크리틱 JSON을 불러오면 장기(V_long) 확률 분포를 표시합니다.";
+    setCriticEmptyContent(this.longEmptyEl, "크리틱 데이터 없음 (.zip 필요)");
     this.longCardEl = document.createElement("div");
     this.longCardEl.className = "ai-chud-card";
     this.longCardEl.style.display = "none";
@@ -559,7 +577,7 @@ class AICriticHudController {
     shortWrap.className = "ai-chud-wrap";
     this.shortEmptyEl = document.createElement("div");
     this.shortEmptyEl.className = "ai-chud-empty";
-    this.shortEmptyEl.textContent = "크리틱 JSON을 불러오면 단기(V_short) 분포/게이지를 표시합니다.";
+    setCriticEmptyContent(this.shortEmptyEl, "크리틱 데이터 없음 (.zip 필요)");
     this.shortCardEl = document.createElement("div");
     this.shortCardEl.className = "ai-chud-card";
     this.shortCardEl.style.display = "none";
@@ -622,7 +640,7 @@ class AICriticHudController {
 
     this.summaryEmptyEl = document.createElement("div");
     this.summaryEmptyEl.className = "ai-chud-empty";
-    this.summaryEmptyEl.textContent = "*-critic-trace.json 파일을 불러오면 클리핑 상태 및 타임라인 그래프를 표시합니다.";
+    setCriticEmptyContent(this.summaryEmptyEl, "크리틱 데이터 없음 (.zip 필요)");
 
     this.summaryContentEl = document.createElement("div");
     this.summaryContentEl.style.display = "none";
@@ -716,7 +734,7 @@ class AICriticHudController {
       this.shortEmptyEl.style.display = "none";
       this.shortCardEl.style.display = "flex";
     } else {
-      this.shortEmptyEl.textContent = "단일 크리틱 모델(Single)입니다. Twin 크리틱 트레이스에서만 V_short를 표시합니다.";
+      setCriticEmptyContent(this.shortEmptyEl, "단일 크리틱 모델");
       this.shortEmptyEl.style.display = "";
       this.shortCardEl.style.display = "none";
     }
@@ -774,7 +792,7 @@ class AICriticHudController {
     this.longEmptyEl.style.display = "";
     this.longCardEl.style.display = "none";
 
-    this.shortEmptyEl.textContent = "크리틱 JSON을 불러오면 단기(V_short) 분포/게이지를 표시합니다.";
+    setCriticEmptyContent(this.shortEmptyEl, "크리틱 데이터 없음 (.zip 필요)");
     this.shortEmptyEl.style.display = "";
     this.shortCardEl.style.display = "none";
 
@@ -1407,15 +1425,13 @@ class AICriticHudController {
     if (!this.hydratedAI.has(ai)) {
       this.hydratedAI.add(ai);
       if (ai.vizBundle?.criticObsText) {
-        const ok = this.loadTraceText(ai.vizBundle.criticObsText, ai.vizBundle.criticObsName ?? "critic-obs.json");
-        if (ok && this.trace) {
-          if (!this.longPanel.hasSavedHidden()) this.longPanel.setHidden(false);
-          if (this.trace.meta.twin_critic && !this.shortPanel.hasSavedHidden()) {
-            this.shortPanel.setHidden(false);
-          }
-          if (!this.summaryPanel.hasSavedHidden()) this.summaryPanel.setHidden(false);
-        }
+        this.loadTraceText(ai.vizBundle.criticObsText, ai.vizBundle.criticObsName ?? "critic-obs.json");
       }
+      if (!this.longPanel.hasSavedHidden()) this.longPanel.setHidden(false);
+      if ((this.trace?.meta.twin_critic ?? true) && !this.shortPanel.hasSavedHidden()) {
+        this.shortPanel.setHidden(false);
+      }
+      if (!this.summaryPanel.hasSavedHidden()) this.summaryPanel.setHidden(false);
     }
     if (!this.trace) return;
 

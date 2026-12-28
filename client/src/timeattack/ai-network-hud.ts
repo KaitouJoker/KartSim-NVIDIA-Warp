@@ -620,8 +620,15 @@ function ensureStyle(): void {
 .ai-nhud-status { font-size:9.5px; color:#9eb2cc; line-height:1.3; word-break:break-all; }
 .ai-nhud-status.is-err { color:#ff8a80; }
 .ai-nhud-empty {
-  border:1px dashed rgba(130,170,220,.3); border-radius:8px; padding:10px;
-  color:#a8bbd4; line-height:1.45; background:rgba(8,14,24,.5); font-size:10.5px; text-align:center;
+  display:flex; flex-direction:column; align-items:center; justify-content:center; gap:3px;
+  border:1px dashed rgba(130,170,220,.28); border-radius:6px; padding:12px 10px;
+  color:#a8bbd4; line-height:1.35; background:rgba(8,14,24,.55); font-size:10px; text-align:center;
+}
+.ai-nhud-empty-title {
+  font-size:13px; font-weight:700; letter-spacing:0.3px; color:#cfe0e3;
+}
+.ai-nhud-empty-hint {
+  font-size:9.5px; color:#8fa6ab; line-height:1.35;
 }
 .ai-nhud-note {
   border:1px solid rgba(255,209,102,.32); border-radius:6px; padding:4px 7px;
@@ -637,6 +644,17 @@ function ensureStyle(): void {
 .ai-nhud-canvas { width:100%; display:block; border-radius:5px; }
 `;
   document.head.appendChild(style);
+}
+
+function setNetworkEmptyContent(el: HTMLElement, hint: string): void {
+  el.textContent = "";
+  const title = document.createElement("strong");
+  title.className = "ai-nhud-empty-title";
+  title.textContent = "No Data";
+  const sub = document.createElement("span");
+  sub.className = "ai-nhud-empty-hint";
+  sub.textContent = hint;
+  el.append(title, sub);
 }
 
 const FLOW_CANVAS_H = 190;
@@ -755,8 +773,7 @@ class AINetworkHudController {
 
     this.actionEmptyEl = document.createElement("div");
     this.actionEmptyEl.className = "ai-nhud-empty";
-    this.actionEmptyEl.textContent =
-      "모델(.vizbin)과 관측(obs) JSON을 '신경망 플로우' 패널 또는 .zip 번들로 불러오면 5개 헤드 행동 확률 이퀄라이저가 표시됩니다.";
+    setNetworkEmptyContent(this.actionEmptyEl, "신경망 데이터 없음 (.zip 필요)");
 
     this.actionNoteEl = document.createElement("div");
     this.actionNoteEl.className = "ai-nhud-note";
@@ -836,7 +853,7 @@ class AINetworkHudController {
 
     this.emptyEl = document.createElement("div");
     this.emptyEl.className = "ai-nhud-empty";
-    this.emptyEl.textContent = ".vizbin 모델을 불러오세요. obs 포함 트레이스 JSON을 추가하면 실시간 은닉층 플로우 히트맵과 행동 이퀄라이저가 작동합니다.";
+    setNetworkEmptyContent(this.emptyEl, "신경망 데이터 없음 (.zip 필요)");
 
     this.noteEl = document.createElement("div");
     this.noteEl.className = "ai-nhud-note";
@@ -1078,14 +1095,14 @@ class AINetworkHudController {
   private syncLayout(): void {
     if (!this.model) {
       // flowPanel
+      setNetworkEmptyContent(this.emptyEl, "신경망 데이터 없음 (.zip 필요)");
       this.emptyEl.style.display = "";
       this.noteEl.style.display = "none";
       this.weightSecEl.style.display = "none";
       this.flowSecEl.style.display = "none";
       // actionPanel
+      setNetworkEmptyContent(this.actionEmptyEl, "신경망 데이터 없음 (.zip 필요)");
       this.actionEmptyEl.style.display = "";
-      this.actionEmptyEl.textContent =
-        "모델(.vizbin)과 관측(obs) JSON을 '신경망 플로우' 패널 또는 .zip 번들로 불러오면 5개 헤드 행동 확률 이퀄라이저가 표시됩니다.";
       this.actionNoteEl.style.display = "none";
       this.actionSecEl.style.display = "none";
       return;
@@ -1099,9 +1116,8 @@ class AINetworkHudController {
       this.weightSecEl.style.display = "flex";
       this.flowSecEl.style.display = "none";
       // actionPanel
+      setNetworkEmptyContent(this.actionEmptyEl, "관측(obs) 데이터 없음 (.zip 필요)");
       this.actionEmptyEl.style.display = "";
-      this.actionEmptyEl.textContent =
-        "관측(obs) JSON을 '신경망 플로우' 패널에서 불러오면 실시간 5개 헤드 행동 확률 이퀄라이저가 작동합니다.";
       this.actionNoteEl.style.display = "none";
       this.actionSecEl.style.display = "none";
     } else if (this.obsTrace.obsDim !== h.obsDim) {
@@ -1909,20 +1925,14 @@ class AINetworkHudController {
   public update(ai: AIRaceRequest, host: any, _cameraState: any, effectiveNowMs: number): void {
     if (!this.hydratedAI.has(ai)) {
       this.hydratedAI.add(ai);
-      let loadedModel = false;
       if (ai.vizBundle?.vizbinBytes) {
-        loadedModel = this.loadModelBuffer(ai.vizBundle.vizbinBytes, ai.vizBundle.vizbinName ?? "model.vizbin");
+        this.loadModelBuffer(ai.vizBundle.vizbinBytes, ai.vizBundle.vizbinName ?? "model.vizbin");
       }
       if (ai.vizBundle?.criticObsText) {
         this.loadObsText(ai.vizBundle.criticObsText, ai.vizBundle.criticObsName ?? "critic-obs.json");
       }
-      if (loadedModel) {
-        if (!this.actionPanel.hasSavedHidden()) this.actionPanel.setHidden(false);
-        if (!this.flowPanel.hasSavedHidden()) this.flowPanel.setHidden(false);
-      } else if (ai.vizBundle) {
-        if (!this.actionPanel.hasSavedHidden()) this.actionPanel.setHidden(true);
-        if (!this.flowPanel.hasSavedHidden()) this.flowPanel.setHidden(true);
-      }
+      if (!this.actionPanel.hasSavedHidden()) this.actionPanel.setHidden(false);
+      if (!this.flowPanel.hasSavedHidden()) this.flowPanel.setHidden(false);
     }
 
     const actionVisible = !this.actionPanel.isHidden();

@@ -383,15 +383,9 @@ export function updateTimeAttackStage(
   host.updateHud();
   if (ai) {
     updateAITelemetryHud(ai, host, cameraState, effectiveNowMs);
-    if (ai.vizBundle) {
-      updateAILidarHud(ai, host, cameraState, effectiveNowMs);
-      updateAICriticHud(ai, host, cameraState, effectiveNowMs);
-      updateAINetworkHud(ai, host, cameraState, effectiveNowMs);
-    } else {
-      disposeAILidarHud();
-      disposeAICriticHud();
-      disposeAINetworkHud();
-    }
+    updateAILidarHud(ai, host, cameraState, effectiveNowMs);
+    updateAICriticHud(ai, host, cameraState, effectiveNowMs);
+    updateAINetworkHud(ai, host, cameraState, effectiveNowMs);
   }
   host.workProfiler?.mark("hud", dependencies.nowMs());
 }

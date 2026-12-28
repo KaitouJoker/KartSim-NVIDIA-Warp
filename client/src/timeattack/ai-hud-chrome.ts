@@ -84,7 +84,7 @@ function clearSavedHidden(storageKey: string): boolean {
 
 function onBackquote(e: KeyboardEvent): void {
   if (e.repeat || e.ctrlKey || e.altKey || e.metaKey) return;
-  if (e.code !== "Backquote" && e.key !== "`") return;
+  if (e.code !== "Backquote" && e.key !== "`" && e.key !== "₩" && e.key !== "~") return;
   if (isEditableTarget(e.target)) return;
   let hadHidden = false;
   const handledKeys = new Set<string>();
