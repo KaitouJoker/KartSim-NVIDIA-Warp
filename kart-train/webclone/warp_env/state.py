@@ -465,6 +465,13 @@ class RouteGpuData:
 
         self.sec_length = _a("sec_length", np.float32)
         self.sec_is_rail = _a("sec_is_rail", np.uint8)
+        if "sec_is_warpnext" in arr:
+            self.sec_is_warpnext = _a("sec_is_warpnext", np.uint8)
+        else:
+            self.sec_is_warpnext = wp.zeros(self.num_sections, dtype=wp.uint8, device=device)
+        warp = meta.get("warp") or {}
+        self.warp_is_fairy = 1 if bool(warp.get("isFairy", False)) else 0
+        self.warp_out_time = int(warp.get("outTime", 0) or 0)
         self.frame_offsets = _a("frame_offsets", np.int32)
         self.frame_pos = _v3("frame_pos")
         self.frame_fwd = _v3("frame_fwd")
@@ -659,6 +666,12 @@ class WarpSimState:
         self.start_at_ms = wp.zeros(B, dtype=wp.int32, device=device)
         self.low_speed_reset_at = wp.zeros(B, dtype=wp.int32, device=device)
         self.taps = wp.zeros(B, dtype=wp.int32, device=device)
+
+        # WarpNext controller state (0=idle, 1..5=standard, 6=fairy)
+        self.warp_phase = wp.zeros(B, dtype=wp.int32, device=device)
+        self.warp_start_ms = wp.zeros(B, dtype=wp.int32, device=device)
+        self.warp_dest_sec = wp.full(B, -1, dtype=wp.int32, device=device)
+        self.warp_pending_rail = wp.zeros(B, dtype=wp.int32, device=device)
 
         # Route & KartEnv lifecycle state
         self.route_sec = wp.zeros(B, dtype=wp.int32, device=device)

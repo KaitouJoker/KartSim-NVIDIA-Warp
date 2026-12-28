@@ -5,7 +5,7 @@
 // Usage (from KartSim-src/client):
 //   node behavioral-oracle.mjs <scenarios.json> <output.json>
 import { readFileSync, writeFileSync } from "node:fs";
-import { KartEnv, type DualBoost, type Keys } from "./kartenv";
+import { KartEnv, loadWarpConfig, type DualBoost, type Keys } from "./kartenv";
 import { RlEnv, buildTrackInfo } from "./kartrl";
 import { encodeAction } from "./action-space";
 import { loadRailRegistry } from "./rail-config";
@@ -203,6 +203,7 @@ async function getShared(sc: any): Promise<{ env: KartEnv; info: any }> {
   const cached = sharedCache.get(key);
   if (cached) return cached;
   const railConfig = await loadRailRegistry(trackFile);
+  const warpConfig = await loadWarpConfig(trackFile, cleanId);
   const env = new KartEnv({
     track: trackFile,
     trackId: cleanId,
@@ -216,6 +217,7 @@ async function getShared(sc: any): Promise<{ env: KartEnv; info: any }> {
     version: sc.speedVersion || "国服",
     dualBoost: (sc.dualBoost || "auto") as DualBoost,
     railConfig,
+    warpConfig,
     virtualWalls: sc.virtualWalls || undefined,
   });
   const info = buildTrackInfo(env, !!sc.equalBranches);

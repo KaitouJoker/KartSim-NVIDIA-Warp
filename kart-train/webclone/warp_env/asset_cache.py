@@ -27,7 +27,7 @@ PACKED = (WEBCLONE / "env-server.mjs").is_file() and not (WEBCLONE / "KartSim-sr
 CLIENT = WEBCLONE if PACKED else WEBCLONE / "KartSim-src" / "client"
 CACHE_DIR = (WEBCLONE / ".cache" / "warp-assets") if PACKED else (WEBCLONE.parent / ".cache" / "warp-assets")
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 DTYPE_MAP = {
     "float32": np.float32,

@@ -1,5 +1,5 @@
 import { readFileSync, writeFileSync } from "node:fs";
-import { KartEnv } from "./kartenv";
+import { KartEnv, loadWarpConfig } from "./kartenv";
 import { GhostRecorder } from "./ksv";
 import { driveByEdges, parseTrajectory } from "./live-trajectory";
 
@@ -16,9 +16,11 @@ for (let i = 0; i < trajectory.ticks.length; i++) {
 // The race the file names (conversion.sourceConfiguration); the solo 国服 standard race for a file older than the standard.
 // The dual booster follows the file too: the AI 榜's rule (only the file's own taps arm it), or the automatic one
 // for a file that was recorded with it and has not been through fingering-dual-boost.ts.
+const warpConfig = await loadWarpConfig(trackPath, trajectory.track);
 const env = new KartEnv({ track: trackPath, trackId: trajectory.track, param: "practiceV1-param.xml",
   laps: trajectory.laps, tickMs: trajectory.tickMs, kartItemId: trajectory.kart, kartBuild: trajectory.build,
   speedGrade: trajectory.speed, version: trajectory.region, booster: trajectory.booster === 1,
+  warpConfig,
   dualBoost: trajectory.dualBoostAuto ? "auto" : "keys" });
 const recorder = new GhostRecorder(trajectory.track);
 const drive = hasEdges ? driveByEdges(env) : undefined;

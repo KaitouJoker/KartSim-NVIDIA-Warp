@@ -44,10 +44,14 @@ from .state import (
     DONE_FINISHED,
     DONE_NONE,
     DONE_STUCK,
+    F_AUTO_RESET_INTERACT,
     F_AUTO_RESET_REQ,
     F_CHARGER_ACTIVE,
     F_CHARGER_ENABLED,
+    F_FULL_PHYSICS_BYPASS,
     F_INSTANT_ACCEL_ACTIVE,
+    F_INTERACTION_ACTIVE,
+    F_PRESS_PROTECTED,
     F_RAIL_RESET_REQ,
     I_ANIMATION_SLOT,
     I_CHARGER_EXPIRY_MS,
@@ -1181,10 +1185,133 @@ def rl_decode_actions_kernel(
 # Kernel 2a: Post-frame Coordinator Route Pass, Rescues, Repair & Follow
 # ---------------------------------------------------------------------------
 
+@wp.func
+def _complete_warp_rail_landing_gpu(
+    e: int,
+    cfg: RlConfig,
+    dest_hint: int,
+    sec_length: wp.array(dtype=float),
+    sec_is_rail: wp.array(dtype=wp.uint8),
+    sec_is_warpnext: wp.array(dtype=wp.uint8),
+    out_offsets: wp.array(dtype=int),
+    out_target: wp.array(dtype=int),
+    out_gate_final: wp.array(dtype=wp.uint8),
+    route_sec: wp.array(dtype=int),
+    route_lap: wp.array(dtype=int),
+    route_local_d: wp.array(dtype=float),
+    route_comp_d: wp.array(dtype=float),
+    route_dist: wp.array(dtype=float),
+    num: wp.array2d(dtype=float),
+    i32: wp.array2d(dtype=int),
+    rail_rel_0: wp.array(dtype=wp.vec3),
+    rail_rel_1: wp.array(dtype=wp.vec3),
+    rail_rel_2: wp.array(dtype=wp.vec3),
+) -> int:
+    """Exact route-state.ts completeWarpNextRailLanding."""
+    cur_s = route_sec[e]
+    if int(sec_is_warpnext[cur_s]) == 0:
+        return 0
+    o0 = out_offsets[cur_s]
+    o1 = out_offsets[cur_s + 1]
+    if o1 <= o0:
+        return 0
+    dest = dest_hint if dest_hint >= 0 else out_target[o0]
+    if int(sec_is_rail[dest]) == 0:
+        return 0
+    new_comp = route_comp_d[e] + sec_length[cur_s]
+    cur_lap = route_lap[e]
+    is_final = int(out_gate_final[o0])
+    if dest == cfg.first_section or (is_final != 0 and cur_lap == cfg.laps):
+        cur_lap = cur_lap + 1
+    route_sec[e] = dest
+    route_lap[e] = cur_lap
+    route_local_d[e] = 0.0
+    route_comp_d[e] = new_comp
+    route_dist[e] = new_comp
+    enter_rail_mode_gpu(e, num, i32, rail_rel_0, rail_rel_1, rail_rel_2)
+    return 1
+
+
+@wp.func
+def _apply_warp_teleport_gpu(
+    e: int,
+    cfg: RlConfig,
+    clear_motion: int,
+    dest_sec: int,
+    sec_length: wp.array(dtype=float),
+    sec_is_rail: wp.array(dtype=wp.uint8),
+    sec_is_warpnext: wp.array(dtype=wp.uint8),
+    frame_offsets: wp.array(dtype=int),
+    frame_pos: wp.array(dtype=wp.vec3),
+    frame_fwd: wp.array(dtype=wp.vec3),
+    frame_up: wp.array(dtype=wp.vec3),
+    out_offsets: wp.array(dtype=int),
+    out_target: wp.array(dtype=int),
+    out_gate_final: wp.array(dtype=wp.uint8),
+    pos: wp.array(dtype=wp.vec3),
+    prev_pos: wp.array(dtype=wp.vec3),
+    vel: wp.array(dtype=wp.vec3),
+    ang: wp.array(dtype=wp.vec3),
+    right: wp.array(dtype=wp.vec3),
+    fwd: wp.array(dtype=wp.vec3),
+    up: wp.array(dtype=wp.vec3),
+    flg: wp.array2d(dtype=int),
+    route_sec: wp.array(dtype=int),
+    route_lap: wp.array(dtype=int),
+    route_local_d: wp.array(dtype=float),
+    route_comp_d: wp.array(dtype=float),
+    route_dist: wp.array(dtype=float),
+    num: wp.array2d(dtype=float),
+    i32: wp.array2d(dtype=int),
+    rail_rel_0: wp.array(dtype=wp.vec3),
+    rail_rel_1: wp.array(dtype=wp.vec3),
+    rail_rel_2: wp.array(dtype=wp.vec3),
+    warp_pending_rail: wp.array(dtype=int),
+):
+    """Exact warpNextDestination (route-state.ts:240-252) + placeVehicleAtCheckpoint (reset-runtime.ts:135-150)."""
+    df0 = frame_offsets[dest_sec]
+    df1 = frame_offsets[dest_sec + 1]
+    if df1 <= df0:
+        return
+    rail_step = wp.float32(0.20000000298023224)
+    fp = frame_pos[df0]
+    ff = frame_fwd[df0]
+    fu = frame_up[df0]
+    px = wp.float32(fp[0] - wp.float32(ff[0] * rail_step))
+    py = wp.float32(fp[1] - wp.float32(ff[1] * rail_step))
+    pz = wp.float32(-wp.float32(wp.float32(-fp[2]) - wp.float32(wp.float32(-ff[2]) * rail_step)))
+    dest_p = wp.vec3(px, py, pz)
+    pos[e] = dest_p
+    fwd[e] = ff
+    up[e] = fu
+    # Z-swap cross product: {x: -s.x, y: -s.z, z: s.y}
+    fw_s = wp.vec3(ff[0], wp.float32(-ff[2]), ff[1])
+    up_s = wp.vec3(fu[0], wp.float32(-fu[2]), fu[1])
+    side = k_cross(fw_s, up_s)
+    rsx = wp.float32(-side[0])
+    rsy = wp.float32(-side[1])
+    rsz = wp.float32(-side[2])
+    right[e] = wp.vec3(rsx, rsz, wp.float32(-rsy))
+    if clear_motion != 0:
+        vel[e] = wp.vec3(0.0, 0.0, 0.0)
+        ang[e] = wp.vec3(0.0, 0.0, 0.0)
+    flg[F_PRESS_PROTECTED, e] = 0
+    prev_pos[e] = dest_p
+    warp_pending_rail[e] = 0
+    _complete_warp_rail_landing_gpu(
+        e, cfg, dest_sec, sec_length, sec_is_rail, sec_is_warpnext,
+        out_offsets, out_target, out_gate_final,
+        route_sec, route_lap, route_local_d, route_comp_d, route_dist,
+        num, i32, rail_rel_0, rail_rel_1, rail_rel_2,
+    )
+
+
 @wp.kernel
 def rl_post_frame_kernel(
     cfg: RlConfig,
     rail_capture_dist: float,
+    warp_is_fairy: int,
+    warp_out_time: int,
     pra_gravity: wp.vec3,
     tpl_pra_num: wp.array(dtype=float),
     tpl_pra_i32: wp.array(dtype=int),
@@ -1193,6 +1320,7 @@ def rl_post_frame_kernel(
     # Route CSR
     sec_length: wp.array(dtype=float),
     sec_is_rail: wp.array(dtype=wp.uint8),
+    sec_is_warpnext: wp.array(dtype=wp.uint8),
     frame_offsets: wp.array(dtype=int),
     frame_pos: wp.array(dtype=wp.vec3),
     frame_fwd: wp.array(dtype=wp.vec3),
@@ -1295,6 +1423,10 @@ def rl_post_frame_kernel(
     rl_race_ms: wp.array(dtype=int),
     sc_awarded_lap: wp.array2d(dtype=int),
     rescued_this_frame: wp.array(dtype=int),
+    warp_phase: wp.array(dtype=int),
+    warp_start_ms: wp.array(dtype=int),
+    warp_dest_sec: wp.array(dtype=int),
+    warp_pending_rail: wp.array(dtype=int),
     run_rl_follow: int,
 ):
     e = wp.tid()
@@ -1319,6 +1451,7 @@ def rl_post_frame_kernel(
     moved_fwd = int(0)
     trans = int(0)
     self_loop = int(0)
+    warp_enter_sec = int(-1)
     max_trans = cfg.num_sections * 2
 
     while trans <= max_trans:
@@ -1343,12 +1476,16 @@ def rl_post_frame_kernel(
             comp_d = comp_d + sec_length[sec]
             old_rail = int(sec_is_rail[sec])
             new_rail = int(sec_is_rail[tgt])
+            old_wn = int(sec_is_warpnext[sec])
+            new_wn = int(sec_is_warpnext[tgt])
             if old_rail != new_rail and old_rail != 0:
                 request_motion_mode_gpu(e, 1, 6, up, staged_f, num, i32)
             if tgt == cfg.first_section or (int(out_gate_final[ei]) != 0 and lap_before == cfg.laps):
                 lap = lap + 1
             if old_rail != new_rail and new_rail != 0:
                 enter_rail_mode_gpu(e, num, i32, rail_rel_0, rail_rel_1, rail_rel_2)
+            if old_wn != new_wn and new_wn != 0 and warp_enter_sec < 0:
+                warp_enter_sec = tgt
             if sec == tgt:
                 self_loop = 1
             sec = tgt
@@ -1382,6 +1519,26 @@ def rl_post_frame_kernel(
 
     local_d = project_section_distance_gpu(cur_p, sec, sec_length, frame_offsets, frame_pos, frame_fwd)
     dist = comp_d + local_d
+
+    # 1b. Consume deferred fairy warpnext rail landing (normal-race-coordinator.ts:95-99)
+    if warp_pending_rail[e] != 0:
+        warp_pending_rail[e] = 0
+        route_sec[e] = sec
+        route_lap[e] = lap
+        route_local_d[e] = local_d
+        route_comp_d[e] = comp_d
+        route_dist[e] = dist
+        if _complete_warp_rail_landing_gpu(
+            e, cfg, warp_dest_sec[e], sec_length, sec_is_rail, sec_is_warpnext,
+            out_offsets, out_target, out_gate_final,
+            route_sec, route_lap, route_local_d, route_comp_d, route_dist,
+            num, i32, rail_rel_0, rail_rel_1, rail_rel_2,
+        ) != 0:
+            sec = route_sec[e]
+            lap = route_lap[e]
+            local_d = route_local_d[e]
+            comp_d = route_comp_d[e]
+            dist = route_dist[e]
 
     # 2. completeRailContactLanding when wheel touches a rail and section is non-rail
     if wheel_rail_id[e] != 0 and int(sec_is_rail[sec]) == 0:
@@ -1449,15 +1606,18 @@ def rl_post_frame_kernel(
         if done == DONE_NONE and need_rescue == 0:
             done = DONE_STUCK
     if done == DONE_NONE and need_rescue == 0:
-        hm = held_mask[e]
-        v = vel[e]
-        spd_sq = v[0] * v[0] + v[1] * v[1] + v[2] * v[2]
-        if ((hm & (KEY_UP | KEY_DOWN)) != 0) and spd_sq <= 1.0:
-            if low_speed_reset_at[e] == 0:
-                low_speed_reset_at[e] = now
-            elif (now - low_speed_reset_at[e]) > 2000:
+        if flg[F_AUTO_RESET_INTERACT, e] != 0 and flg[F_FULL_PHYSICS_BYPASS, e] == 0:
+            hm = held_mask[e]
+            v = vel[e]
+            spd_sq = v[0] * v[0] + v[1] * v[1] + v[2] * v[2]
+            if ((hm & (KEY_UP | KEY_DOWN)) != 0) and spd_sq <= 1.0:
+                if low_speed_reset_at[e] == 0:
+                    low_speed_reset_at[e] = now
+                elif (now - low_speed_reset_at[e]) > 2000:
+                    low_speed_reset_at[e] = 0
+                    need_rescue = 1
+            else:
                 low_speed_reset_at[e] = 0
-                need_rescue = 1
         else:
             low_speed_reset_at[e] = 0
 
@@ -1482,6 +1642,10 @@ def rl_post_frame_kernel(
                 last_phys_state, low_speed_reset_at, team_q_len, state_drifting, drift_time, drift_dir,
                 boost_time, nitro, rail_has_frame, active_rail_id, rail_rel_0, rail_rel_1, rail_rel_2,
             )
+            warp_phase[e] = 0
+            warp_start_ms[e] = 0
+            warp_dest_sec[e] = -1
+            warp_pending_rail[e] = 0
             if cfg.min_repress_ticks > 0:
                 cd_floor = wp.max(0, cfg.min_repress_ticks - 1)
                 for k in range(7):
@@ -1519,6 +1683,89 @@ def rl_post_frame_kernel(
                     route_comp_d[e] = comp_before
                     route_dist[e] = comp_before + ld_fix
                     sec = sec_before
+
+    # 5. WarpNextController entry & tick (driving-loop.ts:179, warp-next-controller.ts:46-144)
+    if warp_enter_sec >= 0 and warp_phase[e] == 0 and done == DONE_NONE:
+        wo0 = out_offsets[warp_enter_sec]
+        wo1 = out_offsets[warp_enter_sec + 1]
+        if wo1 > wo0:
+            out0 = out_target[wo0]
+            warp_start_ms[e] = now
+            warp_dest_sec[e] = out0
+            if warp_is_fairy != 0:
+                warp_phase[e] = 6
+                _apply_warp_teleport_gpu(
+                    e, cfg, 0, out0,
+                    sec_length, sec_is_rail, sec_is_warpnext,
+                    frame_offsets, frame_pos, frame_fwd, frame_up,
+                    out_offsets, out_target, out_gate_final,
+                    pos, prev_pos, vel, ang, right, fwd, up, flg,
+                    route_sec, route_lap, route_local_d, route_comp_d, route_dist,
+                    num, i32, rail_rel_0, rail_rel_1, rail_rel_2,
+                    warp_pending_rail,
+                )
+                # NormalRaceCoordinator consumes pendingWarpNextRailLanding on the same tick
+                sec = route_sec[e]
+                lap = route_lap[e]
+                local_d = route_local_d[e]
+                comp_d = route_comp_d[e]
+                dist = route_dist[e]
+            else:
+                warp_phase[e] = 1
+                flg[F_AUTO_RESET_INTERACT, e] = 0
+                flg[F_INTERACTION_ACTIVE, e] = 0
+                flg[F_PRESS_PROTECTED, e] = 1
+
+    wp_phase = warp_phase[e]
+    if wp_phase != 0 and done == DONE_NONE:
+        wp_elapsed = now - warp_start_ms[e]
+        if wp_phase == 6:
+            if wp_elapsed > warp_out_time:
+                warp_phase[e] = 0
+                warp_start_ms[e] = 0
+                warp_dest_sec[e] = -1
+        elif wp_phase == 1:
+            if wp_elapsed >= 500:
+                warp_phase[e] = 2
+        elif wp_phase == 2:
+            if wp_elapsed >= 2500:
+                warp_phase[e] = 3
+        elif wp_phase == 3:
+            if wp_elapsed >= 3000:
+                warp_phase[e] = 4
+                w_dest = warp_dest_sec[e]
+                if w_dest < 0:
+                    wo0 = out_offsets[sec]
+                    wo1 = out_offsets[sec + 1]
+                    if wo1 > wo0:
+                        w_dest = out_target[wo0]
+                if w_dest >= 0:
+                    _apply_warp_teleport_gpu(
+                        e, cfg, 1, w_dest,
+                        sec_length, sec_is_rail, sec_is_warpnext,
+                        frame_offsets, frame_pos, frame_fwd, frame_up,
+                        out_offsets, out_target, out_gate_final,
+                        pos, prev_pos, vel, ang, right, fwd, up, flg,
+                        route_sec, route_lap, route_local_d, route_comp_d, route_dist,
+                        num, i32, rail_rel_0, rail_rel_1, rail_rel_2,
+                        warp_pending_rail,
+                    )
+                    sec = route_sec[e]
+                    lap = route_lap[e]
+                    local_d = route_local_d[e]
+                    comp_d = route_comp_d[e]
+                    dist = route_dist[e]
+        elif wp_phase == 4:
+            if wp_elapsed >= 4000:
+                warp_phase[e] = 5
+                flg[F_AUTO_RESET_INTERACT, e] = 1
+                flg[F_INTERACTION_ACTIVE, e] = 1
+                flg[F_FULL_PHYSICS_BYPASS, e] = 0
+        elif wp_phase == 5:
+            if wp_elapsed >= 4375:
+                warp_phase[e] = 0
+                warp_start_ms[e] = 0
+                warp_dest_sec[e] = -1
 
     done_code[e] = done
     if run_rl_follow != 0:
@@ -2288,6 +2535,10 @@ def rl_auto_reset_kernel(
     rl_shaping_pot: wp.array(dtype=float),
     rl_link_step: wp.array(dtype=int),
     rl_link_count: wp.array(dtype=int),
+    warp_phase: wp.array(dtype=int),
+    warp_start_ms: wp.array(dtype=int),
+    warp_dest_sec: wp.array(dtype=int),
+    warp_pending_rail: wp.array(dtype=int),
 ):
     tid = wp.tid()
     n_iter = int(1)
@@ -2321,6 +2572,10 @@ def rl_auto_reset_kernel(
         race_ms[e] = 0
         rescues[e] = 0
         taps[e] = 0
+        warp_phase[e] = 0
+        warp_start_ms[e] = 0
+        warp_dest_sec[e] = -1
+        warp_pending_rail[e] = 0
         for k in range(7):
             repress_cd[k, e] = 0
 
@@ -3177,9 +3432,9 @@ def launch_post_frame(rl: WarpRlState, run_rl_follow: int = 1, stream=None) -> N
         dim=st.B,
         block_dim=128,
         inputs=[
-            rl.cfg, rt.rail_capture_dist, st.pra_gravity,
+            rl.cfg, rt.rail_capture_dist, rt.warp_is_fairy, rt.warp_out_time, st.pra_gravity,
             st.tpl_pra_num, st.tpl_pra_i32, st.tpl_pra_flg, st.pra_speed_slots,
-            rt.sec_length, rt.sec_is_rail, rt.frame_offsets, rt.frame_pos, rt.frame_fwd, rt.frame_up,
+            rt.sec_length, rt.sec_is_rail, rt.sec_is_warpnext, rt.frame_offsets, rt.frame_pos, rt.frame_fwd, rt.frame_up,
             rt.out_offsets, rt.out_target, rt.out_gate_tris, rt.out_gate_norm, rt.out_gate_final,
             rt.in_offsets, rt.in_target, rt.in_gate_tris, rt.in_gate_norm,
             rt.next_sec, rt.chord, rt.branch_metres, rt.branch_exit_offsets, rt.branch_exit_targets,
@@ -3202,7 +3457,9 @@ def launch_post_frame(rl: WarpRlState, run_rl_follow: int = 1, stream=None) -> N
             st.route_sec, st.route_lap, st.route_local_d, st.route_comp_d, st.route_dist,
             st.last_lap, st.last_lap_at_ms, st.race_ms, st.rescues, st.wall_hit_frame,
             rl.rl_section, rl.rl_base, rl.rl_shortcut_bonus, rl.rl_wall, rl.rl_ended,
-            rl.rl_race_ms, rl.sc_awarded_lap, rl.rescued_this_frame, run_rl_follow,
+            rl.rl_race_ms, rl.sc_awarded_lap, rl.rescued_this_frame,
+            st.warp_phase, st.warp_start_ms, st.warp_dest_sec, st.warp_pending_rail,
+            run_rl_follow,
         ],
         device=st.device,
         stream=stream,
@@ -3362,6 +3619,7 @@ def launch_rl_auto_reset(
             rl.ksv_anchor_ms, rl.ksv_anchor_race_ms, rl.sc_awarded_lap,
             rl.dyn_weights, rl.rl_shaping_pot,
             st.rl_link_step, st.rl_link_count,
+            st.warp_phase, st.warp_start_ms, st.warp_dest_sec, st.warp_pending_rail,
         ],
         device=st.device,
         stream=stream,

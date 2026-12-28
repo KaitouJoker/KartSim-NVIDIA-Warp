@@ -15,7 +15,7 @@ import { Rho5Reader } from "./src/codecs/rho5";
 import * as formats from "./src/generated/formats.js";
 import { extractTrackRoute } from "./src/resources/track-model-admission.ts";
 import { isTaiwanTrackFolder, taiwanTrack, taiwanTrackMetadata } from "./src/resources/taiwan-tracks.ts";
-import { blockingRuntimeIssues, hasUnsupportedRouteSurface } from "./kartenv";
+import { blockingRuntimeIssues, hasUnsupportedRouteSurface, hasWarpNextCamera, parseWarpConfigBytes } from "./kartenv";
 import { admitStationaryRoads } from "./stationary-roads";
 import { routeSurfaceKind } from "./src/world/route-tag.ts";
 import { loadRailRegistryFromSite } from "./rail-config";
@@ -163,6 +163,31 @@ async function describe(entry: any) {
     const runtimeIssues = blockingRuntimeIssues(parsed, road.runtimeIssues);
     if (runtimeIssues.length) info.blockers.push(`runtime-object:${String(runtimeIssues[0]).slice(0, 160)}`);
     if (hasUnsupportedRouteSurface(road.sections)) info.blockers.push("special-surface");
+    const cfgPrefix = entry.kind === "rho5" ? `${entry.folder}/` : "";
+    const cfgFiles = (entry.archive?.files ?? []).filter((file: any) => {
+      const lower = String(file.path ?? "").toLowerCase();
+      return lower === `${cfgPrefix.toLowerCase()}track.bml` || lower === `${cfgPrefix.toLowerCase()}track.xml`;
+    });
+    if (cfgFiles.length > 1) throw new Error(`track config not unique: ${cfgFiles.map((f: any) => f.path).join(",")}`);
+    const warpConfig = cfgFiles[0]
+      ? parseWarpConfigBytes(
+          await read(entry, cfgFiles[0].path),
+          cfgFiles[0].path.toLowerCase().endsWith(".bml") ? "bml" : "xml",
+          "track",
+        )
+      : undefined;
+    const hasWarpNext = road.sections.some((section: any) => routeSurfaceKind(section.surface ?? "") === "warpnext");
+    const hasCamera = hasWarpNextCamera(parsed);
+    if (hasWarpNext || warpConfig) {
+      info.warp = {
+        isFairy: warpConfig?.inType === "fairy",
+        outTime: Number(warpConfig?.outTime ?? 0),
+        hasCamera: Boolean(hasCamera),
+      };
+    }
+    if (hasWarpNext && warpConfig?.inType !== "fairy" && !hasCamera) {
+      info.blockers.push("warpnext-missing-camera");
+    }
     info.surfaceKinds = road.sections.reduce((counts: Record<string, number>, section: any) => {
       if (section.surface) {
         const kind = routeSurfaceKind(section.surface);
@@ -217,6 +242,7 @@ if (first === "--recheck-roads") {
     const relaxed = original.blockers.filter((b: string) => !current.blockers.includes(b));
     rows[i] = { ...original, blockers, trainable: blockers.length === 0, roadAdmission: current.roadAdmission,
       railTriangles: current.railTriangles ?? 0, surfaceKinds: current.surfaceKinds ?? {},
+      ...(current.warp ? { warp: current.warp } : {}),
       ...(relaxed.length ? { relaxedBlockers: [...new Set([...(original.relaxedBlockers ?? []), ...relaxed])] } : {}) };
     checked++;
   }

@@ -1,6 +1,6 @@
 // Standalone converter's physics pass, bundled beside the local client's resource files.
 import { readFileSync, writeFileSync } from "node:fs";
-import { KartEnv } from "./kartenv";
+import { KartEnv, loadWarpConfig } from "./kartenv";
 import { encodeAction } from "./action-space";
 import { parseTrajectory, driveByEdges, standardProblems, EDGE_KEY, type ReplayEdge } from "./live-trajectory";
 
@@ -40,7 +40,8 @@ for (const event of source.edges) {
 }
 const duration = Number(durationArg) || previous + tickMs;
 requireThat(Number.isSafeInteger(duration) && duration >= previous && duration % tickMs === 0 && duration <= 3200000, "종료 시간이 유효하지 않거나 마지막 키 입력보다 빠릅니다");
-const env = new KartEnv({track:`${c.track}-track.1s`,trackId:c.track,param:"practiceV1-param.xml",laps,tickMs,kartItemId:c.kart,speedGrade:c.speed});
+const warpConfig = await loadWarpConfig(`${c.track}-track.1s`, c.track);
+const env = new KartEnv({track:`${c.track}-track.1s`,trackId:c.track,param:"practiceV1-param.xml",laps,tickMs,kartItemId:c.kart,speedGrade:c.speed,warpConfig});
 requireThat(env.profile.internalId === c.assetName && env.profile.engineGrade === c.engineGrade, "카트 리소스 또는 엔진 등급이 일치하지 않습니다");
 const row = (action: number) => {
   const v = env.v, p = v.body.position, u = v.body.linearVelocity;

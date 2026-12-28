@@ -2,7 +2,12 @@
 // original road extraction, original triangle/OBB test, original route graph,
 // original key accumulator and command routing (see timeattack/driving-input-bridge.ts).
 // Input is six digital keys per tick, exactly what a keyboard player has.
-import { readFileSync } from "node:fs";
+import { closeSync, existsSync, fstatSync, openSync, readFileSync, readSync } from "node:fs";
+import path from "node:path";
+import { inflateSync } from "node:zlib";
+import { decodeBinaryXml } from "./src/codecs/binary-xml";
+import { RhoReader } from "./src/codecs/rho";
+import { Rho5Reader } from "./src/codecs/rho5";
 import * as formats from "./src/generated/formats.js";
 import * as driving from "./src/generated/driving.js";
 import { extractTrackRoute, itemGameOnly } from "./src/resources/track-model-admission.ts";
@@ -13,6 +18,7 @@ import { createTrackWorld } from "./src/world/create-track-world.ts";
 import { installWorldOverrides } from "./src/world/install.ts";
 import { StaticTrackSurface } from "./src/world/static-track-surface.ts";
 import { NormalRaceCoordinator } from "./src/vehicle/normal-race-coordinator.ts";
+import { WarpNextController, type WarpAction, type WarpConfig } from "./src/vehicle/warp-next-controller.ts";
 import { DrivingInputAccumulator, DrivingAction } from "./src/input/driving-input.ts";
 import { bundledVehicleSpecCatalog } from "./src/physics/bundled";
 import { vehiclePhysicsParameters } from "./src/driving/physics-parameters";
@@ -251,10 +257,10 @@ class KartAnimation {
 
 /** Surface labels the page itself classifies as cosmetics or no-ops (src/world/route-tag.ts). */
 const PASSIVE_SURFACES = new Set(["empty", "noop", "rain", "snow", "lensflare", "flash", "shake", "wave", "zoom"]);
-/** Route surfaces whose native consumer is wired by this harness (rail config/capture and vehicle modes). */
-const HANDLED_SURFACES = new Set([...PASSIVE_SURFACES, "rail", "rail-rain"]);
+/** Route surfaces whose native consumer is wired by this harness (rail config/capture, warpnext, and vehicle modes). */
+const HANDLED_SURFACES = new Set([...PASSIVE_SURFACES, "rail", "rail-rain", "warpnext"]);
 
-/** Only warps, license points and unfinished labels still need a consumer this harness lacks. */
+/** Only license points and unfinished labels still need a consumer this harness lacks. */
 export function unsupportedRouteSurfaces(sections: readonly { surface?: string }[],
   allowed: ReadonlySet<string> = new Set()): string[] {
   return [...new Set(sections.map(({ surface }) => surface ? routeSurfaceKind(surface) : undefined)
@@ -264,6 +270,157 @@ export function unsupportedRouteSurfaces(sections: readonly { surface?: string }
 export function hasUnsupportedRouteSurface(sections: readonly { surface?: string }[],
   allowed: ReadonlySet<string> = new Set()): boolean {
   return unsupportedRouteSurfaces(sections, allowed).length > 0;
+}
+
+function xmlAttr(node: any, name: string): string | undefined {
+  if (!node) return undefined;
+  const matches = (node.attributes ?? []).filter((item: any) => item.name === name);
+  if (matches.length > 1) throw new Error(`${node.name} 含重复 ${name} 属性。`);
+  return matches[0]?.value;
+}
+
+function xmlBoolAttr(node: any, name: string): boolean {
+  const value = xmlAttr(node, name);
+  if (value === undefined || value === "false") return false;
+  if (value === "true") return true;
+  throw new Error(`${node.name} 的 ${name}=${value} 不是 exact boolean。`);
+}
+
+/** Parse `<trackInfo><track filename="track"><warp .../></track></trackInfo>` matching vehicle.js:5306-5322,5347-5383. */
+export function parseWarpConfig(root: any, filename = "track"): WarpConfig | undefined {
+  if (root?.name !== "trackInfo")
+    throw new Error(`track config 根节点应为 trackInfo，实际为 ${root?.name}。`);
+  const tracks = (root.children ?? []).filter((node: any) => xmlAttr(node, "filename") === filename);
+  if (tracks.length > 1) throw new Error(`track config filename=${filename} 匹配不唯一。`);
+  const trackNode = tracks[0];
+  if (trackNode && trackNode.name !== "track")
+    throw new Error(`filename=${filename} 的匹配节点不是 track。`);
+  const warps = (trackNode?.children ?? []).filter((node: any) => node.name === "warp");
+  if (warps.length > 1) throw new Error(`track config filename=${filename} 含重复 warp。`);
+  const warpNode = warps[0];
+  if (!warpNode) return undefined;
+  const outTime = Number(xmlAttr(warpNode, "outTime") ?? "0");
+  const outFovBase = Number(xmlAttr(warpNode, "outFovBase") ?? "0");
+  if (!Number.isInteger(outTime) || outTime < 0 || outTime > 4294967295)
+    throw new Error(`warp 的 outTime=${outTime} 不是 u32。`);
+  if (!Number.isFinite(outFovBase))
+    throw new Error(`warp 的 outFovBase=${outFovBase} 不是 finite float。`);
+  return {
+    inType: xmlAttr(warpNode, "inType"),
+    outType: xmlAttr(warpNode, "outType"),
+    outTime: outTime >>> 0,
+    outFovAdjust: xmlBoolAttr(warpNode, "outFovAdjust"),
+    outFovBase: Math.fround(outFovBase),
+  };
+}
+
+export function parseWarpConfigBytes(bytes: Uint8Array, extension: "bml" | "xml", filename = "track"): WarpConfig | undefined {
+  const root = extension === "bml" ? decodeBinaryXml(bytes) : F.x1(bytes).root;
+  return parseWarpConfig(root, filename);
+}
+
+function findMirrorSite(trackFile: string): string | undefined {
+  const candidates: string[] = [];
+  if (process.env.KART_RESOURCE_ROOT)
+    candidates.push(path.join(process.env.KART_RESOURCE_ROOT, "webclone/site"));
+  let folder = path.dirname(path.resolve(trackFile));
+  for (let depth = 0; depth < 6; depth++) {
+    candidates.push(path.join(folder, "site"), path.join(folder, "webclone/site"));
+    const parent = path.dirname(folder);
+    if (parent === folder) break;
+    folder = parent;
+  }
+  return candidates.find(candidate => existsSync(path.join(candidate, "__p3553/archive-index")));
+}
+
+function archiveFileSource(filePath: string) {
+  const readSlice = (start: number, end: number): ArrayBuffer => {
+    const fd = openSync(filePath, "r");
+    try {
+      const bytes = new Uint8Array(end - start);
+      readSync(fd, bytes, 0, bytes.length, start);
+      return bytes.buffer;
+    } finally {
+      closeSync(fd);
+    }
+  };
+  const fd = openSync(filePath, "r");
+  const size = fstatSync(fd).size;
+  closeSync(fd);
+  return {
+    name: path.basename(filePath),
+    size,
+    arrayBuffer: async () => readSlice(0, size),
+    slice: (start = 0, end = size) => ({ arrayBuffer: async () => readSlice(start, end) }),
+  };
+}
+
+/** Load sibling track.bml / UTF-16 track.xml warp config from the p3553 mirror; undefined when absent. */
+export async function loadWarpConfig(trackFile: string, trackId?: string): Promise<WarpConfig | undefined> {
+  const site = findMirrorSite(trackFile);
+  if (!site) return undefined;
+  const rawTrackId = (trackId || path.basename(trackFile).replace(/-track\.1s$/i, "")).split("-vw-", 1)[0]!;
+  const sourceTrackId = rawTrackId.replace(/_rvs$/i, "");
+  const index = JSON.parse(inflateSync(readFileSync(path.join(site, "__p3553/archive-index"))).toString("utf8"));
+
+  const rhoEntry = (index.rho as any[]).find(
+    (entry: any) => entry.name.toLowerCase() === `track_${sourceTrackId}.rho`.toLowerCase(),
+  );
+  if (rhoEntry) {
+    const matches = (rhoEntry.files ?? []).filter((file: any) => {
+      const lower = String(file.path ?? "").toLowerCase();
+      return lower === "track.bml" || lower === "track.xml";
+    });
+    if (matches.length > 1)
+      throw new Error(`${sourceTrackId} 的 track config 在容器内不唯一。`);
+    const cfg = matches[0];
+    if (!cfg) return undefined;
+    const source = archiveFileSource(path.join(site, "p3553", rhoEntry.name));
+    const bytes = new Uint8Array(await new RhoReader(source as any, rhoEntry).read(cfg.path));
+    return parseWarpConfigBytes(bytes, cfg.path.toLowerCase().endsWith(".bml") ? "bml" : "xml", "track");
+  }
+
+  const prefix = `track_/${sourceTrackId}/`.toLowerCase();
+  const rho5Entry = ((index.rho5 ?? []) as any[]).find((pack: any) =>
+    (pack.files ?? []).some((file: any) => {
+      const lower = String(file.path ?? "").toLowerCase();
+      return lower === `${prefix}track.1s` || lower === `${prefix}track_rvs.1s`;
+    }),
+  );
+  if (!rho5Entry) return undefined;
+  const matches = (rho5Entry.files ?? []).filter((file: any) => {
+    const lower = String(file.path ?? "").toLowerCase();
+    return lower === `${prefix}track.bml` || lower === `${prefix}track.xml`;
+  });
+  if (matches.length > 1)
+    throw new Error(`${sourceTrackId} 的 track config 在容器内不唯一。`);
+  const cfg = matches[0];
+  if (!cfg) return undefined;
+  const parts = [...rho5Entry.parts].sort((a: any, b: any) => a.id - b.id)
+    .map((part: any) => archiveFileSource(path.join(site, "p3553", part.name)));
+  const bytes = new Uint8Array(await new Rho5Reader(rho5Entry, parts as any).read(cfg.path));
+  return parseWarpConfigBytes(bytes, cfg.path.toLowerCase().endsWith(".bml") ? "bml" : "xml", "track");
+}
+
+function findNamedSceneNode(node: any, name: string): any | undefined {
+  if (!node) return undefined;
+  if (node.name === name) return node;
+  for (const child of node.children ?? []) {
+    const found = findNamedSceneNode(child, name);
+    if (found) return found;
+  }
+  return undefined;
+}
+
+/** Matches client/src/vehicle/ready-camera.ts:217-225 & load-track-map.ts:366-370. */
+export function hasWarpNextCamera(parsed: any): boolean {
+  if (parsed?.root?.kind !== "track") return false;
+  const node = findNamedSceneNode(parsed.root.scene, "warpnextcamera_cam");
+  if (!node) return false;
+  const source = node.camera;
+  if (node.className !== "ReCamera" || !source || source.projectionMode !== 0) return false;
+  if (source.fieldOfViewController || source.nearClipController || source.farClipController) return false;
+  return true;
 }
 
 export class KartEnv {
@@ -279,6 +436,9 @@ export class KartEnv {
   readonly allowedRouteSurfaces: ReadonlySet<string>;
   readonly obstacleObjects: readonly any[];
   readonly obstacles?: ObstacleManager;
+  readonly warpConfig?: WarpConfig;
+  readonly hasWarpNextCamera: boolean;
+  warpNext = new WarpNextController();
   private readonly vehicleArgs: [unknown, unknown];
   readonly profile: KartProfile;
   v: any; coord: any; acc!: DrivingInputAccumulator;
@@ -310,6 +470,7 @@ export class KartEnv {
   constructor(options: { track: string; trackId?: string; param: string; laps: number; tickMs?: number; speedGrade?: number;
     engineGrade?: number; kartItemId?: number; kartBuild?: string; flyingPet?: number; shortcutWalls?: boolean; booster?: boolean;
     version?: string; stationaryRoads?: boolean; allowRouteSurfaces?: readonly string[]; railConfig?: RailRegistry;
+    warpConfig?: WarpConfig;
     virtualWalls?: string; share?: KartEnv; dualBoost?: DualBoost; minRepressTicks?: number }) {
     this.laps = options.laps;
     this.dualBoost = options.dualBoost ?? options.share?.dualBoost ?? "auto";
@@ -337,6 +498,8 @@ export class KartEnv {
       this.profile = options.share.profile;
       this.obstacleObjects = options.share.obstacleObjects;
       this.obstacles = buildObstacleManager(this.obstacleObjects);
+      this.warpConfig = options.share.warpConfig;
+      this.hasWarpNextCamera = options.share.hasWarpNextCamera;
       this.booster = options.share.booster; this.speedGrade = options.share.speedGrade;
       this.speedVersion = options.share.speedVersion;
       this.preStartTicks = options.share.preStartTicks;
@@ -370,6 +533,8 @@ export class KartEnv {
     this.obstacleObjects = (parsed.root?.trackObjects ?? [])
       .filter((object: any) => object.kind === "ToMovableObject" && !itemGameOnly(object));
     this.obstacles = buildObstacleManager(this.obstacleObjects);
+    this.warpConfig = options.warpConfig;
+    this.hasWarpNextCamera = hasWarpNextCamera(parsed);
     this.road = road;
     const group = () => ({ name: "", matrixAutoUpdate: false, matrixWorldNeedsUpdate: false, add() { return undefined; } });
     this.world = createTrackWorld(TrackWorld as any, {
@@ -377,7 +542,8 @@ export class KartEnv {
       firstSection: road.firstSection, lastSection: road.lastSection,
       roadIssues: [], deferredRoadTriangles: [], runtimeIssues: [],
       collisionTriangles: road.collisionTriangles, start: road.start, lapTarget: options.laps,
-      railConfig: options.railConfig, railCaptureDistance: 4,
+      railConfig: options.railConfig,
+      railCaptureDistance: options.warpConfig?.inType === "fairy" ? Math.fround(10) : Math.fround(4),
     } as any, group(), undefined, undefined, undefined, {
       makeGroup: group, p3553ObbQuery: D.Oo, legacyObbQuery: D.Oo,
       isRailDescriptor: (descriptor: unknown) => !!F.Ri(descriptor),
@@ -444,8 +610,13 @@ export class KartEnv {
       this.world.resetRouteState(v, v.body.position);
       v.state.trackProgress = this.world.getRouteState(v).distance;
     }
+    v.runtime.automaticResetInteractionActive = true;
+    v.runtime.interactionActive = true;
+    v.runtime.pressProtected1C0 = false;
+    v.runtime.fullPhysicsBypass = false;
+    this.warpNext.reset();
     v.setRaceMotionLocked(true);
-    this.coord = new NormalRaceCoordinator("solo", this.world, v, () => {},
+    this.coord = new NormalRaceCoordinator("solo", this.world, v, this.onSurfaceTag,
       { isSoloMode: () => true, isMultiplayerMode: () => false });
     this.acc = new DrivingInputAccumulator();
     this.held = {}; this.repressCooldown.fill(0); this.lastEvents = [];
@@ -483,8 +654,13 @@ export class KartEnv {
     this.world.warpRouteToSection(v, section);
     this.world.routeStates.set(v, { ...this.world.getRouteState(v), lap: 1 });
     v.state.trackProgress = this.world.getRouteState(v).distance;
+    v.runtime.automaticResetInteractionActive = true;
+    v.runtime.interactionActive = true;
+    v.runtime.pressProtected1C0 = false;
+    v.runtime.fullPhysicsBypass = false;
+    this.warpNext.reset();
     v.setRaceMotionLocked(true);
-    this.coord = new NormalRaceCoordinator("solo", this.world, v, () => {},
+    this.coord = new NormalRaceCoordinator("solo", this.world, v, this.onSurfaceTag,
       { isSoloMode: () => true, isMultiplayerMode: () => false });
     this.acc = new DrivingInputAccumulator();
     this.held = {}; this.repressCooldown.fill(0); this.lastEvents = [];
@@ -643,10 +819,13 @@ export class KartEnv {
     if (!this.done && v.consumeRailResetRequest()) this.resetFromCurrentSection();
     if (!this.done && !Number.isFinite(v.body.position.x)) this.done = "fell";
     if (!this.done && v.consumeAutomaticResetRequest()) this.done = "stuck";
+    if (!this.done) this.applyWarpNextActions(this.warpNext.tick(this.now));
     if (!this.done) {
       const velocity = v.body.linearVelocity;
-      const lowSpeedWithThrottle = (this.held.up || this.held.down) &&
-        velocity.x * velocity.x + velocity.y * velocity.y + velocity.z * velocity.z <= 1;
+      const lowSpeedWithThrottle = v.runtime.automaticResetInteractionActive
+        && !v.runtime.fullPhysicsBypass
+        && (this.held.up || this.held.down)
+        && velocity.x * velocity.x + velocity.y * velocity.y + velocity.z * velocity.z <= 1;
       if (!lowSpeedWithThrottle) this.lowSpeedResetStartedAt = 0;
       else if (!this.lowSpeedResetStartedAt) this.lowSpeedResetStartedAt = this.now;
       else if (this.now - this.lowSpeedResetStartedAt > 2000) {
@@ -682,6 +861,35 @@ export class KartEnv {
       distance: Math.fround(before.completedDistance + localDistance) };
     this.world.routeStates.set(this.v, restored);
     this.v.state.trackProgress = restored.distance;
+  }
+
+  private onSurfaceTag = (tag: unknown, _frame: unknown): void => {
+    if (tag === "warpnext:in:next" && !this.done) {
+      this.applyWarpNextActions(this.warpNext.enter(
+        tag, this.world.warpNextDestination(this.v), this.now, this.warpConfig,
+      ));
+    }
+  };
+
+  /** Mirrors client/src/timeattack/route-surface-listener.ts:57-84 (headless subset). */
+  private applyWarpNextActions(actions: readonly WarpAction[]): void {
+    const v = this.v;
+    for (const action of actions) {
+      if (action.kind === "start-warp-presentation") {
+        v.setWarpPresentationActive(true);
+        v.setWarpPressProtected(true);
+      } else if (action.kind === "teleport") {
+        v.completeCheckpointPose(action.frame, action.clearMotion);
+        v.setWarpPressProtected(false);
+        if (action.clearMotion) this.coord.completeWarpNextRailLanding();
+        else this.coord.deferWarpNextRailLanding();
+        this.coord.synchronizePositionAnchor();
+      } else if (action.kind === "finish-warp-presentation") {
+        v.setWarpPresentationActive(false);
+        v.setFullPhysicsBypass(false);
+        v.restoreResetInteraction();
+      }
+    }
   }
 
   private runCoordinator(): void {

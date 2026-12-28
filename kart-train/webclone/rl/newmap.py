@@ -105,7 +105,7 @@ TAG = re.compile(r"[A-Za-z][A-Za-z0-9]{0,15}")
 POPART_RESET_MODES = ("auto", "stats", "full", "keep")
 BLOCKERS = {"moving-road": "움직이는 노면이 있음", "road-descriptor": "훈련 환경이 해석하지 못하는 노면 데이터가 포함됨", "runtime-object": "동적 기믹이 있음",
             "runtime-object:visual-only movables": "충돌하지 않는 배경 전용 동적 기믹이 있음",
-            "special-surface": "특수 노면이 있음", "load-error": "트랙 파일을 읽을 수 없음", "no-lap-count-in-the-track-table": "게임 트랙 테이블에 랩 수 정보가 없음",
+            "special-surface": "특수 노면이 있음", "warpnext-missing-camera": "워프 카메라 데이터가 없음", "load-error": "트랙 파일을 읽을 수 없음", "no-lap-count-in-the-track-table": "게임 트랙 테이블에 랩 수 정보가 없음",
             "game-mode": "스피드전/아이템전 트랙이 아니어서 훈련 환경과 웹 일치 여부가 검증되지 않음",
             "course-graph": "트랙 구간 경로 그래프가 불완전함"}
 # Not races: BOSS fights and the "奔跑车手" variants are never trained or offered (name carries the mode as a prefix).

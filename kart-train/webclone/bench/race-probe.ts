@@ -2,7 +2,7 @@
 //   [faithful=0] [trackId] [virtualWalls] [trajectory.json: the faithful solo's per-tick keys, for the live page]
 import { readFileSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
-import { KartEnv } from "./kartenv";
+import { KartEnv, loadWarpConfig } from "./kartenv";
 import { FaithfulSolo, RaceProbe } from "./race-probe-core";
 import { Policy } from "../live/live-policy";
 import { Driver } from "../live/live-driver";
@@ -33,6 +33,7 @@ const raceOf = (model: any) => ({ speed: Number(model.speed ?? 7), version: Stri
   booster: Number(model.booster ?? (model.mode === "组队" ? 1 : 0)) === 1 });
 const raceSettings = raceOf(file);
 const railConfig = await loadRailRegistry(track);
+const warpConfig = await loadWarpConfig(track, baseTrackId);
 for (const entry of lineup) {
   const model = entry.file;
   if (typeof model.track !== 'string' || model.track.toLowerCase() !== trackId.toLowerCase() ||
@@ -52,7 +53,7 @@ for (const entry of lineup) {
 // training run tick-for-tick without assist-tap boundary drift; the local web client reads race.dualBoostAuto.
 const shared = new KartEnv({ track, trackId: baseTrackId, param: "", laps: file.laps, kartItemId: file.kart ?? 0,
   kartBuild: file.build || undefined, flyingPet: Number(file.pet ?? 0), speedGrade: raceSettings.speed, version: raceSettings.version, booster: raceSettings.booster,
-  railConfig, virtualWalls: virtualWallsArg || undefined, dualBoost: "auto" });
+  railConfig, warpConfig, virtualWalls: virtualWallsArg || undefined, dualBoost: "auto" });
 
 type DraftView = { presentationVisible: boolean; windowActive: boolean; chargeStart?: number;
   cooldownStart?: number; multiplier: number; count: number };

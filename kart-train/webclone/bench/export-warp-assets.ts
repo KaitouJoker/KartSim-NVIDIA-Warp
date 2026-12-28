@@ -3,7 +3,7 @@
 //   node export-warp-assets.mjs <outPrefix> <trackFile> <trackId> <laps> <kartItemId> <kartBuild> <speedVersion> <speedGrade> <booster> <shortcutWalls> <equalBranches> <virtualWalls> <dualBoost>
 import { readFileSync, renameSync, writeFileSync } from "node:fs";
 import { loadRailRegistry } from "./rail-config";
-import { KartEnv } from "./kartenv";
+import { KartEnv, loadWarpConfig } from "./kartenv";
 import { buildTrackInfo } from "./kartrl";
 import { admitMovingObstacle, type ObstacleTrackNode } from "./src/resources/moving-obstacle.ts";
 import { isTrackPrs, type ParsedTrackPrs, type PrsKeyTrack } from "./src/resources/track-prs-animation.ts";
@@ -253,6 +253,7 @@ const dualBoost = (dualBoostArg || "auto") as "auto" | "keys" | "assist";
 const flyingPet = Math.max(0, Math.trunc(Number(flyingPetArg ?? 0) || 0));
 
 const railConfig = await loadRailRegistry(trackFile);
+const warpConfig = await loadWarpConfig(trackFile, trackId);
 const env = new KartEnv({
   track: trackFile,
   trackId,
@@ -266,6 +267,7 @@ const env = new KartEnv({
   speedGrade,
   version: speedVersion,
   railConfig,
+  warpConfig,
   virtualWalls,
   dualBoost,
 });
@@ -434,6 +436,7 @@ const sections: any[] = env.world.sections;
 const S = sections.length;
 const secLength = new Float32Array(S);
 const secIsRail = new Uint8Array(S);
+const secIsWarpNext = new Uint8Array(S);
 const frameOffsets = new Int32Array(S + 1);
 const outOffsets = new Int32Array(S + 1);
 const inOffsets = new Int32Array(S + 1);
@@ -442,6 +445,7 @@ for (let s = 0; s < S; s++) {
   const sec = sections[s]!;
   secLength[s] = f32(sec.length);
   secIsRail[s] = String(sec.surface ?? "").includes("rail") ? 1 : 0;
+  secIsWarpNext[s] = sec.surface === "warpnext" ? 1 : 0;
   frameOffsets[s] = totalFrames; totalFrames += (sec.frames?.length ?? 0);
   outOffsets[s] = totalOut; totalOut += (sec.outgoing?.length ?? 0);
   inOffsets[s] = totalIn; totalIn += (sec.incoming?.length ?? 0);
@@ -517,6 +521,7 @@ for (let s = 0; s < S; s++) {
 
 packer.add("sec_length", secLength, "float32", [S]);
 packer.add("sec_is_rail", secIsRail, "uint8", [S]);
+packer.add("sec_is_warpnext", secIsWarpNext, "uint8", [S]);
 packer.add("frame_offsets", frameOffsets, "int32", [S + 1]);
 packer.add("frame_pos", framePos, "float32", [totalFrames, 3]);
 packer.add("frame_fwd", frameFwd, "float32", [totalFrames, 3]);
@@ -831,8 +836,13 @@ const meta = {
     },
   },
   rails: {
-    captureDistance: 4.0,
+    captureDistance: Number(env.world.data.railCaptureDistance ?? 4.0),
     records: railTable,
+  },
+  warp: {
+    isFairy: warpConfig?.inType === "fairy",
+    outTime: Number(warpConfig?.outTime ?? 0),
+    hasCamera: Boolean(env.hasWarpNextCamera),
   },
   obstacles: {
     animators: obstacleAnimators,

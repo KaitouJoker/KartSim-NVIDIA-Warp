@@ -8,7 +8,7 @@
 //        reward, done (0 run, 1 terminated, 2 truncated), outcome, episode progress m, episode steps, race ms[, epLinks]
 //   'Q'               -> exit
 import { readFileSync, readSync, writeFileSync, writeSync } from "node:fs";
-import { KartEnv, type DualBoost } from "./kartenv";
+import { KartEnv, loadWarpConfig, type DualBoost } from "./kartenv";
 import { RlEnv, OBS_DIM, OBS_TOKENS_OBS_DIM, LINK_OBS_DIM, PRO_OBS_DIM, FOUNDATION_NATIVE_OBS_DIM, N_ACTIONS, buildTrackInfo } from "./kartrl";
 import { GhostRecorder } from "./ksv";
 import { encodeAction } from "./action-space";
@@ -44,11 +44,12 @@ const rng = () => { seed = (seed + 0x6D2B79F5) >>> 0; let t = seed; t = Math.imu
 
 const railConfig = await loadRailRegistry(track!);
 const trackId = track!.replace(/^.*[\\/]/, "").replace(/-track\.1s$/i, "");
+const warpConfig = await loadWarpConfig(track!, trackId);
 const shared = new KartEnv({ track: track!, trackId,
   param: param!, laps: evalMode || finishAware ? Number(lapsArg ?? 2) : 1_000_000,
   kartItemId: Number(kartArg ?? 0), kartBuild: kartBuildArg || undefined, flyingPet: flyingPetId, shortcutWalls: shortcutWallsArg === "1" && mode !== "eval",
   booster: raceBoosterArg === "1", speedGrade: Number(raceSpeedArg ?? 7), version: raceVersionArg || "国服",
-  allowRouteSurfaces: (process.env.KART_EXPERIMENTAL_ROUTE_SURFACES ?? "").split(",").filter(Boolean), railConfig,
+  allowRouteSurfaces: (process.env.KART_EXPERIMENTAL_ROUTE_SURFACES ?? "").split(",").filter(Boolean), railConfig, warpConfig,
   virtualWalls: virtualWallsArg || undefined, dualBoost, minRepressTicks });
 const ksvReference = ksvReferenceArg
   ? new KsvReference(JSON.parse(readFileSync(ksvReferenceArg, "utf8")))

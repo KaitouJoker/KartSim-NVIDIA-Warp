@@ -7,7 +7,7 @@
 // Writes <out-prefix>-obs.bin (what the driver saw in race A, float32) for the comparison with torch, and
 // <out-prefix>-ref.json (its actions, and the kart after every tick of race B) for the comparison with the page.
 import { readFileSync, writeFileSync } from "node:fs";
-import { KartEnv } from "./kartenv";
+import { KartEnv, loadWarpConfig } from "./kartenv";
 import { RlEnv, OUTCOME, buildTrackInfo } from "./kartrl";
 import { Policy } from "./live-policy";
 import { Observer, buildLiveTrack } from "./live-observe";
@@ -23,10 +23,12 @@ if (OBS_DIM !== 82) throw new Error(`Driver observation size ${OBS_DIM} is obsol
 
 const kart = file.kart ?? 0;
 const railConfig = await loadRailRegistry(track!);
-const shared = new KartEnv({ track: track!, trackId: track!.replace(/^.*[\\/]/, "").replace(/-track\.1s$/i, ""),
+const trackId = track!.replace(/^.*[\\/]/, "").replace(/-track\.1s$/i, "");
+const warpConfig = await loadWarpConfig(track!, trackId);
+const shared = new KartEnv({ track: track!, trackId,
   param: param!, laps, kartItemId: kart, kartBuild: file.build || undefined, flyingPet: Number(file.pet ?? 0), speedGrade: Number(file.speed ?? 7),
   version: String(file.speedVersion ?? "国服"), booster: Number(file.booster ?? (file.mode === "组队" ? 1 : 0)) === 1,
-  railConfig });
+  railConfig, warpConfig });
 const info = buildTrackInfo(shared);
 // the limits of the trainer's timed race (train.py: eval_env)
 const maxSteps = Math.trunc(300 / (file.repeat * 0.016));
