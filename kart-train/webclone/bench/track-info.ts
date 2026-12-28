@@ -161,7 +161,7 @@ async function describe(entry: any) {
     if (road.deferredRoadTriangles.length) info.blockers.push("moving-road");
     if (road.roadIssues.length) info.blockers.push("road-descriptor");
     const runtimeIssues = blockingRuntimeIssues(parsed, road.runtimeIssues);
-    if (runtimeIssues.length) info.blockers.push(`runtime-object:${String(runtimeIssues[0]).slice(0, 40)}`);
+    if (runtimeIssues.length) info.blockers.push(`runtime-object:${String(runtimeIssues[0]).slice(0, 160)}`);
     if (hasUnsupportedRouteSurface(road.sections)) info.blockers.push("special-surface");
     info.surfaceKinds = road.sections.reduce((counts: Record<string, number>, section: any) => {
       if (section.surface) {
@@ -262,10 +262,12 @@ if (first === "--recheck-roads") {
     if (current.blockers.some((b: string) => b.startsWith("load-error:")))
       throw new Error(`Cannot recheck ${original.track}: ${current.blockers.join(",")}`);
     // Only the runtime blockers that this rule change removed may go; anything still found stays.
-    const relaxed = original.blockers.filter((b: string) =>
+    const replaced = original.blockers.filter((b: string) =>
       b.startsWith("runtime-object:") && !current.blockers.includes(b));
+    const hasCurrentRuntime = current.blockers.some((b: string) => b.startsWith("runtime-object:"));
+    const relaxed = hasCurrentRuntime ? [] : replaced;
     const blockers = [...new Set<string>([
-      ...original.blockers.filter((b: string) => !relaxed.includes(b)),
+      ...original.blockers.filter((b: string) => !replaced.includes(b)),
       ...current.blockers,
     ])];
     // The picker still says the map carries visual-only scene props the harness renders nothing for.
