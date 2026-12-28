@@ -32,6 +32,7 @@ from warp_env.kernels_rl import (
     launch_rl_auto_reset,
     launch_rl_decision_end,
     launch_rl_decode,
+    rl_ev_reset_kernel,
     rl_mr_reset_kernel,
     rl_obs_reset_kernel,
     rl_write_obs_masked_kernel,
@@ -185,8 +186,8 @@ def _apply_practice_pose_warp(sim: WarpSimState, rl: WarpRlState, sec: int, pose
     _set_wp_scalar(rl.rl_official, 0, 0)
     _set_wp_scalar(rl.rl_section, 0, int(sec))
 
-    # Reset moving obstacles / MovingTrackSurface to practice template (10016) if present
-    if sim.n_anim > 0 or sim.n_mr_tris > 0:
+    # Reset moving obstacles / MovingTrackSurface / events to practice template (10016) if present
+    if sim.n_anim > 0 or sim.n_mr_tris > 0 or sim.n_events > 0:
         _set_wp_scalar(rl.reset_mask, 0, 1)
         _set_wp_scalar(rl.reset_is_official, 0, 0)
         wp.launch(
@@ -228,6 +229,25 @@ def _apply_practice_pose_warp(sim: WarpSimState, rl: WarpRlState, sec: int, pose
                 sim.tpl_pra_mr_cur_verts, sim.tpl_pra_mr_cur_norm, sim.tpl_pra_mr_cur_vel,
                 sim.tpl_pra_mr_prev_ctr, sim.tpl_pra_mr_last_ms,
                 sim.mr_cur_verts, sim.mr_cur_norm, sim.mr_cur_vel, sim.mr_prev_ctr, sim.mr_last_ms,
+            ],
+            device=dev,
+        )
+    if sim.n_events > 0:
+        wp.launch(
+            rl_ev_reset_kernel,
+            dim=sim.B,
+            block_dim=128,
+            inputs=[
+                0, sim.B, sim.B, rl.reset_queue_cap, rl.reset_ids, rl.reset_count,
+                sim.n_events, sim.n_ev_tris, rl.reset_mask, rl.reset_is_official,
+                sim.tpl_off_ev_armed, sim.tpl_off_ev_rearm_anchor, sim.tpl_off_ev_residue_since,
+                sim.tpl_off_ev_last_ms, sim.tpl_off_ev_center, sim.tpl_off_ev_radius,
+                sim.tpl_off_ev_active_cnt, sim.tpl_off_ev_active_ids,
+                sim.tpl_off_ev_cached_pos, sim.tpl_off_ev_has_cached, sim.tpl_off_ev_tri_verts,
+                sim.ev_armed, sim.ev_rearm_anchor, sim.ev_residue_since,
+                sim.ev_last_ms, sim.ev_center, sim.ev_radius,
+                sim.ev_active_cnt, sim.ev_active_ids,
+                sim.ev_cached_pos, sim.ev_has_cached, sim.ev_tri_verts,
             ],
             device=dev,
         )
@@ -495,7 +515,7 @@ def run_warp_scenario(sc: dict[str, Any], parity: str = "fast") -> dict[str, Any
 
     if sc["mode"] == "physics":
         sim = WarpSimState(1, scene, route, assets, device=dev)
-        if sim.n_anim > 0 or sim.n_mr_tris > 0:
+        if sim.n_anim > 0 or sim.n_mr_tris > 0 or sim.n_events > 0:
             prepare_obstacle_templates(sim, tick_ms=16)
         lidar = WarpRayGridLidar(scene)
         rl = WarpRlState(sim, {"repeat": 1, "max_steps": 10000, "official_prob": 1.0, "laps": int(sc.get("laps", 2))})

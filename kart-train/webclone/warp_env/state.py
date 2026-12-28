@@ -739,6 +739,27 @@ class WarpSimState:
         self.mr_prev_ctr = wp.zeros((mr_b, mr_m), dtype=wp.vec3, device=device)
         self.mr_last_ms = wp.zeros(mr_b, dtype=wp.int32, device=device)
 
+        # Per-env ToMovableObject:type=event runtime buffers (1-env dummy size when n_events == 0)
+        self.n_events = scene.num_events
+        self.n_ev_tris = scene.num_ev_tris
+        self.n_ev_mpts = scene.num_ev_mpts
+        self.has_events = scene.has_events
+        self.has_scale_events = scene.has_scale_events
+        ev_b = B if self.n_events > 0 else 1
+        ev_e = self.n_events if self.n_events > 0 else 1
+        ev_t = self.n_ev_tris if self.n_ev_tris > 0 else 1
+        self.ev_armed = wp.ones((ev_b, ev_e), dtype=wp.int32, device=device)
+        self.ev_rearm_anchor = wp.full((ev_b, ev_e), -1, dtype=wp.int32, device=device)
+        self.ev_residue_since = wp.full((ev_b, ev_e), -1, dtype=wp.int32, device=device)
+        self.ev_last_ms = wp.zeros((ev_b, ev_e), dtype=wp.int32, device=device)
+        self.ev_center = wp.zeros((ev_b, ev_e), dtype=wp.vec3, device=device)
+        self.ev_radius = wp.zeros((ev_b, ev_e), dtype=wp.float32, device=device)
+        self.ev_active_cnt = wp.zeros(ev_b, dtype=wp.int32, device=device)
+        self.ev_active_ids = wp.zeros((ev_b, 8), dtype=wp.int32, device=device)
+        self.ev_cached_pos = wp.zeros(ev_b, dtype=wp.vec3, device=device)
+        self.ev_has_cached = wp.zeros(ev_b, dtype=wp.int32, device=device)
+        self.ev_tri_verts = wp.zeros((ev_b, ev_t, 3), dtype=wp.vec3, device=device)
+
         # Ground probe scratch for RayGrid & observation
         self.below_frac = wp.zeros(B, dtype=wp.float32, device=device)
         self.ground_y = wp.zeros(B, dtype=wp.float32, device=device)
@@ -863,6 +884,32 @@ class WarpSimState:
         self.tpl_pra_mr_cur_vel = wp.zeros(mr_m, dtype=wp.vec3, device=device)
         self.tpl_pra_mr_prev_ctr = wp.zeros(mr_m, dtype=wp.vec3, device=device)
         self.tpl_pra_mr_last_ms = wp.zeros(1, dtype=wp.int32, device=device)
+
+        ev_e = max(1, self.scene.num_events)
+        ev_t = max(1, self.scene.num_ev_tris)
+        self.tpl_off_ev_armed = wp.ones(ev_e, dtype=wp.int32, device=device)
+        self.tpl_off_ev_rearm_anchor = wp.full(ev_e, -1, dtype=wp.int32, device=device)
+        self.tpl_off_ev_residue_since = wp.full(ev_e, -1, dtype=wp.int32, device=device)
+        self.tpl_off_ev_last_ms = wp.zeros(ev_e, dtype=wp.int32, device=device)
+        self.tpl_off_ev_center = wp.zeros(ev_e, dtype=wp.vec3, device=device)
+        self.tpl_off_ev_radius = wp.zeros(ev_e, dtype=wp.float32, device=device)
+        self.tpl_off_ev_active_cnt = wp.zeros(1, dtype=wp.int32, device=device)
+        self.tpl_off_ev_active_ids = wp.zeros(8, dtype=wp.int32, device=device)
+        self.tpl_off_ev_cached_pos = wp.zeros(1, dtype=wp.vec3, device=device)
+        self.tpl_off_ev_has_cached = wp.zeros(1, dtype=wp.int32, device=device)
+        self.tpl_off_ev_tri_verts = wp.zeros((ev_t, 3), dtype=wp.vec3, device=device)
+
+        self.tpl_pra_ev_armed = wp.ones(ev_e, dtype=wp.int32, device=device)
+        self.tpl_pra_ev_rearm_anchor = wp.full(ev_e, -1, dtype=wp.int32, device=device)
+        self.tpl_pra_ev_residue_since = wp.full(ev_e, -1, dtype=wp.int32, device=device)
+        self.tpl_pra_ev_last_ms = wp.zeros(ev_e, dtype=wp.int32, device=device)
+        self.tpl_pra_ev_center = wp.zeros(ev_e, dtype=wp.vec3, device=device)
+        self.tpl_pra_ev_radius = wp.zeros(ev_e, dtype=wp.float32, device=device)
+        self.tpl_pra_ev_active_cnt = wp.zeros(1, dtype=wp.int32, device=device)
+        self.tpl_pra_ev_active_ids = wp.zeros(8, dtype=wp.int32, device=device)
+        self.tpl_pra_ev_cached_pos = wp.zeros(1, dtype=wp.vec3, device=device)
+        self.tpl_pra_ev_has_cached = wp.zeros(1, dtype=wp.int32, device=device)
+        self.tpl_pra_ev_tri_verts = wp.zeros((ev_t, 3), dtype=wp.vec3, device=device)
 
     def seed_rng(self, seed: int) -> None:
         """Seed per-env uint32 PCG/SplitMix RNG state deterministically from `seed`."""

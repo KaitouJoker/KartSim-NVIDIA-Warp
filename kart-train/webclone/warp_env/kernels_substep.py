@@ -40,6 +40,7 @@ from .kernels_obstacles_rail import (
     enter_rail_mode_gpu,
     integrate_orientation_f32,
     integrate_rail_orientation_gpu,
+    launch_event_obb,
     launch_obstacle_obb,
     launch_rail_dynamics,
     launch_rail_transitions,
@@ -1062,6 +1063,8 @@ def s1b_wheels_kernel(
     sub_torque: wp.array(dtype=wp.vec3),
     sub_full3d: wp.array(dtype=int),
     vis_scale_a: wp.array(dtype=wp.vec3),
+    has_scale_events: int,
+    ev_scale_pri: wp.array(dtype=wp.vec3),
     wheel_hit: wp.array2d(dtype=int),
     wheel_comp: wp.array2d(dtype=float),
     wheel_delta: wp.array2d(dtype=float),
@@ -1116,8 +1119,11 @@ def s1b_wheels_kernel(
     wheel_obs_hit[e] = 0
 
     contacts = int(0)
-    unscaled = (tuning.scale_x == 1.0 and tuning.scale_y == 1.0 and tuning.raw_height == 1.0)
-    wpos = tuning.wheel_position if unscaled else (tuning.wheel_position * tuning.scale_y)
+    sx = ev_scale_pri[e][0] if has_scale_events != 0 else tuning.scale_x
+    sy = ev_scale_pri[e][1] if has_scale_events != 0 else tuning.scale_y
+    sh = ev_scale_pri[e][2] if has_scale_events != 0 else tuning.raw_height
+    unscaled = (sx == 1.0 and sy == 1.0 and sh == 1.0)
+    wpos = tuning.wheel_position if unscaled else (tuning.wheel_position * sy)
     r = right[e]
     f = fwd[e]
     u = up[e]
@@ -2124,6 +2130,8 @@ def s3a_static_obb_kernel(
     n_mr_tris: int,
     mr_cur_verts: wp.array3d(dtype=wp.vec3),
     mr_cur_norm: wp.array2d(dtype=wp.vec3),
+    has_scale_events: int,
+    ev_scale_pri: wp.array(dtype=wp.vec3),
 ):
     e = wp.tid()
     if active_in_decision[e] == 0 or done_code[e] != DONE_NONE or flg[F_FULL_PHYSICS_BYPASS, e] != 0:
@@ -2134,15 +2142,18 @@ def s3a_static_obb_kernel(
     # vel += wheel_surf_vel (frame-pipeline.ts:183)
     vel[e] = vel[e] + wheel_surf_vel[e]
 
-    voff = (0.4000000059604645 * tuning.raw_height) if tuning.raw_height > 1.0 else tuning.raw_height
+    sx = ev_scale_pri[e][0] if has_scale_events != 0 else tuning.scale_x
+    sy = ev_scale_pri[e][1] if has_scale_events != 0 else tuning.scale_y
+    sh = ev_scale_pri[e][2] if has_scale_events != 0 else tuning.raw_height
+    voff = (0.4000000059604645 * sh) if sh > 1.0 else sh
     u = up[e]
     r = right[e]
     f = fwd[e]
     p = pos[e]
     box_c = p + wp.vec3(u[0] * voff, u[1] * voff, u[2] * voff)
     half_ext = wp.vec3(
-        tuning.raw_half_width * tuning.scale_x,
-        tuning.raw_half_length * tuning.scale_y,
+        tuning.raw_half_width * sx,
+        tuning.raw_half_length * sy,
         0.699999988079071 * voff,
     )
 
@@ -2621,7 +2632,9 @@ def launch_substeps(state: WarpSimState, tick_ms: int = 16, stream=None) -> None
     sc = state.scene
     has_obs = 1 if state.n_anim > 0 else 0
     has_mr = 1 if state.n_mr_tris > 0 else 0
-    has_dyn = 1 if (has_obs != 0 or has_mr != 0) else 0
+    has_events = 1 if state.has_events != 0 else 0
+    has_scale_events = 1 if state.has_scale_events != 0 else 0
+    has_dyn = 1 if (has_obs != 0 or has_mr != 0 or has_scale_events != 0) else 0
     has_spec = sc.has_special
     has_rails = sc.has_rails
     n_slices = max(1, int(tick_ms) // 2)
@@ -2720,6 +2733,7 @@ def launch_substeps(state: WarpSimState, tick_ms: int = 16, stream=None) -> None
                     state.pos, state.vel, state.right, state.fwd, state.up,
                     state.staged_f, state.staged_t, state.sub_force, state.sub_torque,
                     state.sub_full3d, state.vis_scale_a,
+                    has_scale_events, state.ev_scale_pri,
                     state.wheel_hit, state.wheel_comp, state.wheel_delta, state.wheel_norm,
                     state.wheel_avg_norm, state.wheel_surf_vel, state.wheel_aux,
                     state.wheel_grounded, state.wheel_obs_hit, state.wheel_surf_code,
@@ -2785,12 +2799,15 @@ def launch_substeps(state: WarpSimState, tick_ms: int = 16, stream=None) -> None
                     state.num, state.i32, state.flg,
                     state.obb_win_tris, state.obb_win_keys, state.overflow_counter,
                     has_mr, state.n_mr_tris, state.mr_cur_verts, state.mr_cur_norm,
+                    has_scale_events, state.ev_scale_pri,
                 ],
                 device=state.device,
                 stream=stream,
             )
         if has_obs != 0:
             launch_obstacle_obb(state, sec, stream=stream)
+        if has_events != 0:
+            launch_event_obb(state, stream=stream)
         if has_rails:
             launch_rail_transitions(state, sec, high_hit_only=1, stream=stream)
         if has_dyn == 0 and sc.physics_ray_mode != 0:

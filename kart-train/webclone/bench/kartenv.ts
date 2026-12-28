@@ -12,8 +12,12 @@ import * as formats from "./src/generated/formats.js";
 import * as driving from "./src/generated/driving.js";
 import { extractTrackRoute, itemGameOnly } from "./src/resources/track-model-admission.ts";
 import { isTaiwanTrackFolder, taiwanTrack } from "./src/resources/taiwan-tracks.ts";
-import { admitMovingObstacle } from "./src/resources/moving-obstacle.ts";
+import { admitMovingObstacle, isTrackModelNode, trackObjectType, transformObstaclePoint,
+  type ObstacleTrackNode } from "./src/resources/moving-obstacle.ts";
 import { buildObstacleManager, type ObstacleManager } from "./obstacle-scene";
+import { copyEventPoint, type EventLocalPoint } from "./src/vehicle/event-geometry.ts";
+import { MovingTrackEvent, type EventSceneNode, type EventTriangleBinding } from "./src/vehicle/moving-track-event.ts";
+import { TrackEventOwner } from "./src/vehicle/track-event-owner.ts";
 import { createTrackWorld } from "./src/world/create-track-world.ts";
 import { installWorldOverrides } from "./src/world/install.ts";
 import { StaticTrackSurface } from "./src/world/static-track-surface.ts";
@@ -175,28 +179,52 @@ const OBSTACLE_CLEARANCE = 40;
 const CLEAR_OBSTACLE_TRACKS = new Set(["pirate_R01"]);
 
 /**
- * Runtime issues that still block. The page runs a ToMovableObject whose type is missing or `dummy` as GoItemDummy:
- * it only attaches the nested scene, and its item and collision callbacks are no-ops
- * (vehicle/track-object-admission.ts, `movable-dummy-visual-admitted`). The harness renders nothing for it and
- * registers no collision either, so those objects are not blockers; every other issue stands.
+ * Runtime issues that still block.
+ * - `ToMovableObject` with missing/empty/`dummy` type runs as `GoItemDummy` (visual-only no-op).
+ * - `ToMovableObject` with `type=mine` / `type=banana` and `ToLucci` are verified TA physics no-ops (`#468`).
+ * - `ToMovableObject` with `type=event` is wired via `EventManager` (`GoItemEventObject`, `#469`).
+ * - `type=waterMine` and `type=forceZone` stay blocked until Stage 4b-2.
  */
 export function blockingRuntimeIssues(parsed: any, issues: readonly string[]): string[] {
   const visualOnly = new Set<string>();
+  const allowedMine = new Set<string>();
+  const allowedBanana = new Set<string>();
+  const allowedEvent = new Set<string>();
+  const allowedLucci = new Set<string>();
   for (const object of parsed.root?.trackObjects ?? []) {
+    const id = object.name || `#${object.instanceOrdinal}`;
+    if (object.kind === "ToLucci") {
+      allowedLucci.add(id);
+      continue;
+    }
     if (object.kind !== "ToMovableObject") continue;
     const raw = object.property?.children
       .find((child: any) => child.name === "object")
       ?.attributes.find((attribute: any) => attribute.name === "type")?.value;
     const terminator = raw?.indexOf("\0") ?? -1;
     const type = raw === undefined ? undefined : raw.slice(0, terminator < 0 ? raw.length : terminator);
-    if (type !== undefined && type !== "" && type !== "dummy") continue;
-    visualOnly.add(object.name || `#${object.instanceOrdinal}`);
+    if (type === undefined || type === "" || type === "dummy") visualOnly.add(id);
+    else if (type === "mine") allowedMine.add(id);
+    else if (type === "banana") allowedBanana.add(id);
+    else if (type === "event" && (itemGameOnly(object) || parseEventProjection(object).status === "parsed")) {
+      allowedEvent.add(id);
+    }
   }
-  if (!visualOnly.size) return [...issues];
+  if (!visualOnly.size && !allowedMine.size && !allowedBanana.size && !allowedEvent.size && !allowedLucci.size) {
+    return [...issues];
+  }
   return issues.filter(issue => {
-    // Only the visual-only types may drop out: an `event` object that happens to share a name must still block.
-    const text = /^ToMovableObject (.+?) 的 object type=(<missing>|<empty>|dummy)(?:\s|$)/.exec(issue);
-    return !(text !== null && visualOnly.has(text[1]!));
+    const movable = /^ToMovableObject (.+?) 的 object type=(<missing>|<empty>|dummy|mine|banana|event)(?:\s|$)/.exec(issue);
+    if (movable !== null) {
+      const [, name, kind] = movable;
+      if (kind === "mine") return !allowedMine.has(name!);
+      if (kind === "banana") return !allowedBanana.has(name!);
+      if (kind === "event") return !allowedEvent.has(name!);
+      return !visualOnly.has(name!);
+    }
+    const lucci = /^ToLucci (.+?) 的 runtime consumer(?:\s|$)/.exec(issue);
+    if (lucci !== null) return !allowedLucci.has(lucci[1]!);
+    return true;
   });
 }
 
@@ -565,6 +593,279 @@ export function buildMovingRoadManager(triangles: readonly any[]): MovingRoadMan
   };
 }
 
+export type ParsedEventProjection =
+  | { status: "block"; reason: string }
+  | {
+      status: "parsed";
+      renderRoot: ObstacleTrackNode;
+      scalePercent: number | undefined;
+      gravity: number | undefined;
+      prsNodes: number;
+      triangleCount: number;
+      triangleBindings: EventTriangleBinding[];
+      armedInitial: 1;
+      rearmAnchorInitial: "uninitialized-target-heap";
+    };
+
+function stripEventNul(value: string): string {
+  const terminator = value.indexOf("\0");
+  return value.slice(0, terminator < 0 ? value.length : terminator);
+}
+
+function isValidEventProperty(value: unknown): value is { name: string; text: string; attributes: { name: string; value: string }[]; children: any[] } {
+  if (!value || typeof value !== "object") return false;
+  const node = value as any;
+  return typeof node.name === "string"
+    && typeof node.text === "string"
+    && Array.isArray(node.attributes)
+    && node.attributes.every((a: any) => a && typeof a.name === "string" && typeof a.value === "string")
+    && Array.isArray(node.children)
+    && node.children.every(isValidEventProperty);
+}
+
+function isValidEventPoint(value: unknown): value is EventLocalPoint {
+  return Array.isArray(value) && value.length === 3 && value.every((n: any) => Number.isFinite(n));
+}
+
+function eventNodeCull(node: any): number | string {
+  const occ = node.slotOccurrences?.[4];
+  if (!occ) return node.slots?.[4] === undefined ? 2 : `${node.name || node.className} BackFace property missing occurrence`;
+  const val = occ.value;
+  return val?.kind === "backface" && Number.isInteger(val.cull) && val.cull >= 0 && val.cull <= 4294967295
+    ? val.cull
+    : `${node.name || node.className} BackFace property malformed`;
+}
+
+function eventMarkerStr(marker: { attributes: Record<string, string> }, key: string): string | undefined {
+  const value = marker.attributes[key];
+  return value === undefined || value.length === 0 ? undefined : value;
+}
+
+function eventMarkerNum(marker: { attributes: Record<string, string> }, key: string): number | undefined {
+  const value = eventMarkerStr(marker, key);
+  if (value === undefined) return undefined;
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? parsed : undefined;
+}
+
+function eventMarkerInt(marker: { attributes: Record<string, string> }, key: string): number | undefined {
+  const value = eventMarkerStr(marker, key);
+  if (value === undefined || !/^-?\d+$/.test(value)) return undefined;
+  const parsed = Number(value);
+  return Number.isSafeInteger(parsed) ? parsed : undefined;
+}
+
+/** Exact port of client/src/generated/vehicle.js ($k / parseEventProjection) for headless use. */
+export function parseEventProjection(object: any): ParsedEventProjection {
+  if (trackObjectType(object?.property) !== "event") return { status: "block", reason: "not-event" };
+  if (!isTrackModelNode(object?.object)) return { status: "block", reason: "event nested object 不是 Relement" };
+  const markers: { name: string; attributes: Record<string, string> }[] = [];
+  const bindings: EventTriangleBinding[] = [];
+  let prsNodes = 0;
+  let error: string | undefined;
+  const walk = (node: any, parentHasAdditional: boolean, pathToNode: number[]) => {
+    if (error) return;
+    if (node.slotOccurrences?.[1]) prsNodes += 1;
+    const cull = eventNodeCull(node);
+    if (typeof cull === "string") { error = cull; return; }
+    if (parentHasAdditional && (node.className === "ReTriList" || node.className === "ReTriStrip")) {
+      const vd = node.vertexData;
+      if (
+        !vd || !Array.isArray(vd.positions) || vd.vertexCount !== vd.positions.length
+        || !vd.positions.every(isValidEventPoint)
+        || !Array.isArray(vd.indices)
+        || !vd.indices.every((i: any) => Number.isInteger(i) && i >= 0 && i <= 65535)
+      ) {
+        error = `${node.name || node.className} event geometry malformed vertex/index data`;
+        return;
+      }
+      if (node.className === "ReTriList" && vd.indices.length % 3 !== 0) {
+        error = `${node.name || node.className} event ReTriList index count malformed`;
+        return;
+      }
+      const triCount = node.className === "ReTriList" ? vd.indices.length / 3 : Math.max(0, vd.indices.length - 2);
+      for (let i = 0; i < triCount; i++) {
+        const aIdx = vd.indices[node.className === "ReTriList" ? i * 3 : i + (i % 2)];
+        let bIdx = vd.indices[node.className === "ReTriList" ? i * 3 + 1 : i + 1 - (i % 2)];
+        let cIdx = vd.indices[node.className === "ReTriList" ? i * 3 + 2 : i + 2];
+        if (cull === 3) [bIdx, cIdx] = [cIdx, bIdx];
+        if (node.className === "ReTriStrip" && (aIdx === bIdx || aIdx === cIdx || bIdx === cIdx)) continue;
+        if (vd.positions[aIdx] === undefined || vd.positions[bIdx] === undefined || vd.positions[cIdx] === undefined) {
+          error = `${node.name || node.className} event index out of range`;
+          return;
+        }
+        bindings.push({ nodePreorderPath: pathToNode, indices: [aIdx, bIdx, cIdx] });
+      }
+    }
+    const extra = node.additionalProperty;
+    if (extra !== undefined && !isValidEventProperty(extra)) {
+      error = `${node.name || node.className} event additional property malformed`;
+      return;
+    }
+    extra?.children.forEach((child: any) => {
+      const attrs = Object.fromEntries(child.attributes.map((a: any) => [stripEventNul(a.name), stripEventNul(a.value)]));
+      markers.push({ name: stripEventNul(child.name), attributes: attrs });
+    });
+    (node.children ?? []).forEach((child: any, idx: number) => walk(child, extra !== undefined, [...pathToNode, idx]));
+  };
+  walk(object.object, false, [0]);
+  const lastMarker = (name: string) => [...markers].reverse().find(m => m.name === name);
+  const effectMarker = lastMarker("effect");
+  if (effectMarker) {
+    if (
+      eventMarkerStr(effectMarker, "model") === undefined
+      || eventMarkerStr(effectMarker, "soundName") === undefined
+      || eventMarkerInt(effectMarker, "soundType") === undefined
+      || eventMarkerInt(effectMarker, "tick") === undefined
+      || eventMarkerNum(effectMarker, "distance") === undefined
+    ) error ??= "effect marker 字段无效";
+  }
+  const scaleMarker = lastMarker("scale");
+  const scalePercent = scaleMarker ? eventMarkerNum(scaleMarker, "value") : undefined;
+  if (scaleMarker && scalePercent === undefined) error ??= "scale marker value 无效";
+  const gravityMarker = lastMarker("gravity");
+  const gravity = gravityMarker ? eventMarkerNum(gravityMarker, "value") : undefined;
+  if (gravityMarker && gravity === undefined) error ??= "gravity marker value 无效";
+  const soundMarker = lastMarker("sound");
+  if (soundMarker) {
+    const parseOptNum = (k: string, def: number) => soundMarker.attributes[k] === undefined ? def : eventMarkerNum(soundMarker, k);
+    const parseOptInt = (k: string, def: number) => soundMarker.attributes[k] === undefined ? def : eventMarkerInt(soundMarker, k);
+    const panningRaw = soundMarker.attributes.panning;
+    const panningOk = panningRaw === undefined || panningRaw === "true" || panningRaw === "false";
+    const timeLinesOk = Object.entries(soundMarker.attributes)
+      .filter(([k]) => k !== "timeLineOffset" && k.slice(0, 8) === "timeLine")
+      .every(([, v]) => /^-?\d+$/.test(v) && Number.isSafeInteger(Number(v)));
+    if (
+      eventMarkerStr(soundMarker, "filename") === undefined
+      || parseOptNum("maxVolume", 1) === undefined
+      || parseOptNum("maxRadius", 0) === undefined
+      || parseOptNum("minVolume", 0) === undefined
+      || parseOptNum("minRadius", 1) === undefined
+      || parseOptInt("spacing", 0) === undefined
+      || parseOptInt("timeLineOffset", -1) === undefined
+      || !panningOk
+      || !timeLinesOk
+    ) error ??= "sound marker 字段无效";
+  }
+  if (error) return { status: "block", reason: error };
+  return {
+    status: "parsed",
+    renderRoot: object.object,
+    scalePercent,
+    gravity,
+    prsNodes,
+    triangleCount: bindings.length,
+    triangleBindings: bindings,
+    armedInitial: 1,
+    rearmAnchorInitial: "uninitialized-target-heap",
+  };
+}
+
+interface EventNodeState {
+  node: any;
+  base: TrackTransform;
+  prs?: ParsedTrackPrs;
+  runtime?: PrsRuntime;
+  children: EventNodeState[];
+  matrix: number[];
+}
+
+export interface EventManager {
+  readonly count: number;
+  reset(timeMs: number): void;
+  run(world: any, timeMs: number, step: () => void): void;
+}
+
+const HEADLESS_EVENT_OPS = {
+  transformPoint: (point: EventLocalPoint, matrix: number[]) => transformObstaclePoint(point, matrix),
+};
+
+const HEADLESS_EVENT_OWNER_OPS = {
+  createAnimator: (root: unknown, projection: any) =>
+    new MovingTrackEvent(root as EventSceneNode, projection, HEADLESS_EVENT_OPS),
+  copyPosition: copyEventPoint,
+};
+
+function buildEventTree(node: any): EventNodeState {
+  const prsRaw = node.slotOccurrences?.[1]?.value;
+  const prs = prsRaw && isTrackPrs(prsRaw) ? prsRaw : undefined;
+  return {
+    node,
+    base: mrBaseTransform(node),
+    prs,
+    runtime: prs ? createPrsRuntime() : undefined,
+    children: (node.children ?? []).map(buildEventTree),
+    matrix: [],
+  };
+}
+
+function updateEventTree(state: EventNodeState, parent: number[] | undefined, timeMs: number,
+  matrices: Map<object, number[]>): void {
+  const local = mrComposeMatrix(
+    state.prs && state.runtime
+      ? sampleTrackPrs(state.prs, state.runtime, timeMs, state.base)
+      : state.base,
+  );
+  state.matrix = parent ? mrMultiplyMatrix(parent, local) : local;
+  matrices.set(state.node, state.matrix);
+  for (const child of state.children) updateEventTree(child, state.matrix, timeMs, matrices);
+}
+
+/** Headless scene + latch manager for GoItemEventObject (effect/sound are no-ops). */
+export function buildEventManager(trackObjects: readonly any[]): EventManager {
+  const states: { owner: TrackEventOwner<any, (node: EventSceneNode) => number[] | undefined>; root: EventNodeState }[] = [];
+  for (const object of trackObjects) {
+    if (object.kind !== "ToMovableObject") continue;
+    const parsed = parseEventProjection(object);
+    if (parsed.status !== "parsed") continue;
+    const owner = new TrackEventOwner<any, (node: EventSceneNode) => number[] | undefined>({
+      renderRoot: parsed.renderRoot,
+      rearmAnchorInitial: parsed.rearmAnchorInitial,
+      scalePercent: parsed.scalePercent,
+      gravity: parsed.gravity,
+      triangleBindings: parsed.triangleBindings,
+    } as any, HEADLESS_EVENT_OWNER_OPS);
+    states.push({ owner, root: buildEventTree(parsed.renderRoot) });
+  }
+  const owners = states.map(s => s.owner);
+  const nodeMatrices = new Map<object, number[]>();
+  const matrixOf = (node: object) => nodeMatrices.get(node);
+  let pending: any[] | undefined;
+  let active: any[] = [];
+  const render = (timeMs: number) => {
+    for (const state of states) updateEventTree(state.root, undefined, timeMs, nodeMatrices);
+  };
+  const resetNode = (state: EventNodeState) => {
+    if (state.prs) state.runtime = createPrsRuntime();
+    for (const child of state.children) resetNode(child);
+  };
+  return {
+    count: states.length,
+    reset(timeMs: number) {
+      pending = undefined;
+      active = [];
+      for (const state of states) {
+        state.owner.reset();
+        resetNode(state.root);
+      }
+      render(timeMs);
+    },
+    run(world: any, timeMs: number, step: () => void) {
+      if (!states.length) { step(); return; }
+      world.data = { ...world.data, eventRuntimes: owners };
+      world.eventClientWorldElements = matrixOf;
+      world.pendingEventRuntimes = pending;
+      world.activeEventRuntimes = active;
+      world.expiredEventEffects = [];
+      step();
+      pending = world.pendingEventRuntimes;
+      active = world.activeEventRuntimes ?? [];
+      world.expiredEventEffects = [];
+      render(timeMs);
+    },
+  };
+}
+
 export class KartEnv {
   readonly world: any;
   readonly road: any;
@@ -580,6 +881,8 @@ export class KartEnv {
   readonly allowedRouteSurfaces: ReadonlySet<string>;
   readonly obstacleObjects: readonly any[];
   readonly obstacles?: ObstacleManager;
+  readonly eventObjects: readonly any[];
+  readonly events?: EventManager;
   readonly warpConfig?: WarpConfig;
   readonly hasWarpNextCamera: boolean;
   warpNext = new WarpNextController();
@@ -644,6 +947,8 @@ export class KartEnv {
       this.profile = options.share.profile;
       this.obstacleObjects = options.share.obstacleObjects;
       this.obstacles = buildObstacleManager(this.obstacleObjects);
+      this.eventObjects = options.share.eventObjects;
+      this.events = this.eventObjects.length ? buildEventManager(this.eventObjects) : undefined;
       this.warpConfig = options.share.warpConfig;
       this.hasWarpNextCamera = options.share.hasWarpNextCamera;
       this.booster = options.share.booster; this.speedGrade = options.share.speedGrade;
@@ -681,6 +986,9 @@ export class KartEnv {
     this.obstacleObjects = (parsed.root?.trackObjects ?? [])
       .filter((object: any) => object.kind === "ToMovableObject" && !itemGameOnly(object));
     this.obstacles = buildObstacleManager(this.obstacleObjects);
+    this.eventObjects = this.obstacleObjects
+      .filter((object: any) => trackObjectType(object.property) === "event");
+    this.events = this.eventObjects.length ? buildEventManager(this.eventObjects) : undefined;
     this.warpConfig = options.warpConfig;
     this.hasWarpNextCamera = hasWarpNextCamera(parsed);
     this.road = road;
@@ -788,6 +1096,7 @@ export class KartEnv {
     this.preStartTicks = Math.floor(COUNTDOWN_MS / this.tickMs) + 1;
     this.startAt = this.now + this.preStartTicks * this.tickMs;
     this.obstacles?.reset(this.now + this.tickMs);
+    this.events?.reset(this.now + this.tickMs);
     this.movingRoads?.reset(this.world, this.now + this.tickMs);
     // Countdown: motion is locked but keys are already live. preStart gets the ms left until START
     // (0 on the START tick itself), so a driver can press forward exactly on START.
@@ -826,6 +1135,7 @@ export class KartEnv {
     this.animation = new KartAnimation(this.profile.clipMs); this.lastPhysicsState = 0;
     this.now = 10_000;
     this.obstacles?.reset(this.now + this.tickMs);
+    this.events?.reset(this.now + this.tickMs);
     this.movingRoads?.reset(this.world, this.now + this.tickMs);
     for (let i = 0; i < 5; i++) { this.now += this.tickMs; v.updateLockedIngameClock(this.now); }
     this.startAt = this.now - 60_000;
@@ -1052,11 +1362,14 @@ export class KartEnv {
   }
 
   private runCoordinator(): void {
-    const step = () => {
+    const baseStep = () => {
       this.movingRoads?.update(this.world, this.now);
       this.coord.run(this.now, this.acc.snapshot());
       this.movingRoads?.render(this.now);
     };
+    const step = this.events?.count
+      ? () => this.events!.run(this.world, this.now, baseStep)
+      : baseStep;
     if (this.obstacles) this.obstacles.run(this.world, this.now, step);
     else step();
   }

@@ -3,7 +3,7 @@
 //   node export-warp-assets.mjs <outPrefix> <trackFile> <trackId> <laps> <kartItemId> <kartBuild> <speedVersion> <speedGrade> <booster> <shortcutWalls> <equalBranches> <virtualWalls> <dualBoost>
 import { readFileSync, renameSync, writeFileSync } from "node:fs";
 import { loadRailRegistry } from "./rail-config";
-import { KartEnv, loadWarpConfig } from "./kartenv";
+import { KartEnv, loadWarpConfig, parseEventProjection } from "./kartenv";
 import { buildTrackInfo } from "./kartrl";
 import { admitMovingObstacle, type ObstacleTrackNode } from "./src/resources/moving-obstacle.ts";
 import { isTrackPrs, type ParsedTrackPrs, type PrsKeyTrack } from "./src/resources/track-prs-animation.ts";
@@ -774,6 +774,125 @@ packer.add("mr_tri_rail_id", mrTriRailId, "int32", [M]);
 packer.add("mr_tri_cmd_kind", mrTriCmdKind, "int32", [M]);
 packer.add("mr_tri_cmd_params", mrTriCmdParams, "float32", [M, 4]);
 
+// 5c. Event Triggers (type=event, appended after obs + mr nodes in shared PRS node table)
+const evBaseNodeIdx = obsNodeCount + mrNodes.length;
+const evNodes: any[] = [];
+const evNodeOffset: number[] = [];
+const evNodeCount: number[] = [];
+const evTriOffset: number[] = [];
+const evTriCount: number[] = [];
+const evMptOffset: number[] = [];
+const evMptCount: number[] = [];
+const evScalePct: number[] = [];
+const evGravityDiv: number[] = [];
+const evTriNodeIdx: number[] = [];
+const evTriLocal: number[] = [];
+const evMptNodeIdx: number[] = [];
+const evMptLocal: number[] = [];
+
+const evNodeAtPath = (root: any, nodePath: readonly number[]) => {
+  if (nodePath[0] !== 0) throw new Error(`event node path missing root 0: ${nodePath.join("/")}`);
+  let cur = root;
+  for (let i = 1; i < nodePath.length; i++) {
+    cur = cur.children?.[nodePath[i]!];
+    if (!cur) throw new Error(`event node path out of range: ${nodePath.join("/")}`);
+  }
+  return cur;
+};
+
+for (const obj of env.eventObjects) {
+  const parsed = parseEventProjection(obj);
+  if (parsed.status !== "parsed") continue;
+  const localNodeStart = evNodes.length;
+  const nodeToGlobal = new Map<object, number>();
+  const walkEv = (node: any, parentLocalIdx: number) => {
+    const localIdx = evNodes.length;
+    const globalIdx = evBaseNodeIdx + localIdx;
+    nodeToGlobal.set(node, globalIdx);
+    const prsRaw = node.slotOccurrences?.[1]?.value;
+    const prs = prsRaw && isTrackPrs(prsRaw) ? extractPrsJson(prsRaw) : null;
+    const pos = Array.from(((node as any).position ?? [0, 0, 0]) as ArrayLike<number>).map(f32);
+    const scale = Array.from(((node as any).scale ?? [1, 1, 1]) as ArrayLike<number>).map(f32);
+    const basisRaw = ((node as any).transform ?? [[1, 0, 0], [0, 1, 0], [0, 0, 1]]) as number[][];
+    const basis = basisRaw.flatMap(row => Array.from(row).map(f32));
+    const b0 = (node as any).bounds0;
+    const hasBounds = !!(b0?.min && b0?.max);
+    evNodes.push({
+      parent: parentLocalIdx,
+      basePosition: pos,
+      baseScale: scale,
+      baseBasis: basis,
+      hasBounds,
+      boundsMin: hasBounds ? Array.from(b0.min).map(f32) : [0, 0, 0],
+      boundsMax: hasBounds ? Array.from(b0.max).map(f32) : [0, 0, 0],
+      prs,
+    });
+    for (const child of node.children ?? []) walkEv(child, localIdx);
+  };
+  walkEv(parsed.renderRoot, -1);
+
+  const triStart = evTriNodeIdx.length;
+  for (const b of parsed.triangleBindings) {
+    const node = evNodeAtPath(parsed.renderRoot, b.nodePreorderPath);
+    const gIdx = nodeToGlobal.get(node);
+    const positions = node.vertexData?.positions;
+    if (gIdx === undefined || !positions) throw new Error("event triangle binding missing node or vertexData");
+    evTriNodeIdx.push(gIdx);
+    for (let vi = 0; vi < 3; vi++) {
+      const pt = positions[b.indices[vi]!];
+      if (!pt) throw new Error("event triangle vertex index out of range");
+      evTriLocal.push(f32(pt[0]), f32(pt[1]), f32(pt[2]));
+    }
+  }
+
+  const mptStart = evMptNodeIdx.length;
+  const collectMpts = (node: any) => {
+    const gIdx = nodeToGlobal.get(node);
+    if (gIdx !== undefined) {
+      for (const pt of node.vertexData?.positions ?? []) {
+        evMptNodeIdx.push(gIdx);
+        evMptLocal.push(f32(pt[0]), f32(pt[1]), f32(pt[2]));
+      }
+      for (const pt of node.rigidGeometry?.positions ?? []) {
+        evMptNodeIdx.push(gIdx);
+        evMptLocal.push(f32(pt[0]), f32(pt[1]), f32(pt[2]));
+      }
+    }
+    for (const child of node.children ?? []) collectMpts(child);
+  };
+  collectMpts(parsed.renderRoot);
+
+  if (parsed.scalePercent !== undefined && !Number.isInteger(parsed.scalePercent)) {
+    throw new Error(`event scalePercent is not integer: ${parsed.scalePercent}`);
+  }
+  evNodeOffset.push(evBaseNodeIdx + localNodeStart);
+  evNodeCount.push(evNodes.length - localNodeStart);
+  evTriOffset.push(triStart);
+  evTriCount.push(evTriNodeIdx.length - triStart);
+  evMptOffset.push(mptStart);
+  evMptCount.push(evMptNodeIdx.length - mptStart);
+  evScalePct.push(parsed.scalePercent === undefined ? -1 : parsed.scalePercent | 0);
+  evGravityDiv.push(parsed.gravity === undefined ? 0 : f32(parsed.gravity));
+}
+
+const E = evNodeOffset.length;
+const ET = evTriNodeIdx.length;
+const EM = evMptNodeIdx.length;
+const hasScaleEvents = evScalePct.some(p => p >= 0 && p !== 100);
+
+packer.add("ev_node_offset", new Int32Array(evNodeOffset), "int32", [E]);
+packer.add("ev_node_count", new Int32Array(evNodeCount), "int32", [E]);
+packer.add("ev_tri_offset", new Int32Array(evTriOffset), "int32", [E]);
+packer.add("ev_tri_count", new Int32Array(evTriCount), "int32", [E]);
+packer.add("ev_mpt_offset", new Int32Array(evMptOffset), "int32", [E]);
+packer.add("ev_mpt_count", new Int32Array(evMptCount), "int32", [E]);
+packer.add("ev_scale_pct", new Int32Array(evScalePct), "int32", [E]);
+packer.add("ev_gravity_div", new Float32Array(evGravityDiv), "float32", [E]);
+packer.add("ev_tri_node_idx", new Int32Array(evTriNodeIdx), "int32", [ET]);
+packer.add("ev_tri_local", new Float32Array(evTriLocal), "float32", [ET, 3, 3]);
+packer.add("ev_mpt_node_idx", new Int32Array(evMptNodeIdx), "int32", [EM]);
+packer.add("ev_mpt_local", new Float32Array(evMptLocal), "float32", [EM, 3]);
+
 // 6. Capture settled Official Start Template via authoritative env.reset()
 env.reset();
 const v: any = env.v;
@@ -913,6 +1032,9 @@ const meta = {
     movingObstacleMeshCount: obsNodeMeshList.length,
     movingRoadTriangleCount: M,
     movingRoadNodeCount: mrNodes.length,
+    eventCount: E,
+    eventTriCount: ET,
+    hasScaleEvents,
     surfaceCounts,
   },
   grid: { x0: cellX0, y0: cellY0, w: cellW, h: cellH },
@@ -948,6 +1070,15 @@ const meta = {
     baseNodeIdx: obsNodeCount,
     nodes: mrNodes,
   },
+  events: {
+    count: E,
+    triCount: ET,
+    mptCount: EM,
+    nodeCount: evNodes.length,
+    baseNodeIdx: evBaseNodeIdx,
+    hasScaleEvents,
+    nodes: evNodes,
+  },
   vehicle: {
     tuning: tuningPlain,
     collisionShape: shapePlain,
@@ -974,5 +1105,5 @@ renameSync(tmpMeta, `${outPrefix}.meta.json`);
 console.log(
   `EXPORT_OK track=${trackId} tris=${F} floor=${floorToOrigList.length} sections=${S} ` +
   `starts=${info.starts.length} special=${hasSpecial} rails=${hasRails} obstacles=${obstacleAnimators.length} ` +
-  `movingRoads=${M} binBytes=${binBuf.byteLength}`
+  `movingRoads=${M} events=${E} evTris=${ET} evScale=${hasScaleEvents} binBytes=${binBuf.byteLength}`
 );

@@ -1205,6 +1205,28 @@ class WarpScene:
         global_node_base += len(mr_nodes)
 
         self.num_mr_nodes = len(mr_nodes)
+
+        # Append ToMovableObject:type=event nodes into the same PRS node table
+        ev_meta = meta.get("events") or {
+            "count": 0,
+            "triCount": 0,
+            "mptCount": 0,
+            "nodeCount": 0,
+            "baseNodeIdx": global_node_base,
+            "hasScaleEvents": False,
+            "nodes": [],
+        }
+        ev_nodes = ev_meta.get("nodes") or []
+        ev_base_idx = int(ev_meta.get("baseNodeIdx", global_node_base))
+        if ev_nodes and ev_base_idx != global_node_base:
+            raise ValueError(
+                f"events.baseNodeIdx ({ev_base_idx}) != obs+mrNodeCount ({global_node_base})"
+            )
+        for nd in ev_nodes:
+            _append_node(nd, global_node_base)
+        global_node_base += len(ev_nodes)
+
+        self.num_ev_nodes = len(ev_nodes)
         self.num_obs_nodes = global_node_base
 
         for m in obs_meta["meshes"]:
@@ -1317,3 +1339,61 @@ class WarpScene:
             self.mr_tri_rail_id = wp.zeros(1, dtype=wp.int32, device=device)
             self.mr_tri_cmd_kind = wp.zeros(1, dtype=wp.int32, device=device)
             self.mr_tri_cmd_params = wp.zeros((1, 4), dtype=wp.float32, device=device)
+
+        # Stage 4b-1 ToMovableObject:type=event static tables (dummy length-1 arrays when E == 0)
+        ev_node_off_np = np.ascontiguousarray(arr.get("ev_node_offset", np.zeros((0,), dtype=np.int32)), dtype=np.int32)
+        n_ev = int(ev_node_off_np.shape[0])
+        ev_tri_node_np = np.ascontiguousarray(arr.get("ev_tri_node_idx", np.zeros((0,), dtype=np.int32)), dtype=np.int32)
+        n_ev_tris = int(ev_tri_node_np.shape[0])
+        ev_mpt_node_np = np.ascontiguousarray(arr.get("ev_mpt_node_idx", np.zeros((0,), dtype=np.int32)), dtype=np.int32)
+        n_ev_mpts = int(ev_mpt_node_np.shape[0])
+        self.num_events = n_ev
+        self.num_ev_tris = n_ev_tris
+        self.num_ev_mpts = n_ev_mpts
+        self.has_events = 1 if n_ev > 0 else 0
+        if n_ev > 0:
+            ev_scale_pct_np = np.ascontiguousarray(arr["ev_scale_pct"], dtype=np.int32)
+            self.has_scale_events = 1 if (
+                bool(ev_meta.get("hasScaleEvents", False))
+                or bool(np.any((ev_scale_pct_np > 0) & (ev_scale_pct_np != 100)))
+            ) else 0
+            self.ev_node_offset = wp.array(ev_node_off_np, dtype=wp.int32, device=device)
+            self.ev_node_count = wp.array(np.ascontiguousarray(arr["ev_node_count"], dtype=np.int32), dtype=wp.int32, device=device)
+            self.ev_tri_offset = wp.array(np.ascontiguousarray(arr["ev_tri_offset"], dtype=np.int32), dtype=wp.int32, device=device)
+            self.ev_tri_count = wp.array(np.ascontiguousarray(arr["ev_tri_count"], dtype=np.int32), dtype=wp.int32, device=device)
+            self.ev_mpt_offset = wp.array(np.ascontiguousarray(arr["ev_mpt_offset"], dtype=np.int32), dtype=wp.int32, device=device)
+            self.ev_mpt_count = wp.array(np.ascontiguousarray(arr["ev_mpt_count"], dtype=np.int32), dtype=wp.int32, device=device)
+            self.ev_scale_pct = wp.array(ev_scale_pct_np, dtype=wp.int32, device=device)
+            self.ev_gravity_div = wp.array(np.ascontiguousarray(arr["ev_gravity_div"], dtype=np.float32), dtype=wp.float32, device=device)
+            if n_ev_tris > 0:
+                self.ev_tri_node_idx = wp.array(ev_tri_node_np, dtype=wp.int32, device=device)
+                self.ev_tri_local = wp.array(
+                    np.ascontiguousarray(arr["ev_tri_local"], dtype=np.float32).reshape(n_ev_tris, 3, 3),
+                    dtype=wp.vec3, device=device,
+                )
+            else:
+                self.ev_tri_node_idx = wp.zeros(1, dtype=wp.int32, device=device)
+                self.ev_tri_local = wp.zeros((1, 3), dtype=wp.vec3, device=device)
+            if n_ev_mpts > 0:
+                self.ev_mpt_node_idx = wp.array(ev_mpt_node_np, dtype=wp.int32, device=device)
+                self.ev_mpt_local = wp.array(
+                    np.ascontiguousarray(arr["ev_mpt_local"], dtype=np.float32).reshape(n_ev_mpts, 3),
+                    dtype=wp.vec3, device=device,
+                )
+            else:
+                self.ev_mpt_node_idx = wp.zeros(1, dtype=wp.int32, device=device)
+                self.ev_mpt_local = wp.zeros(1, dtype=wp.vec3, device=device)
+        else:
+            self.has_scale_events = 0
+            self.ev_node_offset = wp.zeros(1, dtype=wp.int32, device=device)
+            self.ev_node_count = wp.zeros(1, dtype=wp.int32, device=device)
+            self.ev_tri_offset = wp.zeros(1, dtype=wp.int32, device=device)
+            self.ev_tri_count = wp.zeros(1, dtype=wp.int32, device=device)
+            self.ev_mpt_offset = wp.zeros(1, dtype=wp.int32, device=device)
+            self.ev_mpt_count = wp.zeros(1, dtype=wp.int32, device=device)
+            self.ev_scale_pct = wp.full(1, -1, dtype=wp.int32, device=device)
+            self.ev_gravity_div = wp.zeros(1, dtype=wp.float32, device=device)
+            self.ev_tri_node_idx = wp.zeros(1, dtype=wp.int32, device=device)
+            self.ev_tri_local = wp.zeros((1, 3), dtype=wp.vec3, device=device)
+            self.ev_mpt_node_idx = wp.zeros(1, dtype=wp.int32, device=device)
+            self.ev_mpt_local = wp.zeros(1, dtype=wp.vec3, device=device)

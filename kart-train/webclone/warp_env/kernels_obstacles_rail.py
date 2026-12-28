@@ -48,6 +48,8 @@ from .state import (
     F_TACH_PRESERVE_MARK,
     F_TRIGGER_PHASE,
     I_ANIMATION_SLOT,
+    I_EVENT_SCALE_MODE,
+    I_EVENT_SCALE_MS,
     I_MOTION_MODE,
     I_OBS_SUPPRESS_MS,
     I_PHYSICS_STATE,
@@ -63,6 +65,7 @@ from .state import (
     N_DRIFT_B44,
     N_DRIFT_B50,
     N_DRIFT_GAUGE_ELAPSED,
+    N_GRAVITY_DIVISOR,
     N_LAST_COMMITTED_PENDING,
     N_LIVE_FORWARD_ACCEL,
     N_LOCAL_FWD_SPEED,
@@ -1181,6 +1184,262 @@ def step_moving_roads(
 
 
 # ---------------------------------------------------------------------------
+# 3b. MovingTrackEvent (Stage 4b-1 ToMovableObject:type=event)
+#     Exact mirror of moving-track-event.ts, event-collision-latch.ts,
+#     track-event-owner.ts, and event-geometry.ts
+# ---------------------------------------------------------------------------
+
+@wp.func
+def _ev_dot(a: wp.vec3, b: wp.vec3) -> float:
+    return (a[0] * b[0] + a[1] * b[1]) + a[2] * b[2]
+
+
+@wp.func
+def _ev_cross(a: wp.vec3, b: wp.vec3) -> wp.vec3:
+    return wp.vec3(
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    )
+
+
+@wp.func
+def _ev_sq_dist(a: wp.vec3, b: wp.vec3) -> float:
+    x = a[0] - b[0]
+    y = a[1] - b[1]
+    z = a[2] - b[2]
+    return x * x + (y * y + z * z)
+
+
+@wp.func
+def _ev_radius_thr(radius: float, padding: float) -> float:
+    diam = radius * 2.0
+    thr = diam + padding
+    return thr * thr
+
+
+@wp.func
+def _ev_sep_axis(p0: wp.vec3, p1: wp.vec3, p2: wp.vec3, axis: wp.vec3, h: wp.vec3) -> int:
+    q0 = _ev_dot(p0, axis)
+    q1 = _ev_dot(p1, axis)
+    q2 = _ev_dot(p2, axis)
+    lo = wp.min(wp.min(q0, q1), q2)
+    hi = wp.max(wp.max(q0, q1), q2)
+    br = (h[0] * wp.abs(axis[0])) + ((h[1] * wp.abs(axis[1])) + (h[2] * wp.abs(axis[2])))
+    if lo > br or (-br) > hi:
+        return 1
+    return 0
+
+
+@wp.func
+def _ev_tri_overlaps_box(
+    va: wp.vec3,
+    vb: wp.vec3,
+    vc: wp.vec3,
+    center: wp.vec3,
+    axis0: wp.vec3,
+    axis1: wp.vec3,
+    axis2: wp.vec3,
+    h: wp.vec3,
+) -> int:
+    """Exact mirror of eventTriangleOverlapsBox (event-geometry.ts:154-169)."""
+    fa = va - center
+    fb = vb - center
+    fc = vc - center
+    p0 = wp.vec3(_ev_dot(fa, axis0), _ev_dot(fa, axis1), _ev_dot(fa, axis2))
+    p1 = wp.vec3(_ev_dot(fb, axis0), _ev_dot(fb, axis1), _ev_dot(fb, axis2))
+    p2 = wp.vec3(_ev_dot(fc, axis0), _ev_dot(fc, axis1), _ev_dot(fc, axis2))
+    e0 = p1 - p0
+    e1 = p2 - p1
+    e2 = p0 - p2
+    # 9 edge x box-axis cross-product separating axes
+    if _ev_sep_axis(p0, p1, p2, wp.vec3(0.0, e0[2], -e0[1]), h) != 0:
+        return 0
+    if _ev_sep_axis(p0, p1, p2, wp.vec3(-e0[2], 0.0, e0[0]), h) != 0:
+        return 0
+    if _ev_sep_axis(p0, p1, p2, wp.vec3(e0[1], -e0[0], 0.0), h) != 0:
+        return 0
+    if _ev_sep_axis(p0, p1, p2, wp.vec3(0.0, e1[2], -e1[1]), h) != 0:
+        return 0
+    if _ev_sep_axis(p0, p1, p2, wp.vec3(-e1[2], 0.0, e1[0]), h) != 0:
+        return 0
+    if _ev_sep_axis(p0, p1, p2, wp.vec3(e1[1], -e1[0], 0.0), h) != 0:
+        return 0
+    if _ev_sep_axis(p0, p1, p2, wp.vec3(0.0, e2[2], -e2[1]), h) != 0:
+        return 0
+    if _ev_sep_axis(p0, p1, p2, wp.vec3(-e2[2], 0.0, e2[0]), h) != 0:
+        return 0
+    if _ev_sep_axis(p0, p1, p2, wp.vec3(e2[1], -e2[0], 0.0), h) != 0:
+        return 0
+    # 3 box face axes
+    if wp.min(wp.min(p0[0], p1[0]), p2[0]) > h[0] or (-h[0]) > wp.max(wp.max(p0[0], p1[0]), p2[0]):
+        return 0
+    if wp.min(wp.min(p0[1], p1[1]), p2[1]) > h[1] or (-h[1]) > wp.max(wp.max(p0[1], p1[1]), p2[1]):
+        return 0
+    if wp.min(wp.min(p0[2], p1[2]), p2[2]) > h[2] or (-h[2]) > wp.max(wp.max(p0[2], p1[2]), p2[2]):
+        return 0
+    # Triangle plane intersection (intersectsTrianglePlane)
+    nrm = _ev_cross(e0, p2 - p0)
+    off = -_ev_dot(nrm, p0)
+    near = wp.vec3(
+        -h[0] if nrm[0] >= 0.0 else h[0],
+        -h[1] if nrm[1] >= 0.0 else h[1],
+        -h[2] if nrm[2] >= 0.0 else h[2],
+    )
+    far = wp.vec3(-near[0], -near[1], -near[2])
+    if (_ev_dot(nrm, near) + off) <= 0.0 and (_ev_dot(nrm, far) + off) >= 0.0:
+        return 1
+    return 0
+
+
+@wp.func
+def reset_events_for_env(
+    e: int,
+    n_events: int,
+    ev_armed: wp.array2d(dtype=int),
+    ev_rearm_anchor: wp.array2d(dtype=int),
+    ev_residue_since: wp.array2d(dtype=int),
+    ev_last_ms: wp.array2d(dtype=int),
+    ev_center: wp.array2d(dtype=wp.vec3),
+    ev_radius: wp.array2d(dtype=float),
+    ev_active_cnt: wp.array(dtype=int),
+    ev_has_cached: wp.array(dtype=int),
+):
+    """Exact mirror of TrackEventOwner.reset() (rearmAnchor=-1 = uninitialized-target-heap)."""
+    for i in range(n_events):
+        ev_armed[e, i] = 1
+        ev_rearm_anchor[e, i] = -1
+        ev_residue_since[e, i] = -1
+        ev_last_ms[e, i] = 0
+        ev_center[e, i] = wp.vec3(0.0, 0.0, 0.0)
+        ev_radius[e, i] = 0.0
+    ev_active_cnt[e] = 0
+    ev_has_cached[e] = 0
+
+
+@wp.func
+def step_events_post_kart(
+    e: int,
+    now_ms: int,
+    kart_pos: wp.vec3,
+    n_events: int,
+    ev_tri_offset: wp.array(dtype=int),
+    ev_tri_count: wp.array(dtype=int),
+    ev_mpt_offset: wp.array(dtype=int),
+    ev_mpt_count: wp.array(dtype=int),
+    ev_tri_node_idx: wp.array(dtype=int),
+    ev_tri_local: wp.array2d(dtype=wp.vec3),
+    ev_mpt_node_idx: wp.array(dtype=int),
+    ev_mpt_local: wp.array(dtype=wp.vec3),
+    obs_node_mat: wp.array3d(dtype=float),
+    ev_armed: wp.array2d(dtype=int),
+    ev_rearm_anchor: wp.array2d(dtype=int),
+    ev_residue_since: wp.array2d(dtype=int),
+    ev_last_ms: wp.array2d(dtype=int),
+    ev_center: wp.array2d(dtype=wp.vec3),
+    ev_radius: wp.array2d(dtype=float),
+    ev_active_cnt: wp.array(dtype=int),
+    ev_active_ids: wp.array2d(dtype=int),
+    ev_cached_pos: wp.array(dtype=wp.vec3),
+    ev_has_cached: wp.array(dtype=int),
+    ev_tri_verts: wp.array3d(dtype=wp.vec3),
+):
+    """Runs eventObject.slot12 -> slot13 (registerEventPairs) -> commit (commitEventSnapshot)."""
+    now_u = wp.uint32(now_ms)
+    has_c = ev_has_cached[e]
+    cpos = ev_cached_pos[e]
+
+    # 1. slot12: shouldThrottle -> latch.slot21 -> animator.update(prev-frame obs_node_mat)
+    for i in range(n_events):
+        throttled = int(0)
+        if has_c != 0 and (now_u - wp.uint32(ev_last_ms[e, i])) < wp.uint32(333):
+            if _ev_sq_dist(ev_center[e, i], cpos) > _ev_radius_thr(ev_radius[e, i], 10.0):
+                throttled = 1
+        if throttled != 0:
+            continue
+
+        # EventCollisionLatch.slot21(nowMs, false)
+        anc = ev_rearm_anchor[e, i]
+        if anc == -1:
+            rs = ev_residue_since[e, i]
+            if rs == -1:
+                ev_residue_since[e, i] = now_ms
+            elif (now_u - wp.uint32(rs)) > wp.uint32(3000):
+                ev_rearm_anchor[e, i] = 0
+                ev_residue_since[e, i] = -1
+        elif anc == 0:
+            if ev_armed[e, i] == 0:
+                ev_rearm_anchor[e, i] = now_ms
+        else:
+            if (now_u - wp.uint32(anc)) > wp.uint32(3000):
+                ev_armed[e, i] = 1
+                ev_rearm_anchor[e, i] = 0
+
+        # MovingTrackEvent.update(nowMs, prev-frame obs_node_mat)
+        toff = ev_tri_offset[i]
+        tcnt = ev_tri_count[i]
+        cx = float(0.0)
+        cy = float(0.0)
+        cz = float(0.0)
+        for ti in range(tcnt):
+            t = toff + ti
+            nd = ev_tri_node_idx[t]
+            va = obs_transform_point(obs_node_mat, e, nd, ev_tri_local[t, 0])
+            vb = obs_transform_point(obs_node_mat, e, nd, ev_tri_local[t, 1])
+            vc = obs_transform_point(obs_node_mat, e, nd, ev_tri_local[t, 2])
+            ev_tri_verts[e, t, 0] = va
+            ev_tri_verts[e, t, 1] = vb
+            ev_tri_verts[e, t, 2] = vc
+            ctr = _obs_tri_center(va, vb, vc)
+            cx = cx + ctr[0]
+            cy = cy + ctr[1]
+            cz = cz + ctr[2]
+        if tcnt > 0:
+            fc = float(tcnt)
+            ev_center[e, i] = wp.vec3(cx / fc, cy / fc, cz / fc)
+        else:
+            ev_center[e, i] = wp.vec3(0.0, 0.0, 0.0)
+
+        # modelBoundingRadius (event-geometry.ts:88-103)
+        poff = ev_mpt_offset[i]
+        pcnt = ev_mpt_count[i]
+        if pcnt > 0:
+            p0 = obs_transform_point(obs_node_mat, e, ev_mpt_node_idx[poff], ev_mpt_local[poff])
+            min_x = p0[0]
+            min_y = p0[1]
+            min_z = p0[2]
+            max_x = min_x
+            max_y = min_y
+            max_z = min_z
+            for pi in range(1, pcnt):
+                p = poff + pi
+                pt = obs_transform_point(obs_node_mat, e, ev_mpt_node_idx[p], ev_mpt_local[p])
+                min_x = wp.min(min_x, pt[0])
+                min_y = wp.min(min_y, pt[1])
+                min_z = wp.min(min_z, pt[2])
+                max_x = wp.max(max_x, pt[0])
+                max_y = wp.max(max_y, pt[1])
+                max_z = wp.max(max_z, pt[2])
+            w = max_x - min_x
+            h = max_y - min_y
+            d = max_z - min_z
+            ev_radius[e, i] = wp.sqrt(w * w + (h * h + d * d)) * 0.5
+        else:
+            ev_radius[e, i] = 0.0
+        ev_last_ms[e, i] = now_ms
+
+    # 2 & 3. slot13 (registerEventPairs, cap 8) + commit (commitEventSnapshot)
+    ev_cached_pos[e] = kart_pos
+    ev_has_cached[e] = 1
+    reg = int(0)
+    for i in range(n_events):
+        if _ev_sq_dist(ev_center[e, i], kart_pos) < _ev_radius_thr(ev_radius[e, i], 0.0) and reg < 8:
+            ev_active_ids[e, reg] = i
+            reg += 1
+    ev_active_cnt[e] = reg
+
+
+# ---------------------------------------------------------------------------
 # 4. Combined Static + Moving Road + 1-Tick Lagged Moving Obstacle World Ray Query
 #    (Moving road beats static road on ties; obstacles win only strictly <)
 # ---------------------------------------------------------------------------
@@ -2135,6 +2394,8 @@ def resolve_obstacle_collisions_gpu(
     fwd: wp.array(dtype=wp.vec3),
     up: wp.array(dtype=wp.vec3),
     vis_scale_a: wp.array(dtype=wp.vec3),
+    has_scale_events: int,
+    ev_scale_pri: wp.array(dtype=wp.vec3),
     num: wp.array2d(dtype=float),
     i32: wp.array2d(dtype=int),
     flg: wp.array2d(dtype=int),
@@ -2149,13 +2410,15 @@ def resolve_obstacle_collisions_gpu(
         return 0
 
     # Secondary collision box (collision-events.ts makeSecondaryCollisionBox)
-    h = tuning.raw_height
+    sx = ev_scale_pri[e][0] if has_scale_events != 0 else tuning.scale_x
+    sy = ev_scale_pri[e][1] if has_scale_events != 0 else tuning.scale_y
+    h = ev_scale_pri[e][2] if has_scale_events != 0 else tuning.raw_height
     u = up[e]
     r = right[e]
     f = fwd[e]
     center = pos[e] + wp.vec3(u[0] * h, u[1] * h, u[2] * h)
-    hx = tuning.raw_half_width * tuning.scale_x
-    hy = tuning.raw_half_length * tuning.scale_y
+    hx = tuning.raw_half_width * sx
+    hy = tuning.raw_half_length * sy
     hz = 0.699999988079071 * h
     half_ext = wp.vec3(hx, hy, hz)
 
@@ -2401,8 +2664,29 @@ def _prep_obs_template_kernel(
     mr_cur_vel: wp.array2d(dtype=wp.vec3),
     mr_prev_ctr: wp.array2d(dtype=wp.vec3),
     mr_last_ms: wp.array(dtype=int),
+    # MovingTrackEvent (Stage 4b-1)
+    n_events: int,
+    ev_tri_offset: wp.array(dtype=int),
+    ev_tri_count: wp.array(dtype=int),
+    ev_mpt_offset: wp.array(dtype=int),
+    ev_mpt_count: wp.array(dtype=int),
+    ev_tri_node_idx: wp.array(dtype=int),
+    ev_tri_local: wp.array2d(dtype=wp.vec3),
+    ev_mpt_node_idx: wp.array(dtype=int),
+    ev_mpt_local: wp.array(dtype=wp.vec3),
+    ev_armed: wp.array2d(dtype=int),
+    ev_rearm_anchor: wp.array2d(dtype=int),
+    ev_residue_since: wp.array2d(dtype=int),
+    ev_last_ms: wp.array2d(dtype=int),
+    ev_center: wp.array2d(dtype=wp.vec3),
+    ev_radius: wp.array2d(dtype=float),
+    ev_active_cnt: wp.array(dtype=int),
+    ev_active_ids: wp.array2d(dtype=int),
+    ev_cached_pos: wp.array(dtype=wp.vec3),
+    ev_has_cached: wp.array(dtype=int),
+    ev_tri_verts: wp.array3d(dtype=wp.vec3),
 ):
-    if wp.tid() != 0 or (num_anim <= 0 and n_mr_tris <= 0):
+    if wp.tid() != 0 or (num_anim <= 0 and n_mr_tris <= 0 and n_events <= 0):
         return
     e = int(0)
     # Zero PRS runtime & animator runtime
@@ -2415,6 +2699,11 @@ def _prep_obs_template_kernel(
         obs_anim_last_ms[e, a] = 0
         obs_has_prev[e, a] = 0
     obs_active_count[e] = 0
+    if n_events > 0:
+        reset_events_for_env(
+            e, n_events, ev_armed, ev_rearm_anchor, ev_residue_since,
+            ev_last_ms, ev_center, ev_radius, ev_active_cnt, ev_has_cached,
+        )
 
     if mode == 0:
         # Practice start: obstacles.reset(10000 + tickMs) -> render(10016), movingSurface.rebase()
@@ -2468,6 +2757,15 @@ def _prep_obs_template_kernel(
                 e, now, n_mr_tris, mr_tri_node_idx, mr_local_verts, obs_node_mat,
                 mr_cur_verts, mr_cur_norm, mr_cur_vel, mr_prev_ctr, mr_last_ms,
             )
+        if n_events > 0:
+            step_events_post_kart(
+                e, now, kart_pos, n_events,
+                ev_tri_offset, ev_tri_count, ev_mpt_offset, ev_mpt_count,
+                ev_tri_node_idx, ev_tri_local, ev_mpt_node_idx, ev_mpt_local,
+                obs_node_mat, ev_armed, ev_rearm_anchor, ev_residue_since,
+                ev_last_ms, ev_center, ev_radius, ev_active_cnt, ev_active_ids,
+                ev_cached_pos, ev_has_cached, ev_tri_verts,
+            )
         render_obstacles_for_env(
             e, now, num_nodes,
             node_parent, node_base_pos, node_base_scale, node_base_basis,
@@ -2480,8 +2778,8 @@ def _prep_obs_template_kernel(
 
 
 def prepare_obstacle_templates(state: WarpSimState, tick_ms: int = 16) -> None:
-    """Precompute official (post-30-tick countdown) and practice obstacle/moving-road reset templates on GPU."""
-    if state.obs_templates_ready or (state.n_anim <= 0 and state.n_mr_tris <= 0):
+    """Precompute official (post-30-tick countdown) and practice obstacle/moving-road/event reset templates on GPU."""
+    if state.obs_templates_ready or (state.n_anim <= 0 and state.n_mr_tris <= 0 and state.n_events <= 0):
         state.obs_templates_ready = True
         return
     sc = state.scene
@@ -2490,6 +2788,8 @@ def prepare_obstacle_templates(state: WarpSimState, tick_ms: int = 16) -> None:
     n_nodes = max(1, sc.num_obs_nodes)
     n_tris = max(1, state.n_obs_tris)
     n_mr = max(1, state.n_mr_tris)
+    n_ev = max(1, state.n_events)
+    n_ev_t = max(1, state.n_ev_tris)
 
     def _run(mode: int):
         nm = wp.zeros((1, n_nodes, 16), dtype=wp.float32, device=dev)
@@ -2516,6 +2816,17 @@ def prepare_obstacle_templates(state: WarpSimState, tick_ms: int = 16) -> None:
         mr_vel = wp.zeros((1, n_mr), dtype=wp.vec3, device=dev)
         mr_pc = wp.zeros((1, n_mr), dtype=wp.vec3, device=dev)
         mr_lm = wp.zeros(1, dtype=wp.int32, device=dev)
+        ev_arm = wp.ones((1, n_ev), dtype=wp.int32, device=dev)
+        ev_anc = wp.full((1, n_ev), -1, dtype=wp.int32, device=dev)
+        ev_res = wp.full((1, n_ev), -1, dtype=wp.int32, device=dev)
+        ev_lm = wp.zeros((1, n_ev), dtype=wp.int32, device=dev)
+        ev_ctr = wp.zeros((1, n_ev), dtype=wp.vec3, device=dev)
+        ev_rad = wp.zeros((1, n_ev), dtype=wp.float32, device=dev)
+        ev_ac = wp.zeros(1, dtype=wp.int32, device=dev)
+        ev_ai = wp.zeros((1, 8), dtype=wp.int32, device=dev)
+        ev_cp = wp.zeros(1, dtype=wp.vec3, device=dev)
+        ev_hc = wp.zeros(1, dtype=wp.int32, device=dev)
+        ev_tv = wp.zeros((1, n_ev_t, 3), dtype=wp.vec3, device=dev)
 
         wp.launch(
             _prep_obs_template_kernel,
@@ -2534,12 +2845,16 @@ def prepare_obstacle_templates(state: WarpSimState, tick_ms: int = 16) -> None:
                 nm, pa, pc, pr, ap, al, ac, ar, hp, cm, pv, cn, cmo, act_c, act_a, sm, si, sn, smo,
                 state.n_mr_tris, sc.mr_tri_node_idx, sc.mr_local_verts,
                 mr_v, mr_n, mr_vel, mr_pc, mr_lm,
+                state.n_events, sc.ev_tri_offset, sc.ev_tri_count, sc.ev_mpt_offset, sc.ev_mpt_count,
+                sc.ev_tri_node_idx, sc.ev_tri_local, sc.ev_mpt_node_idx, sc.ev_mpt_local,
+                ev_arm, ev_anc, ev_res, ev_lm, ev_ctr, ev_rad, ev_ac, ev_ai, ev_cp, ev_hc, ev_tv,
             ],
             device=dev,
         )
         return (
             nm, pa, pc, pr, ap, al, ac, ar, hp, cm, pv, cn, cmo, act_c, act_a, sm, si, sn, smo,
             mr_v, mr_n, mr_vel, mr_pc, mr_lm,
+            ev_arm, ev_anc, ev_res, ev_lm, ev_ctr, ev_rad, ev_ac, ev_ai, ev_cp, ev_hc, ev_tv,
         )
 
     # Practice template (mode 0)
@@ -2556,12 +2871,25 @@ def prepare_obstacle_templates(state: WarpSimState, tick_ms: int = 16) -> None:
         wp.copy(state.tpl_pra_mr_cur_vel, mr_vel0[0])
         wp.copy(state.tpl_pra_mr_prev_ctr, mr_pc0[0])
         wp.copy(state.tpl_pra_mr_last_ms, mr_lm0)
+    if state.n_events > 0:
+        wp.copy(state.tpl_pra_ev_armed, res0[24][0])
+        wp.copy(state.tpl_pra_ev_rearm_anchor, res0[25][0])
+        wp.copy(state.tpl_pra_ev_residue_since, res0[26][0])
+        wp.copy(state.tpl_pra_ev_last_ms, res0[27][0])
+        wp.copy(state.tpl_pra_ev_center, res0[28][0])
+        wp.copy(state.tpl_pra_ev_radius, res0[29][0])
+        wp.copy(state.tpl_pra_ev_active_cnt, res0[30])
+        wp.copy(state.tpl_pra_ev_active_ids, res0[31][0])
+        wp.copy(state.tpl_pra_ev_cached_pos, res0[32])
+        wp.copy(state.tpl_pra_ev_has_cached, res0[33])
+        wp.copy(state.tpl_pra_ev_tri_verts, res0[34][0])
 
     # Official template (mode 1)
+    res1 = _run(1)
     (
         nm, pa, pc, pr, ap, al, ac, ar, hp, cm, pv, cn, cmo, act_c, act_a, sm, si, sn, smo,
         mr_v1, mr_n1, mr_vel1, mr_pc1, mr_lm1,
-    ) = _run(1)
+    ) = res1[:24]
     wp.copy(state.tpl_off_obs_node_mat, nm[0])
     wp.copy(state.tpl_off_obs_prs_anchor, pa[0])
     wp.copy(state.tpl_off_obs_prs_prev_cycle, pc[0])
@@ -2587,6 +2915,18 @@ def prepare_obstacle_templates(state: WarpSimState, tick_ms: int = 16) -> None:
         wp.copy(state.tpl_off_mr_cur_vel, mr_vel1[0])
         wp.copy(state.tpl_off_mr_prev_ctr, mr_pc1[0])
         wp.copy(state.tpl_off_mr_last_ms, mr_lm1)
+    if state.n_events > 0:
+        wp.copy(state.tpl_off_ev_armed, res1[24][0])
+        wp.copy(state.tpl_off_ev_rearm_anchor, res1[25][0])
+        wp.copy(state.tpl_off_ev_residue_since, res1[26][0])
+        wp.copy(state.tpl_off_ev_last_ms, res1[27][0])
+        wp.copy(state.tpl_off_ev_center, res1[28][0])
+        wp.copy(state.tpl_off_ev_radius, res1[29][0])
+        wp.copy(state.tpl_off_ev_active_cnt, res1[30])
+        wp.copy(state.tpl_off_ev_active_ids, res1[31][0])
+        wp.copy(state.tpl_off_ev_cached_pos, res1[32])
+        wp.copy(state.tpl_off_ev_has_cached, res1[33])
+        wp.copy(state.tpl_off_ev_tri_verts, res1[34][0])
     state.obs_templates_ready = True
 
 
@@ -3109,6 +3449,8 @@ def s3_obstacle_obb_kernel(
     fwd: wp.array(dtype=wp.vec3),
     up: wp.array(dtype=wp.vec3),
     vis_scale_a: wp.array(dtype=wp.vec3),
+    has_scale_events: int,
+    ev_scale_pri: wp.array(dtype=wp.vec3),
     num: wp.array2d(dtype=float),
     i32: wp.array2d(dtype=int),
     flg: wp.array2d(dtype=int),
@@ -3124,7 +3466,8 @@ def s3_obstacle_obb_kernel(
         anim_vel_factor, anim_press_mode, anim_mesh_start, anim_mesh_count,
         obs_mesh_ids, obs_mesh_tri_off, obs_mesh_tri_cnt, obs_mesh_node_idx,
         obs_local_verts, obs_snap_mat, obs_snap_inv_mat, obs_snap_norm, obs_snap_motion,
-        pos, vel, ang, right, fwd, up, vis_scale_a, num, i32, flg, sub_high_hit, obb_win_tris,
+        pos, vel, ang, right, fwd, up, vis_scale_a, has_scale_events, ev_scale_pri,
+        num, i32, flg, sub_high_hit, obb_win_tris,
     )
     sub_low_hit[e] = obs_hit
     if obs_hit == 0:
@@ -3247,7 +3590,117 @@ def launch_obstacle_obb(state: WarpSimState, seconds: float, stream=None) -> Non
             state.active_in_decision, state.done_code, state.sub_full3d,
             state.sub_low_hit, state.sub_high_hit,
             state.pos, state.vel, state.ang, state.right, state.fwd, state.up, state.vis_scale_a,
+            state.has_scale_events, state.ev_scale_pri,
             state.num, state.i32, state.flg, state.obb_win_tris,
+        ],
+        device=state.device,
+        stream=stream,
+    )
+
+
+@wp.kernel
+def s3_event_obb_kernel(
+    tuning: VehicleTuning,
+    has_scale_events: int,
+    ev_scale_pri: wp.array(dtype=wp.vec3),
+    ev_scale_target: wp.array(dtype=wp.vec3),
+    ev_tri_offset: wp.array(dtype=int),
+    ev_tri_count: wp.array(dtype=int),
+    ev_scale_pct: wp.array(dtype=int),
+    ev_gravity_div: wp.array(dtype=float),
+    ev_armed: wp.array2d(dtype=int),
+    ev_rearm_anchor: wp.array2d(dtype=int),
+    ev_active_cnt: wp.array(dtype=int),
+    ev_active_ids: wp.array2d(dtype=int),
+    ev_tri_verts: wp.array3d(dtype=wp.vec3),
+    active_in_decision: wp.array(dtype=int),
+    done_code: wp.array(dtype=int),
+    sub_full3d: wp.array(dtype=int),
+    pos: wp.array(dtype=wp.vec3),
+    vel: wp.array(dtype=wp.vec3),
+    ang: wp.array(dtype=wp.vec3),
+    right: wp.array(dtype=wp.vec3),
+    fwd: wp.array(dtype=wp.vec3),
+    up: wp.array(dtype=wp.vec3),
+    num: wp.array2d(dtype=float),
+    i32: wp.array2d(dtype=int),
+    flg: wp.array2d(dtype=int),
+):
+    """Exact mirror of resolveVehicleTrackEvents (collision-events.ts:58-89) + triggerEventScale/Gravity."""
+    e = wp.tid()
+    if active_in_decision[e] == 0 or done_code[e] != DONE_NONE or flg[F_FULL_PHYSICS_BYPASS, e] != 0:
+        return
+    if sub_full3d[e] != 0:
+        return
+    acnt = ev_active_cnt[e]
+    if acnt <= 0:
+        return
+
+    sx = ev_scale_pri[e][0] if has_scale_events != 0 else tuning.scale_x
+    sy = ev_scale_pri[e][1] if has_scale_events != 0 else tuning.scale_y
+    h = ev_scale_pri[e][2] if has_scale_events != 0 else tuning.raw_height
+    u = up[e]
+    r = right[e]
+    f = fwd[e]
+    box_c = pos[e] + wp.vec3(u[0] * h, u[1] * h, u[2] * h)
+    half_ext = wp.vec3(
+        tuning.raw_half_width * sx,
+        tuning.raw_half_length * sy,
+        0.699999988079071 * h,
+    )
+
+    for slot in range(acnt):
+        ev_id = ev_active_ids[e, slot]
+        if ev_armed[e, ev_id] == 0 or ev_rearm_anchor[e, ev_id] == -1:
+            continue
+        toff = ev_tri_offset[ev_id]
+        tcnt = ev_tri_count[ev_id]
+        hit = int(0)
+        for ti in range(tcnt):
+            t = toff + ti
+            if _ev_tri_overlaps_box(
+                ev_tri_verts[e, t, 0],
+                ev_tri_verts[e, t, 1],
+                ev_tri_verts[e, t, 2],
+                box_c, r, f, u, half_ext,
+            ) != 0:
+                hit = 1
+                break
+        if hit == 0:
+            continue
+        # One-shot latch clear (EventCollisionLatch.firstOverlap)
+        ev_armed[e, ev_id] = 0
+        sp = ev_scale_pct[ev_id]
+        if sp == 60 or sp == 100 or sp == 180 or sp == 320:
+            s = float(sp) / 100.0
+            ev_scale_target[e] = wp.vec3(s, s, s)
+            i32[I_EVENT_SCALE_MS, e] = 0
+            i32[I_EVENT_SCALE_MODE, e] = 1
+        gd = ev_gravity_div[ev_id]
+        if gd > 0.0:
+            v = vel[e]
+            vel[e] = wp.vec3(v[0] / 4.0, v[1] / 4.0, v[2] / 4.0)
+            a = ang[e]
+            ang[e] = wp.vec3(a[0] / 5.0, a[1] / 5.0, a[2] / 5.0)
+            num[N_GRAVITY_DIVISOR, e] = gd
+
+
+def launch_event_obb(state: WarpSimState, stream=None) -> None:
+    if state.has_events == 0:
+        return
+    sc = state.scene
+    wp.launch(
+        s3_event_obb_kernel,
+        dim=state.B,
+        block_dim=64,
+        inputs=[
+            state.tuning, state.has_scale_events, state.ev_scale_pri, state.ev_scale_target,
+            sc.ev_tri_offset, sc.ev_tri_count, sc.ev_scale_pct, sc.ev_gravity_div,
+            state.ev_armed, state.ev_rearm_anchor, state.ev_active_cnt, state.ev_active_ids,
+            state.ev_tri_verts,
+            state.active_in_decision, state.done_code, state.sub_full3d,
+            state.pos, state.vel, state.ang, state.right, state.fwd, state.up,
+            state.num, state.i32, state.flg,
         ],
         device=state.device,
         stream=stream,

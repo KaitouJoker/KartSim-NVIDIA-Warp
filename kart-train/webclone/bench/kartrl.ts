@@ -129,7 +129,7 @@ export function buildTrackInfo(env: KartEnv, equalBranches = false): TrackInfo {
     cache.set(g, known);
     return known;
   };
-  const gateIn = sections.map(s => gate(s.incoming[0].gate));
+  const gateIn = sections.map(s => gate((s.incoming[0] ?? s.outgoing[0]).gate));
   // A branch's terminal sections have no outgoing edge. They are off the main loop
   // (the lap closes without them), so give them a self-referential no-op gate/next:
   // chord becomes 0 and they contribute nothing, instead of crashing on [0].gate.

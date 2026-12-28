@@ -27,7 +27,7 @@ PACKED = (WEBCLONE / "env-server.mjs").is_file() and not (WEBCLONE / "KartSim-sr
 CLIENT = WEBCLONE if PACKED else WEBCLONE / "KartSim-src" / "client"
 CACHE_DIR = (WEBCLONE / ".cache" / "warp-assets") if PACKED else (WEBCLONE.parent / ".cache" / "warp-assets")
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 DTYPE_MAP = {
     "float32": np.float32,
@@ -84,7 +84,7 @@ def ensure_exporter_bundle(client_dir: Path = CLIENT) -> Path:
         shutil.copyfile(src, dst)
     # Rebuild whenever export-warp-assets.ts or core bench sources changed
     deps = [dst]
-    for name in ("kartenv.ts", "kartrl.ts", "foundation-sensors.ts", "ray-grid.ts", "rail-config.ts", "finish-context.ts", "obstacle-scene.ts", "kart-build.ts", "flying-pet.ts"):
+    for name in ("kartenv.ts", "kartrl.ts", "foundation-sensors.ts", "ray-grid.ts", "rail-config.ts", "finish-context.ts", "obstacle-scene.ts", "event-scene.ts", "kart-build.ts", "flying-pet.ts"):
         src_dep = BENCH / name
         p = client_dir / name
         if src_dep.is_file() and (not p.exists() or p.read_bytes() != src_dep.read_bytes()):
@@ -202,6 +202,23 @@ def load_binary_bundle(prefix: Path, cache_key: str) -> WarpTrackAssets:
         ("mr_tri_rail_id", np.int32, (0,)),
         ("mr_tri_cmd_kind", np.int32, (0,)),
         ("mr_tri_cmd_params", np.float32, (0, 4)),
+    ):
+        if name not in arrays:
+            arrays[name] = np.zeros(shape, dtype=dtype)
+    # Optional Stage 4b-1 ToMovableObject:type=event buffers (default empty for static caches/tests)
+    for name, dtype, shape in (
+        ("ev_node_offset", np.int32, (0,)),
+        ("ev_node_count", np.int32, (0,)),
+        ("ev_tri_offset", np.int32, (0,)),
+        ("ev_tri_count", np.int32, (0,)),
+        ("ev_mpt_offset", np.int32, (0,)),
+        ("ev_mpt_count", np.int32, (0,)),
+        ("ev_scale_pct", np.int32, (0,)),
+        ("ev_gravity_div", np.float32, (0,)),
+        ("ev_tri_node_idx", np.int32, (0,)),
+        ("ev_tri_local", np.float32, (0, 3, 3)),
+        ("ev_mpt_node_idx", np.int32, (0,)),
+        ("ev_mpt_local", np.float32, (0, 3)),
     ):
         if name not in arrays:
             arrays[name] = np.zeros(shape, dtype=dtype)

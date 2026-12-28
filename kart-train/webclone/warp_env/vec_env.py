@@ -429,7 +429,7 @@ class WarpKartVecEnv:
             device=self.wp_device, min_repress_ticks=self.min_repress_ticks,
         )
         self.sim.seed_rng(int(seed))
-        if self.sim.n_anim > 0 or self.sim.n_mr_tris > 0:
+        if self.sim.n_anim > 0 or self.sim.n_mr_tris > 0 or self.sim.n_events > 0:
             prepare_obstacle_templates(self.sim, tick_ms=self.tick_ms)
         self.fast_lidar = bool(fast_lidar)
         self.lidar = WarpRayGridLidar(self.scene, fast_lidar=self.fast_lidar)

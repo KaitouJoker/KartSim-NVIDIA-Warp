@@ -24,8 +24,10 @@ from .kernels_obstacles_rail import (
     project_section_distance_gpu,
     render_obstacles_for_env,
     request_motion_mode_gpu,
+    reset_events_for_env,
     route_gate_crossing_gpu,
     sample_route_gpu,
+    step_events_post_kart,
     step_moving_roads,
     step_obstacles_post_kart,
 )
@@ -1888,6 +1890,26 @@ def rl_obstacles_post_frame_kernel(
     tpl_pra_mr_cur_vel: wp.array(dtype=wp.vec3),
     tpl_pra_mr_prev_ctr: wp.array(dtype=wp.vec3),
     tpl_pra_mr_last_ms: wp.array(dtype=int),
+    n_events: int,
+    ev_tri_offset: wp.array(dtype=int),
+    ev_tri_count: wp.array(dtype=int),
+    ev_mpt_offset: wp.array(dtype=int),
+    ev_mpt_count: wp.array(dtype=int),
+    ev_tri_node_idx: wp.array(dtype=int),
+    ev_tri_local: wp.array2d(dtype=wp.vec3),
+    ev_mpt_node_idx: wp.array(dtype=int),
+    ev_mpt_local: wp.array(dtype=wp.vec3),
+    ev_armed: wp.array2d(dtype=int),
+    ev_rearm_anchor: wp.array2d(dtype=int),
+    ev_residue_since: wp.array2d(dtype=int),
+    ev_last_ms: wp.array2d(dtype=int),
+    ev_center: wp.array2d(dtype=wp.vec3),
+    ev_radius: wp.array2d(dtype=float),
+    ev_active_cnt: wp.array(dtype=int),
+    ev_active_ids: wp.array2d(dtype=int),
+    ev_cached_pos: wp.array(dtype=wp.vec3),
+    ev_has_cached: wp.array(dtype=int),
+    ev_tri_verts: wp.array3d(dtype=wp.vec3),
 ):
     e = wp.tid()
     if active_in_decision[e] == 0:
@@ -1915,6 +1937,11 @@ def rl_obstacles_post_frame_kernel(
                 mr_cur_vel[e, t] = tpl_pra_mr_cur_vel[t]
                 mr_prev_ctr[e, t] = tpl_pra_mr_prev_ctr[t]
             mr_last_ms[e] = tpl_pra_mr_last_ms[0]
+        if n_events > 0:
+            reset_events_for_env(
+                e, n_events, ev_armed, ev_rearm_anchor, ev_residue_since,
+                ev_last_ms, ev_center, ev_radius, ev_active_cnt, ev_has_cached,
+            )
         return
     if done_code[e] != DONE_NONE:
         return
@@ -1929,6 +1956,15 @@ def rl_obstacles_post_frame_kernel(
             obs_has_prev, obs_cur_mat, obs_prev_center, obs_cur_norm, obs_cur_motion,
             obs_active_count, obs_active_anim, obs_snap_mat, obs_snap_inv_mat,
             obs_snap_norm, obs_snap_motion,
+        )
+    if n_events > 0:
+        step_events_post_kart(
+            e, now, pos[e], n_events,
+            ev_tri_offset, ev_tri_count, ev_mpt_offset, ev_mpt_count,
+            ev_tri_node_idx, ev_tri_local, ev_mpt_node_idx, ev_mpt_local,
+            obs_node_mat, ev_armed, ev_rearm_anchor, ev_residue_since,
+            ev_last_ms, ev_center, ev_radius, ev_active_cnt, ev_active_ids,
+            ev_cached_pos, ev_has_cached, ev_tri_verts,
         )
     # MovingTrackSurface.update(now) runs pre-substep via rl_mr_pre_step_kernel
     # (matching Node kartenv.ts:1055-1059); only render_obstacles_for_env runs post-frame.
@@ -3012,6 +3048,80 @@ def rl_mr_reset_kernel(
             mr_last_ms[e] = tpl_pra_mr_last_ms[0]
 
 
+@wp.kernel
+def rl_ev_reset_kernel(
+    use_reset_queue: int,
+    q_grid_dim: int,
+    num_envs: int,
+    reset_queue_cap: int,
+    reset_ids: wp.array(dtype=int),
+    reset_count: wp.array(dtype=int),
+    n_events: int,
+    n_ev_tris: int,
+    reset_mask: wp.array(dtype=int),
+    reset_is_official: wp.array(dtype=int),
+    tpl_off_ev_armed: wp.array(dtype=int),
+    tpl_off_ev_rearm_anchor: wp.array(dtype=int),
+    tpl_off_ev_residue_since: wp.array(dtype=int),
+    tpl_off_ev_last_ms: wp.array(dtype=int),
+    tpl_off_ev_center: wp.array(dtype=wp.vec3),
+    tpl_off_ev_radius: wp.array(dtype=float),
+    tpl_off_ev_active_cnt: wp.array(dtype=int),
+    tpl_off_ev_active_ids: wp.array(dtype=int),
+    tpl_off_ev_cached_pos: wp.array(dtype=wp.vec3),
+    tpl_off_ev_has_cached: wp.array(dtype=int),
+    tpl_off_ev_tri_verts: wp.array2d(dtype=wp.vec3),
+    ev_armed: wp.array2d(dtype=int),
+    ev_rearm_anchor: wp.array2d(dtype=int),
+    ev_residue_since: wp.array2d(dtype=int),
+    ev_last_ms: wp.array2d(dtype=int),
+    ev_center: wp.array2d(dtype=wp.vec3),
+    ev_radius: wp.array2d(dtype=float),
+    ev_active_cnt: wp.array(dtype=int),
+    ev_active_ids: wp.array2d(dtype=int),
+    ev_cached_pos: wp.array(dtype=wp.vec3),
+    ev_has_cached: wp.array(dtype=int),
+    ev_tri_verts: wp.array3d(dtype=wp.vec3),
+):
+    """Copy precomputed official event template or clear practice event latches (launched only when n_events > 0)."""
+    tid = wp.tid()
+    n_iter = int(1)
+    use_ids = int(0)
+    if use_reset_queue != 0:
+        n_rst = reset_count[0]
+        if n_rst <= reset_queue_cap:
+            use_ids = 1
+            n_iter = ((n_rst - tid - 1) // q_grid_dim) + 1 if tid < n_rst else 0
+        else:
+            n_iter = ((num_envs - tid - 1) // q_grid_dim) + 1 if tid < num_envs else 0
+    for _it in range(n_iter):
+        e = reset_ids[tid + _it * q_grid_dim] if use_ids != 0 else (tid + _it * q_grid_dim)
+        if use_ids == 0 and reset_mask[e] == 0:
+            continue
+        if reset_is_official[e] != 0:
+            for i in range(n_events):
+                ev_armed[e, i] = tpl_off_ev_armed[i]
+                ev_rearm_anchor[e, i] = tpl_off_ev_rearm_anchor[i]
+                ev_residue_since[e, i] = tpl_off_ev_residue_since[i]
+                ev_last_ms[e, i] = tpl_off_ev_last_ms[i]
+                ev_center[e, i] = tpl_off_ev_center[i]
+                ev_radius[e, i] = tpl_off_ev_radius[i]
+            ev_active_cnt[e] = tpl_off_ev_active_cnt[0]
+            for s in range(8):
+                ev_active_ids[e, s] = tpl_off_ev_active_ids[s]
+            ev_cached_pos[e] = tpl_off_ev_cached_pos[0]
+            ev_has_cached[e] = tpl_off_ev_has_cached[0]
+            for t in range(n_ev_tris):
+                ev_tri_verts[e, t, 0] = tpl_off_ev_tri_verts[t, 0]
+                ev_tri_verts[e, t, 1] = tpl_off_ev_tri_verts[t, 1]
+                ev_tri_verts[e, t, 2] = tpl_off_ev_tri_verts[t, 2]
+        else:
+            reset_events_for_env(
+                e, n_events, ev_armed, ev_rearm_anchor, ev_residue_since,
+                ev_last_ms, ev_center, ev_radius, ev_active_cnt, ev_has_cached,
+            )
+
+
 # ---------------------------------------------------------------------------
 # Sparse Reset Queue Ground-Probe & Lidar Kernels (CUDA-Graph safe)
 # ---------------------------------------------------------------------------
@@ -3556,7 +3666,7 @@ def launch_post_frame(rl: WarpRlState, run_rl_follow: int = 1, stream=None) -> N
         device=st.device,
         stream=stream,
     )
-    if st.n_anim > 0 or st.n_mr_tris > 0:
+    if st.n_anim > 0 or st.n_mr_tris > 0 or st.n_events > 0:
         wp.launch(
             rl_obstacles_post_frame_kernel,
             dim=st.B,
@@ -3583,6 +3693,11 @@ def launch_post_frame(rl: WarpRlState, run_rl_follow: int = 1, stream=None) -> N
                 st.mr_cur_verts, st.mr_cur_norm, st.mr_cur_vel, st.mr_prev_ctr, st.mr_last_ms,
                 st.tpl_pra_mr_cur_verts, st.tpl_pra_mr_cur_norm, st.tpl_pra_mr_cur_vel,
                 st.tpl_pra_mr_prev_ctr, st.tpl_pra_mr_last_ms,
+                st.n_events, sc.ev_tri_offset, sc.ev_tri_count, sc.ev_mpt_offset, sc.ev_mpt_count,
+                sc.ev_tri_node_idx, sc.ev_tri_local, sc.ev_mpt_node_idx, sc.ev_mpt_local,
+                st.ev_armed, st.ev_rearm_anchor, st.ev_residue_since, st.ev_last_ms,
+                st.ev_center, st.ev_radius, st.ev_active_cnt, st.ev_active_ids,
+                st.ev_cached_pos, st.ev_has_cached, st.ev_tri_verts,
             ],
             device=st.device,
             stream=stream,
@@ -3765,7 +3880,7 @@ def launch_rl_auto_reset(
         device=st.device,
         stream=stream,
     )
-    if st.n_anim > 0 or st.n_mr_tris > 0:
+    if st.n_anim > 0 or st.n_mr_tris > 0 or st.n_events > 0:
         wp.launch(
             rl_obs_reset_kernel,
             dim=q_dim,
@@ -3806,6 +3921,26 @@ def launch_rl_auto_reset(
                 st.tpl_pra_mr_cur_verts, st.tpl_pra_mr_cur_norm, st.tpl_pra_mr_cur_vel,
                 st.tpl_pra_mr_prev_ctr, st.tpl_pra_mr_last_ms,
                 st.mr_cur_verts, st.mr_cur_norm, st.mr_cur_vel, st.mr_prev_ctr, st.mr_last_ms,
+            ],
+            device=st.device,
+            stream=stream,
+        )
+    if st.n_events > 0:
+        wp.launch(
+            rl_ev_reset_kernel,
+            dim=q_dim,
+            block_dim=128,
+            inputs=[
+                use_q, q_dim, st.B, rl.reset_queue_cap, rl.reset_ids, rl.reset_count,
+                st.n_events, st.n_ev_tris, rl.reset_mask, rl.reset_is_official,
+                st.tpl_off_ev_armed, st.tpl_off_ev_rearm_anchor, st.tpl_off_ev_residue_since,
+                st.tpl_off_ev_last_ms, st.tpl_off_ev_center, st.tpl_off_ev_radius,
+                st.tpl_off_ev_active_cnt, st.tpl_off_ev_active_ids,
+                st.tpl_off_ev_cached_pos, st.tpl_off_ev_has_cached, st.tpl_off_ev_tri_verts,
+                st.ev_armed, st.ev_rearm_anchor, st.ev_residue_since,
+                st.ev_last_ms, st.ev_center, st.ev_radius,
+                st.ev_active_cnt, st.ev_active_ids,
+                st.ev_cached_pos, st.ev_has_cached, st.ev_tri_verts,
             ],
             device=st.device,
             stream=stream,
