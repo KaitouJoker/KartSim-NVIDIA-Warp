@@ -17,6 +17,10 @@ import { buildObstacleManager, type ObstacleManager } from "./obstacle-scene";
 import { createTrackWorld } from "./src/world/create-track-world.ts";
 import { installWorldOverrides } from "./src/world/install.ts";
 import { StaticTrackSurface } from "./src/world/static-track-surface.ts";
+import { MovingTrackSurface } from "./src/world/moving-track-surface.ts";
+import { anyRoadIssue, isMovableRoad, movingRoadIssue } from "./src/resources/track-road-descriptor.ts";
+import { createPrsRuntime, isTrackPrs, sampleTrackPrs,
+  type ParsedTrackPrs, type PrsRuntime, type TrackTransform } from "./src/resources/track-prs-animation.ts";
 import { NormalRaceCoordinator } from "./src/vehicle/normal-race-coordinator.ts";
 import { WarpNextController, type WarpAction, type WarpConfig } from "./src/vehicle/warp-next-controller.ts";
 import { DrivingInputAccumulator, DrivingAction } from "./src/input/driving-input.ts";
@@ -423,6 +427,144 @@ export function hasWarpNextCamera(parsed: any): boolean {
   return true;
 }
 
+const MR_IDENTITY_BASIS = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
+
+function mrBaseTransform(node: any): TrackTransform {
+  const position = Array.from((node.position ?? [0, 0, 0]) as ArrayLike<number>);
+  const scale = Array.from((node.scale ?? [1, 1, 1]) as ArrayLike<number>);
+  const basis = (node.transform ?? MR_IDENTITY_BASIS) as number[][];
+  return { position, scale, basis: basis.map(row => Array.from(row)) };
+}
+
+function mrComposeMatrix(transform: TrackTransform): number[] {
+  const { position, basis, scale } = transform;
+  const [sx, sy, sz] = scale;
+  return [
+    basis[0]![0]! * sx!, basis[1]![0]! * sx!, basis[2]![0]! * sx!, 0,
+    basis[0]![1]! * sy!, basis[1]![1]! * sy!, basis[2]![1]! * sy!, 0,
+    basis[0]![2]! * sz!, basis[1]![2]! * sz!, basis[2]![2]! * sz!, 0,
+    position[0]!, position[1]!, position[2]!, 1,
+  ];
+}
+
+function mrMultiplyMatrix(a: number[], b: number[]): number[] {
+  const out = new Array<number>(16);
+  for (let column = 0; column < 4; column++) {
+    for (let row = 0; row < 4; row++) {
+      out[column * 4 + row] = a[row]! * b[column * 4]!
+        + a[4 + row]! * b[column * 4 + 1]!
+        + a[8 + row]! * b[column * 4 + 2]!
+        + a[12 + row]! * b[column * 4 + 3]!;
+    }
+  }
+  return out;
+}
+
+export interface MovingRoadNodeState {
+  readonly node: any;
+  readonly base: TrackTransform;
+  readonly prs?: ParsedTrackPrs;
+  runtime?: PrsRuntime;
+  readonly parentIndex: number;
+  matrix: number[];
+}
+
+export interface MovingRoadManager {
+  readonly count: number;
+  readonly nodes: readonly MovingRoadNodeState[];
+  readonly nodeIndex: ReadonlyMap<object, number>;
+  clientWorldElements(node: object): number[] | undefined;
+  render(timeMs: number): void;
+  reset(world: any, timeMs: number): void;
+  update(world: any, timeMs: number): void;
+}
+
+/** Matches client/src/vehicle/load-track-map.ts:271-278 moving-road filter. */
+export function admitMovingRoads(road: any): {
+  movingRoadTriangles: any[];
+  staticDeferredRoadTriangles: any[];
+  unresolvedRoadIssues: any[];
+} {
+  const movingRoadTriangles: any[] = [];
+  const staticDeferredRoadTriangles: any[] = [];
+  const accepted = new Map<any, Set<any>>();
+  for (const triangle of road.deferredRoadTriangles ?? []) {
+    const { roadDescriptor: descriptor, origin: { mesh } } = triangle;
+    if (isMovableRoad(descriptor) && !movingRoadIssue(descriptor, mesh)) {
+      movingRoadTriangles.push(triangle);
+      let descriptors = accepted.get(mesh);
+      if (!descriptors) accepted.set(mesh, descriptors = new Set());
+      descriptors.add(descriptor);
+    } else {
+      staticDeferredRoadTriangles.push(triangle);
+    }
+  }
+  const unresolvedRoadIssues = (road.roadIssues ?? []).filter(
+    (issue: any) => !accepted.get(issue.mesh)?.has(issue.descriptor)
+      && !!anyRoadIssue(issue.descriptor, issue.mesh),
+  );
+  return { movingRoadTriangles, staticDeferredRoadTriangles, unresolvedRoadIssues };
+}
+
+/** Minimal PRS matrix owner for MovingTrackSurface (only unique ancestor chains). */
+export function buildMovingRoadManager(triangles: readonly any[]): MovingRoadManager {
+  const nodes: MovingRoadNodeState[] = [];
+  const nodeIndex = new Map<object, number>();
+  const ensureNode = (meshRef: any): number => {
+    const existing = nodeIndex.get(meshRef.node);
+    if (existing !== undefined) return existing;
+    const parentIndex = meshRef.parent ? ensureNode(meshRef.parent) : -1;
+    const node = meshRef.node;
+    const prsRaw = node.slotOccurrences?.[1]?.value;
+    const prs = prsRaw && isTrackPrs(prsRaw) ? prsRaw : undefined;
+    const idx = nodes.length;
+    nodes.push({
+      node,
+      base: mrBaseTransform(node),
+      prs,
+      runtime: prs ? createPrsRuntime() : undefined,
+      parentIndex,
+      matrix: [],
+    });
+    nodeIndex.set(node, idx);
+    return idx;
+  };
+  for (const triangle of triangles) ensureNode(triangle.origin.mesh);
+  const render = (timeMs: number) => {
+    for (let i = 0; i < nodes.length; i++) {
+      const state = nodes[i]!;
+      const local = mrComposeMatrix(
+        state.prs && state.runtime
+          ? sampleTrackPrs(state.prs, state.runtime, timeMs, state.base)
+          : state.base,
+      );
+      state.matrix = state.parentIndex >= 0
+        ? mrMultiplyMatrix(nodes[state.parentIndex]!.matrix, local)
+        : local;
+    }
+  };
+  return {
+    count: triangles.length,
+    nodes,
+    nodeIndex,
+    clientWorldElements(node: object) {
+      const idx = nodeIndex.get(node);
+      return idx !== undefined ? nodes[idx]!.matrix : undefined;
+    },
+    render,
+    reset(world: any, timeMs: number) {
+      for (const state of nodes) {
+        if (state.prs) state.runtime = createPrsRuntime();
+      }
+      render(timeMs);
+      world?.movingSurface?.rebase();
+    },
+    update(world: any, timeMs: number) {
+      world?.movingSurface?.update(timeMs);
+    },
+  };
+}
+
 export class KartEnv {
   readonly world: any;
   readonly road: any;
@@ -433,6 +575,8 @@ export class KartEnv {
   booster = false; speedGrade = 7; speedVersion = "国服";
   readonly stationaryRoads: boolean;
   readonly stationaryRoadAdmission: StationaryRoadAdmission[];
+  readonly movingRoadTriangles: readonly any[];
+  readonly movingRoads?: MovingRoadManager;
   readonly allowedRouteSurfaces: ReadonlySet<string>;
   readonly obstacleObjects: readonly any[];
   readonly obstacles?: ObstacleManager;
@@ -492,6 +636,8 @@ export class KartEnv {
         || [...this.allowedRouteSurfaces].some(kind => !options.share.allowedRouteSurfaces.has(kind)))
         throw new Error("shared environments must use the same route-surface admission");
       this.stationaryRoadAdmission = options.share.stationaryRoadAdmission;
+      this.movingRoadTriangles = options.share.movingRoadTriangles;
+      this.movingRoads = options.share.movingRoads;
       // Many races can run on one loaded track: the world only keeps per-vehicle route state.
       this.world = options.share.world; this.road = options.share.road; this.vehicleArgs = options.share.vehicleArgs;
       this.visual = options.share.visual;
@@ -523,9 +669,11 @@ export class KartEnv {
       applyVirtualWalls(road, document, { track: this.trackId || document?.track });
     }
     if (options.shortcutWalls) road.collisionTriangles = [...road.collisionTriangles, ...shortcutBarrierTriangles(road)];
+    const moving = admitMovingRoads(road);
+    this.movingRoadTriangles = moving.movingRoadTriangles;
     const runtimeIssues = blockingRuntimeIssues(parsed, road.runtimeIssues);
-    if (road.deferredRoadTriangles.length || road.roadIssues.length || runtimeIssues.length)
-      throw new Error(`track needs consumers this harness does not wire: deferred=${road.deferredRoadTriangles.length} roadIssues=${road.roadIssues.length} runtimeIssues=${runtimeIssues.length}`
+    if (moving.staticDeferredRoadTriangles.length || moving.unresolvedRoadIssues.length || runtimeIssues.length)
+      throw new Error(`track needs consumers this harness does not wire: deferred=${moving.staticDeferredRoadTriangles.length} roadIssues=${moving.unresolvedRoadIssues.length} runtimeIssues=${runtimeIssues.length}`
         + (admission.rejected.length ? `; ${admission.rejected[0]!.mesh}: ${admission.rejected[0]!.reason}` : ""));
     const unsupported = unsupportedRouteSurfaces(road.sections, this.allowedRouteSurfaces);
     if (unsupported.length)
@@ -536,22 +684,31 @@ export class KartEnv {
     this.warpConfig = options.warpConfig;
     this.hasWarpNextCamera = hasWarpNextCamera(parsed);
     this.road = road;
+    let renderScene: { clientWorldElements: (node: object) => number[] | undefined } | undefined;
+    if (this.movingRoadTriangles.length) {
+      this.movingRoads = buildMovingRoadManager(this.movingRoadTriangles);
+      this.movingRoads.render(0);
+      renderScene = { clientWorldElements: (node: object) => this.movingRoads!.clientWorldElements(node) };
+    }
     const group = () => ({ name: "", matrixAutoUpdate: false, matrixWorldNeedsUpdate: false, add() { return undefined; } });
     this.world = createTrackWorld(TrackWorld as any, {
       resourceVersion: "p3553", trackId: "headless", sections: road.sections,
       firstSection: road.firstSection, lastSection: road.lastSection,
       roadIssues: [], deferredRoadTriangles: [], runtimeIssues: [],
-      collisionTriangles: road.collisionTriangles, start: road.start, lapTarget: options.laps,
+      collisionTriangles: road.collisionTriangles,
+      movingRoadTriangles: this.movingRoadTriangles.length ? this.movingRoadTriangles : undefined,
+      start: road.start, lapTarget: options.laps,
       railConfig: options.railConfig,
       railCaptureDistance: options.warpConfig?.inType === "fairy" ? Math.fround(10) : Math.fround(4),
-    } as any, group(), undefined, undefined, undefined, {
+    } as any, group(), renderScene, undefined, undefined, {
       makeGroup: group, p3553ObbQuery: D.Oo, legacyObbQuery: D.Oo,
       isRailDescriptor: (descriptor: unknown) => !!F.Ri(descriptor),
       movingDescriptorIssue: F.Fl,
       makeStaticSurface: (triangles: any, query: any) => new StaticTrackSurface(triangles, query, {
         p3553ObbQuery: D.Oo, p3553ObbBounds: D.di0, roadDescriptorIssue: F.Vm,
       }),
-      makeMovingSurface: () => { throw new Error("moving road not wired"); },
+      makeMovingSurface: (triangles: any, clientWorldElements: any, query: any) =>
+        new MovingTrackSurface(triangles, clientWorldElements, query, { p3553ObbQuery: D.Oo }),
       makeObstacleSurface: () => { throw new Error("obstacle not wired"); },
     } as any);
 
@@ -631,6 +788,7 @@ export class KartEnv {
     this.preStartTicks = Math.floor(COUNTDOWN_MS / this.tickMs) + 1;
     this.startAt = this.now + this.preStartTicks * this.tickMs;
     this.obstacles?.reset(this.now + this.tickMs);
+    this.movingRoads?.reset(this.world, this.now + this.tickMs);
     // Countdown: motion is locked but keys are already live. preStart gets the ms left until START
     // (0 on the START tick itself), so a driver can press forward exactly on START.
     for (let i = 0; i < this.preStartTicks; i++) {
@@ -668,6 +826,7 @@ export class KartEnv {
     this.animation = new KartAnimation(this.profile.clipMs); this.lastPhysicsState = 0;
     this.now = 10_000;
     this.obstacles?.reset(this.now + this.tickMs);
+    this.movingRoads?.reset(this.world, this.now + this.tickMs);
     for (let i = 0; i < 5; i++) { this.now += this.tickMs; v.updateLockedIngameClock(this.now); }
     this.startAt = this.now - 60_000;
     v.setRaceMotionLocked(false);
@@ -893,7 +1052,11 @@ export class KartEnv {
   }
 
   private runCoordinator(): void {
-    const step = () => { this.coord.run(this.now, this.acc.snapshot()); };
+    const step = () => {
+      this.movingRoads?.update(this.world, this.now);
+      this.coord.run(this.now, this.acc.snapshot());
+      this.movingRoads?.render(this.now);
+    };
     if (this.obstacles) this.obstacles.run(this.world, this.now, step);
     else step();
   }

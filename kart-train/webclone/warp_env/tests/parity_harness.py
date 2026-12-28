@@ -27,10 +27,12 @@ from warp_env.kernels_obstacles_rail import prepare_obstacle_templates
 from warp_env.kernels_rl import (
     WarpRlState,
     _reset_vehicle_basis_from_forward,
+    launch_mr_pre_step,
     launch_post_frame,
     launch_rl_auto_reset,
     launch_rl_decision_end,
     launch_rl_decode,
+    rl_mr_reset_kernel,
     rl_obs_reset_kernel,
     rl_write_obs_masked_kernel,
 )
@@ -183,8 +185,8 @@ def _apply_practice_pose_warp(sim: WarpSimState, rl: WarpRlState, sec: int, pose
     _set_wp_scalar(rl.rl_official, 0, 0)
     _set_wp_scalar(rl.rl_section, 0, int(sec))
 
-    # Reset moving obstacles to practice template (10016) if present
-    if sim.n_anim > 0:
+    # Reset moving obstacles / MovingTrackSurface to practice template (10016) if present
+    if sim.n_anim > 0 or sim.n_mr_tris > 0:
         _set_wp_scalar(rl.reset_mask, 0, 1)
         _set_wp_scalar(rl.reset_is_official, 0, 0)
         wp.launch(
@@ -210,6 +212,22 @@ def _apply_practice_pose_warp(sim: WarpSimState, rl: WarpRlState, sec: int, pose
                 sim.obs_has_prev, sim.obs_cur_mat, sim.obs_prev_center, sim.obs_cur_norm, sim.obs_cur_motion,
                 sim.obs_active_count, sim.obs_active_anim, sim.obs_snap_mat, sim.obs_snap_inv_mat,
                 sim.obs_snap_norm, sim.obs_snap_motion,
+            ],
+            device=dev,
+        )
+    if sim.n_mr_tris > 0:
+        wp.launch(
+            rl_mr_reset_kernel,
+            dim=sim.B,
+            block_dim=128,
+            inputs=[
+                0, sim.B, sim.B, rl.reset_queue_cap, rl.reset_ids, rl.reset_count,
+                sim.n_mr_tris, rl.reset_mask, rl.reset_is_official,
+                sim.tpl_off_mr_cur_verts, sim.tpl_off_mr_cur_norm, sim.tpl_off_mr_cur_vel,
+                sim.tpl_off_mr_prev_ctr, sim.tpl_off_mr_last_ms,
+                sim.tpl_pra_mr_cur_verts, sim.tpl_pra_mr_cur_norm, sim.tpl_pra_mr_cur_vel,
+                sim.tpl_pra_mr_prev_ctr, sim.tpl_pra_mr_last_ms,
+                sim.mr_cur_verts, sim.mr_cur_norm, sim.mr_cur_vel, sim.mr_prev_ctr, sim.mr_last_ms,
             ],
             device=dev,
         )
@@ -477,7 +495,7 @@ def run_warp_scenario(sc: dict[str, Any], parity: str = "fast") -> dict[str, Any
 
     if sc["mode"] == "physics":
         sim = WarpSimState(1, scene, route, assets, device=dev)
-        if sim.n_anim > 0:
+        if sim.n_anim > 0 or sim.n_mr_tris > 0:
             prepare_obstacle_templates(sim, tick_ms=16)
         lidar = WarpRayGridLidar(scene)
         rl = WarpRlState(sim, {"repeat": 1, "max_steps": 10000, "official_prob": 1.0, "laps": int(sc.get("laps", 2))})
@@ -510,6 +528,8 @@ def run_warp_scenario(sc: dict[str, Any], parity: str = "fast") -> dict[str, Any
             _set_wp_scalar(keys_wp, 0, int(mask))
             _set_wp_scalar(sim.active_in_decision, 0, 1)
             launch_frame_begin(sim, keys_wp, tick_ms=16)
+            if sim.n_mr_tris > 0:
+                launch_mr_pre_step(sim)
             launch_substeps(sim, tick_ms=16)
             launch_frame_end(sim)
             launch_post_frame(rl, run_rl_follow=0)
@@ -584,6 +604,8 @@ def run_warp_scenario(sc: dict[str, Any], parity: str = "fast") -> dict[str, Any
             launch_rl_decode(env.rl, env.act_5h_wp, env.obs_wp)
             for _ in range(env.repeat):
                 launch_frame_begin(env.sim, env.rl.keys_mask, tick_ms=16)
+                if env.sim.n_mr_tris > 0:
+                    launch_mr_pre_step(env.sim)
                 launch_substeps(env.sim, tick_ms=16)
                 launch_frame_end(env.sim)
                 launch_post_frame(env.rl, run_rl_follow=1)

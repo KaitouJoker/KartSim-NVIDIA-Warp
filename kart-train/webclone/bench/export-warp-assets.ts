@@ -682,6 +682,98 @@ for (const obj of env.obstacleObjects) {
 }
 packer.add("obs_local_verts", new Float32Array(obsLocalVertsAll), "float32", [obsLocalVertsAll.length / 3, 3]);
 
+// 5b. Moving Roads (appended after obs nodes in the shared PRS node table)
+const obsNodeCount = obstacleAnimators.reduce((sum, a) => sum + a.nodes.length, 0);
+const mrTriangles = env.movingRoadTriangles;
+const mrNodesRaw = env.movingRoads?.nodes ?? [];
+const mrNodeToIdx = env.movingRoads?.nodeIndex;
+const mrNodes = mrNodesRaw.map((state: any) => {
+  const node = state.node;
+  const prsRaw = node.slotOccurrences?.[1]?.value;
+  const prs = prsRaw && isTrackPrs(prsRaw) ? extractPrsJson(prsRaw) : null;
+  const pos = Array.from(((node as any).position ?? [0, 0, 0]) as ArrayLike<number>).map(f32);
+  const scale = Array.from(((node as any).scale ?? [1, 1, 1]) as ArrayLike<number>).map(f32);
+  const basisRaw = ((node as any).transform ?? [[1, 0, 0], [0, 1, 0], [0, 0, 1]]) as number[][];
+  const basis = basisRaw.flatMap(row => Array.from(row).map(f32));
+  const b0 = (node as any).bounds0;
+  const hasBounds = !!(b0?.min && b0?.max);
+  return {
+    parent: state.parentIndex,
+    basePosition: pos,
+    baseScale: scale,
+    baseBasis: basis,
+    hasBounds,
+    boundsMin: hasBounds ? Array.from(b0.min).map(f32) : [0, 0, 0],
+    boundsMax: hasBounds ? Array.from(b0.max).map(f32) : [0, 0, 0],
+    prs,
+  };
+});
+
+const M = mrTriangles.length;
+const mrTriNodeIdx = new Int32Array(M);
+const mrLocalVerts = new Float32Array(M * 9);
+const mrTriAux = new Float32Array(M * 3);
+const mrTriSurfCode = new Int32Array(M);
+const mrTriRoadFactor = new Float32Array(M);
+const mrTriRailId = new Int32Array(M);
+const mrTriCmdKind = new Int32Array(M);
+const mrTriCmdParams = new Float32Array(M * 4);
+
+for (let i = 0; i < M; i++) {
+  const t = mrTriangles[i]!;
+  const node = t.origin.mesh.node;
+  const localNodeIdx = mrNodeToIdx?.get(node);
+  if (localNodeIdx === undefined) throw new Error(`Moving road triangle ${i} references unknown node`);
+  mrTriNodeIdx[i] = obsNodeCount + localNodeIdx;
+  const positions = node.vertexData?.positions;
+  const indices = t.origin.localIndices;
+  if (!positions) throw new Error(`Moving road triangle ${i} missing vertexData.positions`);
+  const vBase = i * 9;
+  for (let vi = 0; vi < 3; vi++) {
+    const local = positions[indices[vi]!];
+    if (!local) throw new Error(`Moving road triangle ${i} local vertex index out of bounds`);
+    mrLocalVerts[vBase + vi * 3 + 0] = f32(local[0]);
+    mrLocalVerts[vBase + vi * 3 + 1] = f32(local[1]);
+    mrLocalVerts[vBase + vi * 3 + 2] = f32(local[2]);
+  }
+  mrTriAux[i * 3 + 0] = f32(t.auxiliaryDirection?.x ?? 0);
+  mrTriAux[i * 3 + 1] = f32(t.auxiliaryDirection?.y ?? 1);
+  mrTriAux[i * 3 + 2] = f32(t.auxiliaryDirection?.z ?? 0);
+
+  const surf = getAttr(t, "surface");
+  const rail = getAttr(t, "rail");
+  surfaceCounts[surf ?? "<none>"] = (surfaceCounts[surf ?? "<none>"] ?? 0) + 1;
+
+  const sc = surfaceCodeFromTag(surf);
+  mrTriSurfCode[i] = sc;
+  if (sc === 1 || sc === 2) hasSpecial = true;
+
+  mrTriRoadFactor[i] = roadFactorFromTag(surf);
+  const [ck, p0, p1, p2, p3] = parseRoadCommand(surf);
+  mrTriCmdKind[i] = ck;
+  if (ck !== 0) hasRoadCmds = true;
+  mrTriCmdParams[i * 4 + 0] = p0;
+  mrTriCmdParams[i * 4 + 1] = p1;
+  mrTriCmdParams[i * 4 + 2] = p2;
+  mrTriCmdParams[i * 4 + 3] = p3;
+
+  if (rail) {
+    hasRails = true;
+    mrTriRailId[i] = railNameToId.get(rail) ?? 1;
+  } else {
+    mrTriRailId[i] = 0;
+  }
+}
+
+packer.add("mr_tri_node_idx", mrTriNodeIdx, "int32", [M]);
+packer.add("mr_local_verts", mrLocalVerts, "float32", [M, 3, 3]);
+packer.add("mr_tri_aux", mrTriAux, "float32", [M, 3]);
+packer.add("mr_tri_surf_code", mrTriSurfCode, "int32", [M]);
+packer.add("mr_tri_road_factor", mrTriRoadFactor, "float32", [M]);
+packer.add("mr_tri_rail_id", mrTriRailId, "int32", [M]);
+packer.add("mr_tri_cmd_kind", mrTriCmdKind, "int32", [M]);
+packer.add("mr_tri_cmd_params", mrTriCmdParams, "float32", [M, 4]);
+
 // 6. Capture settled Official Start Template via authoritative env.reset()
 env.reset();
 const v: any = env.v;
@@ -819,6 +911,8 @@ const meta = {
     hasRoadCmds,
     movingObstacleCount: obstacleAnimators.length,
     movingObstacleMeshCount: obsNodeMeshList.length,
+    movingRoadTriangleCount: M,
+    movingRoadNodeCount: mrNodes.length,
     surfaceCounts,
   },
   grid: { x0: cellX0, y0: cellY0, w: cellW, h: cellH },
@@ -848,6 +942,12 @@ const meta = {
     animators: obstacleAnimators,
     meshes: obsNodeMeshList,
   },
+  movingRoads: {
+    triCount: M,
+    nodeCount: mrNodes.length,
+    baseNodeIdx: obsNodeCount,
+    nodes: mrNodes,
+  },
   vehicle: {
     tuning: tuningPlain,
     collisionShape: shapePlain,
@@ -874,5 +974,5 @@ renameSync(tmpMeta, `${outPrefix}.meta.json`);
 console.log(
   `EXPORT_OK track=${trackId} tris=${F} floor=${floorToOrigList.length} sections=${S} ` +
   `starts=${info.starts.length} special=${hasSpecial} rails=${hasRails} obstacles=${obstacleAnimators.length} ` +
-  `binBytes=${binBuf.byteLength}`
+  `movingRoads=${M} binBytes=${binBuf.byteLength}`
 );

@@ -15,7 +15,7 @@ import { Rho5Reader } from "./src/codecs/rho5";
 import * as formats from "./src/generated/formats.js";
 import { extractTrackRoute } from "./src/resources/track-model-admission.ts";
 import { isTaiwanTrackFolder, taiwanTrack, taiwanTrackMetadata } from "./src/resources/taiwan-tracks.ts";
-import { blockingRuntimeIssues, hasUnsupportedRouteSurface, hasWarpNextCamera, parseWarpConfigBytes } from "./kartenv";
+import { admitMovingRoads, blockingRuntimeIssues, hasUnsupportedRouteSurface, hasWarpNextCamera, parseWarpConfigBytes } from "./kartenv";
 import { admitStationaryRoads } from "./stationary-roads";
 import { routeSurfaceKind } from "./src/world/route-tag.ts";
 import { loadRailRegistryFromSite } from "./rail-config";
@@ -156,10 +156,12 @@ async function describe(entry: any) {
       || isTaiwanTrackFolder(track) || isTaiwanTrackFolder(sourceTrack);
     const admission = admitStationaryRoads(extractTrackRoute(parsed, "time-attack", { forceReverse: reverse, consistentUvTangents }));
     const road: any = admission.road;
+    const moving = admitMovingRoads(road);
     info.roadAdmission = { version: "stationary-v1", admitted: admission.admitted, rejected: admission.rejected,
-      deferredTriangles: road.deferredRoadTriangles.length, descriptorIssues: road.roadIssues.length };
-    if (road.deferredRoadTriangles.length) info.blockers.push("moving-road");
-    if (road.roadIssues.length) info.blockers.push("road-descriptor");
+      movingTriangles: moving.movingRoadTriangles.length,
+      deferredTriangles: moving.staticDeferredRoadTriangles.length, descriptorIssues: moving.unresolvedRoadIssues.length };
+    if (moving.staticDeferredRoadTriangles.length) info.blockers.push("moving-road");
+    if (moving.unresolvedRoadIssues.length) info.blockers.push("road-descriptor");
     const runtimeIssues = blockingRuntimeIssues(parsed, road.runtimeIssues);
     if (runtimeIssues.length) info.blockers.push(`runtime-object:${String(runtimeIssues[0]).slice(0, 160)}`);
     if (hasUnsupportedRouteSurface(road.sections)) info.blockers.push("special-surface");
@@ -195,7 +197,7 @@ async function describe(entry: any) {
       }
       return counts;
     }, {});
-    info.railTriangles = road.collisionTriangles.filter((triangle: any) =>
+    info.railTriangles = [...road.collisionTriangles, ...moving.movingRoadTriangles].filter((triangle: any) =>
       !!(formats as any).Ri(triangle.roadDescriptor)).length;
     if (info.railTriangles && !railRegistry) info.blockers.push("rail-config");
     info.sections = road.sections.length;

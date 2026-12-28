@@ -1086,9 +1086,103 @@ def step_obstacles_post_kart(
     obs_active_count[e] = reg
 
 
+@wp.func
+def _mr_cross_client(a: wp.vec3, b: wp.vec3) -> wp.vec3:
+    """crossInClientCoordinates (client/src/world/moving-track-surface.ts:66-73)."""
+    ax = a[0]
+    ay = -a[2]
+    az = a[1]
+    bx = b[0]
+    by = -b[2]
+    bz = b[1]
+    cx = ay * bz - az * by
+    cy = az * bx - ax * bz
+    cz = ax * by - ay * bx
+    return wp.vec3(cx, cz, -cy)
+
+
+@wp.func
+def _mr_tri_normal(va: wp.vec3, vb: wp.vec3, vc: wp.vec3, prev_nrm: wp.vec3) -> wp.vec3:
+    """publishVertices normal update: keep prior normal if length == 0."""
+    cr = _mr_cross_client(vb - va, vc - va)
+    ln = wp.sqrt((cr[0] * cr[0] + cr[1] * cr[1]) + cr[2] * cr[2])
+    if ln > 0.0:
+        inv = 1.0 / ln
+        return wp.vec3(cr[0] * inv, cr[1] * inv, cr[2] * inv)
+    return prev_nrm
+
+
+@wp.func
+def rebase_moving_roads(
+    e: int,
+    n_mr_tris: int,
+    mr_tri_node_idx: wp.array(dtype=int),
+    mr_local_verts: wp.array2d(dtype=wp.vec3),
+    obs_node_mat: wp.array3d(dtype=float),
+    mr_cur_verts: wp.array3d(dtype=wp.vec3),
+    mr_cur_norm: wp.array2d(dtype=wp.vec3),
+    mr_cur_vel: wp.array2d(dtype=wp.vec3),
+    mr_prev_ctr: wp.array2d(dtype=wp.vec3),
+    mr_last_ms: wp.array(dtype=int),
+):
+    """Exact mirror of MovingTrackSurface.rebase() (moving-track-surface.ts:137-145)."""
+    mr_last_ms[e] = 0
+    for t in range(n_mr_tris):
+        nd = mr_tri_node_idx[t]
+        va = obs_transform_point(obs_node_mat, e, nd, mr_local_verts[t, 0])
+        vb = obs_transform_point(obs_node_mat, e, nd, mr_local_verts[t, 1])
+        vc = obs_transform_point(obs_node_mat, e, nd, mr_local_verts[t, 2])
+        mr_cur_verts[e, t, 0] = va
+        mr_cur_verts[e, t, 1] = vb
+        mr_cur_verts[e, t, 2] = vc
+        mr_cur_norm[e, t] = _mr_tri_normal(va, vb, vc, mr_cur_norm[e, t])
+        mr_prev_ctr[e, t] = _obs_tri_center(va, vb, vc)
+        mr_cur_vel[e, t] = wp.vec3(0.0, 0.0, 0.0)
+
+
+@wp.func
+def step_moving_roads(
+    e: int,
+    now_ms: int,
+    n_mr_tris: int,
+    mr_tri_node_idx: wp.array(dtype=int),
+    mr_local_verts: wp.array2d(dtype=wp.vec3),
+    obs_node_mat: wp.array3d(dtype=float),
+    mr_cur_verts: wp.array3d(dtype=wp.vec3),
+    mr_cur_norm: wp.array2d(dtype=wp.vec3),
+    mr_cur_vel: wp.array2d(dtype=wp.vec3),
+    mr_prev_ctr: wp.array2d(dtype=wp.vec3),
+    mr_last_ms: wp.array(dtype=int),
+):
+    """Exact mirror of MovingTrackSurface.update(timeMs) (moving-track-surface.ts:106-135)."""
+    ts = wp.uint32(now_ms)
+    prev_ts = wp.uint32(mr_last_ms[e])
+    elapsed_u = ts - (ts if prev_ts == wp.uint32(0) else prev_ts)
+    elapsed_f = float(elapsed_u)
+    for t in range(n_mr_tris):
+        nd = mr_tri_node_idx[t]
+        va = obs_transform_point(obs_node_mat, e, nd, mr_local_verts[t, 0])
+        vb = obs_transform_point(obs_node_mat, e, nd, mr_local_verts[t, 1])
+        vc = obs_transform_point(obs_node_mat, e, nd, mr_local_verts[t, 2])
+        ctr = _obs_tri_center(va, vb, vc)
+        if elapsed_u != wp.uint32(0):
+            pc = mr_prev_ctr[e, t]
+            mr_cur_vel[e, t] = wp.vec3(
+                ((ctr[0] - pc[0]) * 1000.0) / elapsed_f,
+                ((ctr[1] - pc[1]) * 1000.0) / elapsed_f,
+                ((ctr[2] - pc[2]) * 1000.0) / elapsed_f,
+            )
+        mr_prev_ctr[e, t] = ctr
+        mr_cur_verts[e, t, 0] = va
+        mr_cur_verts[e, t, 1] = vb
+        mr_cur_verts[e, t, 2] = vc
+        mr_cur_norm[e, t] = _mr_tri_normal(va, vb, vc, mr_cur_norm[e, t])
+    mr_last_ms[e] = now_ms
+
+
 # ---------------------------------------------------------------------------
-# 4. Combined Static + 1-Tick Lagged Moving Obstacle World Ray Query
-#    (Static road wins exact fraction ties; obstacles use strict < tie rule)
+# 4. Combined Static + Moving Road + 1-Tick Lagged Moving Obstacle World Ray Query
+#    (Moving road beats static road on ties; obstacles win only strictly <)
 # ---------------------------------------------------------------------------
 
 @wp.func
@@ -1130,6 +1224,18 @@ def world_ray_query(
     obs_snap_inv_mat: wp.array3d(dtype=float),
     obs_snap_norm: wp.array2d(dtype=wp.vec3),
     obs_snap_motion: wp.array2d(dtype=wp.vec3),
+    # Moving road surface (Stage 4a)
+    has_mr: int,
+    n_mr_tris: int,
+    mr_tri_aux: wp.array(dtype=wp.vec3),
+    mr_tri_surf_code: wp.array(dtype=int),
+    mr_tri_road_factor: wp.array(dtype=float),
+    mr_tri_rail_id: wp.array(dtype=int),
+    mr_tri_cmd_kind: wp.array(dtype=int),
+    mr_tri_cmd_params: wp.array2d(dtype=float),
+    mr_cur_verts: wp.array3d(dtype=wp.vec3),
+    mr_cur_norm: wp.array2d(dtype=wp.vec3),
+    mr_cur_vel: wp.array2d(dtype=wp.vec3),
     # Query params
     origin: wp.vec3,
     movement: wp.vec3,
@@ -1149,6 +1255,29 @@ def world_ray_query(
     )
     road_frac = sres[0]
     road_tri = int(sres[1])
+
+    mr_frac = INF_F32
+    mr_tri = int(-1)
+    if has_mr != 0:
+        for mt in range(n_mr_tris):
+            nrm = mr_cur_norm[e, mt]
+            if include_walls == 0 and wp.abs(nrm[1]) < FLOOR_NORMAL_Y:
+                continue
+            frac = ray_tri_fraction_f32(
+                mr_cur_verts[e, mt, 0],
+                mr_cur_verts[e, mt, 1],
+                mr_cur_verts[e, mt, 2],
+                origin,
+                movement,
+            )
+            if frac <= 1.0 and frac <= mr_frac:
+                mr_frac = frac
+                mr_tri = mt
+
+    # collision-routing.ts:27: moving road beats static road on exact ties
+    mr_wins = int(1) if (mr_tri >= 0 and (road_tri < 0 or mr_frac <= road_frac)) else int(0)
+    has_best_road = int(1) if (mr_wins != 0 or road_tri >= 0) else int(0)
+    best_road_frac = mr_frac if mr_wins != 0 else road_frac
 
     obs_frac = INF_F32
     obs_tri = int(-1)
@@ -1205,8 +1334,8 @@ def world_ray_query(
                             obs_frac = frac
                             obs_tri = gt
 
-    # collision-routing.ts: obstacle wins strictly only if obs_frac < road_frac (static road wins ties!)
-    if obs_tri >= 0 and (road_tri < 0 or obs_frac < road_frac):
+    # collision-routing.ts:32: obstacle wins strictly only if obs_frac < best_road_frac
+    if obs_tri >= 0 and (has_best_road == 0 or obs_frac < best_road_frac):
         out.hit = 1
         out.fraction = obs_frac
         out.point = wp.vec3(
@@ -1222,6 +1351,28 @@ def world_ray_query(
         out.road_factor = 1.0
         out.rail_id = 0
         out.cmd_kind = 0
+        return out
+
+    if mr_wins != 0:
+        out.hit = 1
+        out.fraction = mr_frac
+        out.point = wp.vec3(
+            origin[0] + movement[0] * mr_frac,
+            origin[1] + movement[1] * mr_frac,
+            origin[2] + movement[2] * mr_frac,
+        )
+        out.normal = mr_cur_norm[e, mr_tri]
+        out.aux = mr_tri_aux[mr_tri]
+        out.surf_vel = mr_cur_vel[e, mr_tri]
+        out.obs_source = 0
+        out.surf_code = mr_tri_surf_code[mr_tri]
+        out.road_factor = mr_tri_road_factor[mr_tri]
+        out.rail_id = mr_tri_rail_id[mr_tri]
+        out.cmd_kind = mr_tri_cmd_kind[mr_tri]
+        out.cmd_p0 = mr_tri_cmd_params[mr_tri, 0]
+        out.cmd_p1 = mr_tri_cmd_params[mr_tri, 1]
+        out.cmd_p2 = mr_tri_cmd_params[mr_tri, 2]
+        out.cmd_p3 = mr_tri_cmd_params[mr_tri, 3]
         return out
 
     if road_tri >= 0:
@@ -1404,6 +1555,17 @@ def capture_rail_gpu(
     obs_snap_inv_mat: wp.array3d(dtype=float),
     obs_snap_norm: wp.array2d(dtype=wp.vec3),
     obs_snap_motion: wp.array2d(dtype=wp.vec3),
+    has_mr: int,
+    n_mr_tris: int,
+    mr_tri_aux: wp.array(dtype=wp.vec3),
+    mr_tri_surf_code: wp.array(dtype=int),
+    mr_tri_road_factor: wp.array(dtype=float),
+    mr_tri_rail_id: wp.array(dtype=int),
+    mr_tri_cmd_kind: wp.array(dtype=int),
+    mr_tri_cmd_params: wp.array2d(dtype=float),
+    mr_cur_verts: wp.array3d(dtype=wp.vec3),
+    mr_cur_norm: wp.array2d(dtype=wp.vec3),
+    mr_cur_vel: wp.array2d(dtype=wp.vec3),
     # Vehicle state
     pos: wp.array(dtype=wp.vec3),
     up: wp.array(dtype=wp.vec3),
@@ -1450,6 +1612,9 @@ def capture_rail_gpu(
             has_obstacles, obs_active_count, obs_active_anim, anim_mesh_start, anim_mesh_count,
             obs_mesh_ids, obs_mesh_tri_off, obs_mesh_tri_cnt, obs_mesh_node_idx, obs_local_verts,
             obs_snap_mat, obs_snap_inv_mat, obs_snap_norm, obs_snap_motion,
+            has_mr, n_mr_tris, mr_tri_aux, mr_tri_surf_code, mr_tri_road_factor,
+            mr_tri_rail_id, mr_tri_cmd_kind, mr_tri_cmd_params,
+            mr_cur_verts, mr_cur_norm, mr_cur_vel,
             p + hu, hu * (-2.0), 1,
         )
         if rh.hit != 0:
@@ -1535,6 +1700,17 @@ def return_to_road_gpu(
     obs_snap_inv_mat: wp.array3d(dtype=float),
     obs_snap_norm: wp.array2d(dtype=wp.vec3),
     obs_snap_motion: wp.array2d(dtype=wp.vec3),
+    has_mr: int,
+    n_mr_tris: int,
+    mr_tri_aux: wp.array(dtype=wp.vec3),
+    mr_tri_surf_code: wp.array(dtype=int),
+    mr_tri_road_factor: wp.array(dtype=float),
+    mr_tri_rail_id: wp.array(dtype=int),
+    mr_tri_cmd_kind: wp.array(dtype=int),
+    mr_tri_cmd_params: wp.array2d(dtype=float),
+    mr_cur_verts: wp.array3d(dtype=wp.vec3),
+    mr_cur_norm: wp.array2d(dtype=wp.vec3),
+    mr_cur_vel: wp.array2d(dtype=wp.vec3),
     # Vehicle & route
     pos: wp.array(dtype=wp.vec3),
     up: wp.array(dtype=wp.vec3),
@@ -1573,6 +1749,9 @@ def return_to_road_gpu(
             has_obstacles, obs_active_count, obs_active_anim, anim_mesh_start, anim_mesh_count,
             obs_mesh_ids, obs_mesh_tri_off, obs_mesh_tri_cnt, obs_mesh_node_idx, obs_local_verts,
             obs_snap_mat, obs_snap_inv_mat, obs_snap_norm, obs_snap_motion,
+            has_mr, n_mr_tris, mr_tri_aux, mr_tri_surf_code, mr_tri_road_factor,
+            mr_tri_rail_id, mr_tri_cmd_kind, mr_tri_cmd_params,
+            mr_cur_verts, mr_cur_norm, mr_cur_vel,
             pos[e] + hu, hu * (-2.0), 0,
         )
         if rh.hit != 0 and rh.obs_source == 0:
@@ -2213,8 +2392,17 @@ def _prep_obs_template_kernel(
     obs_snap_inv_mat: wp.array3d(dtype=float),
     obs_snap_norm: wp.array2d(dtype=wp.vec3),
     obs_snap_motion: wp.array2d(dtype=wp.vec3),
+    # MovingTrackSurface (Stage 4a)
+    n_mr_tris: int,
+    mr_tri_node_idx: wp.array(dtype=int),
+    mr_local_verts: wp.array2d(dtype=wp.vec3),
+    mr_cur_verts: wp.array3d(dtype=wp.vec3),
+    mr_cur_norm: wp.array2d(dtype=wp.vec3),
+    mr_cur_vel: wp.array2d(dtype=wp.vec3),
+    mr_prev_ctr: wp.array2d(dtype=wp.vec3),
+    mr_last_ms: wp.array(dtype=int),
 ):
-    if wp.tid() != 0 or num_anim <= 0:
+    if wp.tid() != 0 or (num_anim <= 0 and n_mr_tris <= 0):
         return
     e = int(0)
     # Zero PRS runtime & animator runtime
@@ -2229,7 +2417,7 @@ def _prep_obs_template_kernel(
     obs_active_count[e] = 0
 
     if mode == 0:
-        # Practice start: obstacles.reset(10000 + tickMs) -> render(10016)
+        # Practice start: obstacles.reset(10000 + tickMs) -> render(10016), movingSurface.rebase()
         render_obstacles_for_env(
             e, 10000 + tick_ms, num_nodes,
             node_parent, node_base_pos, node_base_scale, node_base_basis,
@@ -2239,9 +2427,14 @@ def _prep_obs_template_kernel(
             prs_sc_times, prs_sc_vals, prs_sc_in, prs_sc_out,
             obs_prs_anchor, obs_prs_prev_cycle, obs_prs_rev_half, obs_node_mat,
         )
+        if n_mr_tris > 0:
+            rebase_moving_roads(
+                e, n_mr_tris, mr_tri_node_idx, mr_local_verts, obs_node_mat,
+                mr_cur_verts, mr_cur_norm, mr_cur_vel, mr_prev_ctr, mr_last_ms,
+            )
         return
 
-    # Official start: obstacles.reset(first countdown tick), then pre_start_ticks coordinator steps
+    # Official start: obstacles.reset(first countdown tick) + rebase moving roads, then pre_start_ticks steps
     t_init = start_at_ms - (pre_start_ticks - 1) * tick_ms
     render_obstacles_for_env(
         e, t_init, num_nodes,
@@ -2252,18 +2445,29 @@ def _prep_obs_template_kernel(
         prs_sc_times, prs_sc_vals, prs_sc_in, prs_sc_out,
         obs_prs_anchor, obs_prs_prev_cycle, obs_prs_rev_half, obs_node_mat,
     )
+    if n_mr_tris > 0:
+        rebase_moving_roads(
+            e, n_mr_tris, mr_tri_node_idx, mr_local_verts, obs_node_mat,
+            mr_cur_verts, mr_cur_norm, mr_cur_vel, mr_prev_ctr, mr_last_ms,
+        )
     now = int(10000)
     for _ in range(pre_start_ticks):
         now = now + tick_ms
-        step_obstacles_post_kart(
-            e, now, kart_pos, num_anim,
-            anim_node_offset, anim_node_count, anim_mesh_start, anim_mesh_count,
-            obs_mesh_tri_off, obs_mesh_tri_cnt, obs_mesh_node_idx, obs_local_verts,
-            obs_node_mat, obs_anim_paired, obs_anim_last_ms, obs_anim_reg_center, obs_anim_radius,
-            obs_has_prev, obs_cur_mat, obs_prev_center, obs_cur_norm, obs_cur_motion,
-            obs_active_count, obs_active_anim, obs_snap_mat, obs_snap_inv_mat,
-            obs_snap_norm, obs_snap_motion,
-        )
+        if num_anim > 0:
+            step_obstacles_post_kart(
+                e, now, kart_pos, num_anim,
+                anim_node_offset, anim_node_count, anim_mesh_start, anim_mesh_count,
+                obs_mesh_tri_off, obs_mesh_tri_cnt, obs_mesh_node_idx, obs_local_verts,
+                obs_node_mat, obs_anim_paired, obs_anim_last_ms, obs_anim_reg_center, obs_anim_radius,
+                obs_has_prev, obs_cur_mat, obs_prev_center, obs_cur_norm, obs_cur_motion,
+                obs_active_count, obs_active_anim, obs_snap_mat, obs_snap_inv_mat,
+                obs_snap_norm, obs_snap_motion,
+            )
+        if n_mr_tris > 0:
+            step_moving_roads(
+                e, now, n_mr_tris, mr_tri_node_idx, mr_local_verts, obs_node_mat,
+                mr_cur_verts, mr_cur_norm, mr_cur_vel, mr_prev_ctr, mr_last_ms,
+            )
         render_obstacles_for_env(
             e, now, num_nodes,
             node_parent, node_base_pos, node_base_scale, node_base_basis,
@@ -2276,8 +2480,8 @@ def _prep_obs_template_kernel(
 
 
 def prepare_obstacle_templates(state: WarpSimState, tick_ms: int = 16) -> None:
-    """Precompute official (post-30-tick countdown) and practice obstacle reset templates on GPU."""
-    if state.obs_templates_ready or state.n_anim <= 0:
+    """Precompute official (post-30-tick countdown) and practice obstacle/moving-road reset templates on GPU."""
+    if state.obs_templates_ready or (state.n_anim <= 0 and state.n_mr_tris <= 0):
         state.obs_templates_ready = True
         return
     sc = state.scene
@@ -2285,6 +2489,7 @@ def prepare_obstacle_templates(state: WarpSimState, tick_ms: int = 16) -> None:
     n_anim = max(1, sc.num_animators)
     n_nodes = max(1, sc.num_obs_nodes)
     n_tris = max(1, state.n_obs_tris)
+    n_mr = max(1, state.n_mr_tris)
 
     def _run(mode: int):
         nm = wp.zeros((1, n_nodes, 16), dtype=wp.float32, device=dev)
@@ -2306,6 +2511,11 @@ def prepare_obstacle_templates(state: WarpSimState, tick_ms: int = 16) -> None:
         si = wp.zeros((1, n_nodes, 16), dtype=wp.float32, device=dev)
         sn = wp.zeros((1, n_tris), dtype=wp.vec3, device=dev)
         smo = wp.zeros((1, n_tris), dtype=wp.vec3, device=dev)
+        mr_v = wp.zeros((1, n_mr, 3), dtype=wp.vec3, device=dev)
+        mr_n = wp.zeros((1, n_mr), dtype=wp.vec3, device=dev)
+        mr_vel = wp.zeros((1, n_mr), dtype=wp.vec3, device=dev)
+        mr_pc = wp.zeros((1, n_mr), dtype=wp.vec3, device=dev)
+        mr_lm = wp.zeros(1, dtype=wp.int32, device=dev)
 
         wp.launch(
             _prep_obs_template_kernel,
@@ -2322,20 +2532,36 @@ def prepare_obstacle_templates(state: WarpSimState, tick_ms: int = 16) -> None:
                 sc.prs_vec3_times, sc.prs_vec3_vals, sc.prs_quat_times, sc.prs_quat_vals,
                 sc.prs_sc_times, sc.prs_sc_vals, sc.prs_sc_in, sc.prs_sc_out,
                 nm, pa, pc, pr, ap, al, ac, ar, hp, cm, pv, cn, cmo, act_c, act_a, sm, si, sn, smo,
+                state.n_mr_tris, sc.mr_tri_node_idx, sc.mr_local_verts,
+                mr_v, mr_n, mr_vel, mr_pc, mr_lm,
             ],
             device=dev,
         )
-        return nm, pa, pc, pr, ap, al, ac, ar, hp, cm, pv, cn, cmo, act_c, act_a, sm, si, sn, smo
+        return (
+            nm, pa, pc, pr, ap, al, ac, ar, hp, cm, pv, cn, cmo, act_c, act_a, sm, si, sn, smo,
+            mr_v, mr_n, mr_vel, mr_pc, mr_lm,
+        )
 
     # Practice template (mode 0)
-    nm, pa, pc, pr, *_ = _run(0)
+    res0 = _run(0)
+    nm, pa, pc, pr = res0[0], res0[1], res0[2], res0[3]
+    mr_v0, mr_n0, mr_vel0, mr_pc0, mr_lm0 = res0[19], res0[20], res0[21], res0[22], res0[23]
     wp.copy(state.tpl_pra_obs_node_mat, nm[0])
     wp.copy(state.tpl_pra_obs_prs_anchor, pa[0])
     wp.copy(state.tpl_pra_obs_prs_prev_cycle, pc[0])
     wp.copy(state.tpl_pra_obs_prs_rev_half, pr[0])
+    if state.n_mr_tris > 0:
+        wp.copy(state.tpl_pra_mr_cur_verts, mr_v0[0])
+        wp.copy(state.tpl_pra_mr_cur_norm, mr_n0[0])
+        wp.copy(state.tpl_pra_mr_cur_vel, mr_vel0[0])
+        wp.copy(state.tpl_pra_mr_prev_ctr, mr_pc0[0])
+        wp.copy(state.tpl_pra_mr_last_ms, mr_lm0)
 
     # Official template (mode 1)
-    nm, pa, pc, pr, ap, al, ac, ar, hp, cm, pv, cn, cmo, act_c, act_a, sm, si, sn, smo = _run(1)
+    (
+        nm, pa, pc, pr, ap, al, ac, ar, hp, cm, pv, cn, cmo, act_c, act_a, sm, si, sn, smo,
+        mr_v1, mr_n1, mr_vel1, mr_pc1, mr_lm1,
+    ) = _run(1)
     wp.copy(state.tpl_off_obs_node_mat, nm[0])
     wp.copy(state.tpl_off_obs_prs_anchor, pa[0])
     wp.copy(state.tpl_off_obs_prs_prev_cycle, pc[0])
@@ -2355,6 +2581,12 @@ def prepare_obstacle_templates(state: WarpSimState, tick_ms: int = 16) -> None:
     wp.copy(state.tpl_off_obs_snap_inv, si[0])
     wp.copy(state.tpl_off_obs_snap_norm, sn[0])
     wp.copy(state.tpl_off_obs_snap_motion, smo[0])
+    if state.n_mr_tris > 0:
+        wp.copy(state.tpl_off_mr_cur_verts, mr_v1[0])
+        wp.copy(state.tpl_off_mr_cur_norm, mr_n1[0])
+        wp.copy(state.tpl_off_mr_cur_vel, mr_vel1[0])
+        wp.copy(state.tpl_off_mr_prev_ctr, mr_pc1[0])
+        wp.copy(state.tpl_off_mr_last_ms, mr_lm1)
     state.obs_templates_ready = True
 
 
@@ -2417,6 +2649,17 @@ def _scan_special_strip(
     obs_snap_inv_mat: wp.array3d(dtype=float),
     obs_snap_norm: wp.array2d(dtype=wp.vec3),
     obs_snap_motion: wp.array2d(dtype=wp.vec3),
+    has_mr: int,
+    n_mr_tris: int,
+    mr_tri_aux: wp.array(dtype=wp.vec3),
+    mr_tri_surf_code: wp.array(dtype=int),
+    mr_tri_road_factor: wp.array(dtype=float),
+    mr_tri_rail_id: wp.array(dtype=int),
+    mr_tri_cmd_kind: wp.array(dtype=int),
+    mr_tri_cmd_params: wp.array2d(dtype=float),
+    mr_cur_verts: wp.array3d(dtype=wp.vec3),
+    mr_cur_norm: wp.array2d(dtype=wp.vec3),
+    mr_cur_vel: wp.array2d(dtype=wp.vec3),
     pos: wp.array(dtype=wp.vec3),
     right: wp.array(dtype=wp.vec3),
     fwd: wp.array(dtype=wp.vec3),
@@ -2448,6 +2691,9 @@ def _scan_special_strip(
         has_obstacles, obs_active_count, obs_active_anim, anim_mesh_start, anim_mesh_count,
         obs_mesh_ids, obs_mesh_tri_off, obs_mesh_tri_cnt, obs_mesh_node_idx, obs_local_verts,
         obs_snap_mat, obs_snap_inv_mat, obs_snap_norm, obs_snap_motion,
+        has_mr, n_mr_tris, mr_tri_aux, mr_tri_surf_code, mr_tri_road_factor,
+        mr_tri_rail_id, mr_tri_cmd_kind, mr_tri_cmd_params,
+        mr_cur_verts, mr_cur_norm, mr_cur_vel,
         (p + foff) + hu, hu * (-2.0), 1,
     )
     if ihit.hit != 0:
@@ -2495,6 +2741,9 @@ def _scan_special_strip(
             has_obstacles, obs_active_count, obs_active_anim, anim_mesh_start, anim_mesh_count,
             obs_mesh_ids, obs_mesh_tri_off, obs_mesh_tri_cnt, obs_mesh_node_idx, obs_local_verts,
             obs_snap_mat, obs_snap_inv_mat, obs_snap_norm, obs_snap_motion,
+            has_mr, n_mr_tris, mr_tri_aux, mr_tri_surf_code, mr_tri_road_factor,
+            mr_tri_rail_id, mr_tri_cmd_kind, mr_tri_cmd_params,
+            mr_cur_verts, mr_cur_norm, mr_cur_vel,
             (ctr + foff * fw) + hw * sw, sray, 1,
         )
         if sh.hit != 0:
@@ -2553,6 +2802,17 @@ def s1_special_road_kernel(
     obs_snap_inv_mat: wp.array3d(dtype=float),
     obs_snap_norm: wp.array2d(dtype=wp.vec3),
     obs_snap_motion: wp.array2d(dtype=wp.vec3),
+    has_mr: int,
+    n_mr_tris: int,
+    mr_tri_aux: wp.array(dtype=wp.vec3),
+    mr_tri_surf_code: wp.array(dtype=int),
+    mr_tri_road_factor: wp.array(dtype=float),
+    mr_tri_rail_id: wp.array(dtype=int),
+    mr_tri_cmd_kind: wp.array(dtype=int),
+    mr_tri_cmd_params: wp.array2d(dtype=float),
+    mr_cur_verts: wp.array3d(dtype=wp.vec3),
+    mr_cur_norm: wp.array2d(dtype=wp.vec3),
+    mr_cur_vel: wp.array2d(dtype=wp.vec3),
     active_in_decision: wp.array(dtype=int),
     done_code: wp.array(dtype=int),
     pos: wp.array(dtype=wp.vec3),
@@ -2579,6 +2839,9 @@ def s1_special_road_kernel(
         has_obstacles, obs_active_count, obs_active_anim, anim_mesh_start, anim_mesh_count,
         obs_mesh_ids, obs_mesh_tri_off, obs_mesh_tri_cnt, obs_mesh_node_idx, obs_local_verts,
         obs_snap_mat, obs_snap_inv_mat, obs_snap_norm, obs_snap_motion,
+        has_mr, n_mr_tris, mr_tri_aux, mr_tri_surf_code, mr_tri_road_factor,
+        mr_tri_rail_id, mr_tri_cmd_kind, mr_tri_cmd_params,
+        mr_cur_verts, mr_cur_norm, mr_cur_vel,
         pos, right, fwd, up, gravity, special_n,
         wheel_surf_code, wheel_road_factor, wheel_cmd_kind, wheel_cmd_params, num, flg,
     )
@@ -2591,6 +2854,9 @@ def s1_special_road_kernel(
             has_obstacles, obs_active_count, obs_active_anim, anim_mesh_start, anim_mesh_count,
             obs_mesh_ids, obs_mesh_tri_off, obs_mesh_tri_cnt, obs_mesh_node_idx, obs_local_verts,
             obs_snap_mat, obs_snap_inv_mat, obs_snap_norm, obs_snap_motion,
+            has_mr, n_mr_tris, mr_tri_aux, mr_tri_surf_code, mr_tri_road_factor,
+            mr_tri_rail_id, mr_tri_cmd_kind, mr_tri_cmd_params,
+            mr_cur_verts, mr_cur_norm, mr_cur_vel,
             pos, right, fwd, up, gravity, special_n,
             wheel_surf_code, wheel_road_factor, wheel_cmd_kind, wheel_cmd_params, num, flg,
         )
@@ -2703,6 +2969,17 @@ def s3_rail_transitions_kernel(
     obs_snap_inv_mat: wp.array3d(dtype=float),
     obs_snap_norm: wp.array2d(dtype=wp.vec3),
     obs_snap_motion: wp.array2d(dtype=wp.vec3),
+    has_mr: int,
+    n_mr_tris: int,
+    mr_tri_aux: wp.array(dtype=wp.vec3),
+    mr_tri_surf_code: wp.array(dtype=int),
+    mr_tri_road_factor: wp.array(dtype=float),
+    mr_tri_rail_id: wp.array(dtype=int),
+    mr_tri_cmd_kind: wp.array(dtype=int),
+    mr_tri_cmd_params: wp.array2d(dtype=float),
+    mr_cur_verts: wp.array3d(dtype=wp.vec3),
+    mr_cur_norm: wp.array2d(dtype=wp.vec3),
+    mr_cur_vel: wp.array2d(dtype=wp.vec3),
     sec_length: wp.array(dtype=float),
     sec_is_rail: wp.array(dtype=wp.uint8),
     frame_offsets: wp.array(dtype=int),
@@ -2752,6 +3029,9 @@ def s3_rail_transitions_kernel(
                 has_obstacles, obs_active_count, obs_active_anim, anim_mesh_start, anim_mesh_count,
                 obs_mesh_ids, obs_mesh_tri_off, obs_mesh_tri_cnt, obs_mesh_node_idx, obs_local_verts,
                 obs_snap_mat, obs_snap_inv_mat, obs_snap_norm, obs_snap_motion,
+                has_mr, n_mr_tris, mr_tri_aux, mr_tri_surf_code, mr_tri_road_factor,
+                mr_tri_rail_id, mr_tri_cmd_kind, mr_tri_cmd_params,
+                mr_cur_verts, mr_cur_norm, mr_cur_vel,
                 pos, up, staged_f, wheel_grounded, wheel_rail_id, num, i32, flg,
                 rail_point, rail_frame_0, rail_frame_1, rail_frame_2, rail_has_frame, active_rail_id,
                 route_sec, route_local_d, route_comp_d, route_dist,
@@ -2769,6 +3049,9 @@ def s3_rail_transitions_kernel(
             has_obstacles, obs_active_count, obs_active_anim, anim_mesh_start, anim_mesh_count,
             obs_mesh_ids, obs_mesh_tri_off, obs_mesh_tri_cnt, obs_mesh_node_idx, obs_local_verts,
             obs_snap_mat, obs_snap_inv_mat, obs_snap_norm, obs_snap_motion,
+            has_mr, n_mr_tris, mr_tri_aux, mr_tri_surf_code, mr_tri_road_factor,
+            mr_tri_rail_id, mr_tri_cmd_kind, mr_tri_cmd_params,
+            mr_cur_verts, mr_cur_norm, mr_cur_vel,
             pos, up, staged_f, wheel_grounded, wheel_rail_id, num, i32, flg,
             rail_point, rail_frame_0, rail_frame_1, rail_frame_2, rail_has_frame, active_rail_id,
             route_sec, route_local_d, route_comp_d, route_dist,
@@ -2785,6 +3068,9 @@ def s3_rail_transitions_kernel(
             has_obstacles, obs_active_count, obs_active_anim, anim_mesh_start, anim_mesh_count,
             obs_mesh_ids, obs_mesh_tri_off, obs_mesh_tri_cnt, obs_mesh_node_idx, obs_local_verts,
             obs_snap_mat, obs_snap_inv_mat, obs_snap_norm, obs_snap_motion,
+            has_mr, n_mr_tris, mr_tri_aux, mr_tri_surf_code, mr_tri_road_factor,
+            mr_tri_rail_id, mr_tri_cmd_kind, mr_tri_cmd_params,
+            mr_cur_verts, mr_cur_norm, mr_cur_vel,
             pos, up, wheel_grounded, wheel_obs_hit, wheel_rail_id, num, i32, flg,
             route_sec, route_local_d, route_comp_d, route_dist,
             sec_length, frame_offsets, frame_pos, frame_fwd, frame_up,
@@ -2853,6 +3139,7 @@ def s3_obstacle_obb_kernel(
 def launch_special_road(state: WarpSimState, stream=None) -> None:
     sc = state.scene
     has_obs = 1 if state.n_anim > 0 else 0
+    has_mr = 1 if state.n_mr_tris > 0 else 0
     wp.launch(
         s1_special_road_kernel,
         dim=state.B,
@@ -2868,6 +3155,9 @@ def launch_special_road(state: WarpSimState, stream=None) -> None:
             sc.obs_mesh_ids, sc.obs_mesh_tri_off, sc.obs_mesh_tri_cnt, sc.obs_mesh_node_idx,
             sc.obs_local_verts, state.obs_snap_mat, state.obs_snap_inv_mat,
             state.obs_snap_norm, state.obs_snap_motion,
+            has_mr, state.n_mr_tris, sc.mr_tri_aux, sc.mr_tri_surf_code, sc.mr_tri_road_factor,
+            sc.mr_tri_rail_id, sc.mr_tri_cmd_kind, sc.mr_tri_cmd_params,
+            state.mr_cur_verts, state.mr_cur_norm, state.mr_cur_vel,
             state.active_in_decision, state.done_code,
             state.pos, state.right, state.fwd, state.up, state.gravity, state.special_n,
             state.wheel_surf_code, state.wheel_road_factor, state.wheel_cmd_kind, state.wheel_cmd_params,
@@ -2907,6 +3197,7 @@ def launch_rail_transitions(state: WarpSimState, seconds: float, high_hit_only: 
     sc = state.scene
     rt = state.route
     has_obs = 1 if state.n_anim > 0 else 0
+    has_mr = 1 if state.n_mr_tris > 0 else 0
     wp.launch(
         s3_rail_transitions_kernel,
         dim=state.B,
@@ -2922,6 +3213,9 @@ def launch_rail_transitions(state: WarpSimState, seconds: float, high_hit_only: 
             sc.obs_mesh_ids, sc.obs_mesh_tri_off, sc.obs_mesh_tri_cnt, sc.obs_mesh_node_idx,
             sc.obs_local_verts, state.obs_snap_mat, state.obs_snap_inv_mat,
             state.obs_snap_norm, state.obs_snap_motion,
+            has_mr, state.n_mr_tris, sc.mr_tri_aux, sc.mr_tri_surf_code, sc.mr_tri_road_factor,
+            sc.mr_tri_rail_id, sc.mr_tri_cmd_kind, sc.mr_tri_cmd_params,
+            state.mr_cur_verts, state.mr_cur_norm, state.mr_cur_vel,
             rt.sec_length, rt.sec_is_rail, rt.frame_offsets, rt.frame_pos, rt.frame_fwd, rt.frame_up,
             rt.out_offsets, rt.out_target,
             state.active_in_decision, state.done_code, state.sub_full3d, state.sub_high_hit,

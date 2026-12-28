@@ -1098,6 +1098,86 @@ class WarpScene:
         sc_out: list[float] = []
 
         global_node_base = 0
+
+        def _append_node(nd: dict[str, Any], node_base: int) -> None:
+            p = int(nd["parent"])
+            node_parent.append(node_base + p if p >= 0 else -1)
+            node_base_pos.append(nd["basePosition"])
+            node_base_scale.append(nd["baseScale"])
+            node_base_basis.append(nd["baseBasis"])
+            node_has_bounds.append(1 if nd["hasBounds"] else 0)
+            node_bounds_min.append(nd["boundsMin"])
+            node_bounds_max.append(nd["boundsMax"])
+
+            prs = nd.get("prs")
+            if prs is None:
+                node_has_prs.append(0)
+                node_prs_phase.append(0)
+                node_prs_freq.append(1.0)
+                node_prs_cycle.append(0)
+                prs_pos_desc.append([0, 0, 0, 0, 0])
+                prs_scl_desc.append([0, 0, 0, 0, 0])
+                prs_rot_kind.append(0)
+                prs_rot_range.append([0, 0])
+                prs_rot_q_desc.append([0, 0, 0])
+                prs_rot_e_desc.append([0, 0, 0, 0, 0, 0, 0, 0, 0])
+            else:
+                node_has_prs.append(1)
+                base = prs["base"]
+                node_prs_phase.append(int(base["phaseWord"]))
+                node_prs_freq.append(float(base["frequency"]))
+                node_prs_cycle.append(int(base["cycleMode"]))
+
+                p_ch = prs.get("position")
+                if p_ch and len(p_ch["times"]) > 0:
+                    off = len(vec3_times)
+                    for k, tm in enumerate(p_ch["times"]):
+                        vec3_times.append(int(tm))
+                        vec3_vals.append(p_ch["values"][k * 3:k * 3 + 3])
+                    prs_pos_desc.append([off, len(p_ch["times"]), int(p_ch["type"]), int(p_ch["range"][0]), int(p_ch["range"][1])])
+                else:
+                    prs_pos_desc.append([0, 0, 0, 0, 0])
+
+                s_ch = prs.get("scale")
+                if s_ch and len(s_ch["times"]) > 0:
+                    off = len(vec3_times)
+                    for k, tm in enumerate(s_ch["times"]):
+                        vec3_times.append(int(tm))
+                        vec3_vals.append(s_ch["values"][k * 3:k * 3 + 3])
+                    prs_scl_desc.append([off, len(s_ch["times"]), int(s_ch["type"]), int(s_ch["range"][0]), int(s_ch["range"][1])])
+                else:
+                    prs_scl_desc.append([0, 0, 0, 0, 0])
+
+                r_ch = prs.get("rotation")
+                if r_ch and r_ch.get("kind") == 2 and len(r_ch["times"]) > 0:
+                    off = len(quat_times)
+                    for k, tm in enumerate(r_ch["times"]):
+                        quat_times.append(int(tm))
+                        quat_vals.append(r_ch["values"][k * 4:k * 4 + 4])
+                    prs_rot_kind.append(2)
+                    prs_rot_range.append([int(r_ch["range"][0]), int(r_ch["range"][1])])
+                    prs_rot_q_desc.append([off, len(r_ch["times"]), int(r_ch["type"])])
+                    prs_rot_e_desc.append([0, 0, 0, 0, 0, 0, 0, 0, 0])
+                elif r_ch and r_ch.get("kind") == 3:
+                    prs_rot_kind.append(3)
+                    prs_rot_range.append([int(r_ch["range"][0]), int(r_ch["range"][1])])
+                    prs_rot_q_desc.append([0, 0, 0])
+                    edesc: list[int] = []
+                    for ax in r_ch["axes"]:
+                        off = len(sc_times)
+                        for k, tm in enumerate(ax["times"]):
+                            sc_times.append(int(tm))
+                            sc_vals.append(float(ax["values"][k]))
+                            sc_in.append(float(ax["incoming"][k]))
+                            sc_out.append(float(ax["outgoing"][k]))
+                        edesc.extend([off, len(ax["times"]), int(ax["type"])])
+                    prs_rot_e_desc.append(edesc)
+                else:
+                    prs_rot_kind.append(0)
+                    prs_rot_range.append([0, 0])
+                    prs_rot_q_desc.append([0, 0, 0])
+                    prs_rot_e_desc.append([0, 0, 0, 0, 0, 0, 0, 0, 0])
+
         for anim in obs_meta["animators"]:
             anim_node_offset.append(global_node_base)
             nodes = anim["nodes"]
@@ -1107,85 +1187,24 @@ class WarpScene:
             anim_mesh_start.append(int(anim["meshStart"]))
             anim_mesh_count.append(int(anim["meshCount"]))
             for nd in nodes:
-                p = int(nd["parent"])
-                node_parent.append(global_node_base + p if p >= 0 else -1)
-                node_base_pos.append(nd["basePosition"])
-                node_base_scale.append(nd["baseScale"])
-                node_base_basis.append(nd["baseBasis"])
-                node_has_bounds.append(1 if nd["hasBounds"] else 0)
-                node_bounds_min.append(nd["boundsMin"])
-                node_bounds_max.append(nd["boundsMax"])
-
-                prs = nd.get("prs")
-                if prs is None:
-                    node_has_prs.append(0)
-                    node_prs_phase.append(0)
-                    node_prs_freq.append(1.0)
-                    node_prs_cycle.append(0)
-                    prs_pos_desc.append([0, 0, 0, 0, 0])
-                    prs_scl_desc.append([0, 0, 0, 0, 0])
-                    prs_rot_kind.append(0)
-                    prs_rot_range.append([0, 0])
-                    prs_rot_q_desc.append([0, 0, 0])
-                    prs_rot_e_desc.append([0, 0, 0, 0, 0, 0, 0, 0, 0])
-                else:
-                    node_has_prs.append(1)
-                    base = prs["base"]
-                    node_prs_phase.append(int(base["phaseWord"]))
-                    node_prs_freq.append(float(base["frequency"]))
-                    node_prs_cycle.append(int(base["cycleMode"]))
-
-                    p_ch = prs.get("position")
-                    if p_ch and len(p_ch["times"]) > 0:
-                        off = len(vec3_times)
-                        for k, tm in enumerate(p_ch["times"]):
-                            vec3_times.append(int(tm))
-                            vec3_vals.append(p_ch["values"][k * 3:k * 3 + 3])
-                        prs_pos_desc.append([off, len(p_ch["times"]), int(p_ch["type"]), int(p_ch["range"][0]), int(p_ch["range"][1])])
-                    else:
-                        prs_pos_desc.append([0, 0, 0, 0, 0])
-
-                    s_ch = prs.get("scale")
-                    if s_ch and len(s_ch["times"]) > 0:
-                        off = len(vec3_times)
-                        for k, tm in enumerate(s_ch["times"]):
-                            vec3_times.append(int(tm))
-                            vec3_vals.append(s_ch["values"][k * 3:k * 3 + 3])
-                        prs_scl_desc.append([off, len(s_ch["times"]), int(s_ch["type"]), int(s_ch["range"][0]), int(s_ch["range"][1])])
-                    else:
-                        prs_scl_desc.append([0, 0, 0, 0, 0])
-
-                    r_ch = prs.get("rotation")
-                    if r_ch and r_ch.get("kind") == 2 and len(r_ch["times"]) > 0:
-                        off = len(quat_times)
-                        for k, tm in enumerate(r_ch["times"]):
-                            quat_times.append(int(tm))
-                            quat_vals.append(r_ch["values"][k * 4:k * 4 + 4])
-                        prs_rot_kind.append(2)
-                        prs_rot_range.append([int(r_ch["range"][0]), int(r_ch["range"][1])])
-                        prs_rot_q_desc.append([off, len(r_ch["times"]), int(r_ch["type"])])
-                        prs_rot_e_desc.append([0, 0, 0, 0, 0, 0, 0, 0, 0])
-                    elif r_ch and r_ch.get("kind") == 3:
-                        prs_rot_kind.append(3)
-                        prs_rot_range.append([int(r_ch["range"][0]), int(r_ch["range"][1])])
-                        prs_rot_q_desc.append([0, 0, 0])
-                        edesc: list[int] = []
-                        for ax in r_ch["axes"]:
-                            off = len(sc_times)
-                            for k, tm in enumerate(ax["times"]):
-                                sc_times.append(int(tm))
-                                sc_vals.append(float(ax["values"][k]))
-                                sc_in.append(float(ax["incoming"][k]))
-                                sc_out.append(float(ax["outgoing"][k]))
-                            edesc.extend([off, len(ax["times"]), int(ax["type"])])
-                        prs_rot_e_desc.append(edesc)
-                    else:
-                        prs_rot_kind.append(0)
-                        prs_rot_range.append([0, 0])
-                        prs_rot_q_desc.append([0, 0, 0])
-                        prs_rot_e_desc.append([0, 0, 0, 0, 0, 0, 0, 0, 0])
+                _append_node(nd, global_node_base)
             global_node_base += len(nodes)
 
+        self.num_obs_only_nodes = global_node_base
+
+        # Append MovingTrackSurface nodes into the same PRS node table (even when n_anim == 0)
+        mr_meta = meta.get("movingRoads") or {"triCount": 0, "nodeCount": 0, "baseNodeIdx": global_node_base, "nodes": []}
+        mr_nodes = mr_meta.get("nodes") or []
+        mr_base_idx = int(mr_meta.get("baseNodeIdx", global_node_base))
+        if mr_nodes and mr_base_idx != global_node_base:
+            raise ValueError(
+                f"movingRoads.baseNodeIdx ({mr_base_idx}) != obsNodeCount ({global_node_base})"
+            )
+        for nd in mr_nodes:
+            _append_node(nd, global_node_base)
+        global_node_base += len(mr_nodes)
+
+        self.num_mr_nodes = len(mr_nodes)
         self.num_obs_nodes = global_node_base
 
         for m in obs_meta["meshes"]:
@@ -1273,3 +1292,28 @@ class WarpScene:
         self.prs_sc_vals = _arr(sc_vals, np.float32, (1,))
         self.prs_sc_in = _arr(sc_in, np.float32, (1,))
         self.prs_sc_out = _arr(sc_out, np.float32, (1,))
+
+        # Stage 4a MovingTrackSurface static tables (dummy length-1 arrays when M == 0)
+        mr_node_idx_np = np.ascontiguousarray(arr.get("mr_tri_node_idx", np.zeros((0,), dtype=np.int32)), dtype=np.int32)
+        n_mr = int(mr_node_idx_np.shape[0])
+        self.num_mr_tris = n_mr
+        self.has_mr = 1 if n_mr > 0 else 0
+        if n_mr > 0:
+            self.mr_tri_node_idx = wp.array(mr_node_idx_np, dtype=wp.int32, device=device)
+            mr_lv = np.ascontiguousarray(arr["mr_local_verts"], dtype=np.float32).reshape(n_mr, 3, 3)
+            self.mr_local_verts = wp.array(mr_lv, dtype=wp.vec3, device=device)
+            self.mr_tri_aux = wp.array(np.ascontiguousarray(arr["mr_tri_aux"], dtype=np.float32).reshape(n_mr, 3), dtype=wp.vec3, device=device)
+            self.mr_tri_surf_code = wp.array(np.ascontiguousarray(arr["mr_tri_surf_code"], dtype=np.int32), dtype=wp.int32, device=device)
+            self.mr_tri_road_factor = wp.array(np.ascontiguousarray(arr["mr_tri_road_factor"], dtype=np.float32), dtype=wp.float32, device=device)
+            self.mr_tri_rail_id = wp.array(np.ascontiguousarray(arr["mr_tri_rail_id"], dtype=np.int32), dtype=wp.int32, device=device)
+            self.mr_tri_cmd_kind = wp.array(np.ascontiguousarray(arr["mr_tri_cmd_kind"], dtype=np.int32), dtype=wp.int32, device=device)
+            self.mr_tri_cmd_params = wp.array(np.ascontiguousarray(arr["mr_tri_cmd_params"], dtype=np.float32).reshape(n_mr, 4), dtype=wp.float32, device=device)
+        else:
+            self.mr_tri_node_idx = wp.zeros(1, dtype=wp.int32, device=device)
+            self.mr_local_verts = wp.zeros((1, 3), dtype=wp.vec3, device=device)
+            self.mr_tri_aux = wp.zeros(1, dtype=wp.vec3, device=device)
+            self.mr_tri_surf_code = wp.zeros(1, dtype=wp.int32, device=device)
+            self.mr_tri_road_factor = wp.ones(1, dtype=wp.float32, device=device)
+            self.mr_tri_rail_id = wp.zeros(1, dtype=wp.int32, device=device)
+            self.mr_tri_cmd_kind = wp.zeros(1, dtype=wp.int32, device=device)
+            self.mr_tri_cmd_params = wp.zeros((1, 4), dtype=wp.float32, device=device)

@@ -1038,6 +1038,17 @@ def s1b_wheels_kernel(
     obs_snap_inv_mat: wp.array3d(dtype=float),
     obs_snap_norm: wp.array2d(dtype=wp.vec3),
     obs_snap_motion: wp.array2d(dtype=wp.vec3),
+    has_mr: int,
+    n_mr_tris: int,
+    mr_tri_aux: wp.array(dtype=wp.vec3),
+    mr_tri_surf_code: wp.array(dtype=int),
+    mr_tri_road_factor: wp.array(dtype=float),
+    mr_tri_rail_id: wp.array(dtype=int),
+    mr_tri_cmd_kind: wp.array(dtype=int),
+    mr_tri_cmd_params: wp.array2d(dtype=float),
+    mr_cur_verts: wp.array3d(dtype=wp.vec3),
+    mr_cur_norm: wp.array2d(dtype=wp.vec3),
+    mr_cur_vel: wp.array2d(dtype=wp.vec3),
     active_in_decision: wp.array(dtype=int),
     done_code: wp.array(dtype=int),
     pos: wp.array(dtype=wp.vec3),
@@ -1134,6 +1145,9 @@ def s1b_wheels_kernel(
             has_obstacles, obs_active_count, obs_active_anim, anim_mesh_start, anim_mesh_count,
             obs_mesh_ids, obs_mesh_tri_off, obs_mesh_tri_cnt, obs_mesh_node_idx, obs_local_verts,
             obs_snap_mat, obs_snap_inv_mat, obs_snap_norm, obs_snap_motion,
+            has_mr, n_mr_tris, mr_tri_aux, mr_tri_surf_code, mr_tri_road_factor,
+            mr_tri_rail_id, mr_tri_cmd_kind, mr_tri_cmd_params,
+            mr_cur_verts, mr_cur_norm, mr_cur_vel,
             orig, wdir, inc_walls,
         )
         if wh.hit == 0:
@@ -1775,16 +1789,15 @@ def _seen_in_earlier_cell(
 
 
 @wp.func
-def _s3a_apply_tri_response(
+def _s3a_apply_normal_response(
     e: int,
-    ti: int,
+    nrm: wp.vec3,
     in_fwd: float,
     raw_steer: float,
     r: wp.vec3,
     f: wp.vec3,
     u: wp.vec3,
     tuning: VehicleTuning,
-    tri_normals: wp.array(dtype=wp.vec3),
     vel: wp.array(dtype=wp.vec3),
     ang: wp.array(dtype=wp.vec3),
     right: wp.array(dtype=wp.vec3),
@@ -1796,10 +1809,9 @@ def _s3a_apply_tri_response(
     i32: wp.array2d(dtype=int),
     flg: wp.array2d(dtype=int),
 ) -> int:
-    """Apply exact collision response for hitting triangle ``ti``.
+    """Apply exact road OBB collision response for triangle normal ``nrm``.
     Returns 0 (no hit/incoming>=0), 1 (high hit), or 2 (low wall hit).
     """
-    nrm = tri_normals[ti]
     v = vel[e]
     inc_spd = k_dot(nrm, v)
     if inc_spd >= 0.0:
@@ -1865,6 +1877,37 @@ def _s3a_apply_tri_response(
     vel[e] = v + recoil
     _apply_wall_ang_inline(e, nrm, vel, right, fwd, ang)
     return 2
+
+
+@wp.func
+def _s3a_apply_tri_response(
+    e: int,
+    ti: int,
+    in_fwd: float,
+    raw_steer: float,
+    r: wp.vec3,
+    f: wp.vec3,
+    u: wp.vec3,
+    tuning: VehicleTuning,
+    tri_normals: wp.array(dtype=wp.vec3),
+    vel: wp.array(dtype=wp.vec3),
+    ang: wp.array(dtype=wp.vec3),
+    right: wp.array(dtype=wp.vec3),
+    fwd: wp.array(dtype=wp.vec3),
+    up: wp.array(dtype=wp.vec3),
+    wheel_grounded: wp.array(dtype=int),
+    sub_high_hit: wp.array(dtype=int),
+    num: wp.array2d(dtype=float),
+    i32: wp.array2d(dtype=int),
+    flg: wp.array2d(dtype=int),
+) -> int:
+    """Apply exact collision response for hitting triangle ``ti``.
+    Returns 0 (no hit/incoming>=0), 1 (high hit), or 2 (low wall hit).
+    """
+    return _s3a_apply_normal_response(
+        e, tri_normals[ti], in_fwd, raw_steer, r, f, u, tuning,
+        vel, ang, right, fwd, up, wheel_grounded, sub_high_hit, num, i32, flg,
+    )
 
 
 @wp.kernel
@@ -2077,6 +2120,10 @@ def s3a_static_obb_kernel(
     obb_win_tris: wp.array2d(dtype=int),
     obb_win_keys: wp.array2d(dtype=wp.uint64),
     overflow_counter: wp.array(dtype=int),
+    has_mr: int,
+    n_mr_tris: int,
+    mr_cur_verts: wp.array3d(dtype=wp.vec3),
+    mr_cur_norm: wp.array2d(dtype=wp.vec3),
 ):
     e = wp.tid()
     if active_in_decision[e] == 0 or done_code[e] != DONE_NONE or flg[F_FULL_PHYSICS_BYPASS, e] != 0:
@@ -2107,6 +2154,25 @@ def s3a_static_obb_kernel(
     in_fwd = snap_forward[e]
     raw_steer = snap_raw_steer[e]
 
+    # collision-routing.ts:42-45: MovingTrackSurface overlaps come BEFORE static road overlaps
+    if has_mr != 0:
+        for mt in range(n_mr_tris):
+            if triangle_intersects_obb(
+                mr_cur_verts[e, mt, 0],
+                mr_cur_verts[e, mt, 1],
+                mr_cur_verts[e, mt, 2],
+                box_c, r, f, u, half_ext,
+            ) == 0:
+                continue
+            rc = _s3a_apply_normal_response(
+                e, mr_cur_norm[e, mt], in_fwd, raw_steer, right[e], fwd[e], up[e], tuning,
+                vel, ang, right, fwd, up, wheel_grounded, sub_high_hit, num, i32, flg,
+            )
+            if rc != 0:
+                resp_hit = 1
+                if rc == 2:
+                    low_hit = 1
+
     while more != 0:
         win = collect_ordered_obb_window(
             mesh_all_id, tri_verts, tri_obb_ignored,
@@ -2118,73 +2184,14 @@ def s3a_static_obb_kernel(
         more = win[1]
         for idx in range(cnt):
             ti = obb_win_tris[idx, e]
-            nrm = tri_normals[ti]
-            v = vel[e]
-            inc_spd = k_dot(nrm, v)
-            if inc_spd >= 0.0:
-                continue
-            inc = nrm * inc_spd
-            lat = v - inc
-            resp_hit = 1
-            num[N_STEERING_ENVELOPE, e] = 0.0
-            if nrm[1] > 0.6499999761581421 or flg[F_MR_CONTACT, e] != 0 or flg[F_HW_CONTACT, e] != 0:
-                reb = 0.699999988079071 * wp.abs(k_dot(fwd[e], nrm))
-                vel[e] = lat - inc * reb
-                num[N_COLL_RESP_MAG_B6C, e] = k_len(inc)
-                _apply_high_ang_inline(e, nrm, up, right, fwd, ang)
-                sub_high_hit[e] = 1
-                continue
-
-            low_hit = 1
-            if flg[F_RACE_MOTION_LOCKED, e] == 0:
-                now_u = wp.uint32(i32[I_CURRENT_UPDATE_MS, e])
-                canc = i32[I_RESULT_CRASH_MS, e]
-                if canc == -1 or (now_u - wp.uint32(canc)) > wp.uint32(2000):
-                    i32[I_RESULT_CRASH_CNT, e] = i32[I_RESULT_CRASH_CNT, e] + 1
-                    i32[I_RESULT_CRASH_MS, e] = i32[I_CURRENT_UPDATE_MS, e]
-            _preserve_drift_gauge_inline(e, 1, tuning, num, flg)
-
-            imp = k_len(inc)
-            if imp > 10.0:
-                flg[F_STRONG_LATERAL_COLL, e] = 1
-            flg[F_COLL_MOTION_HIT, e] = 1
-            num[N_COLL_MOTION_STRENGTH, e] = wp.max(num[N_COLL_MOTION_STRENGTH, e], imp)
-            num[N_COLL_AUDIO_STRENGTH, e] = wp.max(num[N_COLL_AUDIO_STRENGTH, e], imp)
-
-            sspd = k_len(lat)
-            lrec = wp.min(1.5 * imp, 0.6000000238418579 * sspd)
-            sdir = wp.vec3(lat[0] / sspd, lat[1] / sspd, lat[2] / sspd) if sspd > 0.0 else wp.vec3(0.0, 0.0, 0.0)
-            recoil = inc * (-1.5) - sdir * lrec
-            recoil = wp.vec3(recoil[0], 0.0, recoil[2])
-
-            if (
-                k_dot(v, v) < 100.0
-                and flg[F_ACTIVE_DRIFT, e] == 0
-                and wheel_grounded[e] != 0
-                and in_fwd == 1.0
-                and (raw_steer == 1.0 or raw_steer == -1.0)
-            ):
-                bw = wp.vec3(-fwd[e][0], -fwd[e][1], -fwd[e][2])
-                bln = k_len(bw)
-                bdir = wp.vec3(bw[0] / bln, bw[1] / bln, bw[2] / bln)
-                align = k_dot(nrm, bdir)
-                r_st = right[e] * raw_steer
-                tamp = float(0.0)
-                if k_dot(nrm, r_st) >= 0.0:
-                    tamp = (align * align) * align
-                else:
-                    align = 2.0 - align
-                    tamp = wp.max(align, 1.5)
-                sscale = (3.0 * align) + 1.0
-                idir = wp.vec3(inc[0] / imp, inc[1] / imp, inc[2] / imp)
-                recoil = recoil - idir * sscale
-                recoil = recoil + (right[e] * sscale) * raw_steer
-                av = ang[e]
-                ang[e] = wp.vec3(av[0], av[1] + ((6.0 * tamp) + 2.0) * raw_steer, av[2])
-                num[N_STEER_COLL_AUDIO_GAIN, e] = (wp.max(align, 1.0) * 0.30000001192092896) + 0.10000000149011612
-
-            vel[e] = v + recoil
-            _apply_wall_ang_inline(e, nrm, vel, right, fwd, ang)
+            rc = _s3a_apply_normal_response(
+                e, tri_normals[ti], in_fwd, raw_steer, right[e], fwd[e], up[e], tuning,
+                vel, ang, right, fwd, up, wheel_grounded, sub_high_hit, num, i32, flg,
+            )
+            if rc != 0:
+                resp_hit = 1
+                if rc == 2:
+                    low_hit = 1
 
         if more != 0 and cnt > 0:
             cursor_key = obb_win_keys[cnt - 1, e]
@@ -2414,6 +2421,17 @@ def s3b_wheel_recovery_and_slip_kernel(
     obs_snap_inv_mat: wp.array3d(dtype=float),
     obs_snap_norm: wp.array2d(dtype=wp.vec3),
     obs_snap_motion: wp.array2d(dtype=wp.vec3),
+    has_mr: int,
+    n_mr_tris: int,
+    mr_tri_aux: wp.array(dtype=wp.vec3),
+    mr_tri_surf_code: wp.array(dtype=int),
+    mr_tri_road_factor: wp.array(dtype=float),
+    mr_tri_rail_id: wp.array(dtype=int),
+    mr_tri_cmd_kind: wp.array(dtype=int),
+    mr_tri_cmd_params: wp.array2d(dtype=float),
+    mr_cur_verts: wp.array3d(dtype=wp.vec3),
+    mr_cur_norm: wp.array2d(dtype=wp.vec3),
+    mr_cur_vel: wp.array2d(dtype=wp.vec3),
     active_in_decision: wp.array(dtype=int),
     done_code: wp.array(dtype=int),
     sub_full3d: wp.array(dtype=int),
@@ -2468,6 +2486,9 @@ def s3b_wheel_recovery_and_slip_kernel(
                     has_obstacles, obs_active_count, obs_active_anim, anim_mesh_start, anim_mesh_count,
                     obs_mesh_ids, obs_mesh_tri_off, obs_mesh_tri_cnt, obs_mesh_node_idx, obs_local_verts,
                     obs_snap_mat, obs_snap_inv_mat, obs_snap_norm, obs_snap_motion,
+                    has_mr, n_mr_tris, mr_tri_aux, mr_tri_surf_code, mr_tri_road_factor,
+                    mr_tri_rail_id, mr_tri_cmd_kind, mr_tri_cmd_params,
+                    mr_cur_verts, mr_cur_norm, mr_cur_vel,
                     ro, down2, 0,
                 )
                 if rh.hit != 0:
@@ -2599,6 +2620,8 @@ def s4_orientation_and_post_substep_kernel(
 def launch_substeps(state: WarpSimState, tick_ms: int = 16, stream=None) -> None:
     sc = state.scene
     has_obs = 1 if state.n_anim > 0 else 0
+    has_mr = 1 if state.n_mr_tris > 0 else 0
+    has_dyn = 1 if (has_obs != 0 or has_mr != 0) else 0
     has_spec = sc.has_special
     has_rails = sc.has_rails
     n_slices = max(1, int(tick_ms) // 2)
@@ -2606,7 +2629,7 @@ def launch_substeps(state: WarpSimState, tick_ms: int = 16, stream=None) -> None
     tun = state.tuning
     unscaled = (tun.scale_x == 1.0 and tun.scale_y == 1.0 and tun.raw_height == 1.0)
     wpos = float(tun.wheel_position) if unscaled else float(np.float32(tun.wheel_position) * np.float32(tun.scale_y))
-    use_s3a_csr = (has_obs == 0 and getattr(sc, "cell_has_same_cell_dups", 1) == 0)
+    use_s3a_csr = (has_dyn == 0 and getattr(sc, "cell_has_same_cell_dups", 1) == 0)
 
     for _ in range(n_slices):
         wp.launch(
@@ -2623,7 +2646,7 @@ def launch_substeps(state: WarpSimState, tick_ms: int = 16, stream=None) -> None
         )
         if has_spec:
             launch_special_road(state, stream=stream)
-        if has_obs == 0 and sc.physics_ray_mode != 0:
+        if has_dyn == 0 and sc.physics_ray_mode != 0:
             wp.launch(
                 s1b_wheels_static_strict_kernel,
                 dim=state.B,
@@ -2650,7 +2673,7 @@ def launch_substeps(state: WarpSimState, tick_ms: int = 16, stream=None) -> None
                 device=state.device,
                 stream=stream,
             )
-        elif has_obs == 0:
+        elif has_dyn == 0:
             wp.launch(
                 s1b_wheels_static_fast_kernel,
                 dim=state.B,
@@ -2690,6 +2713,9 @@ def launch_substeps(state: WarpSimState, tick_ms: int = 16, stream=None) -> None
                     sc.obs_mesh_ids, sc.obs_mesh_tri_off, sc.obs_mesh_tri_cnt, sc.obs_mesh_node_idx,
                     sc.obs_local_verts, state.obs_snap_mat, state.obs_snap_inv_mat,
                     state.obs_snap_norm, state.obs_snap_motion,
+                    has_mr, state.n_mr_tris, sc.mr_tri_aux, sc.mr_tri_surf_code, sc.mr_tri_road_factor,
+                    sc.mr_tri_rail_id, sc.mr_tri_cmd_kind, sc.mr_tri_cmd_params,
+                    state.mr_cur_verts, state.mr_cur_norm, state.mr_cur_vel,
                     state.active_in_decision, state.done_code,
                     state.pos, state.vel, state.right, state.fwd, state.up,
                     state.staged_f, state.staged_t, state.sub_force, state.sub_torque,
@@ -2758,6 +2784,7 @@ def launch_substeps(state: WarpSimState, tick_ms: int = 16, stream=None) -> None
                     state.wheel_surf_vel, state.wheel_grounded, state.sub_full3d, state.sub_high_hit,
                     state.num, state.i32, state.flg,
                     state.obb_win_tris, state.obb_win_keys, state.overflow_counter,
+                    has_mr, state.n_mr_tris, state.mr_cur_verts, state.mr_cur_norm,
                 ],
                 device=state.device,
                 stream=stream,
@@ -2766,7 +2793,7 @@ def launch_substeps(state: WarpSimState, tick_ms: int = 16, stream=None) -> None
             launch_obstacle_obb(state, sec, stream=stream)
         if has_rails:
             launch_rail_transitions(state, sec, high_hit_only=1, stream=stream)
-        if has_obs == 0 and sc.physics_ray_mode != 0:
+        if has_dyn == 0 and sc.physics_ray_mode != 0:
             wp.launch(
                 s3b_wheel_recovery_static_strict_kernel,
                 dim=state.B,
@@ -2784,7 +2811,7 @@ def launch_substeps(state: WarpSimState, tick_ms: int = 16, stream=None) -> None
                 device=state.device,
                 stream=stream,
             )
-        elif has_obs == 0:
+        elif has_dyn == 0:
             wp.launch(
                 s3b_wheel_recovery_static_fast_kernel,
                 dim=state.B,
@@ -2816,6 +2843,9 @@ def launch_substeps(state: WarpSimState, tick_ms: int = 16, stream=None) -> None
                     sc.obs_mesh_ids, sc.obs_mesh_tri_off, sc.obs_mesh_tri_cnt, sc.obs_mesh_node_idx,
                     sc.obs_local_verts, state.obs_snap_mat, state.obs_snap_inv_mat,
                     state.obs_snap_norm, state.obs_snap_motion,
+                    has_mr, state.n_mr_tris, sc.mr_tri_aux, sc.mr_tri_surf_code, sc.mr_tri_road_factor,
+                    sc.mr_tri_rail_id, sc.mr_tri_cmd_kind, sc.mr_tri_cmd_params,
+                    state.mr_cur_verts, state.mr_cur_norm, state.mr_cur_vel,
                     state.active_in_decision, state.done_code, state.sub_full3d,
                     state.pos, state.vel, state.right, state.fwd, state.up,
                     state.wheel_hit, state.wheel_avg_norm, state.wheel_grounded, state.wheel_surf_code,
@@ -2829,7 +2859,7 @@ def launch_substeps(state: WarpSimState, tick_ms: int = 16, stream=None) -> None
             dim=state.B,
             block_dim=128,
             inputs=[
-                sec, has_obs, state.tuning, state.active_in_decision, state.done_code,
+                sec, has_dyn, state.tuning, state.active_in_decision, state.done_code,
                 state.pos, state.vel, state.ang, state.right, state.fwd, state.up,
                 state.vis_scale_a, state.wheel_surf_vel, state.sub_full3d, state.sub_low_hit,
                 state.rail_frame_0, state.rail_frame_1, state.rail_frame_2,

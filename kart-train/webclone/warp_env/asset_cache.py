@@ -27,7 +27,7 @@ PACKED = (WEBCLONE / "env-server.mjs").is_file() and not (WEBCLONE / "KartSim-sr
 CLIENT = WEBCLONE if PACKED else WEBCLONE / "KartSim-src" / "client"
 CACHE_DIR = (WEBCLONE / ".cache" / "warp-assets") if PACKED else (WEBCLONE.parent / ".cache" / "warp-assets")
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 DTYPE_MAP = {
     "float32": np.float32,
@@ -192,6 +192,19 @@ def load_binary_bundle(prefix: Path, cache_key: str) -> WarpTrackAssets:
         off = int(desc["offset"])
         arr = np.frombuffer(raw, dtype=dtype, count=count, offset=off).reshape(shape).copy()
         arrays[name] = arr
+    # Optional Stage 4a MovingTrackSurface buffers (default empty for static caches/tests)
+    for name, dtype, shape in (
+        ("mr_tri_node_idx", np.int32, (0,)),
+        ("mr_local_verts", np.float32, (0, 3, 3)),
+        ("mr_tri_aux", np.float32, (0, 3)),
+        ("mr_tri_surf_code", np.int32, (0,)),
+        ("mr_tri_road_factor", np.float32, (0,)),
+        ("mr_tri_rail_id", np.int32, (0,)),
+        ("mr_tri_cmd_kind", np.int32, (0,)),
+        ("mr_tri_cmd_params", np.float32, (0, 4)),
+    ):
+        if name not in arrays:
+            arrays[name] = np.zeros(shape, dtype=dtype)
     return WarpTrackAssets(cache_key=cache_key, meta=meta, arrays=arrays)
 
 

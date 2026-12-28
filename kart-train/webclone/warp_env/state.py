@@ -728,6 +728,17 @@ class WarpSimState:
         self.obs_snap_norm = wp.zeros((B, n_obs_tris), dtype=wp.vec3, device=device)
         self.obs_snap_motion = wp.zeros((B, n_obs_tris), dtype=wp.vec3, device=device)
 
+        # Per-env MovingTrackSurface runtime buffers (1-env dummy size when n_mr_tris == 0)
+        self.n_mr_tris = scene.num_mr_tris
+        self.has_mr = scene.has_mr
+        mr_b = B if self.n_mr_tris > 0 else 1
+        mr_m = self.n_mr_tris if self.n_mr_tris > 0 else 1
+        self.mr_cur_verts = wp.zeros((mr_b, mr_m, 3), dtype=wp.vec3, device=device)
+        self.mr_cur_norm = wp.zeros((mr_b, mr_m), dtype=wp.vec3, device=device)
+        self.mr_cur_vel = wp.zeros((mr_b, mr_m), dtype=wp.vec3, device=device)
+        self.mr_prev_ctr = wp.zeros((mr_b, mr_m), dtype=wp.vec3, device=device)
+        self.mr_last_ms = wp.zeros(mr_b, dtype=wp.int32, device=device)
+
         # Ground probe scratch for RayGrid & observation
         self.below_frac = wp.zeros(B, dtype=wp.float32, device=device)
         self.ground_y = wp.zeros(B, dtype=wp.float32, device=device)
@@ -839,6 +850,19 @@ class WarpSimState:
         self.tpl_pra_obs_prs_anchor = wp.zeros(n_nodes, dtype=wp.int32, device=device)
         self.tpl_pra_obs_prs_prev_cycle = wp.zeros(n_nodes, dtype=wp.int32, device=device)
         self.tpl_pra_obs_prs_rev_half = wp.zeros(n_nodes, dtype=wp.int32, device=device)
+
+        mr_m = max(1, self.scene.num_mr_tris)
+        self.tpl_off_mr_cur_verts = wp.zeros((mr_m, 3), dtype=wp.vec3, device=device)
+        self.tpl_off_mr_cur_norm = wp.zeros(mr_m, dtype=wp.vec3, device=device)
+        self.tpl_off_mr_cur_vel = wp.zeros(mr_m, dtype=wp.vec3, device=device)
+        self.tpl_off_mr_prev_ctr = wp.zeros(mr_m, dtype=wp.vec3, device=device)
+        self.tpl_off_mr_last_ms = wp.zeros(1, dtype=wp.int32, device=device)
+
+        self.tpl_pra_mr_cur_verts = wp.zeros((mr_m, 3), dtype=wp.vec3, device=device)
+        self.tpl_pra_mr_cur_norm = wp.zeros(mr_m, dtype=wp.vec3, device=device)
+        self.tpl_pra_mr_cur_vel = wp.zeros(mr_m, dtype=wp.vec3, device=device)
+        self.tpl_pra_mr_prev_ctr = wp.zeros(mr_m, dtype=wp.vec3, device=device)
+        self.tpl_pra_mr_last_ms = wp.zeros(1, dtype=wp.int32, device=device)
 
     def seed_rng(self, seed: int) -> None:
         """Seed per-env uint32 PCG/SplitMix RNG state deterministically from `seed`."""

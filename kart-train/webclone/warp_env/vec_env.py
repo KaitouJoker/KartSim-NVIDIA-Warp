@@ -33,6 +33,7 @@ from .kernels_rl import (
     PRO_OBS_DIM_FULL,
     RL_OBS_DIM,
     WarpRlState,
+    launch_mr_pre_step,
     launch_post_frame,
     launch_rl_auto_reset,
     launch_rl_decision_end,
@@ -428,7 +429,7 @@ class WarpKartVecEnv:
             device=self.wp_device, min_repress_ticks=self.min_repress_ticks,
         )
         self.sim.seed_rng(int(seed))
-        if self.sim.n_anim > 0:
+        if self.sim.n_anim > 0 or self.sim.n_mr_tris > 0:
             prepare_obstacle_templates(self.sim, tick_ms=self.tick_ms)
         self.fast_lidar = bool(fast_lidar)
         self.lidar = WarpRayGridLidar(self.scene, fast_lidar=self.fast_lidar)
@@ -563,6 +564,8 @@ class WarpKartVecEnv:
         launch_rl_decode(self.rl, act_5h_wp, base_obs_wp, stream=wp_stream)
         for _ in range(self.repeat):
             launch_frame_begin(self.sim, self.rl.keys_mask, tick_ms=self.tick_ms, stream=wp_stream)
+            if self.sim.n_mr_tris > 0:
+                launch_mr_pre_step(self.sim, stream=wp_stream)
             launch_substeps(self.sim, tick_ms=self.tick_ms, stream=wp_stream)
             launch_frame_end(self.sim, stream=wp_stream)
             launch_post_frame(self.rl, run_rl_follow=1, stream=wp_stream)

@@ -26,6 +26,7 @@ from .kernels_obstacles_rail import (
     request_motion_mode_gpu,
     route_gate_crossing_gpu,
     sample_route_gpu,
+    step_moving_roads,
     step_obstacles_post_kart,
 )
 from .lidar import FALL_PROBE_M, N_RAY_STEPS, WarpRayGridLidar
@@ -1874,37 +1875,63 @@ def rl_obstacles_post_frame_kernel(
     tpl_pra_obs_prs_anchor: wp.array(dtype=int),
     tpl_pra_obs_prs_prev_cycle: wp.array(dtype=int),
     tpl_pra_obs_prs_rev_half: wp.array(dtype=int),
+    n_mr_tris: int,
+    mr_tri_node_idx: wp.array(dtype=int),
+    mr_local_verts: wp.array2d(dtype=wp.vec3),
+    mr_cur_verts: wp.array3d(dtype=wp.vec3),
+    mr_cur_norm: wp.array2d(dtype=wp.vec3),
+    mr_cur_vel: wp.array2d(dtype=wp.vec3),
+    mr_prev_ctr: wp.array2d(dtype=wp.vec3),
+    mr_last_ms: wp.array(dtype=int),
+    tpl_pra_mr_cur_verts: wp.array2d(dtype=wp.vec3),
+    tpl_pra_mr_cur_norm: wp.array(dtype=wp.vec3),
+    tpl_pra_mr_cur_vel: wp.array(dtype=wp.vec3),
+    tpl_pra_mr_prev_ctr: wp.array(dtype=wp.vec3),
+    tpl_pra_mr_last_ms: wp.array(dtype=int),
 ):
     e = wp.tid()
     if active_in_decision[e] == 0:
         return
     if rescued_this_frame[e] != 0:
-        # resetFromCurrentSection calls resetAt -> obstacles.reset(10016)
+        # resetFromCurrentSection calls resetAt -> obstacles.reset(10016), movingSurface.rebase()
         for nd in range(num_nodes):
             obs_prs_anchor[e, nd] = tpl_pra_obs_prs_anchor[nd]
             obs_prs_prev_cycle[e, nd] = tpl_pra_obs_prs_prev_cycle[nd]
             obs_prs_rev_half[e, nd] = tpl_pra_obs_prs_rev_half[nd]
             for k in range(16):
                 obs_node_mat[e, nd, k] = tpl_pra_obs_node_mat[nd, k]
-        for a in range(num_anim):
-            obs_anim_paired[e, a] = 0
-            obs_anim_last_ms[e, a] = 0
-            obs_has_prev[e, a] = 0
-        obs_active_count[e] = 0
+        if num_anim > 0:
+            for a in range(num_anim):
+                obs_anim_paired[e, a] = 0
+                obs_anim_last_ms[e, a] = 0
+                obs_has_prev[e, a] = 0
+            obs_active_count[e] = 0
+        if n_mr_tris > 0:
+            for t in range(n_mr_tris):
+                mr_cur_verts[e, t, 0] = tpl_pra_mr_cur_verts[t, 0]
+                mr_cur_verts[e, t, 1] = tpl_pra_mr_cur_verts[t, 1]
+                mr_cur_verts[e, t, 2] = tpl_pra_mr_cur_verts[t, 2]
+                mr_cur_norm[e, t] = tpl_pra_mr_cur_norm[t]
+                mr_cur_vel[e, t] = tpl_pra_mr_cur_vel[t]
+                mr_prev_ctr[e, t] = tpl_pra_mr_prev_ctr[t]
+            mr_last_ms[e] = tpl_pra_mr_last_ms[0]
         return
     if done_code[e] != DONE_NONE:
         return
 
     now = clock_now_ms[e]
-    step_obstacles_post_kart(
-        e, now, pos[e], num_anim,
-        anim_node_offset, anim_node_count, anim_mesh_start, anim_mesh_count,
-        obs_mesh_tri_off, obs_mesh_tri_cnt, obs_mesh_node_idx, obs_local_verts,
-        obs_node_mat, obs_anim_paired, obs_anim_last_ms, obs_anim_reg_center, obs_anim_radius,
-        obs_has_prev, obs_cur_mat, obs_prev_center, obs_cur_norm, obs_cur_motion,
-        obs_active_count, obs_active_anim, obs_snap_mat, obs_snap_inv_mat,
-        obs_snap_norm, obs_snap_motion,
-    )
+    if num_anim > 0:
+        step_obstacles_post_kart(
+            e, now, pos[e], num_anim,
+            anim_node_offset, anim_node_count, anim_mesh_start, anim_mesh_count,
+            obs_mesh_tri_off, obs_mesh_tri_cnt, obs_mesh_node_idx, obs_local_verts,
+            obs_node_mat, obs_anim_paired, obs_anim_last_ms, obs_anim_reg_center, obs_anim_radius,
+            obs_has_prev, obs_cur_mat, obs_prev_center, obs_cur_norm, obs_cur_motion,
+            obs_active_count, obs_active_anim, obs_snap_mat, obs_snap_inv_mat,
+            obs_snap_norm, obs_snap_motion,
+        )
+    # MovingTrackSurface.update(now) runs pre-substep via rl_mr_pre_step_kernel
+    # (matching Node kartenv.ts:1055-1059); only render_obstacles_for_env runs post-frame.
     render_obstacles_for_env(
         e, now, num_nodes,
         node_parent, node_base_pos, node_base_scale, node_base_basis,
@@ -2888,24 +2915,26 @@ def rl_obs_reset_kernel(
                 obs_prs_rev_half[e, nd] = tpl_off_obs_prs_rev_half[nd]
                 for k in range(16):
                     obs_node_mat[e, nd, k] = tpl_off_obs_node_mat[nd, k]
-                    obs_cur_mat[e, nd, k] = tpl_off_obs_cur_mat[nd, k]
-                    obs_snap_mat[e, nd, k] = tpl_off_obs_snap_mat[nd, k]
-                    obs_snap_inv_mat[e, nd, k] = tpl_off_obs_snap_inv[nd, k]
-            for a in range(num_anim):
-                obs_anim_paired[e, a] = tpl_off_obs_paired[a]
-                obs_anim_last_ms[e, a] = tpl_off_obs_last_ms[a]
-                obs_anim_reg_center[e, a] = tpl_off_obs_reg_center[a]
-                obs_anim_radius[e, a] = tpl_off_obs_radius[a]
-                obs_has_prev[e, a] = tpl_off_obs_has_prev[a]
-            for ti in range(n_obs_tris):
-                obs_prev_center[e, ti] = tpl_off_obs_prev_center[ti]
-                obs_cur_norm[e, ti] = tpl_off_obs_cur_norm[ti]
-                obs_cur_motion[e, ti] = tpl_off_obs_cur_motion[ti]
-                obs_snap_norm[e, ti] = tpl_off_obs_snap_norm[ti]
-                obs_snap_motion[e, ti] = tpl_off_obs_snap_motion[ti]
-            obs_active_count[e] = tpl_off_obs_active_cnt[0]
-            for s in range(8):
-                obs_active_anim[e, s] = tpl_off_obs_active_anim[s]
+                    if num_anim > 0:
+                        obs_cur_mat[e, nd, k] = tpl_off_obs_cur_mat[nd, k]
+                        obs_snap_mat[e, nd, k] = tpl_off_obs_snap_mat[nd, k]
+                        obs_snap_inv_mat[e, nd, k] = tpl_off_obs_snap_inv[nd, k]
+            if num_anim > 0:
+                for a in range(num_anim):
+                    obs_anim_paired[e, a] = tpl_off_obs_paired[a]
+                    obs_anim_last_ms[e, a] = tpl_off_obs_last_ms[a]
+                    obs_anim_reg_center[e, a] = tpl_off_obs_reg_center[a]
+                    obs_anim_radius[e, a] = tpl_off_obs_radius[a]
+                    obs_has_prev[e, a] = tpl_off_obs_has_prev[a]
+                for ti in range(n_obs_tris):
+                    obs_prev_center[e, ti] = tpl_off_obs_prev_center[ti]
+                    obs_cur_norm[e, ti] = tpl_off_obs_cur_norm[ti]
+                    obs_cur_motion[e, ti] = tpl_off_obs_cur_motion[ti]
+                    obs_snap_norm[e, ti] = tpl_off_obs_snap_norm[ti]
+                    obs_snap_motion[e, ti] = tpl_off_obs_snap_motion[ti]
+                obs_active_count[e] = tpl_off_obs_active_cnt[0]
+                for s in range(8):
+                    obs_active_anim[e, s] = tpl_off_obs_active_anim[s]
         else:
             for nd in range(num_nodes):
                 obs_prs_anchor[e, nd] = tpl_pra_obs_prs_anchor[nd]
@@ -2913,11 +2942,74 @@ def rl_obs_reset_kernel(
                 obs_prs_rev_half[e, nd] = tpl_pra_obs_prs_rev_half[nd]
                 for k in range(16):
                     obs_node_mat[e, nd, k] = tpl_pra_obs_node_mat[nd, k]
-            for a in range(num_anim):
-                obs_anim_paired[e, a] = 0
-                obs_anim_last_ms[e, a] = 0
-                obs_has_prev[e, a] = 0
-            obs_active_count[e] = 0
+            if num_anim > 0:
+                for a in range(num_anim):
+                    obs_anim_paired[e, a] = 0
+                    obs_anim_last_ms[e, a] = 0
+                    obs_has_prev[e, a] = 0
+                obs_active_count[e] = 0
+
+
+@wp.kernel
+def rl_mr_reset_kernel(
+    use_reset_queue: int,
+    q_grid_dim: int,
+    num_envs: int,
+    reset_queue_cap: int,
+    reset_ids: wp.array(dtype=int),
+    reset_count: wp.array(dtype=int),
+    n_mr_tris: int,
+    reset_mask: wp.array(dtype=int),
+    reset_is_official: wp.array(dtype=int),
+    tpl_off_mr_cur_verts: wp.array2d(dtype=wp.vec3),
+    tpl_off_mr_cur_norm: wp.array(dtype=wp.vec3),
+    tpl_off_mr_cur_vel: wp.array(dtype=wp.vec3),
+    tpl_off_mr_prev_ctr: wp.array(dtype=wp.vec3),
+    tpl_off_mr_last_ms: wp.array(dtype=int),
+    tpl_pra_mr_cur_verts: wp.array2d(dtype=wp.vec3),
+    tpl_pra_mr_cur_norm: wp.array(dtype=wp.vec3),
+    tpl_pra_mr_cur_vel: wp.array(dtype=wp.vec3),
+    tpl_pra_mr_prev_ctr: wp.array(dtype=wp.vec3),
+    tpl_pra_mr_last_ms: wp.array(dtype=int),
+    mr_cur_verts: wp.array3d(dtype=wp.vec3),
+    mr_cur_norm: wp.array2d(dtype=wp.vec3),
+    mr_cur_vel: wp.array2d(dtype=wp.vec3),
+    mr_prev_ctr: wp.array2d(dtype=wp.vec3),
+    mr_last_ms: wp.array(dtype=int),
+):
+    """Copy precomputed official/practice MovingTrackSurface reset template (launched only when n_mr_tris > 0)."""
+    tid = wp.tid()
+    n_iter = int(1)
+    use_ids = int(0)
+    if use_reset_queue != 0:
+        n_rst = reset_count[0]
+        if n_rst <= reset_queue_cap:
+            use_ids = 1
+            n_iter = ((n_rst - tid - 1) // q_grid_dim) + 1 if tid < n_rst else 0
+        else:
+            n_iter = ((num_envs - tid - 1) // q_grid_dim) + 1 if tid < num_envs else 0
+    for _it in range(n_iter):
+        e = reset_ids[tid + _it * q_grid_dim] if use_ids != 0 else (tid + _it * q_grid_dim)
+        if use_ids == 0 and reset_mask[e] == 0:
+            continue
+        if reset_is_official[e] != 0:
+            for t in range(n_mr_tris):
+                mr_cur_verts[e, t, 0] = tpl_off_mr_cur_verts[t, 0]
+                mr_cur_verts[e, t, 1] = tpl_off_mr_cur_verts[t, 1]
+                mr_cur_verts[e, t, 2] = tpl_off_mr_cur_verts[t, 2]
+                mr_cur_norm[e, t] = tpl_off_mr_cur_norm[t]
+                mr_cur_vel[e, t] = tpl_off_mr_cur_vel[t]
+                mr_prev_ctr[e, t] = tpl_off_mr_prev_ctr[t]
+            mr_last_ms[e] = tpl_off_mr_last_ms[0]
+        else:
+            for t in range(n_mr_tris):
+                mr_cur_verts[e, t, 0] = tpl_pra_mr_cur_verts[t, 0]
+                mr_cur_verts[e, t, 1] = tpl_pra_mr_cur_verts[t, 1]
+                mr_cur_verts[e, t, 2] = tpl_pra_mr_cur_verts[t, 2]
+                mr_cur_norm[e, t] = tpl_pra_mr_cur_norm[t]
+                mr_cur_vel[e, t] = tpl_pra_mr_cur_vel[t]
+                mr_prev_ctr[e, t] = tpl_pra_mr_prev_ctr[t]
+            mr_last_ms[e] = tpl_pra_mr_last_ms[0]
 
 
 # ---------------------------------------------------------------------------
@@ -3464,7 +3556,7 @@ def launch_post_frame(rl: WarpRlState, run_rl_follow: int = 1, stream=None) -> N
         device=st.device,
         stream=stream,
     )
-    if st.n_anim > 0:
+    if st.n_anim > 0 or st.n_mr_tris > 0:
         wp.launch(
             rl_obstacles_post_frame_kernel,
             dim=st.B,
@@ -3487,10 +3579,59 @@ def launch_post_frame(rl: WarpRlState, run_rl_follow: int = 1, stream=None) -> N
                 st.obs_snap_norm, st.obs_snap_motion,
                 st.tpl_pra_obs_node_mat, st.tpl_pra_obs_prs_anchor,
                 st.tpl_pra_obs_prs_prev_cycle, st.tpl_pra_obs_prs_rev_half,
+                st.n_mr_tris, sc.mr_tri_node_idx, sc.mr_local_verts,
+                st.mr_cur_verts, st.mr_cur_norm, st.mr_cur_vel, st.mr_prev_ctr, st.mr_last_ms,
+                st.tpl_pra_mr_cur_verts, st.tpl_pra_mr_cur_norm, st.tpl_pra_mr_cur_vel,
+                st.tpl_pra_mr_prev_ctr, st.tpl_pra_mr_last_ms,
             ],
             device=st.device,
             stream=stream,
         )
+
+
+@wp.kernel
+def rl_mr_pre_step_kernel(
+    n_mr_tris: int,
+    active_in_decision: wp.array(dtype=int),
+    done_code: wp.array(dtype=int),
+    clock_now_ms: wp.array(dtype=int),
+    mr_tri_node_idx: wp.array(dtype=int),
+    mr_local_verts: wp.array2d(dtype=wp.vec3),
+    obs_node_mat: wp.array3d(dtype=float),
+    mr_cur_verts: wp.array3d(dtype=wp.vec3),
+    mr_cur_norm: wp.array2d(dtype=wp.vec3),
+    mr_cur_vel: wp.array2d(dtype=wp.vec3),
+    mr_prev_ctr: wp.array2d(dtype=wp.vec3),
+    mr_last_ms: wp.array(dtype=int),
+):
+    """Pre-substep MovingTrackSurface.update(now) matching Node kartenv.ts:1055-1059."""
+    e = wp.tid()
+    if active_in_decision[e] == 0 or done_code[e] != DONE_NONE:
+        return
+    step_moving_roads(
+        e, clock_now_ms[e], n_mr_tris, mr_tri_node_idx, mr_local_verts, obs_node_mat,
+        mr_cur_verts, mr_cur_norm, mr_cur_vel, mr_prev_ctr, mr_last_ms,
+    )
+
+
+def launch_mr_pre_step(st: WarpSimState, route: Any = None, stream=None) -> None:
+    """Update MovingTrackSurface before substeps (no-op when st.n_mr_tris == 0)."""
+    if st.n_mr_tris <= 0:
+        return
+    sc = st.scene
+    wp.launch(
+        rl_mr_pre_step_kernel,
+        dim=st.B,
+        block_dim=128,
+        inputs=[
+            st.n_mr_tris,
+            st.active_in_decision, st.done_code, st.clock_now_ms,
+            sc.mr_tri_node_idx, sc.mr_local_verts, st.obs_node_mat,
+            st.mr_cur_verts, st.mr_cur_norm, st.mr_cur_vel, st.mr_prev_ctr, st.mr_last_ms,
+        ],
+        device=st.device,
+        stream=stream,
+    )
 
 
 def launch_rl_decision_end(
@@ -3624,7 +3765,7 @@ def launch_rl_auto_reset(
         device=st.device,
         stream=stream,
     )
-    if st.n_anim > 0:
+    if st.n_anim > 0 or st.n_mr_tris > 0:
         wp.launch(
             rl_obs_reset_kernel,
             dim=q_dim,
@@ -3648,6 +3789,23 @@ def launch_rl_auto_reset(
                 st.obs_has_prev, st.obs_cur_mat, st.obs_prev_center, st.obs_cur_norm, st.obs_cur_motion,
                 st.obs_active_count, st.obs_active_anim, st.obs_snap_mat, st.obs_snap_inv_mat,
                 st.obs_snap_norm, st.obs_snap_motion,
+            ],
+            device=st.device,
+            stream=stream,
+        )
+    if st.n_mr_tris > 0:
+        wp.launch(
+            rl_mr_reset_kernel,
+            dim=q_dim,
+            block_dim=128,
+            inputs=[
+                use_q, q_dim, st.B, rl.reset_queue_cap, rl.reset_ids, rl.reset_count,
+                st.n_mr_tris, rl.reset_mask, rl.reset_is_official,
+                st.tpl_off_mr_cur_verts, st.tpl_off_mr_cur_norm, st.tpl_off_mr_cur_vel,
+                st.tpl_off_mr_prev_ctr, st.tpl_off_mr_last_ms,
+                st.tpl_pra_mr_cur_verts, st.tpl_pra_mr_cur_norm, st.tpl_pra_mr_cur_vel,
+                st.tpl_pra_mr_prev_ctr, st.tpl_pra_mr_last_ms,
+                st.mr_cur_verts, st.mr_cur_norm, st.mr_cur_vel, st.mr_prev_ctr, st.mr_last_ms,
             ],
             device=st.device,
             stream=stream,
