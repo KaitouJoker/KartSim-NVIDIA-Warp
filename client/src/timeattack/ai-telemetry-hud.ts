@@ -1,6 +1,6 @@
 import type { AIRaceRequest } from "./ai-race";
 import type { DrivingInputEvent } from "../input/driving-input";
-import { registerBackquoteRestore } from "./ai-hud-chrome";
+import { registerHudHotkeys } from "./ai-hud-chrome";
 
 const STYLE_ID = "kartsim-ai-telemetry-hud-style";
 const STORAGE_PREFS_KEY = "kartsim.ai.telemetryHudPrefs.v1";
@@ -596,7 +596,7 @@ class AITelemetryHud {
   private lastActiveMask = 0;
   private disposed = false;
   private readonly onWindowResize: () => void;
-  private readonly unregisterBackquote: () => void;
+  private readonly unregisterHotkeys: () => void;
 
   // Cached canvas dimensions & draw gating (avoid per-frame forced reflow and redundant redraws)
   private keyCanvasObserver: ResizeObserver | null = null;
@@ -821,18 +821,25 @@ class AITelemetryHud {
 
     container.append(this.keyRoot, this.mechRoot);
 
-    this.unregisterBackquote = registerBackquoteRestore(() => {
-      if (this.disposed) return false;
-      let restored = false;
-      if (!this.prefs.key.visible) {
-        this.setVisible("key", true);
-        restored = true;
-      }
-      if (!this.prefs.mech.visible) {
-        this.setVisible("mech", true);
-        restored = true;
-      }
-      return restored;
+    this.unregisterHotkeys = registerHudHotkeys({
+      isAnyVisible: () => !this.disposed && (this.prefs.key.visible || this.prefs.mech.visible),
+      setAllHidden: (hidden) => {
+        if (this.disposed) return;
+        const visible = !hidden;
+        this.prefs.key.visible = visible;
+        this.prefs.mech.visible = visible;
+        saveHudPrefs(this.prefs);
+        this.applyPanelState("key");
+        this.applyPanelState("mech");
+      },
+      resetAll: () => {
+        if (this.disposed) return;
+        this.prefs.key = { visible: true, scale: 1, pinned: false };
+        this.prefs.mech = { visible: true, scale: 1, pinned: false };
+        saveHudPrefs(this.prefs);
+        this.applyPanelState("key");
+        this.applyPanelState("mech");
+      },
     });
 
     // 드래그 & 드롭 이동 (고정 시 차단) 및 더블클릭 기본 위치 복원
@@ -905,6 +912,7 @@ class AITelemetryHud {
     hideBtn.type = "button";
     hideBtn.className = "ai-hud-btn";
     hideBtn.textContent = "숨김";
+    hideBtn.title = "HUD 숨기기 (\\: 전체 ON/OFF, `: 전체 초기화)";
     hideBtn.addEventListener("click", onHide);
 
     wrap.append(pinBtn, minusBtn, scaleBtn, plusBtn, hideBtn);
@@ -1609,7 +1617,7 @@ class AITelemetryHud {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
-    this.unregisterBackquote();
+    this.unregisterHotkeys();
     this.keyCanvasObserver?.disconnect();
     this.keyCanvasObserver = null;
     window.removeEventListener("resize", this.onWindowResize);

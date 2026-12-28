@@ -20,7 +20,14 @@ export interface FloatingHudPanel {
   isHidden(): boolean;
   hasSavedHidden(): boolean;
   getScale(): number;
+  reset(): void;
   dispose(): void;
+}
+
+export interface HudHotkeyCallbacks {
+  isAnyVisible(): boolean;
+  setAllHidden(hidden: boolean): void;
+  resetAll(): void;
 }
 
 interface StoredHudState {
@@ -50,7 +57,8 @@ const activePanels = new Set<FloatingHudPanel>();
 const activePanelKeys = new Map<FloatingHudPanel, string>();
 const knownStorageKeys = new Set<string>(EXTRA_HUD_STORAGE_KEYS);
 const restoreHandlers = new Set<() => boolean>();
-let backquoteListenerAttached = false;
+const hotkeyHooks = new Set<HudHotkeyCallbacks>();
+let hotkeyListenerAttached = false;
 
 function isEditableTarget(target: EventTarget | null): boolean {
   if (!target || typeof target !== "object") return false;
@@ -68,62 +76,114 @@ function isEditableTarget(target: EventTarget | null): boolean {
   return false;
 }
 
-function clearSavedHidden(storageKey: string): boolean {
+function setSavedHidden(storageKey: string, hidden: boolean): void {
   try {
     const raw = localStorage.getItem(storageKey);
-    if (!raw) return false;
-    const parsed = JSON.parse(raw) as StoredHudState | null;
-    if (!parsed || typeof parsed !== "object" || parsed.hidden !== true) return false;
-    delete parsed.hidden;
-    localStorage.setItem(storageKey, JSON.stringify(parsed));
-    return true;
-  } catch {
-    return false;
-  }
+    if (!hidden) {
+      if (!raw) return;
+      const parsed = JSON.parse(raw) as StoredHudState | null;
+      if (!parsed || typeof parsed !== "object" || parsed.hidden !== true) return;
+      delete parsed.hidden;
+      localStorage.setItem(storageKey, JSON.stringify(parsed));
+      return;
+    }
+    let next: StoredHudState = { hidden: true };
+    if (raw) {
+      const parsed = JSON.parse(raw) as StoredHudState | null;
+      if (parsed && typeof parsed === "object") {
+        next = { ...parsed, hidden: true };
+      }
+    }
+    localStorage.setItem(storageKey, JSON.stringify(next));
+  } catch { /* ignore storage errors */ }
 }
 
-function onBackquote(e: KeyboardEvent): void {
+function removeSavedState(storageKey: string): void {
+  try {
+    localStorage.removeItem(storageKey);
+  } catch { /* ignore storage errors */ }
+}
+
+function onKeyDown(e: KeyboardEvent): void {
   if (e.repeat || e.ctrlKey || e.altKey || e.metaKey) return;
-  if (e.code !== "Backquote" && e.key !== "`" && e.key !== "₩" && e.key !== "~") return;
+  const isReset = e.code === "Backquote" || e.key === "`" || e.key === "~";
+  const isToggle = e.code === "Backslash" || e.key === "\\" || e.key === "₩";
+  if (!isReset && !isToggle) return;
   if (isEditableTarget(e.target)) return;
-  let hadHidden = false;
+
   const handledKeys = new Set<string>();
+  if (isReset) {
+    for (const panel of activePanels) {
+      const key = activePanelKeys.get(panel);
+      if (key) handledKeys.add(key);
+      try { panel.reset(); } catch { /* continue resetting other HUDs */ }
+    }
+    for (const storageKey of knownStorageKeys) {
+      if (handledKeys.has(storageKey)) continue;
+      removeSavedState(storageKey);
+    }
+    for (const hook of hotkeyHooks) {
+      try { hook.resetAll(); } catch { /* continue resetting other HUDs */ }
+    }
+    for (const handler of restoreHandlers) {
+      try { handler(); } catch { /* continue restoring other HUDs */ }
+    }
+    e.preventDefault();
+    return;
+  }
+
+  let anyVisible = false;
+  for (const panel of activePanels) {
+    if (!panel.isHidden()) {
+      anyVisible = true;
+      break;
+    }
+  }
+  if (!anyVisible) {
+    for (const hook of hotkeyHooks) {
+      try {
+        if (hook.isAnyVisible()) {
+          anyVisible = true;
+          break;
+        }
+      } catch { /* ignore faulty hook */ }
+    }
+  }
+  const targetHidden = anyVisible;
   for (const panel of activePanels) {
     const key = activePanelKeys.get(panel);
     if (key) handledKeys.add(key);
-    if (panel.isHidden()) {
-      hadHidden = true;
-      try { panel.setHidden(false); } catch { /* continue restoring other HUDs */ }
-    }
+    try { panel.setHidden(targetHidden); } catch { /* continue toggling other HUDs */ }
   }
   for (const storageKey of knownStorageKeys) {
     if (handledKeys.has(storageKey)) continue;
-    if (clearSavedHidden(storageKey)) {
-      hadHidden = true;
-    }
+    setSavedHidden(storageKey, targetHidden);
   }
-  for (const handler of restoreHandlers) {
-    try {
-      if (handler()) {
-        hadHidden = true;
-      }
-    } catch { /* continue restoring other HUDs */ }
+  for (const hook of hotkeyHooks) {
+    try { hook.setAllHidden(targetHidden); } catch { /* continue toggling other HUDs */ }
   }
-  if (hadHidden) {
-    e.preventDefault();
-  }
+  e.preventDefault();
 }
 
 function syncBackquoteListener(): void {
   if (typeof window === "undefined") return;
-  const shouldAttach = activePanels.size + restoreHandlers.size > 0;
-  if (shouldAttach && !backquoteListenerAttached) {
-    window.addEventListener("keydown", onBackquote);
-    backquoteListenerAttached = true;
-  } else if (!shouldAttach && backquoteListenerAttached) {
-    window.removeEventListener("keydown", onBackquote);
-    backquoteListenerAttached = false;
+  const shouldAttach = activePanels.size + restoreHandlers.size + hotkeyHooks.size > 0;
+  if (shouldAttach && !hotkeyListenerAttached) {
+    window.addEventListener("keydown", onKeyDown);
+    hotkeyListenerAttached = true;
+  } else if (!shouldAttach && hotkeyListenerAttached) {
+    window.removeEventListener("keydown", onKeyDown);
+    hotkeyListenerAttached = false;
   }
+}
+
+export function registerHudHotkeys(callbacks: HudHotkeyCallbacks): () => void {
+  hotkeyHooks.add(callbacks);
+  syncBackquoteListener();
+  return () => {
+    hotkeyHooks.delete(callbacks);
+    syncBackquoteListener();
+  };
 }
 
 export function registerBackquoteRestore(handler: () => boolean): () => void {
@@ -374,7 +434,7 @@ export function createFloatingHudPanel(opts: FloatingHudOptions): FloatingHudPan
   hideBtn.type = "button";
   hideBtn.className = "ai-xhud-btn";
   hideBtn.textContent = "숨기기";
-  hideBtn.title = "HUD 숨기기";
+  hideBtn.title = "HUD 숨기기 (\\: 전체 ON/OFF, `: 전체 초기화)";
 
   controls.append(pinBtn, minusBtn, scaleBtn, plusBtn, hideBtn);
   head.append(titleEl, controls);
@@ -556,6 +616,18 @@ export function createFloatingHudPanel(opts: FloatingHudOptions): FloatingHudPan
 
   applyState();
 
+  const reset = () => {
+    state.hidden = false;
+    state.left = undefined;
+    state.top = undefined;
+    state.scale = 1;
+    state.pinned = false;
+    state.hasSavedHidden = false;
+    removeSavedState(opts.storageKey);
+    applyState();
+    raise();
+  };
+
   const panel: FloatingHudPanel = {
     root,
     body,
@@ -563,6 +635,7 @@ export function createFloatingHudPanel(opts: FloatingHudOptions): FloatingHudPan
     isHidden: () => state.hidden,
     hasSavedHidden: () => state.hasSavedHidden,
     getScale: () => state.scale,
+    reset,
     dispose() {
       if (disposed) return;
       disposed = true;
