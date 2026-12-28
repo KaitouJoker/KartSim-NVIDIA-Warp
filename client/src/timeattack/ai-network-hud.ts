@@ -1992,6 +1992,7 @@ class AINetworkHudController {
 }
 
 let activeController: AINetworkHudController | null = null;
+let activeOwner: AIRaceRequest | null = null;
 const restoreWrappedAI = new WeakSet<AIRaceRequest>();
 
 export function updateAINetworkHud(
@@ -2001,13 +2002,17 @@ export function updateAINetworkHud(
   effectiveNowMs: number,
 ): void {
   if (typeof document === "undefined") return;
-  if (!activeController) activeController = new AINetworkHudController();
+  if (!activeController || activeOwner !== ai) {
+    disposeAINetworkHud();
+    activeController = new AINetworkHudController();
+    activeOwner = ai;
+  }
   if (!restoreWrappedAI.has(ai)) {
     restoreWrappedAI.add(ai);
     const controller = activeController;
     const originalRestore = ai.restore.bind(ai);
     ai.restore = () => {
-      if (activeController === controller) disposeAINetworkHud();
+      if (activeController === controller && activeOwner === ai) disposeAINetworkHud();
       originalRestore();
     };
   }
@@ -2018,5 +2023,6 @@ export function disposeAINetworkHud(): void {
   if (activeController) {
     activeController.dispose();
     activeController = null;
+    activeOwner = null;
   }
 }

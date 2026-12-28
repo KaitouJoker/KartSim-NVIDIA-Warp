@@ -36,8 +36,19 @@ const SCALE_MIN = 0.6;
 const SCALE_MAX = 1.8;
 const SCALE_STEP = 0.1;
 
+const EXTRA_HUD_STORAGE_KEYS = [
+  "kart.aiLidarHud.v1",
+  "kart.aiCriticLongHud.v1",
+  "kart.aiCriticShortHud.v1",
+  "kart.aiCriticSummaryHud.v1",
+  "kart.aiActionHud.v1",
+  "kart.aiNetworkFlowHud.v1",
+] as const;
+
 let topZIndex = 42;
 const activePanels = new Set<FloatingHudPanel>();
+const activePanelKeys = new Map<FloatingHudPanel, string>();
+const knownStorageKeys = new Set<string>(EXTRA_HUD_STORAGE_KEYS);
 const restoreHandlers = new Set<() => boolean>();
 let backquoteListenerAttached = false;
 
@@ -57,21 +68,46 @@ function isEditableTarget(target: EventTarget | null): boolean {
   return false;
 }
 
+function clearSavedHidden(storageKey: string): boolean {
+  try {
+    const raw = localStorage.getItem(storageKey);
+    if (!raw) return false;
+    const parsed = JSON.parse(raw) as StoredHudState | null;
+    if (!parsed || typeof parsed !== "object" || parsed.hidden !== true) return false;
+    delete parsed.hidden;
+    localStorage.setItem(storageKey, JSON.stringify(parsed));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function onBackquote(e: KeyboardEvent): void {
   if (e.repeat || e.ctrlKey || e.altKey || e.metaKey) return;
   if (e.code !== "Backquote" && e.key !== "`") return;
   if (isEditableTarget(e.target)) return;
   let hadHidden = false;
+  const handledKeys = new Set<string>();
   for (const panel of activePanels) {
+    const key = activePanelKeys.get(panel);
+    if (key) handledKeys.add(key);
     if (panel.isHidden()) {
       hadHidden = true;
-      panel.setHidden(false);
+      try { panel.setHidden(false); } catch { /* continue restoring other HUDs */ }
+    }
+  }
+  for (const storageKey of knownStorageKeys) {
+    if (handledKeys.has(storageKey)) continue;
+    if (clearSavedHidden(storageKey)) {
+      hadHidden = true;
     }
   }
   for (const handler of restoreHandlers) {
-    if (handler()) {
-      hadHidden = true;
-    }
+    try {
+      if (handler()) {
+        hadHidden = true;
+      }
+    } catch { /* continue restoring other HUDs */ }
   }
   if (hadHidden) {
     e.preventDefault();
@@ -99,13 +135,16 @@ export function registerBackquoteRestore(handler: () => boolean): () => void {
   };
 }
 
-function registerActivePanel(panel: FloatingHudPanel): void {
+function registerActivePanel(panel: FloatingHudPanel, storageKey: string): void {
   activePanels.add(panel);
+  activePanelKeys.set(panel, storageKey);
+  knownStorageKeys.add(storageKey);
   syncBackquoteListener();
 }
 
 function unregisterActivePanel(panel: FloatingHudPanel): void {
   activePanels.delete(panel);
+  activePanelKeys.delete(panel);
   syncBackquoteListener();
 }
 
@@ -532,6 +571,6 @@ export function createFloatingHudPanel(opts: FloatingHudOptions): FloatingHudPan
       root.remove();
     },
   };
-  registerActivePanel(panel);
+  registerActivePanel(panel, opts.storageKey);
   return panel;
 }

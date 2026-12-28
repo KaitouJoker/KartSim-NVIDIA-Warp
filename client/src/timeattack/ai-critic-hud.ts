@@ -1546,6 +1546,7 @@ class AICriticHudController {
 }
 
 let activeController: AICriticHudController | null = null;
+let activeOwner: AIRaceRequest | null = null;
 const restoreWrappedAI = new WeakSet<AIRaceRequest>();
 
 export function updateAICriticHud(
@@ -1555,13 +1556,17 @@ export function updateAICriticHud(
   effectiveNowMs: number,
 ): void {
   if (typeof document === "undefined") return;
-  if (!activeController) activeController = new AICriticHudController();
+  if (!activeController || activeOwner !== ai) {
+    disposeAICriticHud();
+    activeController = new AICriticHudController();
+    activeOwner = ai;
+  }
   if (!restoreWrappedAI.has(ai)) {
     restoreWrappedAI.add(ai);
     const controller = activeController;
     const originalRestore = ai.restore.bind(ai);
     ai.restore = () => {
-      if (activeController === controller) disposeAICriticHud();
+      if (activeController === controller && activeOwner === ai) disposeAICriticHud();
       originalRestore();
     };
   }
@@ -1572,5 +1577,6 @@ export function disposeAICriticHud(): void {
   if (activeController) {
     activeController.dispose();
     activeController = null;
+    activeOwner = null;
   }
 }
