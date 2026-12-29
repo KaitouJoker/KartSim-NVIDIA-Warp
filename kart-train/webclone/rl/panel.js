@@ -1620,10 +1620,27 @@ const CUSTOM_PRESET_PHASES = new Set(["stage1", "stage2", "stage3", "stage4", "m
 
 function ensureCustomPresetState() {
   if (!Array.isArray(S.customPresets)) S.customPresets = [];
+  if (!Array.isArray(S.customPresetErrors)) S.customPresetErrors = [];
+  if (typeof S.customPresetDir !== "string") S.customPresetDir = "";
   if (typeof S.customPresetId !== "string") S.customPresetId = "";
   if (typeof S.customPresetsLoaded !== "boolean") S.customPresetsLoaded = false;
   if (typeof S.customPresetsLoading !== "boolean") S.customPresetsLoading = false;
   if (typeof S.customPresetsBusy !== "boolean") S.customPresetsBusy = false;
+  if (typeof S.customPresetErrorSig !== "string") S.customPresetErrorSig = "";
+}
+
+function syncCustomPresetMeta(body, { alwaysNotifyErrors = false } = {}) {
+  ensureCustomPresetState();
+  S.customPresetErrors = Array.isArray(body?.errors) ? body.errors : [];
+  if (typeof body?.dir === "string") S.customPresetDir = body.dir;
+  const errSig = S.customPresetErrors.map(e => `${e?.file || ""}:${e?.error || ""}`).join("|");
+  const shouldNotify = S.customPresetErrors.length > 0 && (alwaysNotifyErrors || errSig !== S.customPresetErrorSig);
+  S.customPresetErrorSig = errSig;
+  if (shouldNotify) {
+    const summary = S.customPresetErrors.map(e => `${e?.file || "파일"}: ${e?.error || "형식 오류"}`).join(" / ");
+    note(false, `프리셋 .jsonc 로드 오류 (${S.customPresetErrors.length}개): ${summary}`);
+  }
+  return shouldNotify;
 }
 
 function selectedCustomPreset() {
@@ -1635,17 +1652,23 @@ async function loadCustomPresets(force = false) {
   ensureCustomPresetState();
   if (S.customPresetsLoading || (!force && S.customPresetsLoaded)) return;
   S.customPresetsLoading = true;
+  let shouldRender = false;
   try {
     const body = await get("/api/custom-presets");
     S.customPresets = Array.isArray(body?.presets) ? body.presets : [];
     if (S.customPresetId && !S.customPresets.some(p => p.id === S.customPresetId)) S.customPresetId = "";
     S.customPresetsLoaded = true;
-    if (isTaskSetupView() && S.d && $("#custom")) renderCustom();
+    const notifiedError = syncCustomPresetMeta(body, { alwaysNotifyErrors: force });
+    if (force && !notifiedError) {
+      note(true, `프리셋 ${S.customPresets.length}개를 다시 불러왔습니다.`);
+    }
+    shouldRender = true;
   } catch (error) {
     S.customPresetsLoaded = true;
     if (force) note(false, `프리셋 목록 불러오기 실패: ${error.message || error}`);
   } finally {
     S.customPresetsLoading = false;
+    if (shouldRender && isTaskSetupView() && S.d && $("#custom")) renderCustom();
   }
 }
 
@@ -1654,21 +1677,28 @@ function customPresetBarHtml() {
   const builtins = S.customPresets.filter(p => p && p.builtin);
   const users = S.customPresets.filter(p => p && !p.builtin);
   const sel = selectedCustomPreset();
-  const optHtml = p => `<option value="${esc(p.id)}"${p.id === S.customPresetId ? " selected" : ""}>${esc(p.name)}</option>`;
+  const dirLabel = S.customPresetDir || "kart-train/presets/*.jsonc";
+  const selectTitle = sel?.file ? `${dirLabel} · ${sel.file}` : dirLabel;
+  const optHtml = p => `<option value="${esc(p.id)}"${p.file ? ` title="${esc(p.file)}"` : ""}${p.id === S.customPresetId ? " selected" : ""}>${esc(p.name)}</option>`;
   const disabledAttr = !sel || S.customPresetsBusy ? " disabled" : "";
   const busyAttr = S.customPresetsBusy ? " disabled" : "";
+  const refreshDisabledAttr = S.customPresetsBusy || S.customPresetsLoading ? " disabled" : "";
+  const errorLine = S.customPresetErrors.length
+    ? `<p class="warnText customPresetErrors" role="status" style="margin:-4px 0 8px;font-size:12px;opacity:.9">프리셋 로드 오류 (${S.customPresetErrors.length}개): ${S.customPresetErrors.map(e => `${esc(e?.file || "파일")} (${esc(e?.error || "오류")})`).join(" · ")}</p>`
+    : "";
   return `<div class="row customPresetBar" style="margin:6px 0 8px;gap:6px">
-      <select id="customPresetSelect" aria-label="훈련 프리셋 선택" style="min-width:220px;max-width:100%;flex:1 1 260px"${busyAttr}>
+      <select id="customPresetSelect" aria-label="훈련 프리셋 선택" title="${esc(selectTitle)}" style="min-width:220px;max-width:100%;flex:1 1 260px"${busyAttr}>
         <option value=""${!S.customPresetId ? " selected" : ""}>${S.customPresetsLoading ? "프리셋 불러오는 중…" : "프리셋 선택…"}</option>
         ${builtins.length ? `<optgroup label="기본 프리셋 (Advanced Guide)">${builtins.map(optHtml).join("")}</optgroup>` : ""}
         ${users.length ? `<optgroup label="사용자 저장 프리셋">${users.map(optHtml).join("")}</optgroup>` : ""}
       </select>
       <button type="button" class="small" data-act="custom-preset-load"${disabledAttr}>불러오기</button>
+      <button type="button" class="small" data-act="custom-preset-refresh" aria-label="프리셋 다시 읽기" title="프리셋 디렉토리(.jsonc) 다시 읽기"${refreshDisabledAttr}>${S.customPresetsLoading ? "…" : "↻ 새로고침"}</button>
       <button type="button" class="small" data-act="custom-preset-save"${busyAttr}>현재 설정 저장</button>
       <button type="button" class="small" data-act="custom-preset-delete"${disabledAttr}>삭제</button>
       <button type="button" class="small" data-act="custom-preset-restore"${busyAttr}>기본 복원</button>
       <button type="button" class="small" data-act="custom-preset-chain-open"${busyAttr}>체인 일괄 등록</button>
-    </div>`;
+    </div>${errorLine}`;
 }
 
 function collectCustomPreset(name) {
@@ -1796,6 +1826,7 @@ async function saveCustomPresetAction() {
     if (Array.isArray(res?.presets)) S.customPresets = res.presets;
     if (res?.savedId) S.customPresetId = res.savedId;
     S.customPresetsLoaded = true;
+    syncCustomPresetMeta(res);
     note(true, res?.text || `프리셋 저장 완료: ${name}`);
   } catch (error) {
     note(false, `프리셋 저장 실패: ${error.message || error}`);
@@ -1816,6 +1847,7 @@ async function deleteCustomPresetAction() {
     if (Array.isArray(res?.presets)) S.customPresets = res.presets;
     if (!S.customPresets.some(p => p.id === S.customPresetId)) S.customPresetId = "";
     S.customPresetsLoaded = true;
+    syncCustomPresetMeta(res);
     note(true, res?.text || `프리셋 삭제 완료: ${sel.name}`);
   } catch (error) {
     note(false, `프리셋 삭제 실패: ${error.message || error}`);
@@ -1834,6 +1866,7 @@ async function restoreBuiltinCustomPresetsAction() {
     if (Array.isArray(res?.presets)) S.customPresets = res.presets;
     if (S.customPresetId && !S.customPresets.some(p => p.id === S.customPresetId)) S.customPresetId = "";
     S.customPresetsLoaded = true;
+    syncCustomPresetMeta(res);
     note(true, res?.text || "기본 프리셋을 복원했습니다.");
   } catch (error) {
     note(false, `기본 프리셋 복원 실패: ${error.message || error}`);
@@ -4160,6 +4193,7 @@ document.addEventListener("click", event => {
       "borrow-refresh": () => refreshTrainingLists(),
       "custom-reset": () => { localStorage.removeItem("panel.fastLidar"); localStorage.removeItem("panel.popartSigma"); localStorage.removeItem("panel.popartReset"); S.custom = { ...freshCustom(), machine: S.custom.machine, phase: "stage1", ratioDivisor: null, phaseInitialized: false }; if (typeof renderTaskPickers === "function") renderTaskPickers(); renderCustom(); },
       "custom-preset-load": () => { const sel = selectedCustomPreset(); if (sel) applyCustomPreset(sel); },
+      "custom-preset-refresh": () => loadCustomPresets(true),
       "custom-preset-save": () => saveCustomPresetAction(),
       "custom-preset-delete": () => deleteCustomPresetAction(),
       "custom-preset-restore": () => restoreBuiltinCustomPresetsAction(),

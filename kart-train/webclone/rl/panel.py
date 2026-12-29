@@ -2203,9 +2203,11 @@ def save_panel_settings(payload: dict) -> dict:
     return current
 
 
-CUSTOM_PRESETS_PATH = config.LOCAL / "custom-presets.json"
+CUSTOM_PRESETS_DIR = config.ROOT / "presets"
+LEGACY_CUSTOM_PRESETS_PATH = config.LOCAL / "custom-presets.json"
 CUSTOM_PRESETS_LOCK = threading.Lock()
 CUSTOM_PRESET_MAX_NAME = 64
+CUSTOM_PRESET_SAFE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 CUSTOM_PRESET_EXCLUDED_KEYS = frozenset({
     "track", "kart", "build", "pet", "singleArch", "start", "machine",
     "ksvRef", "mode", "speedVersion", "speedTier", "freq", "repeat",
@@ -2400,6 +2402,8 @@ BUILTIN_CUSTOM_PRESETS = (
     },
 )
 BUILTIN_CUSTOM_PRESET_IDS = frozenset(preset["id"] for preset in BUILTIN_CUSTOM_PRESETS)
+BUILTIN_CUSTOM_PRESET_ORDER = {preset["id"]: idx for idx, preset in enumerate(BUILTIN_CUSTOM_PRESETS)}
+SWITCH_NAMES = {flag: label for flag, label, *_ in newmap.SWITCHES}
 
 
 def _clone_custom_preset(preset: dict) -> dict:
@@ -2414,26 +2418,281 @@ def _builtin_custom_presets() -> list:
     return [_clone_custom_preset(preset) for preset in BUILTIN_CUSTOM_PRESETS]
 
 
-def _write_custom_presets_unlocked(presets: list) -> None:
-    CUSTOM_PRESETS_PATH.parent.mkdir(parents=True, exist_ok=True)
-    tmp = CUSTOM_PRESETS_PATH.with_name(f"{CUSTOM_PRESETS_PATH.name}.{os.getpid()}.{time.time_ns()}.tmp")
-    tmp.write_text(json.dumps({"version": 1, "presets": presets}, ensure_ascii=False, indent=2), encoding="utf-8")
-    tmp.replace(CUSTOM_PRESETS_PATH)
+def _strip_jsonc(text: str) -> str:
+    """Strip // line comments, /* */ block comments, and trailing commas outside JSON strings."""
+    if text.startswith("\ufeff"):
+        text = text[1:]
+    n = len(text)
+    out = []
+    i = 0
+    in_string = False
+    escaped = False
+    while i < n:
+        ch = text[i]
+        if in_string:
+            out.append(ch)
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_string = False
+            i += 1
+            continue
+        if ch == '"':
+            in_string = True
+            out.append(ch)
+            i += 1
+            continue
+        if ch == "/" and i + 1 < n:
+            nxt = text[i + 1]
+            if nxt == "/":
+                i += 2
+                while i < n and text[i] != "\n":
+                    i += 1
+                continue
+            if nxt == "*":
+                i += 2
+                closed = False
+                while i < n:
+                    if text[i] == "*" and i + 1 < n and text[i + 1] == "/":
+                        i += 2
+                        closed = True
+                        break
+                    if text[i] == "\n":
+                        out.append("\n")
+                    i += 1
+                if not closed:
+                    raise ValueError("닫히지 않은 블록 주석(/* ... */)이 있습니다.")
+                continue
+        out.append(ch)
+        i += 1
+
+    no_comments = "".join(out)
+    m = len(no_comments)
+    cleaned = []
+    j = 0
+    in_string = False
+    escaped = False
+    while j < m:
+        ch = no_comments[j]
+        if in_string:
+            cleaned.append(ch)
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_string = False
+            j += 1
+            continue
+        if ch == '"':
+            in_string = True
+            cleaned.append(ch)
+            j += 1
+            continue
+        if ch == ",":
+            k = j + 1
+            while k < m and no_comments[k] in " \t\r\n":
+                k += 1
+            if k < m and no_comments[k] in "}]":
+                j += 1
+                continue
+        cleaned.append(ch)
+        j += 1
+    return "".join(cleaned)
 
 
-def _read_custom_presets_unlocked() -> list:
-    if not CUSTOM_PRESETS_PATH.exists():
-        presets = _builtin_custom_presets()
-        _write_custom_presets_unlocked(presets)
-        return presets
+def _parse_jsonc(text: str):
+    stripped = _strip_jsonc(text)
     try:
-        data = json.loads(CUSTOM_PRESETS_PATH.read_text("utf-8"))
-        items = data.get("presets") if isinstance(data, dict) else (data if isinstance(data, list) else None)
-        if isinstance(items, list):
-            return [_clone_custom_preset(item) for item in items if isinstance(item, dict) and item.get("id") and item.get("name")]
+        return json.loads(stripped)
+    except json.JSONDecodeError as err:
+        raise ValueError(f"JSONC 문법 오류 (줄 {err.lineno}, 열 {err.colno}): {err.msg}") from None
+
+
+def _json_scalar(value) -> str:
+    return json.dumps(value, ensure_ascii=False)
+
+
+def _format_preset_map_block(key: str, comment: str, mapping: dict, labels: dict) -> list:
+    if not mapping:
+        return [f"  // {comment}", f'  "{key}": {{}},']
+    lines = [f"  // {comment}", f'  "{key}": {{']
+    items = list(mapping.items())
+    for idx, (flag, val) in enumerate(items):
+        comma = "," if idx < len(items) - 1 else ""
+        label = labels.get(flag, "")
+        note = f" // {label}" if label else ""
+        lines.append(f'    {_json_scalar(flag)}: {_json_scalar(val)}{comma}{note}')
+    lines.append("  },")
+    return lines
+
+
+def _format_preset_jsonc(preset: dict) -> str:
+    lines = [
+        "// 훈련 프리셋 설정 파일 (.jsonc) — 직접 편집하고 저장하면 패널에 즉시 반영됩니다.",
+        "// 제외 항목(프리셋에 저장되지 않음): 맵·차량·튜닝·펫·백본·조작 빈도·시작 모델·구간·KSV·시드",
+        "{",
+        "  // 프리셋 고유 ID (영문·숫자·._-, 파일명과 맞추는 것을 권장)",
+        f'  "id": {_json_scalar(preset.get("id", ""))},',
+        "  // 패널 목록에 표시되는 프리셋 이름 (1~64자)",
+        f'  "name": {_json_scalar(preset.get("name", ""))},',
+        "  // 기본 제공 가이드 프리셋 여부 (true: 복원 시 기본값으로 재작성됨)",
+        f'  "builtin": {_json_scalar(bool(preset.get("builtin", False)))},',
+        "  // 학습 시간 (0.05~24, 단위: 시간)",
+        f'  "hours": {_json_scalar(preset.get("hours", 1))},',
+        "  // 작업 이름 메모 (영문 시작 영문·숫자 최대 16자, 빈 문자열 허용)",
+        f'  "tag": {_json_scalar(preset.get("tag", ""))},',
+        "  // 훈련 단계 (stage1 | stage2 | stage3 | stage4 | manual)",
+        f'  "phase": {_json_scalar(preset.get("phase", "manual"))},',
+        "  // 미니배치 비율 분모 (4 | 8 | 16 | 32 | 64 | null=자동)",
+        f'  "ratioDivisor": {_json_scalar(preset.get("ratioDivisor"))},',
+        "  // PopArt 정규화 sigma (3~7)",
+        f'  "popartSigma": {_json_scalar(preset.get("popartSigma", 6))},',
+        "  // PopArt 초기화 방식 (auto | stats | full | keep)",
+        f'  "popartReset": {_json_scalar(preset.get("popartReset", "auto"))},',
+        "  // HL-Gauss 분포 간격 (0.01~100 | null=자동)",
+        f'  "hlGaussStep": {_json_scalar(preset.get("hlGaussStep"))},',
+        "  // 크리틱 손실 방식 (mse | hl_gauss | hl_gauss_popart | null=기본)",
+        f'  "criticLoss": {_json_scalar(preset.get("criticLoss"))},',
+        "  // 키 입력 쿨다운 (auto | 0 | 5 | 10 | null=기본)",
+        f'  "minRepress": {_json_scalar(preset.get("minRepress"))},',
+    ]
+    lines.extend(_format_preset_map_block("values", "세부 수치 설정", preset.get("values") or {}, KNOB_NAMES))
+    switch_lines = _format_preset_map_block("switches", "스위치 on/off 설정", preset.get("switches") or {}, SWITCH_NAMES)
+    switch_lines[-1] = switch_lines[-1].rstrip(",")
+    lines.extend(switch_lines)
+    lines.append("}")
+    return "\n".join(lines) + "\n"
+
+
+def _safe_preset_path(filename: str) -> Path:
+    if (
+        not isinstance(filename, str)
+        or not filename
+        or "/" in filename
+        or "\\" in filename
+        or ".." in filename
+        or "\x00" in filename
+        or any(ord(ch) < 32 or ord(ch) == 127 for ch in filename)
+    ):
+        raise ValueError("프리셋 파일 이름이 올바르지 않습니다.")
+    if not filename.endswith(".jsonc") or Path(filename).name != filename:
+        raise ValueError("프리셋 파일 이름은 .jsonc 확장자여야 합니다.")
+    stem = filename[:-6]
+    if not stem or stem in (".", ".."):
+        raise ValueError("프리셋 파일 이름이 올바르지 않습니다.")
+    base = CUSTOM_PRESETS_DIR.resolve()
+    candidate = (CUSTOM_PRESETS_DIR / filename).resolve()
+    if not candidate.is_relative_to(base) or candidate.parent != base:
+        raise ValueError("프리셋 파일 경로가 허용된 디렉터리를 벗어났습니다.")
+    return candidate
+
+
+def _write_preset_file_unlocked(path: Path, preset: dict) -> None:
+    CUSTOM_PRESETS_DIR.mkdir(parents=True, exist_ok=True)
+    target = _safe_preset_path(path.name)
+    tmp = target.with_name(f".{target.name}.{os.getpid()}.{time.time_ns()}.tmp")
+    try:
+        tmp.write_text(_format_preset_jsonc(preset), encoding="utf-8")
+        tmp.replace(target)
+    except Exception:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+
+
+def _migrate_legacy_presets_unlocked(used_ids: set) -> None:
+    if not LEGACY_CUSTOM_PRESETS_PATH.is_file():
+        return
+    try:
+        data = json.loads(LEGACY_CUSTOM_PRESETS_PATH.read_text("utf-8-sig"))
     except (OSError, ValueError, TypeError):
-        pass
-    return _builtin_custom_presets()
+        return
+    items = data.get("presets") if isinstance(data, dict) else (data if isinstance(data, list) else None)
+    if not isinstance(items, list):
+        return
+    for item in items:
+        if not isinstance(item, dict) or item.get("builtin"):
+            continue
+        try:
+            preset = _validate_custom_preset(item, preserve_builtin=False)
+        except ValueError:
+            continue
+        preset_id = preset["id"]
+        if (
+            not preset_id
+            or not CUSTOM_PRESET_SAFE_ID.fullmatch(preset_id)
+            or ".." in preset_id
+            or preset_id in used_ids
+        ):
+            preset_id = _new_custom_preset_id(preset["name"], used_ids)
+        preset["id"] = preset_id
+        preset["builtin"] = False
+        used_ids.add(preset_id)
+        _write_preset_file_unlocked(CUSTOM_PRESETS_DIR / f"{preset_id}.jsonc", preset)
+
+
+def _ensure_custom_presets_dir_unlocked() -> None:
+    needs_seed = False
+    if not CUSTOM_PRESETS_DIR.exists():
+        needs_seed = True
+    elif CUSTOM_PRESETS_DIR.is_dir():
+        try:
+            needs_seed = not any(CUSTOM_PRESETS_DIR.iterdir())
+        except OSError:
+            needs_seed = False
+    if not needs_seed:
+        return
+    CUSTOM_PRESETS_DIR.mkdir(parents=True, exist_ok=True)
+    used_ids = set()
+    for preset in _builtin_custom_presets():
+        used_ids.add(preset["id"])
+        _write_preset_file_unlocked(CUSTOM_PRESETS_DIR / f"{preset['id']}.jsonc", preset)
+    _migrate_legacy_presets_unlocked(used_ids)
+
+
+def _preset_sort_key(preset: dict):
+    if preset.get("builtin"):
+        order = BUILTIN_CUSTOM_PRESET_ORDER.get(preset.get("id"), len(BUILTIN_CUSTOM_PRESET_ORDER))
+        return (0, order, str(preset.get("id") or ""), str(preset.get("name") or "").lower(), str(preset.get("file") or "").lower())
+    return (1, 0, str(preset.get("name") or "").lower(), str(preset.get("file") or "").lower(), str(preset.get("id") or ""))
+
+
+def _scan_custom_presets_unlocked() -> dict:
+    _ensure_custom_presets_dir_unlocked()
+    base = CUSTOM_PRESETS_DIR.resolve()
+    presets = []
+    errors = []
+    seen_ids = set()
+    for path in sorted(CUSTOM_PRESETS_DIR.glob("*.jsonc")):
+        try:
+            resolved = path.resolve()
+            if not resolved.is_relative_to(base) or resolved.parent != base:
+                errors.append({"file": path.name, "error": "허용된 프리셋 디렉터리 외부의 파일입니다."})
+                continue
+            if not resolved.is_file():
+                continue
+            raw_text = resolved.read_text("utf-8-sig")
+            doc = _parse_jsonc(raw_text)
+            preset = _validate_custom_preset(doc, default_id=path.stem, preserve_builtin=True)
+            if preset["id"] in seen_ids:
+                errors.append({"file": path.name, "error": f"중복된 프리셋 ID입니다: {preset['id']}"})
+                continue
+            seen_ids.add(preset["id"])
+            preset["file"] = path.name
+            presets.append(preset)
+        except (OSError, UnicodeError, ValueError, TypeError) as err:
+            errors.append({"file": path.name, "error": str(err)})
+    presets.sort(key=_preset_sort_key)
+    return {
+        "presets": presets,
+        "errors": errors,
+        "dir": str(CUSTOM_PRESETS_DIR),
+    }
 
 
 def _parse_preset_number(raw, label: str, low: float, high: float, *, as_int: bool = False):
@@ -2456,7 +2715,7 @@ def _parse_preset_number(raw, label: str, low: float, high: float, *, as_int: bo
     return num
 
 
-def _validate_custom_preset(raw: dict) -> dict:
+def _validate_custom_preset(raw: dict, *, default_id: str | None = None, preserve_builtin: bool = False, strict_id: bool = False) -> dict:
     if not isinstance(raw, dict):
         raise ValueError("프리셋 형식이 올바르지 않습니다.")
     raw_name = raw.get("name")
@@ -2474,8 +2733,25 @@ def _validate_custom_preset(raw: dict) -> dict:
         if not isinstance(raw_id, str):
             raise ValueError("프리셋 ID 형식이 올바르지 않습니다.")
         preset_id = raw_id.strip()
-        if len(preset_id) > 64 or any(ord(ch) < 32 or ord(ch) == 127 for ch in preset_id):
+    elif default_id is not None:
+        preset_id = str(default_id).strip()
+    if preset_id:
+        if (
+            len(preset_id) > 64
+            or "/" in preset_id
+            or "\\" in preset_id
+            or ".." in preset_id
+            or any(ord(ch) < 32 or ord(ch) == 127 for ch in preset_id)
+        ):
             raise ValueError("프리셋 ID 형식이 올바르지 않습니다.")
+        if strict_id and not CUSTOM_PRESET_SAFE_ID.fullmatch(preset_id):
+            raise ValueError("프리셋 ID는 영문·숫자로 시작하는 영문·숫자·._-만 사용할 수 있습니다.")
+
+    builtin = False
+    if preserve_builtin and "builtin" in raw and raw["builtin"] is not None:
+        if not isinstance(raw["builtin"], bool):
+            raise ValueError("builtin 값은 불리언이어야 합니다.")
+        builtin = raw["builtin"]
 
     raw_hours = raw.get("hours")
     hours = 1 if raw_hours is None else _parse_preset_number(raw_hours, "학습 시간", 0.05, 24)
@@ -2565,7 +2841,7 @@ def _validate_custom_preset(raw: dict) -> dict:
     return {
         "id": preset_id,
         "name": name,
-        "builtin": False,
+        "builtin": builtin,
         "hours": hours,
         "tag": tag,
         "phase": phase,
@@ -2589,9 +2865,13 @@ def _new_custom_preset_id(name: str, existing_ids: set) -> str:
             return candidate
 
 
-def load_custom_presets() -> list:
+def load_custom_presets_with_errors() -> dict:
     with CUSTOM_PRESETS_LOCK:
-        return _read_custom_presets_unlocked()
+        return _scan_custom_presets_unlocked()
+
+
+def load_custom_presets() -> list:
+    return load_custom_presets_with_errors()["presets"]
 
 
 def handle_custom_presets(payload: dict) -> dict:
@@ -2599,24 +2879,32 @@ def handle_custom_presets(payload: dict) -> dict:
         raise ValueError("프리셋 요청 형식이 올바르지 않습니다.")
     action = str(payload.get("action") or "").strip()
     if action == "save":
-        preset = _validate_custom_preset(payload.get("preset"))
+        preset = _validate_custom_preset(payload.get("preset"), preserve_builtin=False, strict_id=True)
         with CUSTOM_PRESETS_LOCK:
-            presets = _read_custom_presets_unlocked()
-            existing_idx = None
+            scanned = _scan_custom_presets_unlocked()
+            presets = scanned["presets"]
+            existing = None
             if preset["id"]:
-                existing_idx = next((idx for idx, item in enumerate(presets) if item.get("id") == preset["id"]), None)
-            if existing_idx is None:
-                existing_idx = next((idx for idx, item in enumerate(presets) if item.get("name") == preset["name"]), None)
-            if existing_idx is not None:
-                preset["id"] = presets[existing_idx]["id"]
-                presets[existing_idx] = preset
+                existing = next((item for item in presets if item.get("id") == preset["id"]), None)
+            if existing is None:
+                existing = next((item for item in presets if item.get("name") == preset["name"]), None)
+            if existing is not None:
+                preset["id"] = existing["id"]
+                target_path = _safe_preset_path(existing["file"])
             else:
-                preset["id"] = _new_custom_preset_id(preset["name"], {item.get("id") for item in presets})
-                presets.append(preset)
-            _write_custom_presets_unlocked(presets)
+                existing_ids = {item.get("id") for item in presets}
+                for path in CUSTOM_PRESETS_DIR.glob("*.jsonc"):
+                    existing_ids.add(path.stem)
+                preset["id"] = _new_custom_preset_id(preset["name"], existing_ids)
+                target_path = _safe_preset_path(f"{preset['id']}.jsonc")
+            preset["builtin"] = False
+            _write_preset_file_unlocked(target_path, preset)
+            refreshed = _scan_custom_presets_unlocked()
             return {
                 "ok": True,
-                "presets": [_clone_custom_preset(item) for item in presets],
+                "presets": refreshed["presets"],
+                "errors": refreshed["errors"],
+                "dir": refreshed["dir"],
                 "savedId": preset["id"],
                 "text": f"프리셋 '{preset['name']}'을(를) 저장했습니다.",
             }
@@ -2625,27 +2913,48 @@ def handle_custom_presets(payload: dict) -> dict:
         if not isinstance(preset_id, str) or not preset_id.strip():
             raise ValueError("삭제할 프리셋 ID를 지정해 주세요.")
         preset_id = preset_id.strip()
+        if (
+            "/" in preset_id
+            or "\\" in preset_id
+            or ".." in preset_id
+            or "\x00" in preset_id
+            or any(ord(ch) < 32 or ord(ch) == 127 for ch in preset_id)
+        ):
+            raise ValueError("프리셋 ID 형식이 올바르지 않습니다.")
         with CUSTOM_PRESETS_LOCK:
-            presets = _read_custom_presets_unlocked()
-            idx = next((i for i, item in enumerate(presets) if item.get("id") == preset_id), None)
-            if idx is None:
-                raise ValueError("삭제할 프리셋을 찾을 수 없습니다.")
-            removed = presets.pop(idx)
-            _write_custom_presets_unlocked(presets)
+            scanned = _scan_custom_presets_unlocked()
+            target = next((item for item in scanned["presets"] if item.get("id") == preset_id), None)
+            if target is not None:
+                target_path = _safe_preset_path(target["file"])
+                removed_name = target.get("name") or preset_id
+            else:
+                if not CUSTOM_PRESET_SAFE_ID.fullmatch(preset_id):
+                    raise ValueError("프리셋 ID 형식이 올바르지 않습니다.")
+                candidate = _safe_preset_path(f"{preset_id}.jsonc")
+                if not candidate.is_file():
+                    raise ValueError("삭제할 프리셋을 찾을 수 없습니다.")
+                target_path = candidate
+                removed_name = preset_id
+            target_path.unlink(missing_ok=True)
+            refreshed = _scan_custom_presets_unlocked()
             return {
                 "ok": True,
-                "presets": [_clone_custom_preset(item) for item in presets],
-                "text": f"프리셋 '{removed.get('name') or preset_id}'을(를) 삭제했습니다.",
+                "presets": refreshed["presets"],
+                "errors": refreshed["errors"],
+                "dir": refreshed["dir"],
+                "text": f"프리셋 '{removed_name}'을(를) 삭제했습니다.",
             }
     if action == "restore-builtins":
         with CUSTOM_PRESETS_LOCK:
-            presets = _read_custom_presets_unlocked()
-            user_presets = [item for item in presets if item.get("id") not in BUILTIN_CUSTOM_PRESET_IDS]
-            merged = _builtin_custom_presets() + user_presets
-            _write_custom_presets_unlocked(merged)
+            CUSTOM_PRESETS_DIR.mkdir(parents=True, exist_ok=True)
+            for preset in _builtin_custom_presets():
+                _write_preset_file_unlocked(CUSTOM_PRESETS_DIR / f"{preset['id']}.jsonc", preset)
+            refreshed = _scan_custom_presets_unlocked()
             return {
                 "ok": True,
-                "presets": [_clone_custom_preset(item) for item in merged],
+                "presets": refreshed["presets"],
+                "errors": refreshed["errors"],
+                "dir": refreshed["dir"],
                 "text": "기본 가이드 프리셋 6개를 복원했습니다.",
             }
     raise ValueError("알 수 없는 프리셋 작업입니다.")
@@ -5759,7 +6068,7 @@ class Handler(BaseHTTPRequestHandler):
             elif url.path == "/api/panel-settings":
                 self.reply(200, {"settings": load_panel_settings()})
             elif url.path == "/api/custom-presets":
-                self.reply(200, {"presets": load_custom_presets()})
+                self.reply(200, load_custom_presets_with_errors())
             elif url.path == "/api/live-progress":
                 self.reply(200, live_progress_snapshot())
             elif url.path == "/api/updates":
