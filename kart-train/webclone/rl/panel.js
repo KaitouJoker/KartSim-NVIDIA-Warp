@@ -1615,7 +1615,7 @@ const CUSTOM_PRESET_EXCLUDED_VALUES = new Set([
   "--start-section", "--local-section-start", "--local-section-end", "--local-wall-penalty",
   "--ksv-time-reward", "--ksv-route-reward", "--seed",
 ]);
-const CUSTOM_PRESET_EXCLUDED_SWITCHES = new Set(["--equal-branch-progress"]);
+const CUSTOM_PRESET_EXCLUDED_SWITCHES = new Set(["--equal-branch-progress", "--fast-lidar"]);
 const CUSTOM_PRESET_PHASES = new Set(["stage1", "stage2", "stage3", "stage4", "manual"]);
 
 function ensureCustomPresetState() {
@@ -1739,45 +1739,64 @@ function collectCustomPreset(name) {
   };
 }
 
+function resolvePresetMinibatch(phase, ratioDivisor, precisionPref) {
+  const hasRatio = ratioDivisor != null && ratioDivisor !== "" && PHASE_BATCH_RATIOS.includes(Number(ratioDivisor));
+  const phaseId = typeof phase === "string" && CUSTOM_PRESET_PHASES.has(phase) ? phase : "stage1";
+  if (phaseId === "manual" && !hasRatio) return null;
+  const pref = precisionPref === "bf16" || precisionPref === "fp32" ? precisionPref : "auto";
+  const targetPhase = phaseId === "manual" ? "stage1" : phaseId;
+  const safeId = hasRatio ? targetPhase : pickAvailablePhaseId(targetPhase, pref);
+  const safeRatio = hasRatio ? pickAvailableRatio(safeId, pref, Number(ratioDivisor)) : null;
+  const resolved = resolveTrainPhase(safeId, pref, safeRatio);
+  return resolved && resolved.minibatch ? resolved.minibatch : null;
+}
+
 function applyCustomPreset(preset) {
   if (!preset || typeof preset !== "object") return false;
   const c = S.custom;
   if (!c.values || typeof c.values !== "object") c.values = {};
   if (!c.switches || typeof c.switches !== "object") c.switches = {};
-  if (preset.hours != null && Number.isFinite(Number(preset.hours))) c.hours = Number(preset.hours);
-  c.tag = typeof preset.tag === "string" && preset.tag.trim() ? preset.tag.trim() : "";
-  if (preset.phase && CUSTOM_PRESET_PHASES.has(preset.phase)) c.phase = preset.phase;
-  c.ratioDivisor = preset.ratioDivisor != null && preset.ratioDivisor !== "" && Number.isFinite(Number(preset.ratioDivisor))
-    ? Number(preset.ratioDivisor)
-    : null;
-  if (preset.popartSigma != null && POPART_SIGMA_OPTIONS.includes(Number(preset.popartSigma))) {
+  const present = Array.isArray(preset.present) ? new Set(preset.present) : null;
+  const has = k => !present || present.has(k);
+  if (has("hours") && preset.hours != null && Number.isFinite(Number(preset.hours))) c.hours = Number(preset.hours);
+  if (has("tag")) c.tag = typeof preset.tag === "string" && preset.tag.trim() ? preset.tag.trim() : "";
+  if (has("phase") && preset.phase && CUSTOM_PRESET_PHASES.has(preset.phase)) c.phase = preset.phase;
+  if (has("ratioDivisor")) {
+    c.ratioDivisor = preset.ratioDivisor != null && preset.ratioDivisor !== "" && Number.isFinite(Number(preset.ratioDivisor))
+      ? Number(preset.ratioDivisor)
+      : null;
+  }
+  if (has("popartSigma") && preset.popartSigma != null && POPART_SIGMA_OPTIONS.includes(Number(preset.popartSigma))) {
     c.popartSigma = Number(preset.popartSigma);
     localStorage.setItem("panel.popartSigma", String(c.popartSigma));
   }
-  if (preset.popartReset != null && POPART_RESET_OPTIONS.some(opt => opt.value === String(preset.popartReset))) {
+  if (has("popartReset") && preset.popartReset != null && POPART_RESET_OPTIONS.some(opt => opt.value === String(preset.popartReset))) {
     c.popartReset = String(preset.popartReset);
     localStorage.setItem("panel.popartReset", c.popartReset);
   }
-  c.hlGaussStep = preset.hlGaussStep == null ? "" : String(preset.hlGaussStep);
-  const valueKeys = new Set([...Object.keys(c.values), ...(S.d?.knobs || []).map(k => k.name)]);
-  for (const k of valueKeys) {
-    if (!CUSTOM_PRESET_EXCLUDED_VALUES.has(k)) c.values[k] = "";
-  }
-  const switchKeys = new Set([...Object.keys(c.switches), ...(S.d?.switches || []).map(item => item.name)]);
-  for (const k of switchKeys) {
-    if (!CUSTOM_PRESET_EXCLUDED_SWITCHES.has(k)) c.switches[k] = false;
-  }
-  for (const [k, v] of Object.entries(preset.values || {})) {
+  if (has("hlGaussStep")) c.hlGaussStep = preset.hlGaussStep == null ? "" : String(preset.hlGaussStep);
+  const presetValues = preset.values && typeof preset.values === "object" ? preset.values : {};
+  for (const [k, v] of Object.entries(presetValues)) {
     if (CUSTOM_PRESET_EXCLUDED_VALUES.has(k)) continue;
     if (v == null || String(v).trim() === "") continue;
     c.values[k] = String(v);
   }
-  for (const [k, v] of Object.entries(preset.switches || {})) {
+  const presetSwitches = preset.switches && typeof preset.switches === "object" ? preset.switches : {};
+  for (const [k, v] of Object.entries(presetSwitches)) {
     if (CUSTOM_PRESET_EXCLUDED_SWITCHES.has(k)) continue;
     c.switches[k] = Boolean(v);
   }
+  const hasExplicitMinibatch = Object.prototype.hasOwnProperty.call(presetValues, "--minibatch")
+    && presetValues["--minibatch"] != null
+    && String(presetValues["--minibatch"]).trim() !== "";
+  if (!hasExplicitMinibatch && (has("phase") || has("ratioDivisor"))) {
+    const hasBf16 = Object.prototype.hasOwnProperty.call(presetSwitches, "--bf16");
+    const pref = (hasBf16 ? Boolean(presetSwitches["--bf16"]) : Boolean(c.switches["--bf16"])) ? "bf16" : "fp32";
+    const mb = resolvePresetMinibatch(c.phase, c.ratioDivisor, pref);
+    if (mb != null) c.values["--minibatch"] = String(mb);
+  }
   let taskDraftChanged = false;
-  if (preset.criticLoss != null && String(preset.criticLoss).trim() !== "") {
+  if (has("criticLoss") && preset.criticLoss != null && String(preset.criticLoss).trim() !== "") {
     const criticLoss = typeof normalizeTaskCriticLoss === "function"
       ? normalizeTaskCriticLoss(preset.criticLoss)
       : String(preset.criticLoss).trim();
@@ -1785,7 +1804,7 @@ function applyCustomPreset(preset) {
     S.taskDraft = { ...(S.taskDraft || {}), criticLoss };
     taskDraftChanged = true;
   }
-  if (preset.minRepress != null && String(preset.minRepress).trim() !== "") {
+  if (has("minRepress") && preset.minRepress != null && String(preset.minRepress).trim() !== "") {
     const minRepress = typeof normalizeTaskMinRepress === "function"
       ? normalizeTaskMinRepress(preset.minRepress)
       : String(preset.minRepress).trim();
@@ -1794,13 +1813,18 @@ function applyCustomPreset(preset) {
     taskDraftChanged = true;
   }
   c.phaseInitialized = true;
-  c.criticBinsDirty = false;
-  c.criticBinsFromCheckpoint = false;
-  c.criticBinsNotice = "";
+  const hasCriticBins = Object.prototype.hasOwnProperty.call(presetValues, "--critic-bins")
+    && presetValues["--critic-bins"] != null
+    && String(presetValues["--critic-bins"]).trim() !== "";
+  if (hasCriticBins) {
+    c.criticBinsDirty = false;
+    c.criticBinsFromCheckpoint = false;
+    c.criticBinsNotice = "";
+  }
   if (typeof preset.id === "string" && preset.id) S.customPresetId = preset.id;
   if (taskDraftChanged && typeof renderTaskPickers === "function") renderTaskPickers();
   renderCustom();
-  note(true, "프리셋 불러옴: " + preset.name + " (맵·차량·모델·조작 빈도 유지)");
+  note(true, "프리셋 불러옴: " + preset.name + " (미지정 항목 및 로컬 옵션 유지)");
   return true;
 }
 
@@ -1858,7 +1882,7 @@ async function deleteCustomPresetAction() {
 }
 
 async function restoreBuiltinCustomPresetsAction() {
-  if (!window.confirm("기본 프리셋(Advanced Guide 6종)을 복원할까요? 사용자 저장 프리셋은 유지됩니다.")) return;
+  if (!window.confirm("기본 프리셋(adv-guide-1~6.jsonc)을 기본값으로 덮어씁니다. 직접 수정한 기본 프리셋 내용은 사라지며, 사용자 .jsonc 파일은 유지됩니다. 복원할까요?")) return;
   S.customPresetsBusy = true;
   renderCustom();
   try {
@@ -2369,6 +2393,25 @@ function buildCustomPayload(overrideStart, overridePreset, track = S.track) {
     if (!isFinite(value) || value < knob.low || value > knob.high || (knob.integer && !Number.isInteger(value)))
       problems.push(`${knob.label} 항목은 ${knob.low}~${knob.high} 사이의 ${knob.integer ? "정수" : "숫자"}를 입력하세요`);
     else if (knob.name === "--seed" || value !== knobStandard(knob)) settings[knob.name] = value;
+  }
+  const mbKnob = d.knobs.find(k => k.name === "--minibatch");
+  if (mbKnob && settings["--minibatch"] == null && readKnobValue(mbKnob) == null) {
+    const presetPresent = usePreset && Array.isArray(overridePreset.present) ? new Set(overridePreset.present) : null;
+    const hasMbField = k => !presetPresent || presetPresent.has(k);
+    const shouldResolveMb = usePreset
+      ? (hasMbField("phase") || hasMbField("ratioDivisor"))
+      : (c.ratioDivisor != null || (c.phase && c.phase !== "manual"));
+    if (shouldResolveMb) {
+      const effPhase = usePreset && hasMbField("phase") ? overridePreset.phase : c.phase;
+      const effRatio = usePreset && hasMbField("ratioDivisor") ? overridePreset.ratioDivisor : c.ratioDivisor;
+      const effSwitches = usePreset ? (overridePreset.switches || {}) : (c.switches || {});
+      const hasBf16 = Object.prototype.hasOwnProperty.call(effSwitches, "--bf16");
+      const effPref = (hasBf16 ? Boolean(effSwitches["--bf16"]) : Boolean(c.switches?.["--bf16"])) ? "bf16" : "fp32";
+      const mb = resolvePresetMinibatch(effPhase, effRatio, effPref);
+      if (mb != null && isFinite(mb) && mb >= mbKnob.low && mb <= mbKnob.high && (!mbKnob.integer || Number.isInteger(mb)) && mb !== knobStandard(mbKnob)) {
+        settings["--minibatch"] = mb;
+      }
+    }
   }
   if (popartActive && popartSigma !== 5) {
     settings["--critic-vmin"] = -popartSigma;

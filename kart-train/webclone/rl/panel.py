@@ -2205,15 +2205,21 @@ def save_panel_settings(payload: dict) -> dict:
 
 CUSTOM_PRESETS_DIR = config.ROOT / "presets"
 LEGACY_CUSTOM_PRESETS_PATH = config.LOCAL / "custom-presets.json"
+LEGACY_CUSTOM_PRESETS_MIGRATED_PATH = config.LOCAL / "custom-presets.migrated"
 CUSTOM_PRESETS_LOCK = threading.Lock()
 CUSTOM_PRESET_MAX_NAME = 64
 CUSTOM_PRESET_SAFE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+CUSTOM_PRESET_EXCLUDED_SWITCHES = frozenset({"--equal-branch-progress", "--fast-lidar"})
 CUSTOM_PRESET_EXCLUDED_KEYS = frozenset({
     "track", "kart", "build", "pet", "singleArch", "start", "machine",
     "ksvRef", "mode", "speedVersion", "speedTier", "freq", "repeat",
     "--start-section", "--local-section-start", "--local-section-end",
     "--local-wall-penalty", "--ksv-time-reward", "--ksv-route-reward",
-    "--seed", "--equal-branch-progress",
+    "--seed",
+}) | CUSTOM_PRESET_EXCLUDED_SWITCHES
+CUSTOM_PRESET_PRESENCE_FIELDS = frozenset({
+    "hours", "tag", "phase", "ratioDivisor",
+    "popartSigma", "popartReset", "hlGaussStep", "criticLoss", "minRepress",
 })
 CUSTOM_PRESET_PHASES = ("stage1", "stage2", "stage3", "stage4", "manual")
 CUSTOM_PRESET_RATIO_DIVISORS = (4, 8, 16, 32, 64)
@@ -2559,8 +2565,12 @@ def _format_preset_jsonc(preset: dict) -> str:
         "  // 키 입력 쿨다운 (auto | 0 | 5 | 10 | null=기본)",
         f'  "minRepress": {_json_scalar(preset.get("minRepress"))},',
     ]
-    lines.extend(_format_preset_map_block("values", "세부 수치 설정", preset.get("values") or {}, KNOB_NAMES))
-    switch_lines = _format_preset_map_block("switches", "스위치 on/off 설정", preset.get("switches") or {}, SWITCH_NAMES)
+    raw_values = preset.get("values") or {}
+    raw_switches = preset.get("switches") or {}
+    values = {k: v for k, v in raw_values.items() if k not in CUSTOM_PRESET_EXCLUDED_KEYS}
+    switches = {k: v for k, v in raw_switches.items() if k not in CUSTOM_PRESET_EXCLUDED_KEYS}
+    lines.extend(_format_preset_map_block("values", "세부 수치 설정", values, KNOB_NAMES))
+    switch_lines = _format_preset_map_block("switches", "스위치 on/off 설정", switches, SWITCH_NAMES)
     switch_lines[-1] = switch_lines[-1].rstrip(",")
     lines.extend(switch_lines)
     lines.append("}")
@@ -2605,8 +2615,23 @@ def _write_preset_file_unlocked(path: Path, preset: dict) -> None:
         raise
 
 
+def _collect_existing_preset_ids_unlocked() -> set:
+    used_ids = set()
+    if not CUSTOM_PRESETS_DIR.is_dir():
+        return used_ids
+    for path in sorted(CUSTOM_PRESETS_DIR.glob("*.jsonc")):
+        used_ids.add(path.stem)
+        try:
+            doc = _parse_jsonc(path.read_text("utf-8-sig"))
+            if isinstance(doc, dict) and isinstance(doc.get("id"), str) and doc["id"].strip():
+                used_ids.add(doc["id"].strip())
+        except (OSError, UnicodeError, ValueError, TypeError):
+            continue
+    return used_ids
+
+
 def _migrate_legacy_presets_unlocked(used_ids: set) -> None:
-    if not LEGACY_CUSTOM_PRESETS_PATH.is_file():
+    if not LEGACY_CUSTOM_PRESETS_PATH.is_file() or LEGACY_CUSTOM_PRESETS_MIGRATED_PATH.exists():
         return
     try:
         data = json.loads(LEGACY_CUSTOM_PRESETS_PATH.read_text("utf-8-sig"))
@@ -2615,6 +2640,7 @@ def _migrate_legacy_presets_unlocked(used_ids: set) -> None:
     items = data.get("presets") if isinstance(data, dict) else (data if isinstance(data, list) else None)
     if not isinstance(items, list):
         return
+    migrated = 0
     for item in items:
         if not isinstance(item, dict) or item.get("builtin"):
             continue
@@ -2634,6 +2660,20 @@ def _migrate_legacy_presets_unlocked(used_ids: set) -> None:
         preset["builtin"] = False
         used_ids.add(preset_id)
         _write_preset_file_unlocked(CUSTOM_PRESETS_DIR / f"{preset_id}.jsonc", preset)
+        migrated += 1
+    LEGACY_CUSTOM_PRESETS_MIGRATED_PATH.parent.mkdir(parents=True, exist_ok=True)
+    tmp = LEGACY_CUSTOM_PRESETS_MIGRATED_PATH.with_name(
+        f".{LEGACY_CUSTOM_PRESETS_MIGRATED_PATH.name}.{os.getpid()}.{time.time_ns()}.tmp"
+    )
+    try:
+        tmp.write_text(f"migrated={migrated}\n", encoding="utf-8")
+        tmp.replace(LEGACY_CUSTOM_PRESETS_MIGRATED_PATH)
+    except Exception:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
 
 
 def _ensure_custom_presets_dir_unlocked() -> None:
@@ -2645,14 +2685,12 @@ def _ensure_custom_presets_dir_unlocked() -> None:
             needs_seed = not any(CUSTOM_PRESETS_DIR.iterdir())
         except OSError:
             needs_seed = False
-    if not needs_seed:
-        return
-    CUSTOM_PRESETS_DIR.mkdir(parents=True, exist_ok=True)
-    used_ids = set()
-    for preset in _builtin_custom_presets():
-        used_ids.add(preset["id"])
-        _write_preset_file_unlocked(CUSTOM_PRESETS_DIR / f"{preset['id']}.jsonc", preset)
-    _migrate_legacy_presets_unlocked(used_ids)
+    if needs_seed:
+        CUSTOM_PRESETS_DIR.mkdir(parents=True, exist_ok=True)
+        for preset in _builtin_custom_presets():
+            _write_preset_file_unlocked(CUSTOM_PRESETS_DIR / f"{preset['id']}.jsonc", preset)
+    if LEGACY_CUSTOM_PRESETS_PATH.is_file() and not LEGACY_CUSTOM_PRESETS_MIGRATED_PATH.exists():
+        _migrate_legacy_presets_unlocked(_collect_existing_preset_ids_unlocked())
 
 
 def _preset_sort_key(preset: dict):
@@ -2838,6 +2876,8 @@ def _validate_custom_preset(raw: dict, *, default_id: str | None = None, preserv
         if min_repress not in CUSTOM_PRESET_MIN_REPRESS:
             raise ValueError("키 입력 쿨다운 값이 올바르지 않습니다.")
 
+    present = sorted(key for key in raw if key in CUSTOM_PRESET_PRESENCE_FIELDS)
+
     return {
         "id": preset_id,
         "name": name,
@@ -2853,6 +2893,7 @@ def _validate_custom_preset(raw: dict, *, default_id: str | None = None, preserv
         "hlGaussStep": hl_gauss_step,
         "criticLoss": critic_loss,
         "minRepress": min_repress,
+        "present": present,
     }
 
 
