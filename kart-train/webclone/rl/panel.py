@@ -2243,7 +2243,7 @@ BUILTIN_CUSTOM_PRESETS = (
             "--bf16": True,
         },
         "popartSigma": 6,
-        "popartReset": "auto",
+        "popartReset": "full",
         "hlGaussStep": None,
         "criticLoss": "hl_gauss_popart",
         "minRepress": "0",
@@ -2273,7 +2273,7 @@ BUILTIN_CUSTOM_PRESETS = (
             "--bf16": True,
         },
         "popartSigma": 6,
-        "popartReset": "auto",
+        "popartReset": "full",
         "hlGaussStep": None,
         "criticLoss": "hl_gauss_popart",
         "minRepress": "0",
@@ -2303,7 +2303,7 @@ BUILTIN_CUSTOM_PRESETS = (
             "--bf16": True,
         },
         "popartSigma": 6,
-        "popartReset": "auto",
+        "popartReset": "full",
         "hlGaussStep": None,
         "criticLoss": "hl_gauss_popart",
         "minRepress": "0",
@@ -2333,7 +2333,7 @@ BUILTIN_CUSTOM_PRESETS = (
             "--bf16": True,
         },
         "popartSigma": 6,
-        "popartReset": "auto",
+        "popartReset": "full",
         "hlGaussStep": None,
         "criticLoss": "hl_gauss_popart",
         "minRepress": "0",
@@ -2363,7 +2363,7 @@ BUILTIN_CUSTOM_PRESETS = (
             "--bf16": True,
         },
         "popartSigma": 6,
-        "popartReset": "auto",
+        "popartReset": "full",
         "hlGaussStep": None,
         "criticLoss": "hl_gauss_popart",
         "minRepress": "0",
@@ -2393,7 +2393,7 @@ BUILTIN_CUSTOM_PRESETS = (
             "--bf16": True,
         },
         "popartSigma": 6,
-        "popartReset": "auto",
+        "popartReset": "full",
         "hlGaussStep": None,
         "criticLoss": "hl_gauss_popart",
         "minRepress": "0",
@@ -5554,7 +5554,12 @@ def act(body):
                 args += ["--critic-popart-reset", critic_popart_reset]
         if body.get("queue") or after:
             args.append("--queue")
-        return run(*args)
+        result = run(*args)
+        if result.get("ok"):
+            created = autopilot_plans.DISPATCHED.search(result.get("text") or "")
+            if created:
+                result["job"] = created.group(1)
+        return result
     if action == "stop" and body.get("job") in data["jobs"]:
         result = run("stop", body["job"])
         if result["ok"]:

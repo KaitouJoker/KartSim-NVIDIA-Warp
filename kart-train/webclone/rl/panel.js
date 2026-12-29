@@ -1667,6 +1667,7 @@ function customPresetBarHtml() {
       <button type="button" class="small" data-act="custom-preset-save"${busyAttr}>현재 설정 저장</button>
       <button type="button" class="small" data-act="custom-preset-delete"${disabledAttr}>삭제</button>
       <button type="button" class="small" data-act="custom-preset-restore"${busyAttr}>기본 복원</button>
+      <button type="button" class="small" data-act="custom-preset-chain-open"${busyAttr}>체인 일괄 등록</button>
     </div>`;
 }
 
@@ -1842,6 +1843,300 @@ async function restoreBuiltinCustomPresetsAction() {
   }
 }
 
+const PRESET_CHAIN_DEFAULT_BUILTIN_IDS = [
+  "adv-guide-1", "adv-guide-2", "adv-guide-3",
+  "adv-guide-4", "adv-guide-5", "adv-guide-6",
+];
+
+function presetCompactSummary(preset) {
+  const parts = [];
+  const hrs = Number(preset?.hours);
+  if (Number.isFinite(hrs)) parts.push(`${Number.isInteger(hrs) ? hrs : Number(hrs.toFixed(2))}h`);
+  const vals = preset?.values || {};
+  const lr = vals["--lr"];
+  if (lr != null && String(lr).trim() !== "" && Number.isFinite(Number(lr))) {
+    const n = Number(lr);
+    const lrStr = n !== 0 && Math.abs(n) < 0.01 ? n.toExponential().replace(/\.0+e/, "e").replace(/(\.\d*?)0+e/, "$1e").replace("e+", "e") : String(n);
+    parts.push(`LR ${lrStr}`);
+  }
+  const gauge = vals["--gauge-reward"];
+  if (gauge != null && String(gauge).trim() !== "" && Number.isFinite(Number(gauge))) {
+    parts.push(`게이지 ${Number(gauge)}`);
+  }
+  return parts.join(" · ") || "기본 설정";
+}
+
+function buildPresetChainOrder(presets) {
+  const list = Array.isArray(presets) ? presets.filter(Boolean) : [];
+  const builtinRank = p => {
+    const idx = PRESET_CHAIN_DEFAULT_BUILTIN_IDS.indexOf(p.id);
+    return idx >= 0 ? idx : PRESET_CHAIN_DEFAULT_BUILTIN_IDS.length;
+  };
+  const builtins = list.filter(p => p.builtin).sort((a, b) => builtinRank(a) - builtinRank(b));
+  const users = list.filter(p => !p.builtin);
+  return [...builtins, ...users].map(p => ({ preset: p, checked: Boolean(p.builtin) }));
+}
+
+function firstStartShortLabel(startVal) {
+  const s = String(startVal || "");
+  if (!s) return "처음부터";
+  if (isChainedStart(s)) return "진행/대기 작업 완료 후";
+  return s;
+}
+
+function ensurePresetChainState() {
+  if (!S.presetChain) {
+    S.presetChain = { items: [], afterWhich: "best", busy: false, progressText: "", errorText: "" };
+  }
+  return S.presetChain;
+}
+
+function ensurePresetChainDialog() {
+  let dialog = $("#presetChainDialog");
+  if (dialog) return dialog;
+  dialog = document.createElement("dialog");
+  dialog.id = "presetChainDialog";
+  dialog.className = "taskDialog";
+  dialog.style.width = "min(680px, calc(100vw - 24px))";
+  dialog.innerHTML = `<div class="taskDialogHeader">
+      <div><h2>프리셋 체인 일괄 등록</h2></div>
+      <button type="button" class="taskDialogClose" id="presetChainClose" aria-label="닫기">×</button>
+    </div>
+    <div class="taskDialogBody" style="display:flex;flex-direction:column;gap:12px;padding:16px 20px 18px">
+      <div id="presetChainTarget" class="dim" style="font-size:12px;line-height:1.45;padding:8px 10px;background:var(--raised);border:1px solid var(--line);border-radius:8px;word-break:break-word"></div>
+      <div id="presetChainList" style="display:flex;flex-direction:column;gap:6px;max-height:min(48dvh,380px);overflow:auto"></div>
+      <label style="display:flex;align-items:center;justify-content:space-between;gap:12px;font-size:12.5px;padding-top:4px;border-top:1px solid var(--line-soft)">
+        <span><b>2단계 이후 연결 기준</b></span>
+        <select id="presetChainWhich" style="min-width:190px">
+          <option value="best">직전 작업 best 모델</option>
+          <option value="last">직전 작업 last 모델</option>
+        </select>
+      </label>
+      <div id="presetChainError" class="warnText" role="status" aria-live="polite" style="font-size:12px;line-height:1.45;white-space:pre-wrap" hidden></div>
+      <div class="row between" style="gap:8px;padding-top:6px;border-top:1px solid var(--line)">
+        <span id="presetChainSummary" class="dim" style="font-size:12.5px"></span>
+        <div class="row" style="gap:6px">
+          <button type="button" class="small" id="presetChainCancel">취소</button>
+          <button type="button" class="small primary" id="presetChainSubmit">일괄 큐 등록</button>
+        </div>
+      </div>
+    </div>`;
+  document.body.appendChild(dialog);
+  dialog.querySelector("#presetChainClose").addEventListener("click", () => {
+    if (!ensurePresetChainState().busy) dialog.close();
+  });
+  dialog.querySelector("#presetChainCancel").addEventListener("click", () => {
+    if (!ensurePresetChainState().busy) dialog.close();
+  });
+  dialog.addEventListener("cancel", event => {
+    if (ensurePresetChainState().busy) event.preventDefault();
+  });
+  dialog.querySelector("#presetChainWhich").addEventListener("change", event => {
+    ensurePresetChainState().afterWhich = event.target.value === "last" ? "last" : "best";
+  });
+  dialog.querySelector("#presetChainList").addEventListener("change", event => {
+    const cb = event.target.closest("input[data-chain-idx]");
+    if (!cb) return;
+    const st = ensurePresetChainState();
+    if (st.busy) return;
+    const idx = Number(cb.dataset.chainIdx);
+    if (st.items[idx]) {
+      st.items[idx].checked = Boolean(cb.checked);
+      st.errorText = "";
+      renderPresetChainDialog();
+    }
+  });
+  dialog.querySelector("#presetChainList").addEventListener("click", event => {
+    const btn = event.target.closest("button[data-chain-move]");
+    if (!btn) return;
+    const st = ensurePresetChainState();
+    if (st.busy) return;
+    const idx = Number(btn.dataset.chainIdx);
+    const dir = Number(btn.dataset.chainMove);
+    const next = idx + dir;
+    if (next < 0 || next >= st.items.length) return;
+    const tmp = st.items[idx];
+    st.items[idx] = st.items[next];
+    st.items[next] = tmp;
+    st.errorText = "";
+    renderPresetChainDialog();
+  });
+  dialog.querySelector("#presetChainSubmit").addEventListener("click", async () => {
+    await runPresetChainDialogSubmit();
+  });
+  return dialog;
+}
+
+function renderPresetChainDialog() {
+  const dialog = $("#presetChainDialog");
+  if (!dialog) return;
+  const st = ensurePresetChainState();
+  const trackLabel = (S.o?.tracks || []).find(t => t.id === S.track)?.name || S.track || "-";
+  const archLabel = S.singleArch || "mlp_82";
+  const freqLabel = `${taskFrequencyNow()} Hz`;
+  const machineLabel = S.custom?.machine || "로컬";
+  const startShort = firstStartShortLabel(S.custom?.start);
+  const targetEl = dialog.querySelector("#presetChainTarget");
+  if (targetEl) {
+    targetEl.textContent = `${trackLabel} / ${kartName()} / ${archLabel} / ${freqLabel} / ${machineLabel} / 시작: ${startShort}`;
+    targetEl.title = S.custom?.start ? String(S.custom.start) : "처음부터 시작";
+  }
+  const whichSel = dialog.querySelector("#presetChainWhich");
+  if (whichSel) {
+    whichSel.value = st.afterWhich === "last" ? "last" : "best";
+    whichSel.disabled = st.busy;
+  }
+  let stepNo = 0;
+  let totalHours = 0;
+  const rowsHtml = st.items.length
+    ? st.items.map((item, idx) => {
+        const p = item.preset;
+        const hrs = Number(p.hours);
+        if (item.checked) {
+          stepNo += 1;
+          if (Number.isFinite(hrs) && hrs > 0) totalHours += hrs;
+        }
+        const badge = item.checked
+          ? `<span style="display:inline-grid;place-items:center;min-width:22px;height:22px;padding:0 5px;border-radius:6px;background:var(--accent-soft);color:var(--accent);font-weight:700;font-size:12px">${stepNo}</span>`
+          : `<span style="display:inline-grid;place-items:center;min-width:22px;height:22px;padding:0 5px;border-radius:6px;background:var(--inset);color:var(--dim);font-size:12px">–</span>`;
+        const tag = p.builtin ? "" : ` <span class="dim" style="font-size:11px">(사용자)</span>`;
+        const upDisabled = st.busy || idx === 0 ? " disabled" : "";
+        const downDisabled = st.busy || idx === st.items.length - 1 ? " disabled" : "";
+        return `<div style="display:flex;align-items:center;gap:8px;padding:7px 10px;border:1px solid ${item.checked ? "#4b6484" : "var(--line)"};border-radius:8px;background:${item.checked ? "var(--raised)" : "var(--inset)"};opacity:${item.checked ? "1" : "0.72"}">
+          <input type="checkbox" data-chain-idx="${idx}"${item.checked ? " checked" : ""}${st.busy ? " disabled" : ""} aria-label="${esc(p.name)} 포함">
+          ${badge}
+          <div style="flex:1 1 auto;min-width:0">
+            <div style="font-size:13px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(p.name)}${tag}</div>
+            <div class="dim" style="font-size:11.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(presetCompactSummary(p))}</div>
+          </div>
+          <div style="display:flex;gap:4px;flex:none">
+            <button type="button" class="small" style="padding:2px 7px;min-width:28px" data-chain-move="-1" data-chain-idx="${idx}" aria-label="${esc(p.name)} 위로"${upDisabled}>↑</button>
+            <button type="button" class="small" style="padding:2px 7px;min-width:28px" data-chain-move="1" data-chain-idx="${idx}" aria-label="${esc(p.name)} 아래로"${downDisabled}>↓</button>
+          </div>
+        </div>`;
+      }).join("")
+    : `<p class="dim" style="margin:8px 0;font-size:12.5px">등록된 프리셋이 없습니다. 먼저 프리셋을 불러오거나 저장하세요.</p>`;
+  const listEl = dialog.querySelector("#presetChainList");
+  if (listEl) listEl.innerHTML = rowsHtml;
+  const errEl = dialog.querySelector("#presetChainError");
+  if (errEl) {
+    errEl.hidden = !st.errorText;
+    errEl.textContent = st.errorText || "";
+  }
+  const summaryEl = dialog.querySelector("#presetChainSummary");
+  if (summaryEl) summaryEl.textContent = `선택 ${stepNo}단계 · 총 ${totalHours.toFixed(1)}시간`;
+  const closeBtn = dialog.querySelector("#presetChainClose");
+  const cancelBtn = dialog.querySelector("#presetChainCancel");
+  const submitBtn = dialog.querySelector("#presetChainSubmit");
+  if (closeBtn) closeBtn.disabled = st.busy;
+  if (cancelBtn) cancelBtn.disabled = st.busy;
+  if (submitBtn) {
+    submitBtn.disabled = st.busy || stepNo === 0;
+    submitBtn.textContent = st.busy ? (st.progressText || "등록 중…") : "일괄 큐 등록";
+  }
+}
+
+async function openPresetChainDialog() {
+  ensureCustomPresetState();
+  if (!S.customPresetsLoaded && !S.customPresetsLoading) await loadCustomPresets(true);
+  const st = ensurePresetChainState();
+  st.items = buildPresetChainOrder(S.customPresets);
+  st.afterWhich = "best";
+  st.busy = false;
+  st.progressText = "";
+  st.errorText = "";
+  const dialog = ensurePresetChainDialog();
+  renderPresetChainDialog();
+  if (!dialog.open) dialog.showModal();
+}
+
+async function submitPresetChain(selectedPresets, options = {}) {
+  const presets = Array.isArray(selectedPresets) ? selectedPresets.filter(Boolean) : [];
+  if (!presets.length) return { ok: false, created: [], error: "등록할 프리셋을 1개 이상 선택하세요." };
+  const afterWhich = options.afterWhich === "last" ? "last" : "best";
+  const track = options.track ?? S.track;
+  const firstStart = options.firstStart !== undefined ? options.firstStart : S.custom.start;
+  const onProgress = typeof options.onProgress === "function" ? options.onProgress : null;
+  for (let i = 0; i < presets.length; i += 1) {
+    const checkStart = i === 0 ? firstStart : { start: "", after: "__chain_prev__", afterWhich, queue: true };
+    const check = buildCustomPayload(checkStart, presets[i], track);
+    if (check.problems.length) {
+      return { ok: false, created: [], failedStep: i + 1, failedName: presets[i].name, error: `${i + 1}단계 "${presets[i].name}" 설정 오류: ${check.problems.join("; ")}` };
+    }
+  }
+  const created = [];
+  let prevJob = "";
+  for (let i = 0; i < presets.length; i += 1) {
+    const preset = presets[i];
+    if (onProgress) onProgress(i + 1, presets.length, preset);
+    const stepStart = i === 0 ? firstStart : { start: "", after: prevJob, afterWhich, queue: true };
+    const { payload, problems } = buildCustomPayload(stepStart, preset, track);
+    if (problems.length) {
+      return { ok: false, created, failedStep: i + 1, failedName: preset.name, error: `${i + 1}단계 "${preset.name}" 설정 오류: ${problems.join("; ")}` };
+    }
+    let res;
+    try {
+      res = await postJsonResult("/api/do", payload);
+    } catch (error) {
+      return { ok: false, created, failedStep: i + 1, failedName: preset.name, error: error?.message || String(error) };
+    }
+    if (!res?.ok) {
+      const reason = String(res?.error || res?.text || "요청 거부됨").split("\n").filter(line => !line.startsWith("RESULT packed ")).join(" ").trim();
+      return { ok: false, created, failedStep: i + 1, failedName: preset.name, error: reason || "요청 거부됨" };
+    }
+    const jobName = String(res?.job || "").trim();
+    if (i < presets.length - 1 && !jobName) {
+      return { ok: false, created, failedStep: i + 1, failedName: preset.name, error: "생성된 작업 이름을 응답에서 받지 못해 후속 단계 등록을 중단했습니다." };
+    }
+    created.push(jobName || preset.name);
+    prevJob = jobName;
+  }
+  return { ok: true, created };
+}
+
+async function runPresetChainDialogSubmit() {
+  const st = ensurePresetChainState();
+  if (st.busy) return;
+  const selected = st.items.filter(item => item.checked).map(item => item.preset);
+  if (!selected.length) return;
+  st.busy = true;
+  st.errorText = "";
+  st.progressText = `등록 중… (1/${selected.length})`;
+  renderPresetChainDialog();
+  const result = await submitPresetChain(selected, {
+    afterWhich: st.afterWhich,
+    track: S.track,
+    firstStart: S.custom.start,
+    onProgress: (step, total) => {
+      st.progressText = `등록 중… (${step}/${total})`;
+      const btn = $("#presetChainSubmit");
+      if (btn) btn.textContent = st.progressText;
+    },
+  });
+  st.busy = false;
+  st.progressText = "";
+  if (!result.ok) {
+    const doneSummary = result.created.length ? `${result.created.length}개 등록됨 (${result.created.join(" → ")})` : "등록된 작업 없음";
+    const msg = `체인 등록 중단: ${doneSummary}\n실패 단계: ${result.failedStep ? `${result.failedStep}단계 "${result.failedName}" — ` : ""}${result.error}`;
+    st.errorText = msg;
+    renderPresetChainDialog();
+    note(false, msg.replace(/\n/g, " · "));
+    if (result.created.length) {
+      await refresh();
+      scheduleFastRefresh(12, 800);
+    }
+    return;
+  }
+  const dialog = $("#presetChainDialog");
+  if (dialog?.open) dialog.close();
+  await refresh();
+  scheduleFastRefresh(12, 800);
+  const chainText = result.created.length === 1
+    ? result.created[0]
+    : `${result.created[0]} → ${result.created[result.created.length - 1]}`;
+  note(true, `연속 큐 등록 완료: ${result.created.length}개 작업 (${chainText})`);
+}
+
 function renderCustom() {
   ensureCustomPhaseInit();
   ensureCustomPresetState();
@@ -2005,30 +2300,55 @@ async function uploadKsvReference(file) {
   }
 }
 
-function customSubmit(button, track, name) {
+function buildCustomPayload(overrideStart, overridePreset, track = S.track) {
   const d = S.d, c = S.custom, settings = {}, problems = [];
-  const criticLoss = taskCriticLossNow();
+  const usePreset = Boolean(overridePreset && typeof overridePreset === "object");
+  const normCriticLoss = v => typeof normalizeTaskCriticLoss === "function"
+    ? normalizeTaskCriticLoss(v)
+    : (["mse", "hl_gauss", "hl_gauss_popart"].includes(String(v || "").trim()) ? String(v).trim() : "mse");
+  const criticLoss = usePreset && overridePreset.criticLoss != null && String(overridePreset.criticLoss).trim() !== ""
+    ? normCriticLoss(overridePreset.criticLoss)
+    : taskCriticLossNow();
   const popartActive = criticLoss === "hl_gauss_popart";
-  const popartSigma = popartSigmaNow();
-  const popartReset = popartResetNow();
+  const rawPopartSigma = usePreset ? Number(overridePreset.popartSigma ?? 5) : popartSigmaNow();
+  const popartSigma = POPART_SIGMA_OPTIONS.includes(rawPopartSigma) ? rawPopartSigma : 5;
+  const rawPopartReset = usePreset ? String(overridePreset.popartReset ?? "auto").trim() : popartResetNow();
+  const popartReset = POPART_RESET_OPTIONS.some(opt => opt.value === rawPopartReset) ? rawPopartReset : "auto";
+  const machine = panelMachines(S.o).find(m => m.name === c.machine);
+  const startIsObj = Boolean(overrideStart && typeof overrideStart === "object");
+  const effectiveStart = overrideStart === undefined ? c.start : (startIsObj ? (overrideStart.start || "") : overrideStart);
+  const hasStart = Boolean(startIsObj ? (overrideStart.start || overrideStart.after) : effectiveStart);
+  const knobStandard = knob => knob.name === "--gauge-reward" ? (hasStart ? 0 : d.gauge) : knob.standard;
+  const rawValues = usePreset ? (overridePreset.values || {}) : (c.values || {});
+  const readKnobValue = knob => {
+    const src = usePreset && CUSTOM_PRESET_EXCLUDED_VALUES.has(knob.name) ? (c.values || {}) : rawValues;
+    const text = src[knob.name];
+    return text == null || text === "" ? null : Number(text);
+  };
   for (const knob of d.knobs) {
     if (popartActive && (knob.name === "--critic-vmin" || knob.name === "--critic-vmax")) continue;
-    if (knob.name === "--critic-bins" && !c.criticBinsFromCheckpoint) {
+    if (!usePreset && knob.name === "--critic-bins" && !c.criticBinsFromCheckpoint) {
       c.criticBinsDirty = false;
       commitCriticBinsValue(c.values[knob.name], { clearIfExact: false });
     }
-    const value = customValue(knob);
+    const value = readKnobValue(knob);
     if (value == null) continue;
     if (!isFinite(value) || value < knob.low || value > knob.high || (knob.integer && !Number.isInteger(value)))
       problems.push(`${knob.label} 항목은 ${knob.low}~${knob.high} 사이의 ${knob.integer ? "정수" : "숫자"}를 입력하세요`);
-    else if (knob.name === "--seed" || value !== customStandard(knob)) settings[knob.name] = value;
+    else if (knob.name === "--seed" || value !== knobStandard(knob)) settings[knob.name] = value;
   }
   if (popartActive && popartSigma !== 5) {
     settings["--critic-vmin"] = -popartSigma;
     settings["--critic-vmax"] = popartSigma;
   }
-  if (!(c.hours >= 0.05 && c.hours <= 24)) problems.push("훈련 시간은 0.05~24 사이의 시간을 입력하세요");
-  if (c.tag && !/^[A-Za-z][A-Za-z0-9]{0,15}$/.test(c.tag)) problems.push("태그는 영문으로 시작하는 영문/숫자만 가능하며 최대 16자입니다");
+  const hours = usePreset && overridePreset.hours != null && overridePreset.hours !== ""
+    ? Number(overridePreset.hours)
+    : Number(c.hours);
+  const tag = usePreset
+    ? (typeof overridePreset.tag === "string" ? overridePreset.tag.trim() : "")
+    : String(c.tag || "");
+  if (!(hours >= 0.05 && hours <= 24)) problems.push("훈련 시간은 0.05~24 사이의 시간을 입력하세요");
+  if (tag && !/^[A-Za-z][A-Za-z0-9]{0,15}$/.test(tag)) problems.push("태그는 영문으로 시작하는 영문/숫자만 가능하며 최대 16자입니다");
   if (positionProblem()) problems.push(positionProblem());
   const effVmin = settings["--critic-vmin"] ?? (popartActive ? -5 : -10);
   const effVmax = settings["--critic-vmax"] ?? (popartActive ? 5 : 10);
@@ -2036,25 +2356,56 @@ function customSubmit(button, track, name) {
   const ksvWeights = (Number(settings["--ksv-time-reward"]) || 0) + (Number(settings["--ksv-route-reward"]) || 0);
   if (ksvWeights > 0 && !c.ksvRef?.id) problems.push("KSV 속도/경로 보상이 입력되었습니다. 먼저 참고 KSV를 업로드하세요");
   if (c.ksvRef?.id && ksvWeights <= 0) problems.push("참고 KSV가 업로드되었습니다. KSV 속도 보상 또는 경로 보상 중 하나 이상을 0보다 크게 설정하세요");
-  if (problems.length) return note(false, problems.join("; ") + ".");
-  const machine = panelMachines(S.o).find(m => m.name === c.machine), rows = customChanges();
-  const chained = parseChainedStart(c.start);
-  const start = c.start ? (customStarts().find(([value]) => value === c.start) || [c.start, c.start])[1] : "처음부터 시작";
-  const startPayload = chained?.kind === "prev"
-    ? { start: chained.start, afterWhich: chained.afterWhich, queue: true }
-    : chained?.kind === "after"
-      ? { start: "", after: chained.after, afterWhich: chained.afterWhich, queue: true }
-      : { start: c.start || null, queue: Boolean(machine && freeSlots(machine) === 0) };
-  const minRepressTicks = taskMinRepressTicks();
-  act(button, { action: "custom", track, machine: c.machine, hours: c.hours, kart: S.kart, ...startPayload, settings,
-                ...(c.ksvRef?.id ? { ksvReference: c.ksvRef.id } : {}),
-                repeat: taskRepeatNow(), ...taskRaceNow(),
-                ...(criticLoss !== "mse" ? { criticLoss } : {}),
-                ...(popartActive && popartReset !== "auto" ? { criticPopartReset: popartReset } : {}),
-                ...(minRepressTicks !== null ? { minRepressTicks } : {}),
-                ...(S.singleArch && S.singleArch !== "mlp_82" ? { arch: S.singleArch } : {}),
-                switches: d.switches.filter(item => c.switches[item.name]).map(item => item.name), tag: c.tag },
-    `로컬에서 고급 훈련을 시작할까요?\n[${name}] · ${kartName()} · ${taskRaceLabel()} · ${c.hours}시간 · ${taskFrequencyNow()} Hz · 크리틱: ${taskCriticLossLabel()}${popartActive && popartReset !== "auto" ? ` · PopArt 처리: ${popartResetLabel(popartReset)}` : ""}${S.singleArch && S.singleArch !== "mlp_82" ? ` · 아키텍처: ${S.singleArch}` : ""}\n시작점: ${start}\n`
+  let chained = null;
+  let startPayload;
+  if (startIsObj) {
+    startPayload = { ...overrideStart, queue: overrideStart.queue !== undefined ? Boolean(overrideStart.queue) : true };
+    chained = startPayload.after
+      ? { kind: "after", start: "", after: startPayload.after, afterWhich: startPayload.afterWhich || "best" }
+      : parseChainedStart(startPayload.start);
+  } else {
+    chained = parseChainedStart(effectiveStart);
+    startPayload = chained?.kind === "prev"
+      ? { start: chained.start, afterWhich: chained.afterWhich, queue: true }
+      : chained?.kind === "after"
+        ? { start: "", after: chained.after, afterWhich: chained.afterWhich, queue: true }
+        : { start: effectiveStart || null, queue: Boolean(machine && freeSlots(machine) === 0) };
+  }
+  const startLabel = startIsObj
+    ? (startPayload.after ? `${startPayload.after} · 완료 후 ${startPayload.afterWhich === "last" ? "last" : "best"} 모델로 계속` : (startPayload.start || "처음부터 시작"))
+    : (effectiveStart ? (customStarts().find(([value]) => value === effectiveStart) || [effectiveStart, effectiveStart])[1] : "처음부터 시작");
+  let minRepressTicks = taskMinRepressTicks();
+  if (usePreset && overridePreset.minRepress != null && String(overridePreset.minRepress).trim() !== "") {
+    const normMinRepress = typeof normalizeTaskMinRepress === "function"
+      ? normalizeTaskMinRepress(overridePreset.minRepress)
+      : (["auto", "0", "5", "10"].includes(String(overridePreset.minRepress).trim()) ? String(overridePreset.minRepress).trim() : "auto");
+    minRepressTicks = normMinRepress === "auto" ? null : Number.parseInt(normMinRepress, 10);
+  }
+  const rawSwitches = usePreset ? (overridePreset.switches || {}) : (c.switches || {});
+  const switches = d.switches
+    .filter(item => usePreset && CUSTOM_PRESET_EXCLUDED_SWITCHES.has(item.name)
+      ? Boolean(c.switches?.[item.name])
+      : Boolean(rawSwitches[item.name]))
+    .map(item => item.name);
+  const payload = {
+    action: "custom", track, machine: c.machine, hours, kart: S.kart, ...startPayload, settings,
+    ...(c.ksvRef?.id ? { ksvReference: c.ksvRef.id } : {}),
+    repeat: taskRepeatNow(), ...taskRaceNow(),
+    ...(criticLoss !== "mse" ? { criticLoss } : {}),
+    ...(popartActive && popartReset !== "auto" ? { criticPopartReset: popartReset } : {}),
+    ...(minRepressTicks !== null ? { minRepressTicks } : {}),
+    ...(S.singleArch && S.singleArch !== "mlp_82" ? { arch: S.singleArch } : {}),
+    switches, tag,
+  };
+  return { payload, problems, startLabel, rows: usePreset ? [] : customChanges(), machine, chained, popartActive, popartReset, criticLoss, hours };
+}
+
+function customSubmit(button, track, name) {
+  const built = buildCustomPayload(undefined, undefined, track);
+  if (built.problems.length) return note(false, built.problems.join("; ") + ".");
+  const { payload, startLabel, rows, machine, chained, popartActive, popartReset } = built;
+  act(button, payload,
+    `로컬에서 고급 훈련을 시작할까요?\n[${name}] · ${kartName()} · ${taskRaceLabel()} · ${payload.hours}시간 · ${taskFrequencyNow()} Hz · 크리틱: ${taskCriticLossLabel()}${popartActive && popartReset !== "auto" ? ` · PopArt 처리: ${popartResetLabel(popartReset)}` : ""}${S.singleArch && S.singleArch !== "mlp_82" ? ` · 아키텍처: ${S.singleArch}` : ""}\n시작점: ${startLabel}\n`
       + (rows.length ? `기본 설정과 다른 항목: ${rows.join("; ")}` : "기본 설정과 동일")
       + (chained ? "\n선행 작업이 완료되고 체크포인트가 저장된 뒤 대기열에서 자동 시작됩니다."
         : machine && freeSlots(machine) === 0 ? "\n로컬 슬롯이 모두 사용 중이므로 대기열 등록 후 자동 시작됩니다." : ""));
@@ -3812,6 +4163,7 @@ document.addEventListener("click", event => {
       "custom-preset-save": () => saveCustomPresetAction(),
       "custom-preset-delete": () => deleteCustomPresetAction(),
       "custom-preset-restore": () => restoreBuiltinCustomPresetsAction(),
+      "custom-preset-chain-open": () => openPresetChainDialog(),
       "custom-ksv-pick": () => $("#customKsvFile")?.click(),
       "custom-ksv-clear": () => {
         S.custom.ksvRef = null;
