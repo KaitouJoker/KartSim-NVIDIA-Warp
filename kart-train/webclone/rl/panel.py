@@ -2203,6 +2203,454 @@ def save_panel_settings(payload: dict) -> dict:
     return current
 
 
+CUSTOM_PRESETS_PATH = config.LOCAL / "custom-presets.json"
+CUSTOM_PRESETS_LOCK = threading.Lock()
+CUSTOM_PRESET_MAX_NAME = 64
+CUSTOM_PRESET_EXCLUDED_KEYS = frozenset({
+    "track", "kart", "build", "pet", "singleArch", "start", "machine",
+    "ksvRef", "mode", "speedVersion", "speedTier", "freq", "repeat",
+    "--start-section", "--local-section-start", "--local-section-end",
+    "--local-wall-penalty", "--ksv-time-reward", "--ksv-route-reward",
+    "--seed", "--equal-branch-progress",
+})
+CUSTOM_PRESET_PHASES = ("stage1", "stage2", "stage3", "stage4", "manual")
+CUSTOM_PRESET_RATIO_DIVISORS = (4, 8, 16, 32, 64)
+CUSTOM_PRESET_CRITIC_LOSSES = ("mse", "hl_gauss", "hl_gauss_popart")
+CUSTOM_PRESET_MIN_REPRESS = ("auto", "0", "5", "10")
+BUILTIN_CUSTOM_PRESETS = (
+    {
+        "id": "adv-guide-1",
+        "name": "가이드 1 · 1단계 기초 완주 (2h · 게이지100 · LR 4e-4)",
+        "builtin": True,
+        "hours": 2,
+        "tag": "advS1",
+        "phase": "stage1",
+        "ratioDivisor": 8,
+        "values": {
+            "--wall-penalty": 0.2,
+            "--wall-speed-penalty": 0.2,
+            "--gauge-reward": 100,
+            "--low-speed-exceed-reward": 0.1,
+            "--entropy": 0.01,
+            "--lr": 0.0004,
+            "--critic-bins": 248,
+            "--official": 0.25,
+        },
+        "switches": {
+            "--explore": True,
+            "--flying-start": True,
+            "--split-grad-clip": True,
+            "--bf16": True,
+        },
+        "popartSigma": 6,
+        "popartReset": "auto",
+        "hlGaussStep": None,
+        "criticLoss": "hl_gauss_popart",
+        "minRepress": "0",
+    },
+    {
+        "id": "adv-guide-2",
+        "name": "가이드 2 · 1단계 탐색 유지 (3h · 게이지0 · LR 4e-4)",
+        "builtin": True,
+        "hours": 3,
+        "tag": "advS2",
+        "phase": "stage1",
+        "ratioDivisor": 8,
+        "values": {
+            "--wall-penalty": 0.2,
+            "--wall-speed-penalty": 0.2,
+            "--gauge-reward": 0,
+            "--low-speed-exceed-reward": 0.1,
+            "--entropy": 0.01,
+            "--lr": 0.0004,
+            "--critic-bins": 248,
+            "--official": 0.25,
+        },
+        "switches": {
+            "--explore": True,
+            "--flying-start": True,
+            "--split-grad-clip": True,
+            "--bf16": True,
+        },
+        "popartSigma": 6,
+        "popartReset": "auto",
+        "hlGaussStep": None,
+        "criticLoss": "hl_gauss_popart",
+        "minRepress": "0",
+    },
+    {
+        "id": "adv-guide-3",
+        "name": "가이드 3 · 2단계 중후반 정밀화 (4h · LR 2e-4)",
+        "builtin": True,
+        "hours": 4,
+        "tag": "advS3",
+        "phase": "stage2",
+        "ratioDivisor": 16,
+        "values": {
+            "--wall-penalty": 0.2,
+            "--wall-speed-penalty": 0.2,
+            "--gauge-reward": 0,
+            "--low-speed-exceed-reward": 0.1,
+            "--entropy": 0.01,
+            "--lr": 0.0002,
+            "--critic-bins": 248,
+            "--official": 0.25,
+        },
+        "switches": {
+            "--explore": False,
+            "--flying-start": True,
+            "--split-grad-clip": True,
+            "--bf16": True,
+        },
+        "popartSigma": 6,
+        "popartReset": "auto",
+        "hlGaussStep": None,
+        "criticLoss": "hl_gauss_popart",
+        "minRepress": "0",
+    },
+    {
+        "id": "adv-guide-4",
+        "name": "가이드 4 · 3단계 후반 정밀화 (4h · LR 1e-4)",
+        "builtin": True,
+        "hours": 4,
+        "tag": "advS4",
+        "phase": "stage3",
+        "ratioDivisor": 32,
+        "values": {
+            "--wall-penalty": 0.2,
+            "--wall-speed-penalty": 0.2,
+            "--gauge-reward": 0,
+            "--low-speed-exceed-reward": 0.1,
+            "--entropy": 0.01,
+            "--lr": 0.0001,
+            "--critic-bins": 248,
+            "--official": 0.25,
+        },
+        "switches": {
+            "--explore": False,
+            "--flying-start": True,
+            "--split-grad-clip": True,
+            "--bf16": True,
+        },
+        "popartSigma": 6,
+        "popartReset": "auto",
+        "hlGaussStep": None,
+        "criticLoss": "hl_gauss_popart",
+        "minRepress": "0",
+    },
+    {
+        "id": "adv-guide-5",
+        "name": "가이드 5 · 3단계 미세 조정 (4h · LR 5e-5 · 공식50%)",
+        "builtin": True,
+        "hours": 4,
+        "tag": "advS5",
+        "phase": "stage3",
+        "ratioDivisor": 32,
+        "values": {
+            "--wall-penalty": 0.2,
+            "--wall-speed-penalty": 0.2,
+            "--gauge-reward": 0,
+            "--low-speed-exceed-reward": 0.1,
+            "--entropy": 0.005,
+            "--lr": 0.00005,
+            "--critic-bins": 248,
+            "--official": 0.5,
+        },
+        "switches": {
+            "--explore": False,
+            "--flying-start": True,
+            "--split-grad-clip": True,
+            "--bf16": True,
+        },
+        "popartSigma": 6,
+        "popartReset": "auto",
+        "hlGaussStep": None,
+        "criticLoss": "hl_gauss_popart",
+        "minRepress": "0",
+    },
+    {
+        "id": "adv-guide-6",
+        "name": "가이드 6 · 3단계 초미세 조정 (4h · LR 2.5e-5 · 공식50%)",
+        "builtin": True,
+        "hours": 4,
+        "tag": "advS6",
+        "phase": "stage3",
+        "ratioDivisor": 32,
+        "values": {
+            "--wall-penalty": 0.2,
+            "--wall-speed-penalty": 0.2,
+            "--gauge-reward": 0,
+            "--low-speed-exceed-reward": 0.1,
+            "--entropy": 0.0025,
+            "--lr": 0.000025,
+            "--critic-bins": 248,
+            "--official": 0.5,
+        },
+        "switches": {
+            "--explore": False,
+            "--flying-start": True,
+            "--split-grad-clip": True,
+            "--bf16": True,
+        },
+        "popartSigma": 6,
+        "popartReset": "auto",
+        "hlGaussStep": None,
+        "criticLoss": "hl_gauss_popart",
+        "minRepress": "0",
+    },
+)
+BUILTIN_CUSTOM_PRESET_IDS = frozenset(preset["id"] for preset in BUILTIN_CUSTOM_PRESETS)
+
+
+def _clone_custom_preset(preset: dict) -> dict:
+    return {
+        **preset,
+        "values": dict(preset.get("values") or {}),
+        "switches": dict(preset.get("switches") or {}),
+    }
+
+
+def _builtin_custom_presets() -> list:
+    return [_clone_custom_preset(preset) for preset in BUILTIN_CUSTOM_PRESETS]
+
+
+def _write_custom_presets_unlocked(presets: list) -> None:
+    CUSTOM_PRESETS_PATH.parent.mkdir(parents=True, exist_ok=True)
+    tmp = CUSTOM_PRESETS_PATH.with_name(f"{CUSTOM_PRESETS_PATH.name}.{os.getpid()}.{time.time_ns()}.tmp")
+    tmp.write_text(json.dumps({"version": 1, "presets": presets}, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp.replace(CUSTOM_PRESETS_PATH)
+
+
+def _read_custom_presets_unlocked() -> list:
+    if not CUSTOM_PRESETS_PATH.exists():
+        presets = _builtin_custom_presets()
+        _write_custom_presets_unlocked(presets)
+        return presets
+    try:
+        data = json.loads(CUSTOM_PRESETS_PATH.read_text("utf-8"))
+        items = data.get("presets") if isinstance(data, dict) else (data if isinstance(data, list) else None)
+        if isinstance(items, list):
+            return [_clone_custom_preset(item) for item in items if isinstance(item, dict) and item.get("id") and item.get("name")]
+    except (OSError, ValueError, TypeError):
+        pass
+    return _builtin_custom_presets()
+
+
+def _parse_preset_number(raw, label: str, low: float, high: float, *, as_int: bool = False):
+    if isinstance(raw, bool):
+        raise ValueError(f"{label}은(는) 숫자여야 합니다.")
+    try:
+        num = float(raw)
+    except (TypeError, ValueError):
+        raise ValueError(f"{label}은(는) 숫자여야 합니다.") from None
+    if not math.isfinite(num):
+        raise ValueError(f"{label}은(는) 유한한 숫자여야 합니다.")
+    if as_int:
+        if num != int(num):
+            raise ValueError(f"{label}은(는) 정수여야 합니다.")
+        num = int(num)
+    if not (low <= num <= high):
+        raise ValueError(f"{label}은(는) {low:g}~{high:g} 범위여야 합니다.")
+    if not as_int and isinstance(raw, int) and not isinstance(raw, bool):
+        return raw
+    return num
+
+
+def _validate_custom_preset(raw: dict) -> dict:
+    if not isinstance(raw, dict):
+        raise ValueError("프리셋 형식이 올바르지 않습니다.")
+    raw_name = raw.get("name")
+    if not isinstance(raw_name, str):
+        raise ValueError("프리셋 이름을 입력해 주세요.")
+    name = raw_name.strip()
+    if not name or len(name) > CUSTOM_PRESET_MAX_NAME:
+        raise ValueError(f"프리셋 이름은 1~{CUSTOM_PRESET_MAX_NAME}자여야 합니다.")
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in name):
+        raise ValueError("프리셋 이름에 제어 문자를 사용할 수 없습니다.")
+
+    raw_id = raw.get("id")
+    preset_id = ""
+    if raw_id is not None and raw_id != "":
+        if not isinstance(raw_id, str):
+            raise ValueError("프리셋 ID 형식이 올바르지 않습니다.")
+        preset_id = raw_id.strip()
+        if len(preset_id) > 64 or any(ord(ch) < 32 or ord(ch) == 127 for ch in preset_id):
+            raise ValueError("프리셋 ID 형식이 올바르지 않습니다.")
+
+    raw_hours = raw.get("hours")
+    hours = 1 if raw_hours is None else _parse_preset_number(raw_hours, "학습 시간", 0.05, 24)
+
+    raw_tag = raw.get("tag")
+    tag = "" if raw_tag is None else raw_tag
+    if not isinstance(tag, str):
+        raise ValueError("메모 형식이 올바르지 않습니다.")
+    tag = tag.strip()
+    if tag and not newmap.TAG.fullmatch(tag):
+        raise ValueError("메모는 영문자로 시작하는 영문·숫자만 사용할 수 있으며 최대 16자입니다.")
+
+    raw_phase = raw.get("phase")
+    phase = "manual" if raw_phase is None or raw_phase == "" else str(raw_phase).strip()
+    if phase not in CUSTOM_PRESET_PHASES:
+        raise ValueError("훈련 단계 값이 올바르지 않습니다.")
+
+    raw_ratio = raw.get("ratioDivisor")
+    ratio_divisor = None
+    if raw_ratio is not None and raw_ratio != "":
+        ratio_divisor = _parse_preset_number(raw_ratio, "배치 비율", 4, 64, as_int=True)
+        if ratio_divisor not in CUSTOM_PRESET_RATIO_DIVISORS:
+            raise ValueError("배치 비율은 4, 8, 16, 32, 64 중 하나여야 합니다.")
+
+    knob_specs = {flag: (kind, low, high) for flag, _, kind, _, low, high, _ in newmap.KNOBS}
+    raw_values = raw.get("values")
+    if raw_values is None:
+        raw_values = {}
+    if not isinstance(raw_values, dict):
+        raise ValueError("프리셋 설정값(values) 형식이 올바르지 않습니다.")
+    values = {}
+    for flag, val in raw_values.items():
+        if flag in CUSTOM_PRESET_EXCLUDED_KEYS:
+            continue
+        if flag not in knob_specs or not visible_setting(flag):
+            raise ValueError(f"허용되지 않는 설정 항목입니다: {flag}")
+        if val is None or val == "":
+            continue
+        kind, low, high = knob_specs[flag]
+        values[flag] = _parse_preset_number(val, flag, low, high, as_int=(kind is int))
+    if "--critic-vmin" in values and "--critic-vmax" in values and values["--critic-vmin"] >= values["--critic-vmax"]:
+        raise ValueError("HL-Gauss 가치 하한(vmin)은 상한(vmax)보다 작아야 합니다.")
+
+    switch_flags = {flag for flag, *_ in newmap.SWITCHES}
+    raw_switches = raw.get("switches")
+    if raw_switches is None:
+        raw_switches = {}
+    if not isinstance(raw_switches, dict):
+        raise ValueError("프리셋 스위치(switches) 형식이 올바르지 않습니다.")
+    switches = {}
+    for flag, val in raw_switches.items():
+        if flag in CUSTOM_PRESET_EXCLUDED_KEYS:
+            continue
+        if flag not in switch_flags or not visible_setting(flag):
+            raise ValueError(f"허용되지 않는 스위치 항목입니다: {flag}")
+        if not isinstance(val, bool):
+            raise ValueError(f"스위치 값은 불리언이어야 합니다: {flag}")
+        switches[flag] = val
+
+    raw_sigma = raw.get("popartSigma")
+    popart_sigma = 6 if raw_sigma is None or raw_sigma == "" else _parse_preset_number(raw_sigma, "PopArt sigma", 3, 7)
+
+    raw_reset = raw.get("popartReset")
+    popart_reset = "auto" if raw_reset is None or raw_reset == "" else str(raw_reset).strip()
+    if popart_reset not in newmap.POPART_RESET_MODES:
+        raise ValueError("PopArt 초기화 방식 값이 올바르지 않습니다.")
+
+    raw_step = raw.get("hlGaussStep")
+    hl_gauss_step = None
+    if raw_step is not None and raw_step != "":
+        hl_gauss_step = _parse_preset_number(raw_step, "HL-Gauss step", 0.01, 100)
+
+    raw_loss = raw.get("criticLoss")
+    critic_loss = None
+    if raw_loss is not None and raw_loss != "":
+        critic_loss = str(raw_loss).strip()
+        if critic_loss not in CUSTOM_PRESET_CRITIC_LOSSES:
+            raise ValueError("크리틱 손실 방식 값이 올바르지 않습니다.")
+
+    raw_repress = raw.get("minRepress")
+    min_repress = None
+    if raw_repress is not None and raw_repress != "":
+        min_repress = str(raw_repress).strip()
+        if min_repress not in CUSTOM_PRESET_MIN_REPRESS:
+            raise ValueError("키 입력 쿨다운 값이 올바르지 않습니다.")
+
+    return {
+        "id": preset_id,
+        "name": name,
+        "builtin": False,
+        "hours": hours,
+        "tag": tag,
+        "phase": phase,
+        "ratioDivisor": ratio_divisor,
+        "values": values,
+        "switches": switches,
+        "popartSigma": popart_sigma,
+        "popartReset": popart_reset,
+        "hlGaussStep": hl_gauss_step,
+        "criticLoss": critic_loss,
+        "minRepress": min_repress,
+    }
+
+
+def _new_custom_preset_id(name: str, existing_ids: set) -> str:
+    slug = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")[:24]
+    prefix = f"user-{slug}-" if slug else "user-"
+    while True:
+        candidate = f"{prefix}{secrets.token_hex(4)}"
+        if candidate not in existing_ids:
+            return candidate
+
+
+def load_custom_presets() -> list:
+    with CUSTOM_PRESETS_LOCK:
+        return _read_custom_presets_unlocked()
+
+
+def handle_custom_presets(payload: dict) -> dict:
+    if not isinstance(payload, dict):
+        raise ValueError("프리셋 요청 형식이 올바르지 않습니다.")
+    action = str(payload.get("action") or "").strip()
+    if action == "save":
+        preset = _validate_custom_preset(payload.get("preset"))
+        with CUSTOM_PRESETS_LOCK:
+            presets = _read_custom_presets_unlocked()
+            existing_idx = None
+            if preset["id"]:
+                existing_idx = next((idx for idx, item in enumerate(presets) if item.get("id") == preset["id"]), None)
+            if existing_idx is None:
+                existing_idx = next((idx for idx, item in enumerate(presets) if item.get("name") == preset["name"]), None)
+            if existing_idx is not None:
+                preset["id"] = presets[existing_idx]["id"]
+                presets[existing_idx] = preset
+            else:
+                preset["id"] = _new_custom_preset_id(preset["name"], {item.get("id") for item in presets})
+                presets.append(preset)
+            _write_custom_presets_unlocked(presets)
+            return {
+                "ok": True,
+                "presets": [_clone_custom_preset(item) for item in presets],
+                "savedId": preset["id"],
+                "text": f"프리셋 '{preset['name']}'을(를) 저장했습니다.",
+            }
+    if action == "delete":
+        preset_id = payload.get("id")
+        if not isinstance(preset_id, str) or not preset_id.strip():
+            raise ValueError("삭제할 프리셋 ID를 지정해 주세요.")
+        preset_id = preset_id.strip()
+        with CUSTOM_PRESETS_LOCK:
+            presets = _read_custom_presets_unlocked()
+            idx = next((i for i, item in enumerate(presets) if item.get("id") == preset_id), None)
+            if idx is None:
+                raise ValueError("삭제할 프리셋을 찾을 수 없습니다.")
+            removed = presets.pop(idx)
+            _write_custom_presets_unlocked(presets)
+            return {
+                "ok": True,
+                "presets": [_clone_custom_preset(item) for item in presets],
+                "text": f"프리셋 '{removed.get('name') or preset_id}'을(를) 삭제했습니다.",
+            }
+    if action == "restore-builtins":
+        with CUSTOM_PRESETS_LOCK:
+            presets = _read_custom_presets_unlocked()
+            user_presets = [item for item in presets if item.get("id") not in BUILTIN_CUSTOM_PRESET_IDS]
+            merged = _builtin_custom_presets() + user_presets
+            _write_custom_presets_unlocked(merged)
+            return {
+                "ok": True,
+                "presets": [_clone_custom_preset(item) for item in merged],
+                "text": "기본 가이드 프리셋 6개를 복원했습니다.",
+            }
+    raise ValueError("알 수 없는 프리셋 작업입니다.")
+
+
 def live_progress(name, job):
     """Read lightweight live computation telemetry published by active trainers."""
     if _is_queued_fresh_job(job):
@@ -5305,6 +5753,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.reply(200, {"settings": appearance.load(), "catalog": appearance.catalog()})
             elif url.path == "/api/panel-settings":
                 self.reply(200, {"settings": load_panel_settings()})
+            elif url.path == "/api/custom-presets":
+                self.reply(200, {"presets": load_custom_presets()})
             elif url.path == "/api/live-progress":
                 self.reply(200, live_progress_snapshot())
             elif url.path == "/api/updates":
@@ -5771,6 +6221,17 @@ class Handler(BaseHTTPRequestHandler):
                 except (ValueError, UnicodeError) as error:
                     return self.reply(400, {"error": str(error)})
                 return self.reply(200, {"settings": settings})
+            if self.path == "/api/custom-presets":
+                if not is_allowed_origin(origin, host_header, server_port) or self.headers.get_content_type() != "application/json":
+                    return self.reply(403, {"error": "forbidden"})
+                try:
+                    size = int(self.headers.get("Content-Length", 0))
+                    if not 0 < size <= 65536:
+                        raise ValueError("프리셋 요청 크기가 올바르지 않습니다.")
+                    result = handle_custom_presets(json.loads(self.rfile.read(size)))
+                except (ValueError, UnicodeError) as error:
+                    return self.reply(400, {"error": str(error)})
+                return self.reply(200, result)
             if self.path == "/api/environment-repair":
                 if not is_allowed_origin(origin, host_header, server_port):
                     return self.reply(403, {"error": "요청 출처가 올바르지 않습니다. 로컬 패널에서 다시 시도해 주세요."})

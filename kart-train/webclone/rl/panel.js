@@ -1611,8 +1611,241 @@ function choosePosition(id) {
   renderPositions(); customNote();
 }
 
+const CUSTOM_PRESET_EXCLUDED_VALUES = new Set([
+  "--start-section", "--local-section-start", "--local-section-end", "--local-wall-penalty",
+  "--ksv-time-reward", "--ksv-route-reward", "--seed",
+]);
+const CUSTOM_PRESET_EXCLUDED_SWITCHES = new Set(["--equal-branch-progress"]);
+const CUSTOM_PRESET_PHASES = new Set(["stage1", "stage2", "stage3", "stage4", "manual"]);
+
+function ensureCustomPresetState() {
+  if (!Array.isArray(S.customPresets)) S.customPresets = [];
+  if (typeof S.customPresetId !== "string") S.customPresetId = "";
+  if (typeof S.customPresetsLoaded !== "boolean") S.customPresetsLoaded = false;
+  if (typeof S.customPresetsLoading !== "boolean") S.customPresetsLoading = false;
+  if (typeof S.customPresetsBusy !== "boolean") S.customPresetsBusy = false;
+}
+
+function selectedCustomPreset() {
+  ensureCustomPresetState();
+  return S.customPresets.find(p => p.id === S.customPresetId) || null;
+}
+
+async function loadCustomPresets(force = false) {
+  ensureCustomPresetState();
+  if (S.customPresetsLoading || (!force && S.customPresetsLoaded)) return;
+  S.customPresetsLoading = true;
+  try {
+    const body = await get("/api/custom-presets");
+    S.customPresets = Array.isArray(body?.presets) ? body.presets : [];
+    if (S.customPresetId && !S.customPresets.some(p => p.id === S.customPresetId)) S.customPresetId = "";
+    S.customPresetsLoaded = true;
+    if (isTaskSetupView() && S.d && $("#custom")) renderCustom();
+  } catch (error) {
+    S.customPresetsLoaded = true;
+    if (force) note(false, `프리셋 목록 불러오기 실패: ${error.message || error}`);
+  } finally {
+    S.customPresetsLoading = false;
+  }
+}
+
+function customPresetBarHtml() {
+  ensureCustomPresetState();
+  const builtins = S.customPresets.filter(p => p && p.builtin);
+  const users = S.customPresets.filter(p => p && !p.builtin);
+  const sel = selectedCustomPreset();
+  const optHtml = p => `<option value="${esc(p.id)}"${p.id === S.customPresetId ? " selected" : ""}>${esc(p.name)}</option>`;
+  const disabledAttr = !sel || S.customPresetsBusy ? " disabled" : "";
+  const busyAttr = S.customPresetsBusy ? " disabled" : "";
+  return `<div class="row customPresetBar" style="margin:6px 0 8px;gap:6px">
+      <select id="customPresetSelect" aria-label="훈련 프리셋 선택" style="min-width:220px;max-width:100%;flex:1 1 260px"${busyAttr}>
+        <option value=""${!S.customPresetId ? " selected" : ""}>${S.customPresetsLoading ? "프리셋 불러오는 중…" : "프리셋 선택…"}</option>
+        ${builtins.length ? `<optgroup label="기본 프리셋 (Advanced Guide)">${builtins.map(optHtml).join("")}</optgroup>` : ""}
+        ${users.length ? `<optgroup label="사용자 저장 프리셋">${users.map(optHtml).join("")}</optgroup>` : ""}
+      </select>
+      <button type="button" class="small" data-act="custom-preset-load"${disabledAttr}>불러오기</button>
+      <button type="button" class="small" data-act="custom-preset-save"${busyAttr}>현재 설정 저장</button>
+      <button type="button" class="small" data-act="custom-preset-delete"${disabledAttr}>삭제</button>
+      <button type="button" class="small" data-act="custom-preset-restore"${busyAttr}>기본 복원</button>
+    </div>`;
+}
+
+function collectCustomPreset(name) {
+  const c = S.custom || {};
+  const criticLoss = typeof taskCriticLossNow === "function" ? taskCriticLossNow() : null;
+  const minRepress = typeof taskMinRepressNow === "function" ? taskMinRepressNow() : null;
+  const popartActive = criticLoss === "hl_gauss_popart";
+  const values = {};
+  for (const [k, raw] of Object.entries(c.values || {})) {
+    if (CUSTOM_PRESET_EXCLUDED_VALUES.has(k)) continue;
+    if (popartActive && (k === "--critic-vmin" || k === "--critic-vmax")) continue;
+    if (raw == null || String(raw).trim() === "") continue;
+    const num = Number(raw);
+    if (Number.isFinite(num)) values[k] = num;
+  }
+  const switches = {};
+  for (const [k, val] of Object.entries(c.switches || {})) {
+    if (CUSTOM_PRESET_EXCLUDED_SWITCHES.has(k)) continue;
+    switches[k] = Boolean(val);
+  }
+  const rawStep = String(c.hlGaussStep ?? "").trim();
+  const parsedStep = rawStep === "" ? null : Number(rawStep);
+  const parsedDiv = c.ratioDivisor == null || c.ratioDivisor === "" ? null : Number(c.ratioDivisor);
+  const hours = Number(c.hours);
+  return {
+    name: String(name || "").trim(),
+    hours: Number.isFinite(hours) ? hours : 1,
+    tag: String(c.tag || "").trim(),
+    phase: CUSTOM_PRESET_PHASES.has(c.phase) ? c.phase : "manual",
+    ratioDivisor: parsedDiv != null && Number.isFinite(parsedDiv) ? parsedDiv : null,
+    values,
+    switches,
+    popartSigma: typeof popartSigmaNow === "function" ? popartSigmaNow() : Number(c.popartSigma || 5),
+    popartReset: typeof popartResetNow === "function" ? popartResetNow() : String(c.popartReset || "auto"),
+    hlGaussStep: parsedStep != null && Number.isFinite(parsedStep) ? parsedStep : null,
+    criticLoss,
+    minRepress,
+  };
+}
+
+function applyCustomPreset(preset) {
+  if (!preset || typeof preset !== "object") return false;
+  const c = S.custom;
+  if (!c.values || typeof c.values !== "object") c.values = {};
+  if (!c.switches || typeof c.switches !== "object") c.switches = {};
+  if (preset.hours != null && Number.isFinite(Number(preset.hours))) c.hours = Number(preset.hours);
+  c.tag = typeof preset.tag === "string" && preset.tag.trim() ? preset.tag.trim() : "";
+  if (preset.phase && CUSTOM_PRESET_PHASES.has(preset.phase)) c.phase = preset.phase;
+  c.ratioDivisor = preset.ratioDivisor != null && preset.ratioDivisor !== "" && Number.isFinite(Number(preset.ratioDivisor))
+    ? Number(preset.ratioDivisor)
+    : null;
+  if (preset.popartSigma != null && POPART_SIGMA_OPTIONS.includes(Number(preset.popartSigma))) {
+    c.popartSigma = Number(preset.popartSigma);
+    localStorage.setItem("panel.popartSigma", String(c.popartSigma));
+  }
+  if (preset.popartReset != null && POPART_RESET_OPTIONS.some(opt => opt.value === String(preset.popartReset))) {
+    c.popartReset = String(preset.popartReset);
+    localStorage.setItem("panel.popartReset", c.popartReset);
+  }
+  c.hlGaussStep = preset.hlGaussStep == null ? "" : String(preset.hlGaussStep);
+  const valueKeys = new Set([...Object.keys(c.values), ...(S.d?.knobs || []).map(k => k.name)]);
+  for (const k of valueKeys) {
+    if (!CUSTOM_PRESET_EXCLUDED_VALUES.has(k)) c.values[k] = "";
+  }
+  const switchKeys = new Set([...Object.keys(c.switches), ...(S.d?.switches || []).map(item => item.name)]);
+  for (const k of switchKeys) {
+    if (!CUSTOM_PRESET_EXCLUDED_SWITCHES.has(k)) c.switches[k] = false;
+  }
+  for (const [k, v] of Object.entries(preset.values || {})) {
+    if (CUSTOM_PRESET_EXCLUDED_VALUES.has(k)) continue;
+    if (v == null || String(v).trim() === "") continue;
+    c.values[k] = String(v);
+  }
+  for (const [k, v] of Object.entries(preset.switches || {})) {
+    if (CUSTOM_PRESET_EXCLUDED_SWITCHES.has(k)) continue;
+    c.switches[k] = Boolean(v);
+  }
+  let taskDraftChanged = false;
+  if (preset.criticLoss != null && String(preset.criticLoss).trim() !== "") {
+    const criticLoss = typeof normalizeTaskCriticLoss === "function"
+      ? normalizeTaskCriticLoss(preset.criticLoss)
+      : String(preset.criticLoss).trim();
+    localStorage.setItem("panel.taskCriticLoss", criticLoss);
+    S.taskDraft = { ...(S.taskDraft || {}), criticLoss };
+    taskDraftChanged = true;
+  }
+  if (preset.minRepress != null && String(preset.minRepress).trim() !== "") {
+    const minRepress = typeof normalizeTaskMinRepress === "function"
+      ? normalizeTaskMinRepress(preset.minRepress)
+      : String(preset.minRepress).trim();
+    localStorage.setItem("panel.taskMinRepress", minRepress);
+    S.taskDraft = { ...(S.taskDraft || {}), minRepress };
+    taskDraftChanged = true;
+  }
+  c.phaseInitialized = true;
+  c.criticBinsDirty = false;
+  c.criticBinsFromCheckpoint = false;
+  c.criticBinsNotice = "";
+  if (typeof preset.id === "string" && preset.id) S.customPresetId = preset.id;
+  if (taskDraftChanged && typeof renderTaskPickers === "function") renderTaskPickers();
+  renderCustom();
+  note(true, "프리셋 불러옴: " + preset.name + " (맵·차량·모델·조작 빈도 유지)");
+  return true;
+}
+
+async function saveCustomPresetAction() {
+  ensureCustomPresetState();
+  const sel = selectedCustomPreset();
+  const suggested = sel && !sel.builtin ? sel.name : "";
+  const raw = window.prompt("저장할 프리셋 이름을 입력하세요 (1~64자):", suggested);
+  if (raw === null) return;
+  const name = raw.trim();
+  if (!name) return note(false, "프리셋 이름을 입력하세요.");
+  const existing = S.customPresets.find(p => p.name === name);
+  if (existing) {
+    const msg = existing.builtin
+      ? `"${name}" 기본 프리셋이 이미 있습니다. 같은 이름으로 사용자 프리셋을 덮어쓸까요?`
+      : `"${name}" 프리셋이 이미 있습니다. 덮어쓸까요?`;
+    if (!window.confirm(msg)) return;
+  }
+  S.customPresetsBusy = true;
+  renderCustom();
+  try {
+    const res = await postJson("/api/custom-presets", { action: "save", preset: collectCustomPreset(name) });
+    if (Array.isArray(res?.presets)) S.customPresets = res.presets;
+    if (res?.savedId) S.customPresetId = res.savedId;
+    S.customPresetsLoaded = true;
+    note(true, res?.text || `프리셋 저장 완료: ${name}`);
+  } catch (error) {
+    note(false, `프리셋 저장 실패: ${error.message || error}`);
+  } finally {
+    S.customPresetsBusy = false;
+    renderCustom();
+  }
+}
+
+async function deleteCustomPresetAction() {
+  const sel = selectedCustomPreset();
+  if (!sel) return;
+  if (!window.confirm(`"${sel.name}" 프리셋을 삭제할까요?`)) return;
+  S.customPresetsBusy = true;
+  renderCustom();
+  try {
+    const res = await postJson("/api/custom-presets", { action: "delete", id: sel.id });
+    if (Array.isArray(res?.presets)) S.customPresets = res.presets;
+    if (!S.customPresets.some(p => p.id === S.customPresetId)) S.customPresetId = "";
+    S.customPresetsLoaded = true;
+    note(true, res?.text || `프리셋 삭제 완료: ${sel.name}`);
+  } catch (error) {
+    note(false, `프리셋 삭제 실패: ${error.message || error}`);
+  } finally {
+    S.customPresetsBusy = false;
+    renderCustom();
+  }
+}
+
+async function restoreBuiltinCustomPresetsAction() {
+  if (!window.confirm("기본 프리셋(Advanced Guide 6종)을 복원할까요? 사용자 저장 프리셋은 유지됩니다.")) return;
+  S.customPresetsBusy = true;
+  renderCustom();
+  try {
+    const res = await postJson("/api/custom-presets", { action: "restore-builtins" });
+    if (Array.isArray(res?.presets)) S.customPresets = res.presets;
+    if (S.customPresetId && !S.customPresets.some(p => p.id === S.customPresetId)) S.customPresetId = "";
+    S.customPresetsLoaded = true;
+    note(true, res?.text || "기본 프리셋을 복원했습니다.");
+  } catch (error) {
+    note(false, `기본 프리셋 복원 실패: ${error.message || error}`);
+  } finally {
+    S.customPresetsBusy = false;
+    renderCustom();
+  }
+}
+
 function renderCustom() {
   ensureCustomPhaseInit();
+  ensureCustomPresetState();
+  if (!S.customPresetsLoaded && !S.customPresetsLoading) void loadCustomPresets();
   const d = S.d, c = S.custom, modelStarts = customModelStarts(), chainedStarts = customChainedStarts(), starts = [...modelStarts, ...chainedStarts], machines = customMachines();
   if (d.outdated) return put("custom", `<h2>고급 훈련 설정</h2><p class="warnText" style="margin-top:8px">업데이트 이전에 실행된 패널 프로그램입니다. 콘솔 창을 닫고 start.bat을 다시 실행해야 이 영역과 작업 표의 새 버튼을 사용할 수 있습니다 (진행 중인 훈련에는 영향 없음).</p>`);
   if (c.start === undefined || (c.start && !starts.some(([value]) => value === c.start))) c.start = modelStarts.length ? modelStarts[0][0] : "";
@@ -1635,6 +1868,7 @@ function renderCustom() {
       ${binsNotice}<span>${esc(knob.help)}</span></label>`;
   };
   put("custom", `<div class="row between"><h2>고급 훈련 설정</h2></div>
+    ${customPresetBarHtml()}
     <p class="dim">${d.finishVersion === 1 ? "새 작업은 기본적으로 결승선 정보가 활성화되며 기존 모델에서 이어서 훈련할 수 있습니다. 활성화 여부 및 세부 기록은 작업 목록에서 확인할 수 있습니다." : "패널 서비스가 최신 버전이 아닙니다. 콘솔 창을 닫고 start.bat을 다시 실행하세요."}</p>
     <p class="dim">위 두 버튼은 고정 방식입니다. 여기서는 시작점, 훈련 시간, 보상 설정을 직접 지정할 수 있습니다. 랜덤 시드를 제외한 빈 칸은 기본값이 적용되며, 시드를 비워두면 실행마다 자동 랜덤, 정수를 입력하면 재현 가능합니다. 특정 항목의 효과를 검증하려면 해당 항목만 바꾼 작업과 기본 대조 작업을 함께 실행해 "최근 ${d.recent}회 중앙값"을 비교하세요. 최고 기록만 비교하면 운에 따른 편차가 클 수 있습니다.</p>
     <div class="fields">
@@ -3574,6 +3808,10 @@ document.addEventListener("click", event => {
       "custom-refresh": () => refreshTrainingLists(),
       "borrow-refresh": () => refreshTrainingLists(),
       "custom-reset": () => { localStorage.removeItem("panel.fastLidar"); localStorage.removeItem("panel.popartSigma"); localStorage.removeItem("panel.popartReset"); S.custom = { ...freshCustom(), machine: S.custom.machine, phase: "stage1", ratioDivisor: null, phaseInitialized: false }; if (typeof renderTaskPickers === "function") renderTaskPickers(); renderCustom(); },
+      "custom-preset-load": () => { const sel = selectedCustomPreset(); if (sel) applyCustomPreset(sel); },
+      "custom-preset-save": () => saveCustomPresetAction(),
+      "custom-preset-delete": () => deleteCustomPresetAction(),
+      "custom-preset-restore": () => restoreBuiltinCustomPresetsAction(),
       "custom-ksv-pick": () => $("#customKsvFile")?.click(),
       "custom-ksv-clear": () => {
         S.custom.ksvRef = null;
@@ -3879,6 +4117,10 @@ document.addEventListener("change", event => {
       localStorage.setItem("panel.trainPhase", S.trainPhase);
     }
     event.target.blur(); renderTrain();
+  } else if (event.target.id === "customPresetSelect") {
+    ensureCustomPresetState();
+    S.customPresetId = event.target.value;
+    event.target.blur(); renderCustom();
   } else if (event.target.id === "customPhaseSelect") {
     applyCustomPhase(event.target.value, null, null);
     event.target.blur(); renderCustom();
@@ -4083,6 +4325,7 @@ function startCountdownTicker() {
 }
 startCountdownTicker();
 refresh();
+void loadCustomPresets();
 setInterval(() => refresh({ background: true }), 5000);
 
 let pendingTrashAction = null;
