@@ -300,7 +300,18 @@ export function createMotionBlurEffectClass(ops: MotionBlurRendererOps) {
         this.drawable = false;
         return;
       }
-      this.layers.forEach(layer => this.renderLayer(renderer, layer, opacity, now));
+      // Capture the unmodified world framebuffer once before any layer overlay draws to it.
+      let sharedScreen: any;
+      for (const layer of this.layers) {
+        if (motionBlurCaptureOpacity(layer.lastCaptureMs, now, this.feedbackDurationMs) !== undefined) {
+          sharedScreen = this.currentScreenTexture(renderer);
+          renderer.setRenderTarget(null);
+          renderer.copyFramebufferToTexture(sharedScreen);
+          break;
+        }
+      }
+      for (const layer of this.layers)
+        this.renderLayer(renderer, layer, opacity, now, sharedScreen);
     }
     /** Pre-allocate screenTexture and warm all 3 shaders plus capture/history RTs before GO. */
     warm(renderer: MotionBlurRenderer): void {
@@ -370,19 +381,23 @@ export function createMotionBlurEffectClass(ops: MotionBlurRendererOps) {
     }
 
     renderLayer(renderer: MotionBlurRenderer, layer: MotionBlurLayer,
-      opacity: number, nowMs: number): void {
+      opacity: number, nowMs: number, preCapturedScreen?: any): void {
       const captureOpacity = motionBlurCaptureOpacity(layer.lastCaptureMs, nowMs,
         this.feedbackDurationMs);
       if (captureOpacity !== undefined) {
-        this.captureFrame(renderer, layer, captureOpacity);
+        this.captureFrame(renderer, layer, captureOpacity, preCapturedScreen);
         layer.lastCaptureMs = nowMs;
       }
       this.overlayFrame(renderer, layer, opacity);
     }
-    captureFrame(renderer: MotionBlurRenderer, layer: MotionBlurLayer, opacity: number): void {
-      const screen = this.currentScreenTexture(renderer);
-      renderer.setRenderTarget(null);
-      renderer.copyFramebufferToTexture(screen);
+    captureFrame(renderer: MotionBlurRenderer, layer: MotionBlurLayer, opacity: number,
+      preCapturedScreen?: any): void {
+      let screen = preCapturedScreen;
+      if (screen === undefined) {
+        screen = this.currentScreenTexture(renderer);
+        renderer.setRenderTarget(null);
+        renderer.copyFramebufferToTexture(screen);
+      }
       this.copyMaterial.uniforms.map.value = screen;
       this.quad.material = this.copyMaterial;
       renderer.setRenderTarget(this.capture);

@@ -100,6 +100,18 @@ function writeScaled(out: DriftVector, origin: DriftVector, direction: DriftVect
   out.y = f32(origin.y + f32(direction.y * scale));
   out.z = f32(origin.z + f32(direction.z * scale));
 }
+function writeMultiply(out: DriftVector, value: DriftVector, scalar: number): void {
+  out.x = f32(value.x * scalar);
+  out.y = f32(value.y * scalar);
+  out.z = f32(value.z * scalar);
+}
+function writeParticleOrigin(out: DriftVector, frame: DriftFrame, side: number): void {
+  const rightScale = f32(side * 0.72) * (frame.visualScale?.x ?? 1);
+  const forwardScale = f32(-0.7) * (frame.visualScale?.z ?? 1);
+  out.x = f32(f32(frame.position.x + f32(frame.right.x * rightScale)) + f32(frame.forward.x * forwardScale));
+  out.y = f32(f32(frame.position.y + f32(frame.right.y * rightScale)) + f32(frame.forward.y * forwardScale));
+  out.z = f32(f32(frame.position.z + f32(frame.right.z * rightScale)) + f32(frame.forward.z * forwardScale));
+}
 function writeDoubleOffset(out: DriftVector, origin: DriftVector,
   first: DriftVector, firstScale: number, second: DriftVector, secondScale: number): void {
   out.x = f32(origin.x + f32(f32(first.x * firstScale) + f32(second.x * secondScale)));
@@ -355,6 +367,7 @@ export function createDriftEffectClass(ops: DriftEffectOps) {
     finishedSkids: SkidHistory[] = [];
     particles: DriftParticle[] = [];
     drift2Particles: DriftParticle[] = [];
+    particlePool: DriftParticle[] = [];
     driftSideSpans: number[];
     drift2BirthToggle = false;
     driftMode = 0;
@@ -419,6 +432,10 @@ export function createDriftEffectClass(ops: DriftEffectOps) {
       this.activeSkids[0] = undefined;
       this.activeSkids[1] = undefined;
       this.finishedSkids.length = 0;
+      for (let index = 0; index < this.particles.length; index += 1)
+        this.particlePool.push(this.particles[index]!);
+      for (let index = 0; index < this.drift2Particles.length; index += 1)
+        this.particlePool.push(this.drift2Particles[index]!);
       this.particles.length = 0;
       this.drift2Particles.length = 0;
       this.drift2BirthToggle = false;
@@ -530,31 +547,64 @@ export function createDriftEffectClass(ops: DriftEffectOps) {
     }
 
     private ageParticles(particles: DriftParticle[]): void {
-      for (let index = particles.length - 1; index >= 0; index -= 1) {
+      let write = 0;
+      for (let index = 0; index < particles.length; index += 1) {
         const particle = particles[index]!;
         particle.age += 1;
         if (particle.age > particleLifetimeFrames) {
-          particles.splice(index, 1);
+          this.particlePool.push(particle);
           continue;
         }
         particle.renderScale = particle.scale;
         particle.scale = particle.age === 1
           ? f32(particle.scale * 2) : f32(particle.scale * f32(0.3));
+        if (write !== index) particles[write] = particle;
+        write += 1;
       }
+      particles.length = write;
+    }
+
+    private takeOldestIfFull(particles: DriftParticle[], channel: number): DriftParticle | undefined {
+      let count = 0;
+      let firstIndex = -1;
+      for (let index = 0; index < particles.length; index += 1) {
+        if (particles[index]!.channel === channel) {
+          if (firstIndex < 0) firstIndex = index;
+          count += 1;
+        }
+      }
+      if (count < particlesPerChannel || firstIndex < 0) return undefined;
+      const evicted = particles[firstIndex]!;
+      for (let index = firstIndex + 1; index < particles.length; index += 1)
+        particles[index - 1] = particles[index]!;
+      particles.length -= 1;
+      return evicted;
+    }
+
+    private initParticle(particles: DriftParticle[], frame: DriftFrame, side: number,
+      channel: number, phase: number, scale: number, sideSpan: number | undefined): void {
+      const particle = this.takeOldestIfFull(particles, channel) ?? this.particlePool.pop() ?? {
+        channel, origin: vector(), right: vector(), rear: vector(), up: vector(),
+        sideSpan, phase, age: 0, scale, renderScale: scale,
+      };
+      particle.channel = channel;
+      writeParticleOrigin(particle.origin, frame, side);
+      writeMultiply(particle.right, frame.presentationRight, frame.visualScale?.x ?? 1);
+      writeMultiply(particle.rear, frame.presentationForward, -(frame.visualScale?.z ?? 1));
+      writeMultiply(particle.up, frame.presentationUp, frame.visualScale?.y ?? 1);
+      particle.sideSpan = sideSpan;
+      particle.phase = phase;
+      particle.age = 0;
+      particle.scale = scale;
+      particle.renderScale = scale;
+      particles.push(particle);
     }
 
     spawnDrift(frame: DriftFrame, side: number, scale: number): void {
       const channel = side < 0 ? 0 : 1;
       const phase = f32(this.random.next() / 32767);
-      const sameChannel = this.particles.filter(particle => particle.channel === channel);
-      if (sameChannel.length >= particlesPerChannel)
-        this.particles.splice(this.particles.indexOf(sameChannel[0]!), 1);
-      const origin = this.particleOrigin(frame, side);
       // Capture the scale at birth; existing particles stay in world space as the kart moves.
-      this.particles.push({ channel, origin, right: multiply(frame.presentationRight, frame.visualScale?.x ?? 1),
-        rear: multiply(frame.presentationForward, -(frame.visualScale?.z ?? 1)),
-        up: multiply(frame.presentationUp, frame.visualScale?.y ?? 1),
-        sideSpan: this.driftSideSpans[channel], phase, age: 0, scale, renderScale: scale });
+      this.initParticle(this.particles, frame, side, channel, phase, scale, this.driftSideSpans[channel]);
     }
 
     spawnAlternatingDrift2(frame: DriftFrame): void {
@@ -568,19 +618,7 @@ export function createDriftEffectClass(ops: DriftEffectOps) {
     spawnDrift2(frame: DriftFrame, side: number): void {
       const channel = side < 0 ? 0 : 1;
       const phase = f32(this.random.next() / 32767);
-      const sameChannel = this.drift2Particles.filter(particle => particle.channel === channel);
-      if (sameChannel.length >= particlesPerChannel)
-        this.drift2Particles.splice(this.drift2Particles.indexOf(sameChannel[0]!), 1);
-      const origin = this.particleOrigin(frame, side);
-      this.drift2Particles.push({ channel, origin, right: multiply(frame.presentationRight, frame.visualScale?.x ?? 1),
-        rear: multiply(frame.presentationForward, -(frame.visualScale?.z ?? 1)),
-        up: multiply(frame.presentationUp, frame.visualScale?.y ?? 1),
-        phase, age: 0, scale: 1, renderScale: 1 });
-    }
-
-    private particleOrigin(frame: DriftFrame, side: number): DriftVector {
-      return add(add(frame.position, multiply(frame.right, f32(side * 0.72) * (frame.visualScale?.x ?? 1))),
-        multiply(frame.forward, f32(-0.7) * (frame.visualScale?.z ?? 1)));
+      this.initParticle(this.drift2Particles, frame, side, channel, phase, 1, undefined);
     }
 
     updateDrift2Particles(): void { this.ageParticles(this.drift2Particles); }

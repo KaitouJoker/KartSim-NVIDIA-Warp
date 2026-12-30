@@ -1,5 +1,6 @@
 import type { AIRaceRequest } from "./ai-race";
 import { createFloatingHudPanel, type FloatingHudPanel } from "./ai-hud-chrome";
+import type { WorkerModelHeader, WorkerRequest, WorkerResponse } from "./ai-network-worker";
 
 const STYLE_ID = "kartsim-ai-network-hud-style";
 const MIN_REDRAW_INTERVAL_MS = 32;
@@ -678,14 +679,26 @@ class AINetworkHudController {
   private flowCanvas: HTMLCanvasElement;
   private flowSubEl: HTMLSpanElement;
 
-  // Shared model + obs state (single forwardResMlp per frame)
+  // Shared model + obs state (single forwardResMlp per frame, offloaded to Web Worker when available)
   private model: VizModel | null = null;
   private modelName = "";
+  private modelId = 0;
   private obsTrace: ObsTraceData | null = null;
   private obsName = "";
   private lastStepIdx = -1;
+  private lastRequestedStepIdx = -1;
   private lastRes: ResMlpForwardResult | null = null;
   private lastDrawAtMs = 0;
+  private redrawDirty = false;
+  private disposed = false;
+
+  // Web Worker inference pipeline (at most 1 in-flight request + latest-only pendingInput slot)
+  private worker: Worker | null = null;
+  private workerFailed = false;
+  private nextReqId = 1;
+  private minValidReqId = 1;
+  private inFlightReqId = -1;
+  private pendingInput: { modelId: number; stepIdx: number; obs: Float64Array } | null = null;
 
   // Per-panel scale / redraw tracking
   private lastActionScale = -1;
@@ -913,9 +926,151 @@ class AINetworkHudController {
     }
   }
 
+  private readonly onWorkerMessage = (event: MessageEvent<WorkerResponse>): void => {
+    if (this.disposed) return;
+    const msg = event.data;
+    if (!msg) return;
+    if (msg.type === "error") {
+      if (msg.reqId !== undefined && msg.reqId === this.inFlightReqId) {
+        this.inFlightReqId = -1;
+      }
+      if (msg.modelId === this.modelId && msg.reqId === undefined) {
+        // Load failed inside worker; fall back cleanly to synchronous main-thread inference.
+        this.teardownWorker(true);
+      } else if (this.pendingInput) {
+        this.flushPendingWorkerInput();
+      }
+      return;
+    }
+    if (msg.type === "result") {
+      if (msg.reqId === this.inFlightReqId) {
+        this.inFlightReqId = -1;
+      }
+      if (msg.modelId === this.modelId && msg.reqId >= this.minValidReqId && this.model) {
+        this.lastRes = msg.result;
+        this.lastStepIdx = msg.stepIdx;
+        this.lastActionStepIdx = -1;
+        this.lastFlowStepIdx = -1;
+        this.redrawDirty = true;
+        this.renderPills(msg.result.vShort, msg.result.vLong);
+        const step = this.obsTrace?.steps[msg.stepIdx];
+        if (step) this.updateActionLiveStatus(step);
+      }
+      if (this.pendingInput) {
+        this.flushPendingWorkerInput();
+      }
+    }
+  };
+
+  private readonly onWorkerError = (): void => {
+    if (this.disposed) return;
+    this.teardownWorker(true);
+  };
+
+  private ensureWorker(): Worker | null {
+    if (this.disposed || this.workerFailed) return null;
+    if (this.worker) return this.worker;
+    if (typeof Worker === "undefined") {
+      this.workerFailed = true;
+      return null;
+    }
+    try {
+      const worker = new Worker(new URL("./ai-network-worker.ts", import.meta.url), { type: "module" });
+      worker.addEventListener("message", this.onWorkerMessage);
+      worker.addEventListener("error", this.onWorkerError);
+      this.worker = worker;
+      return worker;
+    } catch {
+      this.workerFailed = true;
+      return null;
+    }
+  }
+
+  private teardownWorker(markFailed: boolean): void {
+    const worker = this.worker;
+    this.worker = null;
+    if (worker) {
+      worker.removeEventListener("message", this.onWorkerMessage);
+      worker.removeEventListener("error", this.onWorkerError);
+      try {
+        worker.terminate();
+      } catch {
+        // Ignore termination errors during teardown.
+      }
+    }
+    this.inFlightReqId = -1;
+    this.pendingInput = null;
+    this.lastRequestedStepIdx = this.lastStepIdx;
+    if (markFailed) this.workerFailed = true;
+  }
+
+  private postModelToWorker(model: VizModel): void {
+    const worker = this.ensureWorker();
+    if (!worker) return;
+    const h = model.header;
+    const header: WorkerModelHeader = {
+      obsDim: h.obsDim,
+      normDim: h.normDim,
+      dynObsSlots: h.dynObsSlots,
+      actorDim: h.actorDim,
+      criticDim: h.criticDim,
+      numBlocks: h.numBlocks,
+      twinCritic: h.twinCritic,
+      criticLoss: h.criticLoss,
+      criticBins: h.criticBins,
+      heads: h.heads.slice(),
+    };
+    const msg: WorkerRequest = {
+      type: "load",
+      modelId: this.modelId,
+      header,
+      // Structured clone (no transfer) keeps main-thread model.resolved intact for fallback.
+      resolved: model.resolved,
+      criticCenters: model.criticCenters,
+      popartMean: model.popartMean.slice(),
+      popartStd: model.popartStd.slice(),
+    };
+    try {
+      worker.postMessage(msg);
+    } catch {
+      this.teardownWorker(true);
+    }
+  }
+
+  private dispatchWorkerInfer(req: { modelId: number; stepIdx: number; obs: Float64Array }): void {
+    const worker = this.worker;
+    if (!worker || this.workerFailed || this.disposed) return;
+    const reqId = this.nextReqId++;
+    this.inFlightReqId = reqId;
+    const msg: WorkerRequest = {
+      type: "infer",
+      reqId,
+      modelId: req.modelId,
+      stepIdx: req.stepIdx,
+      obs: req.obs,
+    };
+    try {
+      worker.postMessage(msg, [req.obs.buffer]);
+    } catch {
+      this.teardownWorker(true);
+    }
+  }
+
+  private flushPendingWorkerInput(): void {
+    const next = this.pendingInput;
+    if (!next) return;
+    this.pendingInput = null;
+    if (next.modelId !== this.modelId || !this.worker || this.workerFailed || this.disposed) return;
+    this.dispatchWorkerInfer(next);
+  }
+
   private resetCachedFrame(): void {
     this.lastStepIdx = -1;
+    this.lastRequestedStepIdx = -1;
     this.lastRes = null;
+    this.redrawDirty = false;
+    this.minValidReqId = this.nextReqId;
+    this.pendingInput = null;
     this.lastActionStepIdx = -1;
     this.lastFlowStepIdx = -1;
     this.staticDrawn = false;
@@ -928,7 +1083,9 @@ class AINetworkHudController {
     try {
       this.model = parseVizbin(buf);
       this.modelName = name;
+      this.modelId += 1;
       this.resetCachedFrame();
+      this.postModelToWorker(this.model);
       this.clearBtn.disabled = false;
       this.syncLayout();
       this.renderPills();
@@ -988,9 +1145,18 @@ class AINetworkHudController {
   private clearAll(): void {
     this.model = null;
     this.modelName = "";
+    this.modelId += 1;
     this.obsTrace = null;
     this.obsName = "";
     this.resetCachedFrame();
+    if (this.worker && !this.workerFailed) {
+      try {
+        const msg: WorkerRequest = { type: "clear" };
+        this.worker.postMessage(msg);
+      } catch {
+        this.teardownWorker(true);
+      }
+    }
     this.clearBtn.disabled = true;
     this.hideAllPills();
     this.syncLayout();
@@ -1961,6 +2127,7 @@ class AINetworkHudController {
   }
 
   public update(ai: AIRaceRequest, host: any, _cameraState: any, effectiveNowMs: number): void {
+    if (this.disposed) return;
     if (!this.hydratedAI.has(ai)) {
       this.hydratedAI.add(ai);
       if (ai.vizBundle?.vizbinBytes) {
@@ -1998,38 +2165,54 @@ class AINetworkHudController {
     const raceMs = currentRaceMs(host, effectiveNowMs);
     const idx = findNearestObsIdx(this.obsTrace.steps, raceMs);
     const needNewStep =
-      this.lastStepIdx < 0 ||
-      this.lastRes === null ||
-      (idx !== this.lastStepIdx && effectiveNowMs - this.lastDrawAtMs >= MIN_REDRAW_INTERVAL_MS);
+      this.lastRequestedStepIdx < 0 ||
+      (idx !== this.lastRequestedStepIdx && effectiveNowMs - this.lastDrawAtMs >= MIN_REDRAW_INTERVAL_MS);
 
-    if (needNewStep && (idx !== this.lastStepIdx || this.lastRes === null)) {
+    if (needNewStep && idx !== this.lastRequestedStepIdx) {
       const step = this.obsTrace.steps[idx]!;
-      this.lastRes = forwardResMlp(this.model, step.obs);
-      this.lastStepIdx = idx;
+      this.lastRequestedStepIdx = idx;
       this.lastDrawAtMs = effectiveNowMs;
-      this.renderPills(this.lastRes.vShort, this.lastRes.vLong);
-      this.updateActionLiveStatus(step);
+      const worker = this.ensureWorker();
+      if (worker) {
+        const req = { modelId: this.modelId, stepIdx: idx, obs: Float64Array.from(step.obs) };
+        if (this.inFlightReqId >= 0) {
+          // Latest-only slot: drop stale intermediate frames while worker is busy.
+          this.pendingInput = req;
+        } else {
+          this.dispatchWorkerInfer(req);
+        }
+      } else {
+        this.lastRes = forwardResMlp(this.model, step.obs);
+        this.lastStepIdx = idx;
+        this.redrawDirty = true;
+        this.renderPills(this.lastRes.vShort, this.lastRes.vLong);
+        this.updateActionLiveStatus(step);
+      }
     }
 
     const res = this.lastRes;
     const activeIdx = this.lastStepIdx;
     if (!res || activeIdx < 0) return;
 
-    if (actionVisible && (actionScaleChanged || this.lastActionStepIdx !== activeIdx)) {
+    if (actionVisible && (actionScaleChanged || this.redrawDirty || this.lastActionStepIdx !== activeIdx)) {
       this.lastActionScale = actionScale;
       this.lastActionEffDpr = actionEffDpr;
       this.lastActionStepIdx = activeIdx;
       this.drawActionEqualizer(this.model, res.actorProbs, actionEffDpr);
     }
-    if (flowVisible && (flowScaleChanged || this.lastFlowStepIdx !== activeIdx)) {
+    if (flowVisible && (flowScaleChanged || this.redrawDirty || this.lastFlowStepIdx !== activeIdx)) {
       this.lastFlowScale = flowScale;
       this.lastFlowEffDpr = flowEffDpr;
       this.lastFlowStepIdx = activeIdx;
       this.drawFlowDiagram(this.model, res, flowEffDpr);
     }
+    this.redrawDirty = false;
   }
 
   public dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    this.teardownWorker(false);
     this.resizeObserver?.disconnect();
     this.resizeObserver = null;
     this.flowBgCanvas = null;

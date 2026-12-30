@@ -169,3 +169,47 @@ test("moving-road missing matrices, local vertices and bad timestamps match rele
       capture(() => released.update(timeMs)));
   }
 });
+
+test("moving-road AABB prefilter skips far rays and OBBs and updates after move/rebase", async () => {
+  const fixture = movingFixture((await realTriangles()).slice(0, 4));
+  const current = new MovingTrackSurface(fixture.triangles, fixture.elements, Oo,
+    { p3553ObbQuery: Oo });
+  const released = new OriginalMovingTrackSurface(fixture.triangles, fixture.elements, Oo);
+  current.update(100); released.update(100);
+
+  const farOrigin = { x: current.bounds.maxX + 50, y: current.bounds.minY, z: current.bounds.minZ };
+  const farMove = { x: 10, y: 0, z: 0 };
+  assert.equal(current.queryBest(farOrigin, farMove, true), Number.POSITIVE_INFINITY);
+  assert.equal(current.queryBest(farOrigin, farMove, true), released.queryBest(farOrigin, farMove, true));
+  const farBox = {
+    center: farOrigin,
+    axes: [{ x: 1, y: 0, z: 0 }, { x: 0, y: 1, z: 0 }, { x: 0, y: 0, z: 1 }],
+    halfExtents: [2, 2, 2],
+  };
+  assert.equal(current.queryObb(farBox), undefined);
+
+  // Move surface into farOrigin (note client transform maps matrix[12], matrix[14], -matrix[13])
+  const t = current.triangles[0];
+  const oldCenterX = (t.a.x + t.b.x + t.c.x) / 3;
+  fixture.matrix[12] = 200;
+  current.update(116); released.update(116);
+  assert.ok(current.bounds.maxX > oldCenterX + 100);
+  const movedCenter = {
+    x: (current.triangles[0].a.x + current.triangles[0].b.x + current.triangles[0].c.x) / 3,
+    y: (current.triangles[0].a.y + current.triangles[0].b.y + current.triangles[0].c.y) / 3,
+    z: (current.triangles[0].a.z + current.triangles[0].b.z + current.triangles[0].c.z) / 3,
+  };
+  const n = current.triangles[0].normal;
+  const origin = { x: movedCenter.x - n.x * 5, y: movedCenter.y - n.y * 5, z: movedCenter.z - n.z * 5 };
+  const movement = { x: n.x * 10, y: n.y * 10, z: n.z * 10 };
+  assert.equal(current.queryBest(origin, movement, true), released.queryBest(origin, movement, true));
+
+  fixture.matrix[12] = 0;
+  current.rebase(); released.rebase();
+  const nearBox = {
+    center: { x: current.bounds.minX - 50, y: 0, z: 0 },
+    axes: [{ x: 1, y: 0, z: 0 }, { x: 0, y: 1, z: 0 }, { x: 0, y: 0, z: 1 }],
+    halfExtents: [1, 1, 1],
+  };
+  assert.equal(current.queryObb(nearBox), undefined);
+});

@@ -8,8 +8,10 @@ const secondaryPosition = [0, 0, 0];
 
 /** CPU skinning for the model's packed wedges and Toon outline vertices. */
 export class CharacterSkinGeometry {
-  constructor(source) {
+  constructor(source, refreshBounds = true) {
     this.source = source;
+    this.refreshBounds = refreshBounds;
+    this.targetMesh = undefined;
     this.positions = new Float32Array(source.wedges.length * 3);
     this.normals = new Float32Array(source.wedges.length * 3);
     const firstWedgeByVertex = new Int32Array(source.vertices.length).fill(-1);
@@ -102,8 +104,10 @@ export class CharacterSkinGeometry {
       this.positions.set(this.outlinePositions[wedges[index].skinVertexIndex], index * 3);
     this.geometry.getAttribute("position").needsUpdate = true;
     this.geometry.getAttribute("normal").needsUpdate = true;
-    this.geometry.computeBoundingBox();
-    this.geometry.computeBoundingSphere();
+    if (this.refreshBounds && this.targetMesh?.frustumCulled !== false) {
+      this.geometry.computeBoundingBox();
+      this.geometry.computeBoundingSphere();
+    }
   }
 }
 

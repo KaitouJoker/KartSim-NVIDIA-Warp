@@ -1,7 +1,8 @@
 import type { Vec3 } from "./route";
 import {
-  p3553TriangleCentroid, rayTriangleFraction,
-  type TriangleObbQuery,
+  computeSurfaceBounds, obbMissesAabb, p3553TriangleCentroid,
+  rayMissesAabb, rayTriangleFraction,
+  type SurfaceBounds, type TriangleObbQuery,
 } from "./obstacle-surface";
 import type { StaticTrackTriangle, StaticTrackHit, StaticTrackOverlap } from "./static-track-surface";
 
@@ -79,6 +80,15 @@ export class MovingTrackSurface {
   readonly triangles: TrackedMovingTriangle[];
   lastUpdateMs = 0;
   bestTriangle: TrackedMovingTriangle | undefined;
+  readonly bounds: SurfaceBounds = {
+    hasBounds: true,
+    minX: Number.POSITIVE_INFINITY,
+    maxX: Number.NEGATIVE_INFINITY,
+    minY: Number.POSITIVE_INFINITY,
+    maxY: Number.NEGATIVE_INFINITY,
+    minZ: Number.POSITIVE_INFINITY,
+    maxZ: Number.NEGATIVE_INFINITY,
+  };
   readonly hit: StaticTrackHit = {
     point: { x: 0, y: 0, z: 0 }, normal: { x: 0, y: 0, z: 0 },
     fraction: 0, roadDescriptor: undefined,
@@ -101,6 +111,7 @@ export class MovingTrackSurface {
       stagedVertices: [cloneVec(triangle.a), cloneVec(triangle.b), cloneVec(triangle.c)],
     }));
     this.triangles.forEach(triangle => this.currentVertices(triangle));
+    computeSurfaceBounds(this.triangles, this.bounds);
   }
 
   update(timeMs: number): void {
@@ -130,6 +141,7 @@ export class MovingTrackSurface {
     }
     this.lastUpdateMs = timestamp;
     this.triangles.forEach(triangle => this.publishVertices(triangle, triangle.stagedVertices));
+    computeSurfaceBounds(this.triangles, this.bounds);
   }
 
   rebase(): void {
@@ -140,12 +152,18 @@ export class MovingTrackSurface {
       triangle.previousVertices = staged.map(cloneVec);
       triangle.surfaceVelocity = { x: 0, y: 0, z: 0 };
     }
+    computeSurfaceBounds(this.triangles, this.bounds);
   }
 
   queryBest(origin: Vec3, movement: Vec3, includeWalls: boolean): number {
     this.bestTriangle = undefined;
+    const triangles = this.triangles;
+    if (triangles.length === 0 || rayMissesAabb(origin, movement, this.bounds)) {
+      return Number.POSITIVE_INFINITY;
+    }
     let bestFraction = Number.POSITIVE_INFINITY;
-    for (const triangle of this.triangles) {
+    for (let i = 0; i < triangles.length; i += 1) {
+      const triangle = triangles[i]!;
       if (!includeWalls && Math.abs(triangle.normal.y) < 0.6499999761581421) continue;
       const fraction = rayTriangleFraction(triangle, origin, movement);
       if (fraction === undefined || fraction > bestFraction) continue;
@@ -177,11 +195,16 @@ export class MovingTrackSurface {
   }
 
   queryObb(box: unknown): StaticTrackOverlap[] | undefined {
+    const triangles = this.triangles;
+    if (triangles.length === 0) return undefined;
+    const isP3553 = this.triangleObbQuery === this.dependencies.p3553ObbQuery;
+    if (isP3553 && obbMissesAabb(box, this.bounds)) return undefined;
     const matches: StaticTrackOverlap[] = [];
-    for (const triangle of this.triangles) {
+    for (let i = 0; i < triangles.length; i += 1) {
+      const triangle = triangles[i]!;
       if (!this.triangleObbQuery(triangle, box)) continue;
       matches.push({
-        point: this.triangleObbQuery === this.dependencies.p3553ObbQuery ?
+        point: isP3553 ?
           p3553TriangleCentroid(triangle) :
           centroid([triangle.a, triangle.b, triangle.c]),
         normal: { ...triangle.normal }, roadDescriptor: triangle.roadDescriptor,

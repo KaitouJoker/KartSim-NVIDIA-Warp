@@ -106,7 +106,8 @@ export class StaticTrackSurface {
   readonly triangleObbQuery: TriangleObbQuery;
   readonly triangles: IndexedTrackTriangle[];
   readonly cells = new Map<number, number[]>();
-  readonly rayCandidates = new Set<number>();
+  private readonly visitedStamp: Int32Array;
+  private visitGen = 0;
   readonly obbCandidates: number[] = [];
   readonly obbVisited = new Set<number>();
   /**
@@ -162,27 +163,110 @@ export class StaticTrackSurface {
         }
       }
     });
+    this.visitedStamp = new Int32Array(this.triangles.length);
   }
 
   queryBest(origin: Vec3, movement: Vec3, includeWalls: boolean): number {
     this.bestTriangle = undefined;
-    const endX = f32(origin.x + movement.x);
+    const ox = origin.x;
+    const oy = -origin.z;
+    const endX = f32(ox + movement.x);
     const endZ = f32(origin.z + movement.z);
-    const minX = cellCoordinate(Math.min(origin.x, endX));
-    const maxX = cellCoordinate(Math.max(origin.x, endX));
-    const minY = cellCoordinate(-Math.max(origin.z, endZ));
-    const maxY = cellCoordinate(-Math.min(origin.z, endZ));
-    const candidates = this.rayCandidates;
-    candidates.clear();
-    for (let y = minY; y <= maxY; y += 1) {
-      for (let x = minX; x <= maxX; x += 1) {
-        const occupants = this.cells.get(cellKey(x, y));
-        if (occupants) for (const index of occupants) candidates.add(index);
+    const ey = -endZ;
+    const minX = cellCoordinate(ox < endX ? ox : endX);
+    const maxX = cellCoordinate(ox > endX ? ox : endX);
+    const minY = cellCoordinate(-(origin.z > endZ ? origin.z : endZ));
+    const maxY = cellCoordinate(-(origin.z < endZ ? origin.z : endZ));
+    if (!(minX <= maxX && minY <= maxY)) return Number.POSITIVE_INFINITY;
+
+    let gen = this.visitGen + 1;
+    if (gen >= 0x7fffffff) {
+      this.visitedStamp.fill(0);
+      gen = 1;
+    }
+    this.visitGen = gen;
+    const stamp = this.visitedStamp;
+    const cells = this.cells;
+    const triangles = this.triangles;
+    let bestFraction = Number.POSITIVE_INFINITY;
+
+    // 2D Amanatides & Woo DDA over geometric 4-unit cells (Math.floor(v / 4)).
+    // StaticTrackSurface indexes triangles using Math.trunc(v * 0.25) * 4,
+    // so negative coordinates can reside in cell g + 1 relative to floor(v * 0.25).
+    let gx = Math.floor(ox * 0.25);
+    let gy = Math.floor(oy * 0.25);
+    const endGx = Math.floor(endX * 0.25);
+    const endGy = Math.floor(ey * 0.25);
+    const dx = endX - ox;
+    const dy = ey - oy;
+    const stepX = dx > 0 ? 1 : dx < 0 ? -1 : 0;
+    const stepY = dy > 0 ? 1 : dy < 0 ? -1 : 0;
+    let tMaxX = dx > 0 ? ((gx + 1) * CELL_SIZE - ox) / dx :
+      dx < 0 ? (gx * CELL_SIZE - ox) / dx : Number.POSITIVE_INFINITY;
+    let tMaxY = dy > 0 ? ((gy + 1) * CELL_SIZE - oy) / dy :
+      dy < 0 ? (gy * CELL_SIZE - oy) / dy : Number.POSITIVE_INFINITY;
+    const tDeltaX = dx !== 0 ? CELL_SIZE / Math.abs(dx) : Number.POSITIVE_INFINITY;
+    const tDeltaY = dy !== 0 ? CELL_SIZE / Math.abs(dy) : Number.POSITIVE_INFINITY;
+    const maxCoord = Math.max(Math.abs(ox), Math.abs(endX), Math.abs(oy), Math.abs(ey));
+    const maxDelta = Math.max(Math.abs(dx), Math.abs(dy));
+    const tEps = maxDelta > 0
+      ? Math.max(1e-5, (1e-4 * (1 + maxCoord)) / maxDelta)
+      : Number.POSITIVE_INFINITY;
+
+    while (true) {
+      const inX0 = gx >= minX && gx <= maxX;
+      const inY0 = gy >= minY && gy <= maxY;
+      const hasX1 = gx < 0 && gx + 1 >= minX && gx + 1 <= maxX;
+      const hasY1 = gy < 0 && gy + 1 >= minY && gy + 1 <= maxY;
+      if (inX0 && inY0) {
+        bestFraction = this.testRayCell(cellKey(gx, gy), gen, stamp, cells, triangles,
+          origin, movement, includeWalls, bestFraction);
+      }
+      if (hasX1 && inY0) {
+        bestFraction = this.testRayCell(cellKey(gx + 1, gy), gen, stamp, cells, triangles,
+          origin, movement, includeWalls, bestFraction);
+      }
+      if (inX0 && hasY1) {
+        bestFraction = this.testRayCell(cellKey(gx, gy + 1), gen, stamp, cells, triangles,
+          origin, movement, includeWalls, bestFraction);
+      }
+      if (hasX1 && hasY1) {
+        bestFraction = this.testRayCell(cellKey(gx + 1, gy + 1), gen, stamp, cells, triangles,
+          origin, movement, includeWalls, bestFraction);
+      }
+      if (gx === endGx && gy === endGy) break;
+      const nextTx = gx !== endGx ? tMaxX : Number.POSITIVE_INFINITY;
+      const nextTy = gy !== endGy ? tMaxY : Number.POSITIVE_INFINITY;
+      const tNext = nextTx < nextTy ? nextTx : nextTy;
+      if (tNext > bestFraction + tEps) break;
+      if (tMaxX < tMaxY && gx !== endGx) {
+        gx += stepX;
+        tMaxX += tDeltaX;
+      } else if (gy !== endGy) {
+        gy += stepY;
+        tMaxY += tDeltaY;
+      } else if (gx !== endGx) {
+        gx += stepX;
+        tMaxX += tDeltaX;
+      } else {
+        break;
       }
     }
-    let bestFraction = Number.POSITIVE_INFINITY;
-    for (const index of candidates) {
-      const triangle = this.triangles[index]!;
+    return bestFraction;
+  }
+
+  private testRayCell(
+    key: number, gen: number, stamp: Int32Array,
+    cells: Map<number, number[]>, triangles: IndexedTrackTriangle[],
+    origin: Vec3, movement: Vec3, includeWalls: boolean, bestFraction: number,
+  ): number {
+    const occupants = cells.get(key);
+    if (!occupants) return bestFraction;
+    for (let i = 0; i < occupants.length; i += 1) {
+      const index = occupants[i]!;
+      if (stamp[index] === gen) continue;
+      stamp[index] = gen;
+      const triangle = triangles[index]!;
       if (!includeWalls && Math.abs(triangle.normal.y) < 0.6499999761581421) continue;
       const fraction = rayTriangleFraction(triangle, origin, movement);
       if (fraction === undefined || fraction > bestFraction) continue;

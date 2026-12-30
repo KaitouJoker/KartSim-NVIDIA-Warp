@@ -201,6 +201,12 @@ class AILidarHud {
   private readonly rayDir: Vec3 = { x: 0, y: 0, z: 0 };
   private readonly badgeWidthCache = new Map<string, number>();
   private readonly hitGlowSpriteCache = new Map<number, HTMLCanvasElement>();
+  private readonly sectorGradients: Array<CanvasGradient | null> = new Array(RAY_DEG.length - 1).fill(null);
+  private readonly sectorGradKeys = new Int32Array(RAY_DEG.length - 1).fill(-1);
+  private sectorGradCssW = -1;
+  private sectorGradCssH = -1;
+  private sectorGradCx = -1;
+  private sectorGradCy = -1;
   private ctx: CanvasRenderingContext2D | null = null;
   private obsGlowSprite: HTMLCanvasElement | null = null;
   private headlightSprite: HTMLCanvasElement | null = null;
@@ -260,11 +266,25 @@ class AILidarHud {
       this.resizeObserver = new ResizeObserver(entries => {
         const entry = entries[0];
         if (!entry) return;
-        this.canvasCssW = entry.contentRect.width;
-        this.canvasCssH = entry.contentRect.height;
+        const nextW = entry.contentRect.width;
+        const nextH = entry.contentRect.height;
+        if (nextW !== this.canvasCssW || nextH !== this.canvasCssH) {
+          this.clearSectorGradients();
+        }
+        this.canvasCssW = nextW;
+        this.canvasCssH = nextH;
       });
       this.resizeObserver.observe(this.canvas);
     }
+  }
+
+  private clearSectorGradients(): void {
+    this.sectorGradients.fill(null);
+    this.sectorGradKeys.fill(-1);
+    this.sectorGradCssW = -1;
+    this.sectorGradCssH = -1;
+    this.sectorGradCx = -1;
+    this.sectorGradCy = -1;
   }
 
   private computeEffDpr(): number {
@@ -521,6 +541,9 @@ class AILidarHud {
     const effDpr = this.computeEffDpr();
     const width = Math.round(cssW * effDpr);
     const height = Math.round(cssH * effDpr);
+    if (canvas.width !== width || canvas.height !== height) {
+      this.clearSectorGradients();
+    }
     if (canvas.width !== width) canvas.width = width;
     if (canvas.height !== height) canvas.height = height;
 
@@ -744,6 +767,19 @@ class AILidarHud {
       hitY[i] = cy - RAY_COS[i]! * d * pxPerM;
     }
 
+    if (
+      this.sectorGradCssW !== cssW ||
+      this.sectorGradCssH !== cssH ||
+      this.sectorGradCx !== cx ||
+      this.sectorGradCy !== cy
+    ) {
+      this.clearSectorGradients();
+      this.sectorGradCssW = cssW;
+      this.sectorGradCssH = cssH;
+      this.sectorGradCx = cx;
+      this.sectorGradCy = cy;
+    }
+
     for (let i = 0; i < RAY_DEG.length - 1; i += 1) {
       const d0 = frame.dists[i]!;
       const d1 = frame.dists[i + 1]!;
@@ -752,12 +788,24 @@ class AILidarHud {
       const rgb = proximityRgb(minD);
       const sectorR = Math.max(12, maxD * pxPerM);
       const tier = minD < 6 ? 0 : minD < 18 ? 1 : 2;
-      const alphaNear = tier === 0 ? 0.34 : tier === 1 ? 0.22 : 0.13;
-      const alphaEdge = tier === 0 ? 0.44 : tier === 1 ? 0.28 : 0.16;
-      const grad = ctx.createRadialGradient(cx, cy, 1, cx, cy, sectorR);
-      grad.addColorStop(0, rgba(rgb, 0.03));
-      grad.addColorStop(0.65, rgba(rgb, alphaNear));
-      grad.addColorStop(1, rgba(rgb, alphaEdge));
+      const rq = rgb[0] >> 3;
+      const gq = rgb[1] >> 3;
+      const bq = rgb[2] >> 3;
+      const rBucket = Math.min(1023, Math.max(1, Math.round(sectorR / 8)));
+      const key = (rq << 22) | (gq << 17) | (bq << 12) | (tier << 10) | rBucket;
+      let grad = this.sectorGradKeys[i] === key ? this.sectorGradients[i] : null;
+      if (!grad) {
+        const qRgb: [number, number, number] = [rq << 3, gq << 3, bq << 3];
+        const qR = Math.max(12, rBucket * 8);
+        const alphaNear = tier === 0 ? 0.34 : tier === 1 ? 0.22 : 0.13;
+        const alphaEdge = tier === 0 ? 0.44 : tier === 1 ? 0.28 : 0.16;
+        grad = ctx.createRadialGradient(cx, cy, 1, cx, cy, qR);
+        grad.addColorStop(0, rgba(qRgb, 0.03));
+        grad.addColorStop(0.65, rgba(qRgb, alphaNear));
+        grad.addColorStop(1, rgba(qRgb, alphaEdge));
+        this.sectorGradients[i] = grad;
+        this.sectorGradKeys[i] = key;
+      }
 
       ctx.fillStyle = grad;
       ctx.beginPath();
@@ -1114,6 +1162,7 @@ class AILidarHud {
     this.obsGlowSprite = null;
     this.headlightSprite = null;
     this.hitGlowSpriteCache.clear();
+    this.clearSectorGradients();
     this.badgeWidthCache.clear();
     this.panel.dispose();
   }

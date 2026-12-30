@@ -37,12 +37,18 @@ export function queryTrackRay<RayHit>(
     moving!.buildHit(origin, movement, movingFraction);
 }
 
+const trackObbScratch: unknown[] = [];
+
 export function queryTrackObb<ObbHit>(world: TrackCollisionHost<unknown, ObbHit>,
   box: unknown): ObbHit[] {
-  return [
-    ...(world.movingSurface?.queryObb(box) ?? []),
-    ...world.surface.queryObb(box)!,
-  ];
+  const movingHits = world.movingSurface?.queryObb(box);
+  const staticHits = world.surface.queryObb(box)!;
+  if (!movingHits || movingHits.length === 0) return staticHits;
+  const result = trackObbScratch as ObbHit[];
+  result.length = 0;
+  for (let i = 0; i < movingHits.length; i += 1) result.push(movingHits[i]!);
+  for (let i = 0; i < staticHits.length; i += 1) result.push(staticHits[i]!);
+  return result;
 }
 
 export function queryObstacleObb<ObbHit>(world: TrackCollisionHost<unknown, ObbHit>,

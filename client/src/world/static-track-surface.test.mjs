@@ -164,3 +164,88 @@ test("empty geometry, descriptor errors and equal-depth ties match release", asy
   assert.deepEqual(current.buildHit(origin, movement, now),
     released.buildHit(origin, movement, before));
 });
+
+test("2D DDA queryBest matches original AABB scan across vertical, diagonal 80m, boundary, and negative rays", async () => {
+  const triangles = await compactRealTriangles();
+  assert.ok(triangles.length >= 100);
+  const current = new StaticTrackSurface(triangles, Oo, dependencies);
+  const released = new OriginalStaticTrackSurface(triangles, Oo);
+
+  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity, minZ = Infinity, maxZ = -Infinity;
+  for (const t of triangles) {
+    for (const v of [t.a, t.b, t.c]) {
+      if (v.x < minX) minX = v.x; if (v.x > maxX) maxX = v.x;
+      if (v.y < minY) minY = v.y; if (v.y > maxY) maxY = v.y;
+      if (v.z < minZ) minZ = v.z; if (v.z > maxZ) maxZ = v.z;
+    }
+  }
+
+  let seed = 0x5f3759df;
+  const rand = () => {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    return seed / 0x100000000;
+  };
+  const checkRay = (origin, movement, includeWalls, label) => {
+    const now = current.queryBest(origin, movement, includeWalls);
+    const before = released.queryBest(origin, movement, includeWalls);
+    assert.equal(now, before, `${label}: fraction mismatch`);
+    if (Number.isFinite(now)) {
+      const hitNow = current.buildHit(origin, movement, now);
+      const hitBefore = released.buildHit(origin, movement, before);
+      assert.deepEqual(hitNow.point, hitBefore.point, `${label}: point mismatch`);
+      assert.deepEqual(hitNow.normal, hitBefore.normal, `${label}: normal mismatch`);
+      assert.equal(hitNow.fraction, hitBefore.fraction, `${label}: hit fraction mismatch`);
+    }
+  };
+
+  // 1. Randomized short vertical rays (wheel probes)
+  for (let i = 0; i < 400; i += 1) {
+    const t = triangles[i % triangles.length];
+    const x = (t.a.x + t.b.x + t.c.x) / 3 + (rand() - 0.5) * 4;
+    const y = (t.a.y + t.b.y + t.c.y) / 3 + 3;
+    const z = (t.a.z + t.b.z + t.c.z) / 3 + (rand() - 0.5) * 4;
+    checkRay({ x, y, z }, { x: 0, y: -10, z: 0 }, (i & 1) === 0, `vert-${i}`);
+  }
+  // 2. Randomized long diagonal 80m rays (LiDAR)
+  for (let i = 0; i < 600; i += 1) {
+    const ox = minX + rand() * (maxX - minX);
+    const oy = minY + rand() * (maxY - minY);
+    const oz = minZ + rand() * (maxZ - minZ);
+    const angle = rand() * Math.PI * 2;
+    const len = i % 3 === 0 ? 30 : 80;
+    const dy = (rand() - 0.5) * 20;
+    checkRay({ x: ox, y: oy, z: oz }, { x: Math.cos(angle) * len, y: dy, z: Math.sin(angle) * len },
+      (i & 1) === 1, `diag-${i}`);
+  }
+  // 3. Axis-aligned, zero-delta, and boundary-grazing rays across 4m grid seams
+  for (let k = -2; k <= 2; k += 1) {
+    const seam = k * 4;
+    checkRay({ x: seam, y: 20, z: seam }, { x: 0, y: -40, z: 0 }, true, `zero-${k}`);
+    checkRay({ x: seam, y: 0, z: seam }, { x: 0, y: 0, z: 0 }, true, `null-${k}`);
+    checkRay({ x: seam, y: 5, z: -20 }, { x: 0, y: -5, z: 40 }, true, `seam-z-${k}`);
+    checkRay({ x: -20, y: 5, z: seam }, { x: 40, y: -5, z: 0 }, true, `seam-x-${k}`);
+    checkRay({ x: seam - 20, y: 5, z: seam - 20 }, { x: 40, y: -5, z: 40 }, true, `corner-${k}`);
+  }
+  // 4. Negative-quadrant synthetic test covering Math.trunc vs Math.floor discrepancy
+  const base = triangles[0];
+  const shift = (p, dx, dy, dz) => ({ x: p.x + dx, y: p.y + dy, z: p.z + dz });
+  const synth = [
+    { ...base, a: { x: -2, y: 0, z: 1 }, b: { x: -1, y: 0, z: 1 }, c: { x: -1.5, y: 0, z: 2 }, normal: { x: 0, y: 1, z: 0 } },
+    { ...base, a: { x: -4.5, y: 0, z: 0.5 }, b: { x: -0.5, y: 0, z: 0.5 }, c: { x: -2.5, y: 0, z: 3 }, normal: { x: 0, y: 1, z: 0 } },
+    { ...base, a: shift(base.a, -base.a.x - 1.5, -base.a.y + 0.2, -base.a.z + 1.5),
+      b: shift(base.a, -base.a.x + 1.0, -base.a.y + 0.2, -base.a.z + 1.5),
+      c: shift(base.a, -base.a.x - 0.5, -base.a.y + 0.2, -base.a.z + 2.5),
+      normal: { x: 0, y: 1, z: 0 } },
+  ];
+  const sCur = new StaticTrackSurface(synth, Oo, dependencies);
+  const sRel = new OriginalStaticTrackSurface(synth, Oo);
+  for (const [origin, movement] of [
+    [{ x: -1, y: 1, z: 1.5 }, { x: -4, y: -2, z: 0 }],
+    [{ x: -5, y: 1, z: 1.5 }, { x: 4.5, y: -2, z: 0 }],
+    [{ x: 2, y: 1, z: 1.5 }, { x: -8, y: -2, z: 0 }],
+    [{ x: -3.9, y: 1, z: 1.5 }, { x: 3.8, y: -2, z: 0 }],
+    [{ x: Number.NaN, y: 0, z: 0 }, { x: 1, y: 0, z: 0 }],
+  ]) {
+    assert.equal(sCur.queryBest(origin, movement, true), sRel.queryBest(origin, movement, true));
+  }
+});

@@ -24,19 +24,35 @@ export interface RoadDustDescriptor {
   road: { attributes: Array<{ name: string; value: string }> };
 }
 
+const DUST_NAME_PATTERN = /^\w+$/;
+const roadDustCache = new WeakMap<RoadDustDescriptor, { name: string; minimum: number } | null>();
+
 function attribute(descriptor: RoadDustDescriptor, name: string): string | undefined {
   return descriptor.road.attributes.find(entry => entry.name === name)?.value;
+}
+
+function cachedRoadDust(descriptor: RoadDustDescriptor): { name: string; minimum: number } | null {
+  let cached = roadDustCache.get(descriptor);
+  if (cached !== undefined) return cached;
+  const name = attribute(descriptor, "dust");
+  if (!name || !DUST_NAME_PATTERN.test(name)) {
+    cached = null;
+  } else {
+    const velocity = Number.parseFloat(attribute(descriptor, "dustVel") ?? "");
+    const minimum = Number.isFinite(velocity) ? velocity : DEFAULT_ROAD_DUST_SPEED_KMH;
+    cached = { name, minimum };
+  }
+  roadDustCache.set(descriptor, cached);
+  return cached;
 }
 
 /** The effect a road raises at `speedKmh`, if any. */
 export function roadDustEffectName(descriptor: RoadDustDescriptor | undefined,
   speedKmh: number): string | undefined {
   if (!descriptor) return undefined;
-  const name = attribute(descriptor, "dust");
-  if (!name || !/^\w+$/.test(name)) return undefined;
-  const velocity = Number.parseFloat(attribute(descriptor, "dustVel") ?? "");
-  const minimum = Number.isFinite(velocity) ? velocity : DEFAULT_ROAD_DUST_SPEED_KMH;
-  return Math.abs(speedKmh) >= minimum ? name : undefined;
+  const cached = cachedRoadDust(descriptor);
+  if (!cached) return undefined;
+  return Math.abs(speedKmh) >= cached.minimum ? cached.name : undefined;
 }
 
 /** Unique valid `dust` effect names declared on a track's road descriptors. */
@@ -50,7 +66,7 @@ export function collectRoadDustNames(
       const attributes = entry?.roadDescriptor?.road?.attributes;
       if (!attributes) continue;
       const name = attributes.find(attr => attr.name === "dust")?.value;
-      if (name && /^\w+$/.test(name)) names.add(name);
+      if (name && DUST_NAME_PATTERN.test(name)) names.add(name);
     }
   }
   return [...names];
@@ -113,7 +129,7 @@ export class RoadDustEffect<ModelData = unknown> {
     if (this.disposed) return;
     const unique = new Set<string>();
     for (const name of names) {
-      if (name && /^\w+$/.test(name)) unique.add(name);
+      if (name && DUST_NAME_PATTERN.test(name)) unique.add(name);
     }
     const pending: Promise<void>[] = [];
     for (const name of unique) {

@@ -75,6 +75,7 @@ export class MorphController {
   targets: Float32Array[];
   weightOutputs: number[];
   lastTick?: number;
+  targetMesh?: { frustumCulled?: boolean };
 
   constructor(source: ParsedMorphController, public geometry: BufferGeometry,
     public refreshBounds: boolean | undefined,
@@ -116,7 +117,7 @@ export class MorphController {
       buffer.fill(0);
       this.targets.forEach((target, index) =>
         accumulatePosition(buffer, target, this.weightOutputs[index]!));
-      if (this.refreshBounds) {
+      if (this.refreshBounds && this.targetMesh?.frustumCulled !== false) {
         this.geometry.computeBoundingBox();
         this.geometry.computeBoundingSphere();
       }

@@ -70,6 +70,7 @@ export class FlyingPetModel {
   readonly rigid: any[] = [];
   readonly attachments: { object: any; local: any }[] = [];
   readonly faceMaterials: any[] = [];
+  readonly palette: any[];
   faces = new Map<unknown, unknown>();
   head: any;
   disposed = false;
@@ -87,6 +88,7 @@ export class FlyingPetModel {
     if (skinNode?.className !== "ReToonSkinned") throw new Error("飞宠主蒙皮缺失。");
     validateFlyingPetSkeleton(skinNode.geometry.value);
     this.skinSource = skinNode.geometry.value;
+    this.palette = new Array(this.skinSource.bones.length);
     this.skin = ops.createSkin(this.skinSource);
     ops.registerSkinCulling(this.object, () => this.collect());
     try {
@@ -131,6 +133,8 @@ export class FlyingPetModel {
 
       const body = draw(this.skin.geometry, this.skin.outlineSource,
         skinNode, bodyTexture, false);
+      if (this.skin && typeof this.skin === "object")
+        this.skin.targetMesh = this.draws[0]!.mesh;
       body.matrix.identity();
       this.object.add(body);
       for (const index of [1, 2]) {
@@ -187,8 +191,10 @@ export class FlyingPetModel {
     const { animation, camera, width, height, now } = this.frame;
     animation.update(now);
     const bones = this.dependencies.collectBoneMatrices(this.skinSource, animation.pose);
-    this.skin.applyPalette(this.skinSource.bones.map((bone: any, index: number) =>
-      this.dependencies.composeBoneMatrix(bones[index], bone.inverseBind)));
+    const sourceBones = this.skinSource.bones;
+    for (let index = 0; index < sourceBones.length; index += 1)
+      this.palette[index] = this.dependencies.composeBoneMatrix(bones[index], sourceBones[index].inverseBind);
+    this.skin.applyPalette(this.palette);
     const face = this.faces.get(animation.sequence.map[animation.faceSlot]);
     for (const material of this.faceMaterials) {
       this.dependencies.setTextureEnabled(material, !face);
@@ -209,6 +215,8 @@ export class FlyingPetModel {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    if (this.skin && typeof this.skin === "object")
+      this.skin.targetMesh = undefined;
     this.object.removeFromParent();
     this.skin.geometry.dispose();
     this.rigid.forEach(geometry => geometry.dispose());

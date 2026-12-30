@@ -138,22 +138,35 @@ export function projectedTriangleIntersectsBox(
 /** Projects a client-coordinate triangle into the physics box axes. */
 export function triangleIntersectsOrientedBox(
   triangle: Triangle, box: OrientedBox): boolean {
-  const [firstAxis, secondAxis, thirdAxis] = box.axes;
-  const vertices = [triangle.a, triangle.b, triangle.c];
-  const projected = vertices.flatMap(vertex => {
-    const x = f32(f32(vertex.x) - f32(box.center.x));
-    const z = f32(f32(-vertex.z) - f32(-box.center.z));
-    const y = f32(f32(vertex.y) - f32(box.center.y));
-    return [
-      projectVertex(x, z, y, firstAxis, false),
-      projectVertex(x, z, y, secondAxis, true),
-      projectVertex(x, z, y, thirdAxis, false),
-    ];
-  });
+  const axes = box.axes;
+  const firstAxis = axes[0];
+  const secondAxis = axes[1];
+  const thirdAxis = axes[2];
+  const centerX = f32(box.center.x);
+  const centerNegZ = f32(-box.center.z);
+  const centerY = f32(box.center.y);
+  const a = triangle.a;
+  const b = triangle.b;
+  const c = triangle.c;
+  const ax = f32(f32(a.x) - centerX);
+  const az = f32(f32(-a.z) - centerNegZ);
+  const ay = f32(f32(a.y) - centerY);
+  const bx = f32(f32(b.x) - centerX);
+  const bz = f32(f32(-b.z) - centerNegZ);
+  const by = f32(f32(b.y) - centerY);
+  const cx = f32(f32(c.x) - centerX);
+  const cz = f32(f32(-c.z) - centerNegZ);
+  const cy = f32(f32(c.y) - centerY);
   return projectedTriangleIntersectsBox(
-    projected[0]!, projected[1]!, projected[2]!,
-    projected[3]!, projected[4]!, projected[5]!,
-    projected[6]!, projected[7]!, projected[8]!,
+    projectVertex(ax, az, ay, firstAxis, false),
+    projectVertex(ax, az, ay, secondAxis, true),
+    projectVertex(ax, az, ay, thirdAxis, false),
+    projectVertex(bx, bz, by, firstAxis, false),
+    projectVertex(bx, bz, by, secondAxis, true),
+    projectVertex(bx, bz, by, thirdAxis, false),
+    projectVertex(cx, cz, cy, firstAxis, false),
+    projectVertex(cx, cz, cy, secondAxis, true),
+    projectVertex(cx, cz, cy, thirdAxis, false),
     f32(box.halfExtents[0]), f32(box.halfExtents[1]),
     f32(box.halfExtents[2]),
   );

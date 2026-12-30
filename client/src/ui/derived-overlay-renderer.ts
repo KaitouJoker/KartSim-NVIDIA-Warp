@@ -114,29 +114,39 @@ function writeRectangle(position: ArrayLike<number> & { [index: number]: number 
   writeUv(uv, index, left, top, right, bottom);
 }
 
+function writeCommandGeometry(
+  points: ArrayLike<number> & { [index: number]: number },
+  textureCoordinates: ArrayLike<number> & { [index: number]: number },
+  quadOffset: number,
+  command: OverlayCommand,
+): number {
+  if (command.kind === "graduation") {
+    const vertexOffset = quadOffset * 12;
+    for (let corner = 0; corner < 4; corner++) {
+      points[vertexOffset + corner * 3] = command.framebufferPositions![corner * 2]!;
+      points[vertexOffset + corner * 3 + 1] = command.framebufferPositions![corner * 2 + 1]!;
+      points[vertexOffset + corner * 3 + 2] = depthOfUiQuad;
+    }
+    const uvRect = command.quad!.uv;
+    writeUv(textureCoordinates, quadOffset, uvRect.left, uvRect.top, uvRect.right, uvRect.bottom);
+    return 1;
+  }
+  if (command.kind === "char-panel") {
+    const count = command.framebufferQuads!.length;
+    for (let index = 0; index < count; index++)
+      writeRectangle(points, textureCoordinates, quadOffset + index, command.framebufferQuads![index]!);
+    return count;
+  }
+  const uvRect = command.kind === "panel" ? command.uv : undefined;
+  writeRectangle(points, textureCoordinates, quadOffset, command.framebufferRect!,
+    uvRect?.left ?? 0, uvRect?.top ?? 0, uvRect?.right ?? 1, uvRect?.bottom ?? 1);
+  return 1;
+}
+
 function updateQuadGeometry(geometry: BufferGeometry, command: OverlayCommand): void {
   const position = geometry.getAttribute("position");
   const uv = geometry.getAttribute("uv");
-  const points = position.array;
-  const textureCoordinates = uv.array;
-  let count = 1;
-  if (command.kind === "graduation") {
-    for (let corner = 0; corner < 4; corner++) {
-      points[corner * 3] = command.framebufferPositions![corner * 2]!;
-      points[corner * 3 + 1] = command.framebufferPositions![corner * 2 + 1]!;
-      points[corner * 3 + 2] = depthOfUiQuad;
-    }
-    const uvRect = command.quad!.uv;
-    writeUv(textureCoordinates, 0, uvRect.left, uvRect.top, uvRect.right, uvRect.bottom);
-  } else if (command.kind === "char-panel") {
-    count = command.framebufferQuads!.length;
-    for (let index = 0; index < count; index++)
-      writeRectangle(points, textureCoordinates, index, command.framebufferQuads![index]!);
-  } else {
-    const uvRect = command.kind === "panel" ? command.uv : undefined;
-    writeRectangle(points, textureCoordinates, 0, command.framebufferRect!,
-      uvRect?.left ?? 0, uvRect?.top ?? 0, uvRect?.right ?? 1, uvRect?.bottom ?? 1);
-  }
+  const count = writeCommandGeometry(position.array, uv.array, 0, command);
   geometry.setDrawRange(0, count * 6);
   if (position instanceof BufferAttribute) {
     position.clearUpdateRanges();
@@ -148,6 +158,13 @@ function updateQuadGeometry(geometry: BufferGeometry, command: OverlayCommand): 
     uv.addUpdateRange(0, count * 4 * 2);
   }
   uv.needsUpdate = true;
+}
+
+function depthFuncForNode(dependencies: OverlayDependencies, node: unknown):
+  typeof GreaterEqualDepth | typeof LessEqualDepth {
+  const name = dependencies.attribute(node, "name");
+  return name !== undefined && /^(?:indi|team)BoostMask[1-9][0-9]*$/.test(name)
+    ? GreaterEqualDepth : LessEqualDepth;
 }
 
 function createSolidMaterial(): RawShaderMaterial {
@@ -243,12 +260,59 @@ export class DerivedOverlayRenderer {
     const priorAutoClear = renderer.autoClear;
     renderer.autoClear = false;
     try {
-      for (const command of this.commands) {
-        if (isPlayPanel(command)) this.renderPlay1S(renderer, command, height);
-        else if (isCanvasPanel(command)) {
+      const commands = this.commands;
+      const count = commands.length;
+      let index = 0;
+      while (index < count) {
+        const command = commands[index]!;
+        if (isPlayPanel(command)) {
+          this.renderPlay1S(renderer, command, height);
+          index += 1;
+          continue;
+        }
+        if (!isCanvasPanel(command)) {
+          throw new Error(`${command.kind} 缺少已闭合的 P3528 derived payload。`);
+        }
+        const isSolid = command.kind === "solid-panel";
+        const material = isSolid ? this.solidMaterial : this.material(command.texture!, width, height);
+        const depthFunc = depthFuncForNode(this.dependencies, command.node);
+        const useCollisionDepthRange = Boolean(command.useV1CollisionDepthRange);
+        const r = isSolid ? command.color![0]! / 255 : 0;
+        const g = isSolid ? command.color![1]! / 255 : 0;
+        const b = isSolid ? command.color![2]! / 255 : 0;
+        const a = isSolid
+          ? command.color![3]! / 255
+          : (command.kind === "panel" || command.kind === "graduation" ? (command.alpha ?? 255) / 255 : 1);
+
+        let end = index + 1;
+        let totalQuads = quadCount(command);
+        while (end < count) {
+          const next = commands[end]!;
+          if (!isCanvasPanel(next)) break;
+          const nextIsSolid = next.kind === "solid-panel";
+          if (nextIsSolid !== isSolid) break;
+          if (!nextIsSolid && next.texture !== command.texture) break;
+          const nextMaterial = nextIsSolid ? this.solidMaterial : this.material(next.texture!, width, height);
+          if (nextMaterial !== material) break;
+          if (depthFuncForNode(this.dependencies, next.node) !== depthFunc) break;
+          if (Boolean(next.useV1CollisionDepthRange) !== useCollisionDepthRange) break;
+          if (nextIsSolid) {
+            if (next.color![0]! / 255 !== r || next.color![1]! / 255 !== g ||
+                next.color![2]! / 255 !== b || next.color![3]! / 255 !== a) break;
+          } else {
+            const nextA = next.kind === "panel" || next.kind === "graduation"
+              ? (next.alpha ?? 255) / 255 : 1;
+            if (nextA !== a) break;
+          }
+          totalQuads += quadCount(next);
+          end += 1;
+        }
+        if (totalQuads > 0) {
           renderer.setViewport(0, 0, width, height);
-          this.render2D(renderer, command, width, height);
-        } else throw new Error(`${command.kind} 缺少已闭合的 P3528 derived payload。`);
+          this.draw2DBatch(renderer, index, end, totalQuads, material, depthFunc,
+            useCollisionDepthRange, isSolid, r, g, b, a, width, height);
+        }
+        index = end;
       }
     } finally {
       renderer.setViewport(this.savedViewport);
@@ -257,24 +321,75 @@ export class DerivedOverlayRenderer {
   }
 
   render2D(renderer: WebGLRenderer, command: OverlayCommand, width: number, height: number): void {
-    this.ensureOverlayCapacity(quadCount(command));
+    const count = quadCount(command);
+    if (count === 0) return;
+    const isSolid = command.kind === "solid-panel";
+    const material = isSolid ? this.solidMaterial : this.material(command.texture!, width, height);
+    const depthFunc = depthFuncForNode(this.dependencies, command.node);
+    const useCollisionDepthRange = Boolean(command.useV1CollisionDepthRange);
+    const r = isSolid ? command.color![0]! / 255 : 0;
+    const g = isSolid ? command.color![1]! / 255 : 0;
+    const b = isSolid ? command.color![2]! / 255 : 0;
+    const a = isSolid
+      ? command.color![3]! / 255
+      : (command.kind === "panel" || command.kind === "graduation" ? (command.alpha ?? 255) / 255 : 1);
+    this.ensureOverlayCapacity(count);
     updateQuadGeometry(this.overlayGeometry, command);
-    const material = command.kind === "solid-panel"
-      ? this.solidMaterial : this.material(command.texture!, width, height);
-    const name = this.dependencies.attribute(command.node, "name");
-    material.depthFunc = name !== undefined && /^(?:indi|team)BoostMask[1-9][0-9]*$/.test(name)
-      ? GreaterEqualDepth : LessEqualDepth;
+    this.drawOverlayMesh(renderer, material, depthFunc, useCollisionDepthRange,
+      isSolid, r, g, b, a, width, height);
+  }
+
+  private draw2DBatch(
+    renderer: WebGLRenderer, start: number, end: number, totalQuads: number,
+    material: RawShaderMaterial, depthFunc: typeof GreaterEqualDepth | typeof LessEqualDepth,
+    useCollisionDepthRange: boolean, isSolid: boolean,
+    r: number, g: number, b: number, a: number, width: number, height: number,
+  ): void {
+    this.ensureOverlayCapacity(totalQuads);
+    const position = this.overlayGeometry.getAttribute("position");
+    const uv = this.overlayGeometry.getAttribute("uv");
+    const points = position.array;
+    const textureCoordinates = uv.array;
+    let quadOffset = 0;
+    for (let cursor = start; cursor < end; cursor++) {
+      quadOffset += writeCommandGeometry(points, textureCoordinates, quadOffset, this.commands[cursor]!);
+    }
+    this.overlayGeometry.setDrawRange(0, quadOffset * 6);
+    if (position instanceof BufferAttribute) {
+      position.clearUpdateRanges();
+      position.addUpdateRange(0, quadOffset * 4 * 3);
+    }
+    position.needsUpdate = true;
+    if (uv instanceof BufferAttribute) {
+      uv.clearUpdateRanges();
+      uv.addUpdateRange(0, quadOffset * 4 * 2);
+    }
+    uv.needsUpdate = true;
+    this.drawOverlayMesh(renderer, material, depthFunc, useCollisionDepthRange,
+      isSolid, r, g, b, a, width, height);
+  }
+
+  private drawOverlayMesh(
+    renderer: WebGLRenderer, material: RawShaderMaterial,
+    depthFunc: typeof GreaterEqualDepth | typeof LessEqualDepth,
+    useCollisionDepthRange: boolean, isSolid: boolean,
+    r: number, g: number, b: number, a: number, width: number, height: number,
+  ): void {
+    material.depthFunc = depthFunc;
     material.uniforms.viewport!.value.set(width, height);
-    if (command.kind === "solid-panel") {
-      material.uniforms.color!.value.set(
-        command.color![0]! / 255, command.color![1]! / 255,
-        command.color![2]! / 255, command.color![3]! / 255);
+    if (isSolid) {
+      material.uniforms.color!.value.set(r, g, b, a);
     } else {
-      material.uniforms.alpha!.value = command.kind === "panel" || command.kind === "graduation"
-        ? (command.alpha ?? 255) / 255 : 1;
+      material.uniforms.alpha!.value = a;
     }
     this.overlayMesh.material = material;
-    renderer.render(this.overlayScene, this.overlayCamera);
+    const context = useCollisionDepthRange ? renderer.getContext() : undefined;
+    context?.depthRange(legacyCollisionDepthNear, 1);
+    try {
+      renderer.render(this.overlayScene, this.overlayCamera);
+    } finally {
+      context?.depthRange(0, 1);
+    }
   }
 
   ensureOverlayCapacity(quads: number): void {

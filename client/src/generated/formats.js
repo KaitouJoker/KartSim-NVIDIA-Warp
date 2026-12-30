@@ -1602,6 +1602,10 @@ function lb(n, e, t, i, r, s) {
 }
 
 function bq(n) {
+  const f = Math.fround(n);
+  if (f > 0) return 1;
+  if (f < 0) return -1;
+  if (f === 0) return 1 / f < 0 ? -1 : 0;
   return (Dl.setFloat32(0, n, !0), Dl.getInt32(0, !0));
 }
 
@@ -1627,70 +1631,151 @@ function ub(n, e) {
   return { normal: n, constant: Q2(-uB(e, n)) };
 }
 
-function xq(n, e) {
-  const t = n.vertices,
-    i = uB(Cu(t[0], e), n.planeNormal) < 0,
-    r = i
-      ? n.planeNormal
-      : [Q2(-n.planeNormal[0]), Q2(-n.planeNormal[1]), Q2(-n.planeNormal[2])],
-    s = [ub(r, t[0])];
-  for (let o = 0; o < 4; o += 1) {
-    if (n.edgeEnabled[o] === 0) continue;
-    const a = i ? o : (o + 1) & 3,
-      c = i ? (o + 1) & 3 : o,
-      l = Cu(t[a], e),
-      u = Cu(t[c], t[a]),
-      h = [
-        Q2(Q2(l[1] * u[2]) - Q2(l[2] * u[1])),
-        Q2(Q2(l[2] * u[0]) - Q2(l[0] * u[2])),
-        Q2(Q2(l[0] * u[1]) - Q2(l[1] * u[0])),
-      ],
-      d = Q2(
-        Math.sqrt(Q2(Q2(Q2(h[0] * h[0]) + Q2(h[1] * h[1])) + Q2(h[2] * h[2]))),
-      ),
-      f = d === 0 ? [1, 1, 1] : [Q2(h[0] / d), Q2(h[1] / d), Q2(h[2] / d)];
-    s.push(ub(f, t[a]));
+let sqMask = new Uint8Array(0);
+const sqPlaneSets = [],
+  sqNormalMatrix = new W2(),
+  sqVec = new H(),
+  sqPortal = {
+    vertices: [
+      [0, 0, 0],
+      [0, 0, 0],
+      [0, 0, 0],
+      [0, 0, 0],
+    ],
+    planeNormal: [0, 0, 0],
+    edgeEnabled: null,
+  },
+  sqL = [0, 0, 0],
+  sqU = [0, 0, 0],
+  sqH = [0, 0, 0];
+
+function sqEnsurePlaneSet(n) {
+  let e = sqPlaneSets[n];
+  if (!e) {
+    const t = Array.from({ length: 5 }, () => ({
+      normal: [0, 0, 0],
+      constant: 0,
+    }));
+    ((e = { pool: t, out: [] }), (sqPlaneSets[n] = e));
   }
-  return s;
+  return e;
+}
+
+function sqSubInto(n, e, t) {
+  ((n[0] = Q2(e[0] - t[0])),
+    (n[1] = Q2(e[1] - t[1])),
+    (n[2] = Q2(e[2] - t[2])));
+}
+
+function sqWritePlane(n, e, t, i, r) {
+  ((n.normal[0] = e),
+    (n.normal[1] = t),
+    (n.normal[2] = i),
+    (n.constant = Q2(-uB(r, n.normal))));
+}
+
+function xq(n, e, t = sqEnsurePlaneSet(0)) {
+  const i = n.vertices;
+  sqSubInto(sqL, i[0], e);
+  const r = uB(sqL, n.planeNormal) < 0,
+    s = t.pool,
+    o = t.out;
+  let a = 0,
+    c = s[a];
+  if (r)
+    sqWritePlane(
+      c,
+      n.planeNormal[0],
+      n.planeNormal[1],
+      n.planeNormal[2],
+      i[0],
+    );
+  else
+    sqWritePlane(
+      c,
+      Q2(-n.planeNormal[0]),
+      Q2(-n.planeNormal[1]),
+      Q2(-n.planeNormal[2]),
+      i[0],
+    );
+  o[a++] = c;
+  for (let l = 0; l < 4; l += 1) {
+    if (n.edgeEnabled[l] === 0) continue;
+    const u = r ? l : (l + 1) & 3,
+      h = r ? (l + 1) & 3 : l;
+    (sqSubInto(sqL, i[u], e),
+      sqSubInto(sqU, i[h], i[u]),
+      (sqH[0] = Q2(Q2(sqL[1] * sqU[2]) - Q2(sqL[2] * sqU[1]))),
+      (sqH[1] = Q2(Q2(sqL[2] * sqU[0]) - Q2(sqL[0] * sqU[2]))),
+      (sqH[2] = Q2(Q2(sqL[0] * sqU[1]) - Q2(sqL[1] * sqU[0]))));
+    const d = Q2(
+      Math.sqrt(
+        Q2(Q2(Q2(sqH[0] * sqH[0]) + Q2(sqH[1] * sqH[1])) + Q2(sqH[2] * sqH[2])),
+      ),
+    );
+    ((c = s[a]),
+      d === 0
+        ? sqWritePlane(c, 1, 1, 1, i[u])
+        : sqWritePlane(c, Q2(sqH[0] / d), Q2(sqH[1] / d), Q2(sqH[2] / d), i[u]),
+      (o[a++] = c));
+  }
+  return ((o.length = a), o);
 }
 
 function Sq(n, e, t, i, r) {
   if ((i.fill(0), e.length === 0)) return;
-  const s = e.map((a) => xq(r ? Cq(a, r) : a, t)),
-    o = new Uint8Array(n.count);
-  for (let a = 0; a < n.count; a += 1) {
+  const s = e.length;
+  r && sqNormalMatrix.getNormalMatrix(r);
+  for (let a = 0; a < s; a += 1) {
+    const c = e[a];
+    xq(r ? Cq(c, r, sqNormalMatrix) : c, t, sqEnsurePlaneSet(a));
+  }
+  const o = n.count;
+  (sqMask.length < o && (sqMask = new Uint8Array(o)), sqMask.fill(0, 0, o));
+  for (let a = 0; a < o; a += 1) {
     const c = n.parent[a];
-    if (c >= 0 && o[c] === 0) continue;
+    if (c >= 0 && sqMask[c] === 0) continue;
     const l = n.cullingTraversalMode[a];
     if (l === 1) {
-      o[a] = 1;
+      sqMask[a] = 1;
       continue;
     }
-    if (s.some((u) => p4(n.runtimeBounds[a], u) === 3)) {
+    const u = n.runtimeBounds[a];
+    let h = !1;
+    for (let d = 0; d < s; d += 1)
+      if (p4(u, sqPlaneSets[d].out) === 3) {
+        h = !0;
+        break;
+      }
+    if (h) {
       i[a] = 1;
       continue;
     }
-    l !== 2 && l !== 3 && (o[a] = 1);
+    l !== 2 && l !== 3 && (sqMask[a] = 1);
   }
 }
 
-function Cq(n, e) {
-  const t = new W2().getNormalMatrix(e),
-    i = (s) => {
-      const o = new H(...s).applyMatrix4(e);
-      return [Q2(o.x), Q2(o.y), Q2(o.z)];
-    },
-    r = new H(...n.planeNormal).applyMatrix3(t).normalize();
-  return {
-    ...n,
-    vertices: [
-      i(n.vertices[0]),
-      i(n.vertices[1]),
-      i(n.vertices[2]),
-      i(n.vertices[3]),
-    ],
-    planeNormal: [Q2(r.x), Q2(r.y), Q2(r.z)],
-  };
+function Cq(n, e, t = sqNormalMatrix.getNormalMatrix(e)) {
+  const i = sqPortal.vertices;
+  for (let r = 0; r < 4; r += 1) {
+    const s = n.vertices[r],
+      o = i[r];
+    (sqVec.set(s[0], s[1], s[2]).applyMatrix4(e),
+      (o[0] = Q2(sqVec.x)),
+      (o[1] = Q2(sqVec.y)),
+      (o[2] = Q2(sqVec.z)));
+  }
+  return (
+    sqVec
+      .set(n.planeNormal[0], n.planeNormal[1], n.planeNormal[2])
+      .applyMatrix3(t)
+      .normalize(),
+    (sqPortal.planeNormal[0] = Q2(sqVec.x)),
+    (sqPortal.planeNormal[1] = Q2(sqVec.y)),
+    (sqPortal.planeNormal[2] = Q2(sqVec.z)),
+    (sqPortal.edgeEnabled = n.edgeEnabled),
+    sqPortal
+  );
 }
 
 const Eq = {
