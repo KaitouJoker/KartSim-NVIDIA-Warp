@@ -1,7 +1,7 @@
 import {
   Box3, BufferGeometry, Color, DoubleSide, EdgesGeometry, Float32BufferAttribute,
   Group, Line, LineBasicMaterial, LineDashedMaterial, LineSegments, Matrix4, Mesh, MeshBasicMaterial,
-  PerspectiveCamera, Plane, Points, PointsMaterial, Raycaster, Scene, Spherical, SRGBColorSpace, Vector2, Vector3, WebGLRenderer,
+  PerspectiveCamera, Plane, Points, PointsMaterial, Quaternion, Raycaster, Scene, Spherical, SRGBColorSpace, Vector2, Vector3, WebGLRenderer,
 } from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { Tr } from '@game/generated/library.js';
@@ -571,8 +571,8 @@ function fitBounds(bounds, direction, animate = true) {
   const offset = direction.normalize().multiplyScalar(distance);
   const from = new Spherical().setFromVector3(position.clone().sub(target));
   const to = new Spherical().setFromVector3(offset);
-  const maxDistance = Math.max(6000, distance * 3);
-  controls.minDistance = 3;
+  const maxDistance = Math.max(120000, distance * 60);
+  controls.minDistance = 0.15;
   // Keep a distant overview in range until the transition finishes zooming in.
   controls.maxDistance = Math.max(maxDistance, from.radius);
   if (animate && !reducedMotion.matches && from.radius > 0) {
@@ -674,22 +674,213 @@ function wireControls() {
     if (event.key === 'ArrowRight' && selected.successors.length) { event.preventDefault(); selectSegment(selected.successors[0], true, 'keyboard'); }
   });
   listen($('wallEdit'), 'change', () => wallEditor?.setEnabled($('wallEdit').checked));
-  let down;
-  listen(renderer.domElement, 'pointerdown', event => {
-    down = { x: event.clientX, y: event.clientY, button: event.button };
-    wallEditor?.pointerDown(event);
-  });
-  listen(renderer.domElement, 'pointermove', event => { wallEditor?.pointerMove(event); });
-  listen(renderer.domElement, 'pointerup', event => {
-    if (wallEditor?.pointerUp(event)) return;
-    if (!down || down.button !== 0 || Math.hypot(event.clientX - down.x, event.clientY - down.y) > 5) return;
+
+  // Match heatmap-viewer camera controls:
+  // - Left-drag: quaternion orbit around clicked 3D surface point (4 px drag threshold)
+  // - Left-click (<= 4 px): pick road section (or delegate to wallEditor when enabled)
+  // - Right-drag: 1:1 cursor-locked pan on horizontal/camera-facing plane (4000 m clamp)
+  // - Wheel: proportional zoom (1.35x) re-anchored to road surface depth under cursor/center
+  const ZOOM_STEP_RATIO = 1.35;
+  const ROTATE_RAD_PER_PX = 0.0030;
+  const DRAG_THRESHOLD_PX = 4;
+  const inSlice = hit => !isSliceActive() || hit.point.y <= sliceCeiling;
+  const activeRoadMeshes = () => [...(wallsActive() ? wallPickMeshes : pickMeshes).values()];
+
+  function pointerToNdc(event, out) {
     const rect = renderer.domElement.getBoundingClientRect();
-    pointer.set((event.clientX - rect.left) / rect.width * 2 - 1, -(event.clientY - rect.top) / rect.height * 2 + 1);
+    out.set(
+      ((event.clientX - rect.left) / Math.max(1, rect.width)) * 2 - 1,
+      -((event.clientY - rect.top) / Math.max(1, rect.height)) * 2 + 1,
+    );
+    return out;
+  }
+
+  function flushControlsPose() {
+    const pos = camera.position.clone(), tgt = controls.target.clone();
+    controls.enableDamping = false;
+    controls.update();
+    camera.position.copy(pos);
+    controls.target.copy(tgt);
+    controls.update();
+    controls.enableDamping = true;
+    renderNeeded = true;
+  }
+
+  const panRaycaster = new Raycaster();
+  const panPointer = new Vector2();
+  const panHitPoint = new Vector3();
+  const panDelta = new Vector3();
+  let panState = null;
+
+  const zoomRaycaster = new Raycaster();
+  const zoomPointer = new Vector2();
+  const zoomForward = new Vector3();
+  const zoomToHit = new Vector3();
+
+  const worldUpAxis = new Vector3(0, 1, 0);
+  const orbitRightAxis = new Vector3();
+  const orbitForwardCheck = new Vector3();
+  const qYaw = new Quaternion();
+  const qPitch = new Quaternion();
+  const qCombined = new Quaternion();
+  let orbitState = null;
+
+  function releaseCapture(pointerId) {
+    try { renderer.domElement.releasePointerCapture(pointerId); } catch { /* ignore */ }
+  }
+
+  function clearPointerStates() {
+    if (panState) {
+      releaseCapture(panState.pointerId);
+      panState = null;
+    }
+    if (orbitState) {
+      releaseCapture(orbitState.pointerId);
+      orbitState = null;
+    }
+  }
+
+  listen(renderer.domElement, 'contextmenu', event => { event.preventDefault(); });
+
+  listen(renderer.domElement, 'pointerdown', event => {
+    // Let wallEditor observe left-clicks; TransformControls listeners were registered
+    // earlier inside createWallEditor so gizmo drags already set controls.enabled = false.
+    if (event.button === 0) wallEditor?.pointerDown(event);
+    if (!controls.enabled) return;
+
+    if (event.button === 2) {
+      cancelCameraTransition();
+      camera.updateMatrixWorld();
+      pointerToNdc(event, panPointer);
+      panRaycaster.setFromCamera(panPointer, camera);
+      let anchor = null;
+      const roadHits = panRaycaster.intersectObjects(activeRoadMeshes(), false).filter(inSlice);
+      if (roadHits.length) {
+        anchor = roadHits[0].point.clone();
+      } else {
+        const fallbackPlane = new Plane(new Vector3(0, 1, 0), -controls.target.y);
+        const hit = new Vector3();
+        if (panRaycaster.ray.intersectPlane(fallbackPlane, hit) && hit.distanceTo(camera.position) < 6000) {
+          anchor = hit;
+        }
+      }
+      const camForward = new Vector3();
+      camera.getWorldDirection(camForward);
+      let plane;
+      if (anchor && Math.abs(camForward.y) >= 0.12) {
+        plane = new Plane(new Vector3(0, 1, 0), -anchor.y);
+      } else {
+        const planeAnchor = anchor ?? controls.target.clone();
+        plane = new Plane().setFromNormalAndCoplanarPoint(camForward.clone().negate(), planeAnchor);
+        if (!anchor) {
+          const hit = new Vector3();
+          anchor = panRaycaster.ray.intersectPlane(plane, hit) ? hit : planeAnchor;
+        }
+      }
+      const startCamera = camera.clone();
+      startCamera.updateMatrixWorld();
+      panState = {
+        pointerId: event.pointerId,
+        plane,
+        anchor,
+        startCamPos: camera.position.clone(),
+        startTarget: controls.target.clone(),
+        startCamera,
+      };
+      try { renderer.domElement.setPointerCapture(event.pointerId); } catch { /* ignore */ }
+      return;
+    }
+
+    if (event.button !== 0) return;
+    cancelCameraTransition();
+    camera.updateMatrixWorld();
+    pointerToNdc(event, pointer);
+    raycaster.setFromCamera(pointer, camera);
+    let pivot = null;
+    const hits = raycaster.intersectObjects(activeRoadMeshes(), false).filter(inSlice);
+    if (hits.length) {
+      pivot = hits[0].point.clone();
+    } else {
+      const fallbackPlane = new Plane(new Vector3(0, 1, 0), -controls.target.y);
+      const hit = new Vector3();
+      if (raycaster.ray.intersectPlane(fallbackPlane, hit) && hit.distanceTo(camera.position) < 6000) {
+        pivot = hit;
+      }
+    }
+    if (!pivot) pivot = controls.target.clone();
+    orbitState = {
+      pointerId: event.pointerId,
+      pivot,
+      startX: event.clientX,
+      startY: event.clientY,
+      startCamPos: camera.position.clone(),
+      startTarget: controls.target.clone(),
+      startQuat: camera.quaternion.clone(),
+      moved: false,
+    };
+    try { renderer.domElement.setPointerCapture(event.pointerId); } catch { /* ignore */ }
+  });
+
+  listen(renderer.domElement, 'pointermove', event => {
+    wallEditor?.pointerMove(event);
+    if (panState && event.pointerId === panState.pointerId) {
+      pointerToNdc(event, panPointer);
+      panRaycaster.setFromCamera(panPointer, panState.startCamera);
+      if (!panRaycaster.ray.intersectPlane(panState.plane, panHitPoint)) return;
+      panDelta.copy(panState.anchor).sub(panHitPoint);
+      if (panDelta.length() > 4000) panDelta.setLength(4000);
+      camera.position.copy(panState.startCamPos).add(panDelta);
+      controls.target.copy(panState.startTarget).add(panDelta);
+      flushControlsPose();
+      return;
+    }
+    if (!orbitState || event.pointerId !== orbitState.pointerId) return;
+    const dx = event.clientX - orbitState.startX;
+    const dy = event.clientY - orbitState.startY;
+    if (!orbitState.moved && Math.hypot(dx, dy) > DRAG_THRESHOLD_PX) orbitState.moved = true;
+    if (!orbitState.moved) return;
+
+    const yawAngle = -dx * ROTATE_RAD_PER_PX;
+    let pitchAngle = -dy * ROTATE_RAD_PER_PX;
+
+    // Clamp pitch against flipping past vertical.
+    orbitForwardCheck.set(0, 0, -1).applyQuaternion(orbitState.startQuat);
+    const startElev = Math.asin(Math.max(-0.999, Math.min(0.999, orbitForwardCheck.y)));
+    const minElev = -Math.PI * 0.485;
+    const maxElev = Math.PI * 0.46;
+    const targetElev = Math.max(minElev, Math.min(maxElev, startElev + pitchAngle));
+    pitchAngle = targetElev - startElev;
+
+    orbitRightAxis.set(1, 0, 0).applyQuaternion(orbitState.startQuat).normalize();
+    qYaw.setFromAxisAngle(worldUpAxis, yawAngle);
+    qPitch.setFromAxisAngle(orbitRightAxis, pitchAngle);
+    qCombined.copy(qYaw).multiply(qPitch);
+
+    camera.position.copy(orbitState.startCamPos).sub(orbitState.pivot).applyQuaternion(qCombined).add(orbitState.pivot);
+    controls.target.copy(orbitState.startTarget).sub(orbitState.pivot).applyQuaternion(qCombined).add(orbitState.pivot);
+    flushControlsPose();
+  });
+
+  const endPointer = event => {
+    if (panState && event.pointerId === panState.pointerId) {
+      releaseCapture(event.pointerId);
+      panState = null;
+      return;
+    }
+    const wasOrbit = Boolean(orbitState && event.pointerId === orbitState.pointerId);
+    const wasDrag = wasOrbit ? orbitState.moved : false;
+    if (wasOrbit) {
+      releaseCapture(event.pointerId);
+      orbitState = null;
+    }
+    if (event.type !== 'pointerup') return;
+    if (wallEditor?.pointerUp(event)) return;
+    if (!wasOrbit || wasDrag) return;
+    pointerToNdc(event, pointer);
     raycaster.setFromCamera(pointer, camera);
     // Hit-test the same gate-clipped driving surfaces used for selection, even
     // when background colors are off. A tiny S003 strip must not pick S004.
-    const inSlice = hit => !isSliceActive() || hit.point.y <= sliceCeiling;
-    const hits = raycaster.intersectObjects([...(wallsActive() ? wallPickMeshes : pickMeshes).values()], false).filter(inSlice);
+    const hits = raycaster.intersectObjects(activeRoadMeshes(), false).filter(inSlice);
     if (!hits.length) return;
     const hit = hits[0];
     if ($('scenery').checked) {
@@ -700,7 +891,67 @@ function wireControls() {
       emit('roadclick', { sectionId: hit.object.userData.segmentId, point: hit.point.toArray() });
       selectSegment(hit.object.userData.segmentId, false, 'road');
     }
-  });
+  };
+  listen(renderer.domElement, 'pointerup', endPointer);
+  listen(renderer.domElement, 'pointercancel', endPointer);
+  listen(window, 'blur', clearPointerStates);
+
+  listen(renderer.domElement, 'wheel', event => {
+    if (!controls.enabled || !event.deltaY) return;
+    event.preventDefault();
+    cancelCameraTransition();
+    camera.updateMatrixWorld();
+    const dir = Math.sign(event.deltaY);
+    const minDist = controls.minDistance ?? 0.15;
+    const maxDist = controls.maxDistance ?? 120000;
+    camera.getWorldDirection(zoomForward).normalize();
+
+    // Re-anchor controls.target to actual 3D road depth along the view ray so a
+    // floating mid-air target never causes zoom-in to stall or lose magnification.
+    const roadMeshes = activeRoadMeshes();
+    let surfaceDist = null;
+    if (roadMeshes.length) {
+      pointerToNdc(event, zoomPointer);
+      zoomRaycaster.setFromCamera(zoomPointer, camera);
+      let hits = zoomRaycaster.intersectObjects(roadMeshes, false).filter(inSlice);
+      if (!hits.length) {
+        zoomPointer.set(0, 0);
+        zoomRaycaster.setFromCamera(zoomPointer, camera);
+        hits = zoomRaycaster.intersectObjects(roadMeshes, false).filter(inSlice);
+      }
+      if (hits.length) {
+        zoomToHit.copy(hits[0].point).sub(camera.position);
+        const proj = zoomToHit.dot(zoomForward);
+        if (Number.isFinite(proj) && proj > 0.05) {
+          surfaceDist = proj;
+        }
+      }
+    }
+
+    if (surfaceDist !== null) {
+      controls.target.copy(camera.position).addScaledVector(zoomForward, surfaceDist);
+    }
+
+    const offset = camera.position.clone().sub(controls.target);
+    const currentDist = offset.length();
+    if (currentDist < 1e-6) return;
+
+    // If looking into empty space (no road hit) and already near minDist while zooming in,
+    // push both camera and target forward instead of stalling against a floating air point.
+    if (surfaceDist === null && dir < 0 && currentDist <= minDist * 2) {
+      const advance = Math.max(2.0, currentDist);
+      camera.position.addScaledVector(zoomForward, advance);
+      controls.target.addScaledVector(zoomForward, advance);
+      flushControlsPose();
+      return;
+    }
+
+    const factor = dir < 0 ? (1 / ZOOM_STEP_RATIO) : ZOOM_STEP_RATIO;
+    const nextDist = Math.max(minDist, Math.min(maxDist, currentDist * factor));
+    offset.multiplyScalar(nextDist / currentDist);
+    camera.position.copy(controls.target).add(offset);
+    flushControlsPose();
+  }, { passive: false });
 }
 
 function renderFrame(now) {
@@ -814,127 +1065,19 @@ async function boot(library) {
   renderer.setClearColor(new Color('#b6d2e2'));
   renderer.info.autoReset = false;
   viewport.prepend(renderer.domElement);
-  camera = new PerspectiveCamera(48, 1, 0.2, 12000);
+  camera = new PerspectiveCamera(48, 1, 0.05, 240000);
   controls = new OrbitControls(camera, renderer.domElement);
   controls.enableDamping = true;
   controls.dampingFactor = 0.12;
   controls.maxPolarAngle = Math.PI * 0.97;
+  controls.enableRotate = false;
   controls.enablePan = false;
   controls.enableZoom = false;
+  controls.minDistance = 0.15;
+  controls.maxDistance = 120000;
   controls.addEventListener('change', () => { renderNeeded = true; });
   // A drag, pinch or wheel gesture takes control immediately, at the current pose.
   controls.addEventListener('start', cancelCameraTransition);
-
-  // 1:1 cursor-locked right-drag pan (world point under pointer stays pinned to cursor)
-  // and fixed-step wheel zoom (constant meters per notch regardless of camera distance).
-  const ZOOM_STEP_METERS = 25;
-  const panRaycaster = new Raycaster();
-  const panPointer = new Vector2();
-  const panHitPoint = new Vector3();
-  const panDelta = new Vector3();
-  let panState = null;
-
-  function pointerToNdc(event, out) {
-    const rect = renderer.domElement.getBoundingClientRect();
-    out.set(
-      ((event.clientX - rect.left) / Math.max(1, rect.width)) * 2 - 1,
-      -((event.clientY - rect.top) / Math.max(1, rect.height)) * 2 + 1,
-    );
-    return out;
-  }
-
-  function flushControlsPose() {
-    const pos = camera.position.clone(), tgt = controls.target.clone();
-    controls.enableDamping = false;
-    controls.update();
-    camera.position.copy(pos);
-    controls.target.copy(tgt);
-    controls.update();
-    controls.enableDamping = true;
-    renderNeeded = true;
-  }
-
-  listen(renderer.domElement, 'contextmenu', event => { event.preventDefault(); });
-
-  listen(renderer.domElement, 'pointerdown', event => {
-    if (event.button !== 2 || !controls.enabled) return;
-    cancelCameraTransition();
-    camera.updateMatrixWorld();
-    pointerToNdc(event, panPointer);
-    panRaycaster.setFromCamera(panPointer, camera);
-    const inSlice = hit => !isSliceActive() || hit.point.y <= sliceCeiling;
-    let anchor = null;
-    const roadHits = panRaycaster.intersectObjects([...(wallsActive() ? wallPickMeshes : pickMeshes).values()], false).filter(inSlice);
-    if (roadHits.length) {
-      anchor = roadHits[0].point.clone();
-    } else {
-      const fallbackPlane = new Plane(new Vector3(0, 1, 0), -controls.target.y);
-      const hit = new Vector3();
-      if (panRaycaster.ray.intersectPlane(fallbackPlane, hit) && hit.distanceTo(camera.position) < 6000) {
-        anchor = hit;
-      }
-    }
-    const camForward = new Vector3();
-    camera.getWorldDirection(camForward);
-    let plane;
-    if (anchor && Math.abs(camForward.y) >= 0.12) {
-      plane = new Plane(new Vector3(0, 1, 0), -anchor.y);
-    } else {
-      const planeAnchor = anchor ?? controls.target.clone();
-      plane = new Plane().setFromNormalAndCoplanarPoint(camForward.clone().negate(), planeAnchor);
-      if (!anchor) {
-        const hit = new Vector3();
-        anchor = panRaycaster.ray.intersectPlane(plane, hit) ? hit : planeAnchor;
-      }
-    }
-    const startCamera = camera.clone();
-    startCamera.updateMatrixWorld();
-    panState = {
-      pointerId: event.pointerId,
-      plane,
-      anchor,
-      startCamPos: camera.position.clone(),
-      startTarget: controls.target.clone(),
-      startCamera,
-    };
-    try { renderer.domElement.setPointerCapture(event.pointerId); } catch { /* ignore */ }
-  });
-
-  listen(renderer.domElement, 'pointermove', event => {
-    if (!panState || event.pointerId !== panState.pointerId) return;
-    pointerToNdc(event, panPointer);
-    panRaycaster.setFromCamera(panPointer, panState.startCamera);
-    if (!panRaycaster.ray.intersectPlane(panState.plane, panHitPoint)) return;
-    panDelta.copy(panState.anchor).sub(panHitPoint);
-    if (panDelta.length() > 4000) panDelta.setLength(4000);
-    camera.position.copy(panState.startCamPos).add(panDelta);
-    controls.target.copy(panState.startTarget).add(panDelta);
-    flushControlsPose();
-  });
-
-  const endPan = event => {
-    if (!panState || event.pointerId !== panState.pointerId) return;
-    try { renderer.domElement.releasePointerCapture(event.pointerId); } catch { /* ignore */ }
-    panState = null;
-  };
-  listen(renderer.domElement, 'pointerup', endPan);
-  listen(renderer.domElement, 'pointercancel', endPan);
-
-  listen(renderer.domElement, 'wheel', event => {
-    if (!controls.enabled || !event.deltaY) return;
-    event.preventDefault();
-    cancelCameraTransition();
-    const dir = Math.sign(event.deltaY);
-    const offset = camera.position.clone().sub(controls.target);
-    const currentDist = offset.length();
-    if (currentDist < 1e-6) return;
-    const minDist = controls.minDistance ?? 3;
-    const maxDist = controls.maxDistance ?? 6000;
-    const nextDist = Math.max(minDist, Math.min(maxDist, currentDist + dir * ZOOM_STEP_METERS));
-    offset.multiplyScalar(nextDist / currentDist);
-    camera.position.copy(controls.target).add(offset);
-    flushControlsPose();
-  }, { passive: false });
   const resize = () => {
     const width = Math.max(1, viewport.clientWidth), height = Math.max(1, viewport.clientHeight);
     camera.aspect = width / height;
