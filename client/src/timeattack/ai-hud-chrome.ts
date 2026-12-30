@@ -53,12 +53,17 @@ const EXTRA_HUD_STORAGE_KEYS = [
 ] as const;
 
 let topZIndex = 42;
+let masterHidden = false;
 const activePanels = new Set<FloatingHudPanel>();
-const activePanelKeys = new Map<FloatingHudPanel, string>();
+const activePanelMeta = new Map<FloatingHudPanel, { storageKey: string; syncVisibility: () => void }>();
 const knownStorageKeys = new Set<string>(EXTRA_HUD_STORAGE_KEYS);
 const restoreHandlers = new Set<() => boolean>();
 const hotkeyHooks = new Set<HudHotkeyCallbacks>();
 let hotkeyListenerAttached = false;
+
+export function isAiHudMasterHidden(): boolean {
+  return masterHidden;
+}
 
 function isEditableTarget(target: EventTarget | null): boolean {
   if (!target || typeof target !== "object") return false;
@@ -76,28 +81,6 @@ function isEditableTarget(target: EventTarget | null): boolean {
   return false;
 }
 
-function setSavedHidden(storageKey: string, hidden: boolean): void {
-  try {
-    const raw = localStorage.getItem(storageKey);
-    if (!hidden) {
-      if (!raw) return;
-      const parsed = JSON.parse(raw) as StoredHudState | null;
-      if (!parsed || typeof parsed !== "object" || parsed.hidden !== true) return;
-      delete parsed.hidden;
-      localStorage.setItem(storageKey, JSON.stringify(parsed));
-      return;
-    }
-    let next: StoredHudState = { hidden: true };
-    if (raw) {
-      const parsed = JSON.parse(raw) as StoredHudState | null;
-      if (parsed && typeof parsed === "object") {
-        next = { ...parsed, hidden: true };
-      }
-    }
-    localStorage.setItem(storageKey, JSON.stringify(next));
-  } catch { /* ignore storage errors */ }
-}
-
 function removeSavedState(storageKey: string): void {
   try {
     localStorage.removeItem(storageKey);
@@ -113,9 +96,10 @@ function onKeyDown(e: KeyboardEvent): void {
 
   const handledKeys = new Set<string>();
   if (isReset) {
+    masterHidden = false;
     for (const panel of activePanels) {
-      const key = activePanelKeys.get(panel);
-      if (key) handledKeys.add(key);
+      const meta = activePanelMeta.get(panel);
+      if (meta) handledKeys.add(meta.storageKey);
       try { panel.reset(); } catch { /* continue resetting other HUDs */ }
     }
     for (const storageKey of knownStorageKeys) {
@@ -132,35 +116,15 @@ function onKeyDown(e: KeyboardEvent): void {
     return;
   }
 
-  let anyVisible = false;
+  // Toggle only the master visibility flag so per-HUD user-hidden state is preserved.
+  masterHidden = !masterHidden;
   for (const panel of activePanels) {
-    if (!panel.isHidden()) {
-      anyVisible = true;
-      break;
-    }
-  }
-  if (!anyVisible) {
-    for (const hook of hotkeyHooks) {
-      try {
-        if (hook.isAnyVisible()) {
-          anyVisible = true;
-          break;
-        }
-      } catch { /* ignore faulty hook */ }
-    }
-  }
-  const targetHidden = anyVisible;
-  for (const panel of activePanels) {
-    const key = activePanelKeys.get(panel);
-    if (key) handledKeys.add(key);
-    try { panel.setHidden(targetHidden); } catch { /* continue toggling other HUDs */ }
-  }
-  for (const storageKey of knownStorageKeys) {
-    if (handledKeys.has(storageKey)) continue;
-    setSavedHidden(storageKey, targetHidden);
+    const meta = activePanelMeta.get(panel);
+    if (!meta) continue;
+    try { meta.syncVisibility(); } catch { /* continue toggling other HUDs */ }
   }
   for (const hook of hotkeyHooks) {
-    try { hook.setAllHidden(targetHidden); } catch { /* continue toggling other HUDs */ }
+    try { hook.setAllHidden(masterHidden); } catch { /* continue toggling other HUDs */ }
   }
   e.preventDefault();
 }
@@ -195,16 +159,16 @@ export function registerBackquoteRestore(handler: () => boolean): () => void {
   };
 }
 
-function registerActivePanel(panel: FloatingHudPanel, storageKey: string): void {
+function registerActivePanel(panel: FloatingHudPanel, storageKey: string, syncVisibility: () => void): void {
   activePanels.add(panel);
-  activePanelKeys.set(panel, storageKey);
+  activePanelMeta.set(panel, { storageKey, syncVisibility });
   knownStorageKeys.add(storageKey);
   syncBackquoteListener();
 }
 
 function unregisterActivePanel(panel: FloatingHudPanel): void {
   activePanels.delete(panel);
-  activePanelKeys.delete(panel);
+  activePanelMeta.delete(panel);
   syncBackquoteListener();
 }
 
@@ -476,7 +440,8 @@ export function createFloatingHudPanel(opts: FloatingHudOptions): FloatingHudPan
   };
 
   const applyState = () => {
-    root.hidden = state.hidden;
+    const effectivelyHidden = state.hidden || masterHidden;
+    root.hidden = effectivelyHidden;
     root.style.setProperty("--xhud-scale", String(state.scale));
     scaleBtn.textContent = `${Math.round(state.scale * 100)}%`;
 
@@ -491,7 +456,7 @@ export function createFloatingHudPanel(opts: FloatingHudOptions): FloatingHudPan
       root.style.transformOrigin = "top left";
       root.style.left = `${state.left}px`;
       root.style.top = `${state.top}px`;
-      if (!state.hidden) {
+      if (!effectivelyHidden) {
         const clamped = clampPos(state.left, state.top);
         state.left = clamped.left;
         state.top = clamped.top;
@@ -513,7 +478,7 @@ export function createFloatingHudPanel(opts: FloatingHudOptions): FloatingHudPan
     state.hasSavedHidden = true;
     persist();
     applyState();
-    if (!hidden) raise();
+    if (!hidden && !masterHidden) raise();
   };
 
   const setScale = (next: number) => {
@@ -524,7 +489,7 @@ export function createFloatingHudPanel(opts: FloatingHudOptions): FloatingHudPan
 
   pinBtn.addEventListener("click", () => {
     state.pinned = !state.pinned;
-    if (state.pinned && (state.left === undefined || state.top === undefined) && !state.hidden) {
+    if (state.pinned && (state.left === undefined || state.top === undefined) && !state.hidden && !masterHidden) {
       const rect = root.getBoundingClientRect();
       const clamped = clampPos(rect.left, rect.top);
       state.left = clamped.left;
@@ -632,7 +597,7 @@ export function createFloatingHudPanel(opts: FloatingHudOptions): FloatingHudPan
     root,
     body,
     setHidden,
-    isHidden: () => state.hidden,
+    isHidden: () => state.hidden || masterHidden,
     hasSavedHidden: () => state.hasSavedHidden,
     getScale: () => state.scale,
     reset,
@@ -644,6 +609,6 @@ export function createFloatingHudPanel(opts: FloatingHudOptions): FloatingHudPan
       root.remove();
     },
   };
-  registerActivePanel(panel, opts.storageKey);
+  registerActivePanel(panel, opts.storageKey, applyState);
   return panel;
 }

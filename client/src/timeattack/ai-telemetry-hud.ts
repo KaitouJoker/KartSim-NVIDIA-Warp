@@ -1,6 +1,6 @@
 import type { AIRaceRequest } from "./ai-race";
 import type { DrivingInputEvent } from "../input/driving-input";
-import { registerHudHotkeys } from "./ai-hud-chrome";
+import { isAiHudMasterHidden, registerHudHotkeys } from "./ai-hud-chrome";
 
 const STYLE_ID = "kartsim-ai-telemetry-hud-style";
 const STORAGE_PREFS_KEY = "kartsim.ai.telemetryHudPrefs.v1";
@@ -822,13 +822,9 @@ class AITelemetryHud {
     container.append(this.keyRoot, this.mechRoot);
 
     this.unregisterHotkeys = registerHudHotkeys({
-      isAnyVisible: () => !this.disposed && (this.prefs.key.visible || this.prefs.mech.visible),
-      setAllHidden: (hidden) => {
+      isAnyVisible: () => !this.disposed && !isAiHudMasterHidden() && (this.prefs.key.visible || this.prefs.mech.visible),
+      setAllHidden: () => {
         if (this.disposed) return;
-        const visible = !hidden;
-        this.prefs.key.visible = visible;
-        this.prefs.mech.visible = visible;
-        saveHudPrefs(this.prefs);
         this.applyPanelState("key");
         this.applyPanelState("mech");
       },
@@ -1010,7 +1006,7 @@ class AITelemetryHud {
     const scaleBtn = which === "key" ? this.keyScaleBtn : this.mechScaleBtn;
     const pinBtn = which === "key" ? this.keyPinBtn : this.mechPinBtn;
 
-    el.hidden = !pref.visible;
+    el.hidden = !pref.visible || isAiHudMasterHidden();
     el.style.setProperty("--hud-scale", String(pref.scale));
     scaleBtn.textContent = `${Math.round(pref.scale * 100)}%`;
 
@@ -1121,10 +1117,11 @@ class AITelemetryHud {
     const hold = holdAt(this.keyTrack, querySec);
     this.lastActiveMask = (!isCountdown && !isFinished) ? hold.mask : 0;
 
-    if (this.prefs.key.visible) {
+    const masterHidden = isAiHudMasterHidden();
+    if (this.prefs.key.visible && !masterHidden) {
       this.updateKeyHud(raceSec, phase, hold, isCountdown, isFinished, querySec);
     }
-    if (this.prefs.mech.visible) {
+    if (this.prefs.mech.visible && !masterHidden) {
       this.updateMechanicHud(raceSec, phase, host, cameraState);
     }
     if (raceSec >= 0) {
