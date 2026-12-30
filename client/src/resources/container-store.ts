@@ -120,7 +120,7 @@ export interface ContainerStoreOptions {
 const RANGE_BLOCK = 32 * 1024;
 const RANGE_MERGE_GAP = 4;
 /** Memory kept for fetched blocks (the startup prefetch is about 40 MiB); the least recently used go first. */
-const RANGE_CACHE_BYTES = 96 * 1024 * 1024;
+const RANGE_CACHE_BYTES = 48 * 1024 * 1024;
 /** Containers this small download whole on the first read (one request, kept in OPFS). */
 const WHOLE_CONTAINER_BYTES = 1024 * 1024;
 /**
@@ -639,12 +639,15 @@ export class ContainerStore {
       this.track(this.keepRun(file, key, first, last, bytes));
       for (let index = first; index <= last; index++) {
         const id = `${key}#${index}`;
-        const offset = (index - first) * RANGE_BLOCK;
-        const block = bytes.subarray(offset, Math.min(bytes.length, offset + RANGE_BLOCK));
         const request = wanted.get(index);
+        if (!request && this.blocks.has(id)) continue;
+        const offset = (index - first) * RANGE_BLOCK;
+        const end = Math.min(bytes.length, offset + RANGE_BLOCK);
+        // Copy each block out of a merged Range response so one hot 32 KiB block
+        // cannot pin the entire multi-MB response buffer past RANGE_CACHE_BYTES.
+        const block = offset === 0 && end === bytes.length ? bytes : bytes.slice(offset, end);
         if (request) request.resolve(block);
-        else if (!this.blocks.has(id)) this.blocks.set(id, Promise.resolve(block));
-        else continue;
+        else this.blocks.set(id, Promise.resolve(block));
         this.keepInMemory(key, index, block.length);
       }
     } catch (error) {

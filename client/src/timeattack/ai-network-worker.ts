@@ -82,7 +82,12 @@ export type WorkerRequest =
       reqId: number;
       modelId: number;
       stepIdx: number;
-      obs: Float64Array;
+      obs: Float32Array;
+    }
+  | {
+      type: "recycle";
+      modelId: number;
+      result: WorkerForwardResult;
     }
   | {
       type: "clear";
@@ -95,12 +100,14 @@ export type WorkerResponse =
       modelId: number;
       stepIdx: number;
       result: WorkerForwardResult;
+      obs: Float32Array;
     }
   | {
       type: "error";
       modelId: number;
       reqId?: number;
       message: string;
+      obs?: Float32Array;
     };
 
 interface WorkerScratch {
@@ -125,6 +132,8 @@ interface WorkerScratch {
   cLongProbs: Float32Array;
 }
 
+const MAX_RESULT_POOL = 4;
+
 interface WorkerModel {
   modelId: number;
   header: WorkerModelHeader;
@@ -133,6 +142,7 @@ interface WorkerModel {
   popartMean: number[];
   popartStd: number[];
   scratch: WorkerScratch;
+  resultPool: WorkerForwardResult[];
 }
 
 function l2Norm(arr: Float32Array): number {
@@ -248,6 +258,7 @@ function createWorkerModel(msg: Extract<WorkerRequest, { type: "load" }>): Worke
     criticCenters: msg.criticCenters,
     popartMean: msg.popartMean,
     popartStd: msg.popartStd,
+    resultPool: [],
     scratch: {
       normObs: new Float32Array(header.obsDim),
       aCur: new Float32Array(aDim),
@@ -363,6 +374,95 @@ function forwardResMlpWorker(model: WorkerModel, rawObs: ArrayLike<number>): Wor
   };
 }
 
+function matchesModelResultShape(model: WorkerModel, res: WorkerForwardResult): boolean {
+  const { scratch } = model;
+  if (
+    !res.actorLogits ||
+    res.actorLogits.byteLength === 0 ||
+    res.actorLogits.length !== scratch.aLogits.length ||
+    !res.actorProbs ||
+    res.actorProbs.byteLength === 0 ||
+    res.actorProbs.length !== scratch.aProbs.length
+  ) {
+    return false;
+  }
+  if (res.actorBlocks.length !== scratch.actorBlockTraces.length) return false;
+  for (let b = 0; b < res.actorBlocks.length; b += 1) {
+    const out = res.actorBlocks[b]?.out;
+    if (!out || out.byteLength === 0 || out.length !== scratch.actorBlockTraces[b]!.out.length) return false;
+  }
+  if (res.criticBlocks.length !== scratch.criticBlockTraces.length) return false;
+  for (let b = 0; b < res.criticBlocks.length; b += 1) {
+    const out = res.criticBlocks[b]?.out;
+    if (!out || out.byteLength === 0 || out.length !== scratch.criticBlockTraces[b]!.out.length) return false;
+  }
+  if (res.criticProbsShort !== null) {
+    if (res.criticProbsShort.byteLength === 0 || res.criticProbsShort.length !== scratch.cShortProbs.length) {
+      return false;
+    }
+  }
+  if (res.criticProbsLong !== null) {
+    if (res.criticProbsLong.byteLength === 0 || res.criticProbsLong.length !== scratch.cLongProbs.length) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function packResultForTransfer(
+  model: WorkerModel,
+  res: WorkerForwardResult,
+): {
+  result: WorkerForwardResult;
+  transfer: Transferable[];
+} {
+  while (model.resultPool.length > 0) {
+    const pooled = model.resultPool.pop()!;
+    const needShort = res.criticProbsShort !== null;
+    const needLong = res.criticProbsLong !== null;
+    if (
+      !matchesModelResultShape(model, pooled) ||
+      (pooled.criticProbsShort !== null) !== needShort ||
+      (pooled.criticProbsLong !== null) !== needLong
+    ) {
+      continue;
+    }
+    pooled.actorLogits.set(res.actorLogits);
+    pooled.actorProbs.set(res.actorProbs);
+    const transfer: Transferable[] = [pooled.actorLogits.buffer, pooled.actorProbs.buffer];
+
+    for (let b = 0; b < res.actorBlocks.length; b += 1) {
+      const src = res.actorBlocks[b]!;
+      const dst = pooled.actorBlocks[b]!;
+      dst.out.set(src.out);
+      dst.outNorm = src.outNorm;
+      dst.deltaNorm = src.deltaNorm;
+      transfer.push(dst.out.buffer);
+    }
+    for (let b = 0; b < res.criticBlocks.length; b += 1) {
+      const src = res.criticBlocks[b]!;
+      const dst = pooled.criticBlocks[b]!;
+      dst.out.set(src.out);
+      dst.outNorm = src.outNorm;
+      dst.deltaNorm = src.deltaNorm;
+      transfer.push(dst.out.buffer);
+    }
+    if (res.criticProbsShort && pooled.criticProbsShort) {
+      pooled.criticProbsShort.set(res.criticProbsShort);
+      transfer.push(pooled.criticProbsShort.buffer);
+    }
+    if (res.criticProbsLong && pooled.criticProbsLong) {
+      pooled.criticProbsLong.set(res.criticProbsLong);
+      transfer.push(pooled.criticProbsLong.buffer);
+    }
+    pooled.vShort = res.vShort;
+    pooled.vLong = res.vLong;
+    return { result: pooled, transfer };
+  }
+
+  return cloneResultForTransfer(res);
+}
+
 function cloneResultForTransfer(res: WorkerForwardResult): {
   result: WorkerForwardResult;
   transfer: Transferable[];
@@ -432,21 +532,37 @@ export function createWorkerProcessor(): WorkerProcessor {
           };
         }
       }
+      if (msg.type === "recycle") {
+        if (
+          activeModel &&
+          activeModel.modelId === msg.modelId &&
+          activeModel.resultPool.length < MAX_RESULT_POOL &&
+          matchesModelResultShape(activeModel, msg.result)
+        ) {
+          activeModel.resultPool.push(msg.result);
+        }
+        return null;
+      }
       if (msg.type === "infer") {
         if (!activeModel || activeModel.modelId !== msg.modelId) {
+          const transfer: Transferable[] = msg.obs.byteLength > 0 ? [msg.obs.buffer] : [];
           return {
             response: {
               type: "error",
               modelId: msg.modelId,
               reqId: msg.reqId,
               message: "model not loaded",
+              obs: msg.obs,
             },
-            transfer: [],
+            transfer,
           };
         }
         try {
           const rawRes = forwardResMlpWorker(activeModel, msg.obs);
-          const { result, transfer } = cloneResultForTransfer(rawRes);
+          const { result, transfer } = packResultForTransfer(activeModel, rawRes);
+          if (msg.obs.byteLength > 0) {
+            transfer.push(msg.obs.buffer);
+          }
           return {
             response: {
               type: "result",
@@ -454,18 +570,21 @@ export function createWorkerProcessor(): WorkerProcessor {
               modelId: msg.modelId,
               stepIdx: msg.stepIdx,
               result,
+              obs: msg.obs,
             },
             transfer,
           };
         } catch (err) {
+          const transfer: Transferable[] = msg.obs.byteLength > 0 ? [msg.obs.buffer] : [];
           return {
             response: {
               type: "error",
               modelId: msg.modelId,
               reqId: msg.reqId,
               message: err instanceof Error ? err.message : String(err),
+              obs: msg.obs,
             },
-            transfer: [],
+            transfer,
           };
         }
       }

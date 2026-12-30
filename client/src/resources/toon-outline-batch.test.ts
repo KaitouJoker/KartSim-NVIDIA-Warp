@@ -113,3 +113,43 @@ test("Toon 描边合批材质、容量增长、深度排序和 buffer 发布与�
   old.dispose(); current.dispose();
   assert.deepEqual(snapshot(current, newEvents), snapshot(old, oldEvents), "dispose");
 });
+
+test("ToonOutlineBatch reuses scratch frame array and clears it after flush/throw", () => {
+  let serial = 1;
+  const events: unknown[][] = [];
+  const batch = new ToonOutlineBatch({
+    currentSerial: () => serial,
+    configureObject: (_object, selector, visible) => events.push(["configure", selector, visible]),
+  });
+  const scratch = (batch as unknown as { flushFrames: OutlineBatchFrame[] }).flushFrames;
+  const low = fakeFrame("low", 2, events);
+  const high = fakeFrame("high", 10, events);
+  batch.register(low);
+  batch.register(high);
+
+  batch.flush();
+  assert.equal(scratch.length, 0, "scratch array cleared after flush");
+  assert.equal(batch.geometry.drawRange.count, 6);
+  assert.deepEqual(batch.object.position.toArray(), [2, 3, 4], "backmost frame selected");
+  assert.deepEqual(Array.from(batch.indices.slice(0, 6)), [0, 1, 2, 3, 4, 5]);
+  assert.deepEqual(events.filter(event => event[1] === "copy").map(event => event[0]), ["high", "low"]);
+
+  // Throwing during copyFrameInto still clears scratch array references.
+  serial = 2;
+  const broken: OutlineBatchFrame = {
+    ...fakeFrame("broken", 5, events),
+    copyFrameInto() { throw new Error("boom"); },
+  };
+  batch.register(broken);
+  assert.throws(() => batch.flush(), /boom/);
+  assert.equal(scratch.length, 0, "scratch array cleared even after throw");
+  assert.equal((batch as unknown as { flushFrames: OutlineBatchFrame[] }).flushFrames, scratch, "same array reused");
+
+  batch.unregister(broken);
+  serial = 3;
+  batch.flush();
+  assert.equal(scratch.length, 0);
+  assert.equal(batch.geometry.drawRange.count, 6);
+  batch.dispose();
+  assert.equal(scratch.length, 0);
+});

@@ -1,6 +1,12 @@
 import type { AIRaceRequest } from "./ai-race";
+import {
+  getCachedBundleValue,
+  getOrParseCriticObsDoc,
+  markBundlePartHydrated,
+  setCachedBundleValue,
+} from "./ai-bundle";
 import { createFloatingHudPanel, type FloatingHudPanel } from "./ai-hud-chrome";
-import type { WorkerModelHeader, WorkerRequest, WorkerResponse } from "./ai-network-worker";
+import type { WorkerForwardResult, WorkerModelHeader, WorkerRequest, WorkerResponse } from "./ai-network-worker";
 
 const STYLE_ID = "kartsim-ai-network-hud-style";
 const MIN_REDRAW_INTERVAL_MS = 32;
@@ -130,13 +136,16 @@ export interface ResMlpForwardResult {
 export interface ObsTraceStep {
   step: number;
   time_ms: number;
-  obs: number[];
 }
 
 export interface ObsTraceData {
   steps: ObsTraceStep[];
   obsDim: number;
+  stepCount: number;
+  obsFlat: Float32Array;
 }
+
+const MAX_OBS_POOL = 4;
 
 /** Exact IEEE-754 binary16 -> binary32 decoder. */
 export function decodeFloat16(h: number): number {
@@ -300,6 +309,9 @@ export function parseVizbin(buffer: ArrayBuffer): VizModel {
     criticHeadW: header.twinCritic ? null : needTensor("critic_head.weight"),
     criticHeadB: header.twinCritic ? null : needTensor("critic_head.bias"),
   };
+
+  // Drop raw tensor map entries now that `resolved`, `criticCenters`, and `layerWeightNorms` hold direct refs.
+  tensors.clear();
 
   const actorBlockTraces: BlockTrace[] = [];
   const criticBlockTraces: BlockTrace[] = [];
@@ -525,23 +537,36 @@ export function parseObsTrace(raw: unknown): ObsTraceData {
   if (!Array.isArray(doc.steps) || doc.steps.length === 0) {
     throw new Error("steps 배열이 비어 있습니다.");
   }
-  const steps: ObsTraceStep[] = [];
   let obsDim = 0;
+  let validCount = 0;
   for (let i = 0; i < doc.steps.length; i += 1) {
     const s = doc.steps[i] as Record<string, unknown> | null;
     if (!s || !Array.isArray(s.obs) || s.obs.length === 0) continue;
-    const obs = s.obs.map(v => Number(v));
-    if (obsDim === 0) obsDim = obs.length;
-    steps.push({
-      step: typeof s.step === "number" ? s.step : i + 1,
-      time_ms: typeof s.time_ms === "number" && Number.isFinite(s.time_ms) ? s.time_ms : 0,
-      obs,
-    });
+    if (obsDim === 0) obsDim = s.obs.length;
+    validCount += 1;
   }
-  if (steps.length === 0) {
+  if (validCount === 0) {
     throw new Error("obs 배열을 포함한 스텝이 없습니다.");
   }
-  return { steps, obsDim };
+  const steps = new Array<ObsTraceStep>(validCount);
+  const obsFlat = new Float32Array(validCount * obsDim);
+  let outIdx = 0;
+  for (let i = 0; i < doc.steps.length; i += 1) {
+    const s = doc.steps[i] as Record<string, unknown> | null;
+    if (!s || !Array.isArray(s.obs) || s.obs.length === 0) continue;
+    const rawObs = s.obs;
+    const base = outIdx * obsDim;
+    const copyLen = Math.min(obsDim, rawObs.length);
+    for (let j = 0; j < copyLen; j += 1) {
+      obsFlat[base + j] = Number(rawObs[j]);
+    }
+    steps[outIdx] = {
+      step: typeof s.step === "number" ? s.step : i + 1,
+      time_ms: typeof s.time_ms === "number" && Number.isFinite(s.time_ms) ? s.time_ms : 0,
+    };
+    outIdx += 1;
+  }
+  return { steps, obsDim, stepCount: validCount, obsFlat };
 }
 
 function findNearestObsIdx(steps: ReadonlyArray<ObsTraceStep>, targetTimeMs: number): number {
@@ -688,17 +713,20 @@ class AINetworkHudController {
   private lastStepIdx = -1;
   private lastRequestedStepIdx = -1;
   private lastRes: ResMlpForwardResult | null = null;
+  private lastResFromWorker = false;
+  private lastResModelId = -1;
   private lastDrawAtMs = 0;
   private redrawDirty = false;
   private disposed = false;
 
-  // Web Worker inference pipeline (at most 1 in-flight request + latest-only pendingInput slot)
+  // Web Worker inference pipeline (at most 1 in-flight request + latest-only pendingInput slot + buffer recycling)
   private worker: Worker | null = null;
   private workerFailed = false;
   private nextReqId = 1;
   private minValidReqId = 1;
   private inFlightReqId = -1;
-  private pendingInput: { modelId: number; stepIdx: number; obs: Float64Array } | null = null;
+  private pendingInput: { modelId: number; stepIdx: number } | null = null;
+  private readonly obsPool: Float32Array[] = [];
 
   // Per-panel scale / redraw tracking
   private lastActionScale = -1;
@@ -926,6 +954,67 @@ class AINetworkHudController {
     }
   }
 
+  private takeObsBuffer(obsDim: number): Float32Array {
+    while (this.obsPool.length > 0) {
+      const buf = this.obsPool.pop()!;
+      if (buf.byteLength > 0 && buf.length === obsDim) return buf;
+    }
+    return new Float32Array(obsDim);
+  }
+
+  private returnObsBuffer(obs: Float32Array): void {
+    if (
+      this.disposed ||
+      !this.model ||
+      obs.byteLength === 0 ||
+      obs.length !== this.model.header.obsDim ||
+      this.obsPool.length >= MAX_OBS_POOL
+    ) {
+      return;
+    }
+    this.obsPool.push(obs);
+  }
+
+  private recycleResultToWorker(modelId: number, res: ResMlpForwardResult): void {
+    const worker = this.worker;
+    if (!worker || this.workerFailed || this.disposed) return;
+    if (
+      res.actorLogits.byteLength === 0 ||
+      res.actorProbs.byteLength === 0
+    ) {
+      return;
+    }
+    const transfer: Transferable[] = [res.actorLogits.buffer, res.actorProbs.buffer];
+    for (let b = 0; b < res.actorBlocks.length; b += 1) {
+      const buf = res.actorBlocks[b]!.out.buffer;
+      if (buf.byteLength === 0) return;
+      transfer.push(buf);
+    }
+    for (let b = 0; b < res.criticBlocks.length; b += 1) {
+      const buf = res.criticBlocks[b]!.out.buffer;
+      if (buf.byteLength === 0) return;
+      transfer.push(buf);
+    }
+    if (res.criticProbsShort) {
+      if (res.criticProbsShort.byteLength === 0) return;
+      transfer.push(res.criticProbsShort.buffer);
+    }
+    if (res.criticProbsLong) {
+      if (res.criticProbsLong.byteLength === 0) return;
+      transfer.push(res.criticProbsLong.buffer);
+    }
+    const msg: WorkerRequest = {
+      type: "recycle",
+      modelId,
+      result: res as WorkerForwardResult,
+    };
+    try {
+      worker.postMessage(msg, transfer);
+    } catch {
+      this.teardownWorker(true);
+    }
+  }
+
   private readonly onWorkerMessage = (event: MessageEvent<WorkerResponse>): void => {
     if (this.disposed) return;
     const msg = event.data;
@@ -933,6 +1022,9 @@ class AINetworkHudController {
     if (msg.type === "error") {
       if (msg.reqId !== undefined && msg.reqId === this.inFlightReqId) {
         this.inFlightReqId = -1;
+      }
+      if (msg.obs) {
+        this.returnObsBuffer(msg.obs);
       }
       if (msg.modelId === this.modelId && msg.reqId === undefined) {
         // Load failed inside worker; fall back cleanly to synchronous main-thread inference.
@@ -946,8 +1038,19 @@ class AINetworkHudController {
       if (msg.reqId === this.inFlightReqId) {
         this.inFlightReqId = -1;
       }
+      if (msg.obs) {
+        this.returnObsBuffer(msg.obs);
+      }
       if (msg.modelId === this.modelId && msg.reqId >= this.minValidReqId && this.model) {
+        const prevRes = this.lastRes;
+        const prevFromWorker = this.lastResFromWorker;
+        const prevModelId = this.lastResModelId;
         this.lastRes = msg.result;
+        this.lastResFromWorker = true;
+        this.lastResModelId = msg.modelId;
+        if (prevRes && prevFromWorker && prevModelId === this.modelId) {
+          this.recycleResultToWorker(prevModelId, prevRes);
+        }
         this.lastStepIdx = msg.stepIdx;
         this.lastActionStepIdx = -1;
         this.lastFlowStepIdx = -1;
@@ -955,6 +1058,8 @@ class AINetworkHudController {
         this.renderPills(msg.result.vShort, msg.result.vLong);
         const step = this.obsTrace?.steps[msg.stepIdx];
         if (step) this.updateActionLiveStatus(step);
+      } else if (msg.modelId === this.modelId) {
+        this.recycleResultToWorker(msg.modelId, msg.result);
       }
       if (this.pendingInput) {
         this.flushPendingWorkerInput();
@@ -1000,6 +1105,7 @@ class AINetworkHudController {
     }
     this.inFlightReqId = -1;
     this.pendingInput = null;
+    this.obsPool.length = 0;
     this.lastRequestedStepIdx = this.lastStepIdx;
     if (markFailed) this.workerFailed = true;
   }
@@ -1037,20 +1143,25 @@ class AINetworkHudController {
     }
   }
 
-  private dispatchWorkerInfer(req: { modelId: number; stepIdx: number; obs: Float64Array }): void {
+  private dispatchWorkerInfer(modelId: number, stepIdx: number): void {
     const worker = this.worker;
-    if (!worker || this.workerFailed || this.disposed) return;
+    const obsTrace = this.obsTrace;
+    if (!worker || !obsTrace || this.workerFailed || this.disposed) return;
+    const obsDim = obsTrace.obsDim;
+    const obsBuf = this.takeObsBuffer(obsDim);
+    const start = stepIdx * obsDim;
+    obsBuf.set(obsTrace.obsFlat.subarray(start, start + obsDim));
     const reqId = this.nextReqId++;
     this.inFlightReqId = reqId;
     const msg: WorkerRequest = {
       type: "infer",
       reqId,
-      modelId: req.modelId,
-      stepIdx: req.stepIdx,
-      obs: req.obs,
+      modelId,
+      stepIdx,
+      obs: obsBuf,
     };
     try {
-      worker.postMessage(msg, [req.obs.buffer]);
+      worker.postMessage(msg, [obsBuf.buffer]);
     } catch {
       this.teardownWorker(true);
     }
@@ -1061,16 +1172,19 @@ class AINetworkHudController {
     if (!next) return;
     this.pendingInput = null;
     if (next.modelId !== this.modelId || !this.worker || this.workerFailed || this.disposed) return;
-    this.dispatchWorkerInfer(next);
+    this.dispatchWorkerInfer(next.modelId, next.stepIdx);
   }
 
   private resetCachedFrame(): void {
     this.lastStepIdx = -1;
     this.lastRequestedStepIdx = -1;
     this.lastRes = null;
+    this.lastResFromWorker = false;
+    this.lastResModelId = -1;
     this.redrawDirty = false;
     this.minValidReqId = this.nextReqId;
     this.pendingInput = null;
+    this.obsPool.length = 0;
     this.lastActionStepIdx = -1;
     this.lastFlowStepIdx = -1;
     this.staticDrawn = false;
@@ -1079,16 +1193,29 @@ class AINetworkHudController {
     this.prevVlText = "";
   }
 
+  private applyModel(model: VizModel, name: string): void {
+    this.model = model;
+    this.modelName = name;
+    this.modelId += 1;
+    this.resetCachedFrame();
+    this.postModelToWorker(this.model);
+    this.clearBtn.disabled = false;
+    this.syncLayout();
+    this.renderPills();
+  }
+
+  private applyObs(obsTrace: ObsTraceData, name: string): void {
+    this.obsTrace = obsTrace;
+    this.obsName = name;
+    this.resetCachedFrame();
+    this.clearBtn.disabled = false;
+    this.syncLayout();
+    this.renderPills();
+  }
+
   public loadModelBuffer(buf: ArrayBuffer, name: string): boolean {
     try {
-      this.model = parseVizbin(buf);
-      this.modelName = name;
-      this.modelId += 1;
-      this.resetCachedFrame();
-      this.postModelToWorker(this.model);
-      this.clearBtn.disabled = false;
-      this.syncLayout();
-      this.renderPills();
+      this.applyModel(parseVizbin(buf), name);
       return true;
     } catch (err) {
       this.statusEl.classList.add("is-err");
@@ -1099,17 +1226,24 @@ class AINetworkHudController {
 
   public loadObsText(text: string, name: string): boolean {
     try {
-      this.obsTrace = parseObsTrace(JSON.parse(text));
-      this.obsName = name;
-      this.resetCachedFrame();
-      this.clearBtn.disabled = false;
-      this.syncLayout();
-      this.renderPills();
+      this.applyObs(parseObsTrace(JSON.parse(text)), name);
       return true;
     } catch (err) {
       this.statusEl.classList.add("is-err");
       this.statusEl.textContent = `관측 JSON 로드 실패: ${err instanceof Error ? err.message : String(err)}`;
       return false;
+    }
+  }
+
+  private loadObsDoc(doc: unknown, name: string): ObsTraceData | null {
+    try {
+      const obsTrace = parseObsTrace(doc);
+      this.applyObs(obsTrace, name);
+      return obsTrace;
+    } catch (err) {
+      this.statusEl.classList.add("is-err");
+      this.statusEl.textContent = `관측 JSON 로드 실패: ${err instanceof Error ? err.message : String(err)}`;
+      return null;
     }
   }
 
@@ -2130,11 +2264,42 @@ class AINetworkHudController {
     if (this.disposed) return;
     if (!this.hydratedAI.has(ai)) {
       this.hydratedAI.add(ai);
-      if (ai.vizBundle?.vizbinBytes) {
-        this.loadModelBuffer(ai.vizBundle.vizbinBytes, ai.vizBundle.vizbinName ?? "model.vizbin");
-      }
-      if (ai.vizBundle?.criticObsText) {
-        this.loadObsText(ai.vizBundle.criticObsText, ai.vizBundle.criticObsName ?? "critic-obs.json");
+      const bundle = ai.vizBundle;
+      if (bundle) {
+        const cachedModel = getCachedBundleValue(bundle, "vizModel") as VizModel | undefined;
+        if (cachedModel) {
+          this.applyModel(cachedModel, bundle.vizbinName ?? "model.vizbin");
+          markBundlePartHydrated(bundle, "networkModel");
+        } else if (bundle.vizbinBytes) {
+          try {
+            if (this.loadModelBuffer(bundle.vizbinBytes, bundle.vizbinName ?? "model.vizbin") && this.model) {
+              setCachedBundleValue(bundle, "vizModel", this.model);
+            }
+          } finally {
+            markBundlePartHydrated(bundle, "networkModel");
+          }
+        } else {
+          markBundlePartHydrated(bundle, "networkModel");
+        }
+
+        const cachedObs = getCachedBundleValue(bundle, "obsTrace") as ObsTraceData | undefined;
+        if (cachedObs) {
+          this.applyObs(cachedObs, bundle.criticObsName ?? "critic-obs.json");
+          markBundlePartHydrated(bundle, "networkObs");
+        } else {
+          try {
+            const doc = getOrParseCriticObsDoc(bundle);
+            if (doc !== undefined) {
+              const obsTrace = this.loadObsDoc(doc, bundle.criticObsName ?? "critic-obs.json");
+              if (obsTrace) setCachedBundleValue(bundle, "obsTrace", obsTrace);
+            }
+          } catch (err) {
+            this.statusEl.classList.add("is-err");
+            this.statusEl.textContent = `관측 JSON 로드 실패: ${err instanceof Error ? err.message : String(err)}`;
+          } finally {
+            markBundlePartHydrated(bundle, "networkObs");
+          }
+        }
       }
       if (!this.actionPanel.hasSavedHidden()) this.actionPanel.setHidden(false);
       if (!this.flowPanel.hasSavedHidden()) this.flowPanel.setHidden(false);
@@ -2174,15 +2339,18 @@ class AINetworkHudController {
       this.lastDrawAtMs = effectiveNowMs;
       const worker = this.ensureWorker();
       if (worker) {
-        const req = { modelId: this.modelId, stepIdx: idx, obs: Float64Array.from(step.obs) };
         if (this.inFlightReqId >= 0) {
           // Latest-only slot: drop stale intermediate frames while worker is busy.
-          this.pendingInput = req;
+          this.pendingInput = { modelId: this.modelId, stepIdx: idx };
         } else {
-          this.dispatchWorkerInfer(req);
+          this.dispatchWorkerInfer(this.modelId, idx);
         }
       } else {
-        this.lastRes = forwardResMlp(this.model, step.obs);
+        const obsDim = this.obsTrace.obsDim;
+        const start = idx * obsDim;
+        this.lastRes = forwardResMlp(this.model, this.obsTrace.obsFlat.subarray(start, start + obsDim));
+        this.lastResFromWorker = false;
+        this.lastResModelId = this.modelId;
         this.lastStepIdx = idx;
         this.redrawDirty = true;
         this.renderPills(this.lastRes.vShort, this.lastRes.vLong);
@@ -2213,6 +2381,9 @@ class AINetworkHudController {
     if (this.disposed) return;
     this.disposed = true;
     this.teardownWorker(false);
+    this.lastRes = null;
+    this.lastResFromWorker = false;
+    this.lastResModelId = -1;
     this.resizeObserver?.disconnect();
     this.resizeObserver = null;
     this.flowBgCanvas = null;

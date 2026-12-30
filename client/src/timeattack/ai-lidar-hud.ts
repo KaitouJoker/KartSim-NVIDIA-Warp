@@ -166,6 +166,14 @@ interface RadarObstacle {
   radius: number;
 }
 
+interface RadarObstacleCandidate extends RadarObstacle {
+  d2: number;
+}
+
+function compareCandidateD2(a: RadarObstacleCandidate, b: RadarObstacleCandidate): number {
+  return a.d2 - b.d2;
+}
+
 interface ObsTrack {
   x: number;
   z: number;
@@ -199,6 +207,36 @@ class AILidarHud {
   private readonly obsHistory = new WeakMap<object, ObsTrack>();
   private readonly rayOrigin: Vec3 = { x: 0, y: 0, z: 0 };
   private readonly rayDir: Vec3 = { x: 0, y: 0, z: 0 };
+  private readonly gatePool: RadarGate[] = GATE_LOOKAHEAD_M.map(() => ({
+    localRight: 0,
+    localFwd: 0,
+    dirRight: 0,
+    dirFwd: 0,
+    distM: 0,
+  }));
+  private readonly gates: RadarGate[] = [];
+  private readonly obstaclePool: RadarObstacle[] = Array.from({ length: MAX_OBS_MARKERS }, () => ({
+    localRight: 0,
+    localFwd: 0,
+    velRight: 0,
+    velFwd: 0,
+    radius: 0,
+  }));
+  private readonly obstacles: RadarObstacle[] = [];
+  private readonly candidatePool: RadarObstacleCandidate[] = [];
+  private readonly candidates: RadarObstacleCandidate[] = [];
+  private readonly frame: LidarFrame = {
+    dists: this.dists,
+    drops: this.drops,
+    gates: this.gates,
+    obstacles: this.obstacles,
+    forwardDist: 0,
+    minAllDist: 30,
+    cliffCount: 0,
+    speedKmh: 0,
+    nowMs: 0,
+    steer: 0,
+  };
   private readonly badgeWidthCache = new Map<string, number>();
   private readonly hitGlowSpriteCache = new Map<number, HTMLCanvasElement>();
   private readonly sectorGradients: Array<CanvasGradient | null> = new Array(RAY_DEG.length - 1).fill(null);
@@ -416,7 +454,8 @@ class AILidarHud {
     }
 
     // 4. 5 forward gate ribbons via sampleRoute()
-    const gates: RadarGate[] = [];
+    const gates = this.gates;
+    gates.length = 0;
     const sections = track.sections;
     if (Array.isArray(sections) && sections.length > 0 && typeof track.getRouteState === "function") {
       try {
@@ -436,13 +475,13 @@ class AILidarHud {
               const dh = Math.hypot(sample.direction.x, sample.direction.z) || 1;
               const dfx = sample.direction.x / dh;
               const dfz = sample.direction.z / dh;
-              gates.push({
-                localRight: relX * rx + relZ * rz,
-                localFwd: relX * fx + relZ * fz,
-                dirRight: dfx * rx + dfz * rz,
-                dirFwd: dfx * fx + dfz * fz,
-                distM,
-              });
+              const gate = this.gatePool[g]!;
+              gate.localRight = relX * rx + relZ * rz;
+              gate.localFwd = relX * fx + relZ * fz;
+              gate.dirRight = dfx * rx + dfz * rz;
+              gate.dirFwd = dfx * fx + dfz * fz;
+              gate.distM = distM;
+              gates.push(gate);
             }
           }
         }
@@ -450,10 +489,12 @@ class AILidarHud {
     }
 
     // 5. Up to 6 nearest dynamic obstacles within 120m with tracked velocity vectors
-    const obstacles: RadarObstacle[] = [];
+    const obstacles = this.obstacles;
+    obstacles.length = 0;
     const animators = track.data?.obstacleAnimators;
     if (Array.isArray(animators) && animators.length > 0) {
-      const candidates: Array<RadarObstacle & { d2: number }> = [];
+      const candidates = this.candidates;
+      candidates.length = 0;
       const maxD2 = MAX_OBS_DIST_M * MAX_OBS_DIST_M;
       for (const anim of animators) {
         if (!anim || typeof anim !== "object" || typeof anim.registrationCenter !== "function") continue;
@@ -486,44 +527,46 @@ class AILidarHud {
           const d2 = relX * relX + relZ * relZ;
           if (d2 > maxD2) continue;
           const radius = typeof anim.modelRadius === "function" ? Math.max(1.2, Number(anim.modelRadius()) || 2) : 2;
-          candidates.push({
-            localRight: relX * rx + relZ * rz,
-            localFwd: relX * fx + relZ * fz,
-            velRight: vx * rx + vz * rz,
-            velFwd: vx * fx + vz * fz,
-            radius,
-            d2,
-          });
+          const candIdx = candidates.length;
+          let cand = this.candidatePool[candIdx];
+          if (!cand) {
+            cand = { localRight: 0, localFwd: 0, velRight: 0, velFwd: 0, radius: 0, d2: 0 };
+            this.candidatePool.push(cand);
+          }
+          cand.localRight = relX * rx + relZ * rz;
+          cand.localFwd = relX * fx + relZ * fz;
+          cand.velRight = vx * rx + vz * rz;
+          cand.velFwd = vx * fx + vz * fz;
+          cand.radius = radius;
+          cand.d2 = d2;
+          candidates.push(cand);
         } catch { /* ignore individual animator error */ }
       }
-      candidates.sort((a, b) => a.d2 - b.d2);
-      for (let i = 0; i < Math.min(MAX_OBS_MARKERS, candidates.length); i += 1) {
+      candidates.sort(compareCandidateD2);
+      const count = Math.min(MAX_OBS_MARKERS, candidates.length);
+      for (let i = 0; i < count; i += 1) {
         const c = candidates[i]!;
-        obstacles.push({
-          localRight: c.localRight,
-          localFwd: c.localFwd,
-          velRight: c.velRight,
-          velFwd: c.velFwd,
-          radius: c.radius,
-        });
+        const dst = this.obstaclePool[i]!;
+        dst.localRight = c.localRight;
+        dst.localFwd = c.localFwd;
+        dst.velRight = c.velRight;
+        dst.velFwd = c.velFwd;
+        dst.radius = c.radius;
+        obstacles.push(dst);
       }
     }
 
     const speedKmh = Number(physics?.displaySpeedKmh?.() ?? 0);
     const steer = Number(physics?.state?.steering ?? 0);
 
-    return {
-      dists: this.dists,
-      drops: this.drops,
-      gates,
-      obstacles,
-      forwardDist,
-      minAllDist: Number.isFinite(minAllDist) ? minAllDist : 30,
-      cliffCount,
-      speedKmh: Number.isFinite(speedKmh) ? speedKmh : 0,
-      nowMs: effectiveNowMs,
-      steer: Number.isFinite(steer) ? Math.max(-1, Math.min(1, steer)) : 0,
-    };
+    const frame = this.frame;
+    frame.forwardDist = forwardDist;
+    frame.minAllDist = Number.isFinite(minAllDist) ? minAllDist : 30;
+    frame.cliffCount = cliffCount;
+    frame.speedKmh = Number.isFinite(speedKmh) ? speedKmh : 0;
+    frame.nowMs = effectiveNowMs;
+    frame.steer = Number.isFinite(steer) ? Math.max(-1, Math.min(1, steer)) : 0;
+    return frame;
   }
 
   private prepareCanvas(): { ctx: CanvasRenderingContext2D; cssW: number; cssH: number; effDpr: number } | undefined {

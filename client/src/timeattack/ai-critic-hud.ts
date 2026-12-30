@@ -1,4 +1,10 @@
 import type { AIRaceRequest } from "./ai-race";
+import {
+  getCachedBundleValue,
+  getOrParseCriticObsDoc,
+  markBundlePartHydrated,
+  setCachedBundleValue,
+} from "./ai-bundle";
 import { createFloatingHudPanel, type FloatingHudPanel } from "./ai-hud-chrome";
 
 const STYLE_ID = "kartsim-ai-critic-hud-style";
@@ -786,6 +792,18 @@ class AICriticHudController {
     }
   }
 
+  private loadTraceDoc(doc: unknown, label: string): CriticTraceData | null {
+    try {
+      const parsed = parseCriticTrace(doc);
+      this.applyTrace(parsed, label);
+      return parsed;
+    } catch (err) {
+      this.statusEl.classList.add("is-err");
+      this.statusEl.textContent = `로드 실패: ${err instanceof Error ? err.message : String(err)}`;
+      return null;
+    }
+  }
+
   private async handleFilePicked(): Promise<void> {
     const file = this.fileInput.files?.[0];
     this.fileInput.value = "";
@@ -1447,8 +1465,26 @@ class AICriticHudController {
   public update(ai: AIRaceRequest, host: any, _cameraState: any, effectiveNowMs: number): void {
     if (!this.hydratedAI.has(ai)) {
       this.hydratedAI.add(ai);
-      if (ai.vizBundle?.criticObsText) {
-        this.loadTraceText(ai.vizBundle.criticObsText, ai.vizBundle.criticObsName ?? "critic-obs.json");
+      const bundle = ai.vizBundle;
+      if (bundle) {
+        const cached = getCachedBundleValue(bundle, "criticTrace") as CriticTraceData | undefined;
+        if (cached) {
+          this.applyTrace(cached, bundle.criticObsName ?? "critic-obs.json");
+          markBundlePartHydrated(bundle, "critic");
+        } else {
+          try {
+            const doc = getOrParseCriticObsDoc(bundle);
+            if (doc !== undefined) {
+              const parsed = this.loadTraceDoc(doc, bundle.criticObsName ?? "critic-obs.json");
+              if (parsed) setCachedBundleValue(bundle, "criticTrace", parsed);
+            }
+          } catch (err) {
+            this.statusEl.classList.add("is-err");
+            this.statusEl.textContent = `로드 실패: ${err instanceof Error ? err.message : String(err)}`;
+          } finally {
+            markBundlePartHydrated(bundle, "critic");
+          }
+        }
       }
       if (!this.longPanel.hasSavedHidden()) this.longPanel.setHidden(false);
       if ((this.trace?.meta.twin_critic ?? true) && !this.shortPanel.hasSavedHidden()) {

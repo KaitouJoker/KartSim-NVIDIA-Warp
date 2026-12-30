@@ -1,9 +1,21 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { forwardResMlp, parseVizbin, type VizHeader } from "./ai-network-hud";
+import {
+  disposeAICriticHud,
+  updateAICriticHud,
+} from "./ai-critic-hud";
+import {
+  disposeAINetworkHud,
+  forwardResMlp,
+  parseObsTrace,
+  parseVizbin,
+  updateAINetworkHud,
+  type VizHeader,
+} from "./ai-network-hud";
 import { createWorkerProcessor, type WorkerForwardResult } from "./ai-network-worker";
 import { disposeAILidarHud, updateAILidarHud } from "./ai-lidar-hud";
+import type { AIBundleAssets } from "./ai-bundle";
 
 function seededRandom(seed: number): () => number {
   let s = seed >>> 0;
@@ -217,31 +229,37 @@ test("ai-network-worker matches main-thread forwardResMlp exactly for twin hl_ga
     ];
     for (let s = 0; s < samples.length; s += 1) {
       const obs = samples[s]!;
-      const mainRes = forwardResMlp(model, obs);
+      const obsF32 = Float32Array.from(obs);
+      const mainRes = forwardResMlp(model, obsF32);
+      const obsBufRef = obsF32.buffer;
       const out = proc.handleMessage({
         type: "infer",
         reqId: s + 1,
         modelId,
         stepIdx: s,
-        obs: Float64Array.from(obs),
+        obs: obsF32,
       });
       assert.ok(out && out.response.type === "result");
       assert.equal(out.response.reqId, s + 1);
       assert.equal(out.response.modelId, modelId);
       assert.equal(out.response.stepIdx, s);
-      assert.ok(out.transfer.length > 0);
+      assert.equal(out.response.obs.buffer, obsBufRef, "worker should return obs buffer for reuse");
+      assert.ok(out.transfer.includes(obsBufRef), "returned obs buffer should be transferred");
+      assert.ok(out.transfer.length > 1);
       assertParity(mainRes, out.response.result);
     }
 
-    // Mismatched modelId returns error.
+    // Mismatched modelId returns error and still returns obs buffer.
+    const badObs = new Float32Array(16);
     const bad = proc.handleMessage({
       type: "infer",
       reqId: 99,
       modelId: modelId + 100,
       stepIdx: 0,
-      obs: new Float64Array(16),
+      obs: badObs,
     });
     assert.ok(bad && bad.response.type === "error");
+    assert.equal(bad.response.obs?.buffer, badObs.buffer);
   }
 
   assert.equal(proc.handleMessage({ type: "clear" }), null);
@@ -250,9 +268,175 @@ test("ai-network-worker matches main-thread forwardResMlp exactly for twin hl_ga
     reqId: 100,
     modelId: 2,
     stepIdx: 0,
-    obs: new Float64Array(16),
+    obs: new Float32Array(16),
   });
   assert.ok(afterClear && afterClear.response.type === "error");
+  assert.equal(afterClear.response.obs?.length, 16);
+});
+
+test("ai-network-worker recycles result buffers with zero reallocation and drops stale model recycles", () => {
+  const modelId = 7;
+  const model = parseVizbin(buildSyntheticVizbin({ twinCritic: true, criticLoss: "hl_gauss_popart", criticBins: 11 }));
+  assert.equal(model.tensors.size, 0, "parseVizbin should clear raw tensor map after resolving direct refs");
+
+  const proc = createWorkerProcessor();
+  assert.equal(proc.handleMessage({
+    type: "load",
+    modelId,
+    header: {
+      obsDim: model.header.obsDim,
+      normDim: model.header.normDim,
+      dynObsSlots: model.header.dynObsSlots,
+      actorDim: model.header.actorDim,
+      criticDim: model.header.criticDim,
+      numBlocks: model.header.numBlocks,
+      twinCritic: model.header.twinCritic,
+      criticLoss: model.header.criticLoss,
+      criticBins: model.header.criticBins,
+      heads: model.header.heads.slice(),
+    },
+    resolved: model.resolved,
+    criticCenters: model.criticCenters,
+    popartMean: model.popartMean.slice(),
+    popartStd: model.popartStd.slice(),
+  }), null);
+
+  const obsA = Float32Array.from({ length: 16 }, (_, i) => Math.sin(i));
+  const obsB = Float32Array.from({ length: 16 }, (_, i) => Math.cos(i));
+  const out1 = proc.handleMessage({ type: "infer", reqId: 1, modelId, stepIdx: 0, obs: obsA });
+  assert.ok(out1 && out1.response.type === "result");
+  const slot1 = out1.response.result;
+  const logitsBuf = slot1.actorLogits.buffer;
+  const probsBuf = slot1.actorProbs.buffer;
+  const aBlock0Buf = slot1.actorBlocks[0]!.out.buffer;
+  const cBlock0Buf = slot1.criticBlocks[0]!.out.buffer;
+  const shortBuf = slot1.criticProbsShort!.buffer;
+  const longBuf = slot1.criticProbsLong!.buffer;
+
+  // Recycle with wrong modelId must be ignored.
+  proc.handleMessage({ type: "recycle", modelId: modelId + 1, result: slot1 });
+  // Recycle with matching modelId returns slot1 to pool.
+  proc.handleMessage({ type: "recycle", modelId, result: slot1 });
+
+  const out2 = proc.handleMessage({ type: "infer", reqId: 2, modelId, stepIdx: 1, obs: obsB });
+  assert.ok(out2 && out2.response.type === "result");
+  const slot2 = out2.response.result;
+  assert.equal(slot2.actorLogits.buffer, logitsBuf);
+  assert.equal(slot2.actorProbs.buffer, probsBuf);
+  assert.equal(slot2.actorBlocks[0]!.out.buffer, aBlock0Buf);
+  assert.equal(slot2.criticBlocks[0]!.out.buffer, cBlock0Buf);
+  assert.equal(slot2.criticProbsShort!.buffer, shortBuf);
+  assert.equal(slot2.criticProbsLong!.buffer, longBuf);
+  assert.equal(out2.response.obs.buffer, obsB.buffer);
+  assertParity(forwardResMlp(model, obsB), slot2);
+});
+
+test("ai-bundle parses criticObsText once, stores flat Float32Array obs, drops raw bytes, and survives HUD retry", () => {
+  const savedWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
+  const savedDocument = Object.getOwnPropertyDescriptor(globalThis, "document");
+  const savedStorage = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  const savedHTMLElement = Object.getOwnPropertyDescriptor(globalThis, "HTMLElement");
+  const origJsonParse = JSON.parse;
+
+  let criticObsParseCalls = 0;
+  const head = { id: "", children: [] as any[], appendChild(c: any) { this.children.push(c); return c; }, append(...xs: any[]) { this.children.push(...xs); } };
+  const body = { id: "", children: [] as any[], appendChild(c: any) { this.children.push(c); return c; }, append(...xs: any[]) { this.children.push(...xs); } };
+  class FakeEl {
+    tagName: string; id = ""; className = ""; textContent = ""; hidden = false; type = ""; title = ""; accept = "";
+    width = 0; height = 0; clientWidth = 260; clientHeight = 120; innerHTML = ""; disabled = false; value = "";
+    parentNode: FakeEl | null = null; children: FakeEl[] = []; dataset: Record<string, string> = {};
+    style: Record<string, any> = { setProperty() {}, getPropertyValue() { return ""; } };
+    classList = { add() {}, remove() {}, contains() { return false; }, toggle() { return false; } };
+    constructor(tag: string) { this.tagName = tag.toUpperCase(); }
+    appendChild(c: FakeEl) { c.parentNode = this; this.children.push(c); return c; }
+    append(...nodes: (FakeEl | string)[]) { for (const n of nodes) if (typeof n !== "string") this.appendChild(n); }
+    removeChild(c: FakeEl) { const i = this.children.indexOf(c); if (i >= 0) this.children.splice(i, 1); c.parentNode = null; return c; }
+    remove() { if (this.parentNode) this.parentNode.removeChild(this); }
+    setAttribute(k: string, v: string) { if (k === "id") this.id = v; }
+    getAttribute() { return null; }
+    addEventListener() {}
+    removeEventListener() {}
+    getBoundingClientRect() { return { left: 0, top: 0, width: this.clientWidth, height: this.clientHeight }; }
+    getContext() { return null; }
+    closest() { return null; }
+    setPointerCapture() {}
+    releasePointerCapture() {}
+    click() {}
+  }
+
+  const storageMap = new Map<string, string>();
+  Object.defineProperty(globalThis, "window", { value: { innerWidth: 1280, innerHeight: 720, devicePixelRatio: 1, addEventListener() {}, removeEventListener() {} }, configurable: true, writable: true });
+  Object.defineProperty(globalThis, "document", {
+    value: { head, body, cookie: "", createElement: (tag: string) => new FakeEl(tag), getElementById: () => null },
+    configurable: true,
+    writable: true,
+  });
+  Object.defineProperty(globalThis, "localStorage", {
+    value: { getItem: (k: string) => storageMap.get(k) ?? null, setItem: (k: string, v: string) => { storageMap.set(k, v); }, removeItem: (k: string) => { storageMap.delete(k); }, clear: () => { storageMap.clear(); } },
+    configurable: true,
+    writable: true,
+  });
+  Object.defineProperty(globalThis, "HTMLElement", { value: FakeEl, configurable: true, writable: true });
+
+  const criticObsDoc = {
+    format: "kart-critic-trace-v1",
+    meta: { critic_loss: "hl_gauss_popart", critic_bins: 3, twin_critic: false, critic_z_vmin: -3, critic_z_vmax: 3, bin_centers: [-1, 0, 1] },
+    steps: [
+      { step: 1, time_ms: 0, progress_m: 0, speed_kmh: 10, wall: 0, reward: 0, pred_value: 0.1, pred_std: 0.2, pred_entropy: 0.5, probs: [0.2, 0.6, 0.2], obs: Array.from({ length: 16 }, (_, i) => i * 0.25) },
+      { step: 2, time_ms: 100, progress_m: 5, speed_kmh: 20, wall: 0, reward: 1, pred_value: 0.2, pred_std: 0.2, pred_entropy: 0.4, probs: [0.1, 0.8, 0.1], obs: Array.from({ length: 16 }, (_, i) => (i === 0 ? 0 : i * -0.1)) },
+    ],
+  };
+  const flatCheck = parseObsTrace(criticObsDoc);
+  assert.equal(flatCheck.obsDim, 16);
+  assert.equal(flatCheck.stepCount, 2);
+  assert.ok(flatCheck.obsFlat instanceof Float32Array);
+  assert.equal(flatCheck.obsFlat.length, 32);
+  assert.equal(flatCheck.obsFlat[16], 0);
+  assert.equal(flatCheck.obsFlat[17], Math.fround(-0.1));
+
+  const criticObsText = JSON.stringify(criticObsDoc);
+  JSON.parse = ((text: string, reviver?: any) => {
+    if (text === criticObsText) criticObsParseCalls += 1;
+    return origJsonParse.call(JSON, text, reviver);
+  }) as typeof JSON.parse;
+
+  try {
+    const bundle: AIBundleAssets = {
+      keysBytes: new Uint8Array([1]),
+      criticObsText,
+      criticObsName: "critic-obs.json",
+      vizbinBytes: buildSyntheticVizbin({ twinCritic: false, criticLoss: "mse", criticBins: 1 }),
+      vizbinName: "model.vizbin",
+    };
+    const ai = { input: { tickMs: 50, ticks: [] }, vizBundle: bundle, restore() {} } as any;
+    const host = { session: { lifecycle: { phase: 2, startAtMs: 0 } } };
+
+    updateAICriticHud(ai, host, {}, 0);
+    updateAINetworkHud(ai, host, {}, 0);
+    assert.equal(criticObsParseCalls, 1, "criticObsText must be parsed exactly once across both HUDs");
+    assert.equal(bundle.criticObsText, undefined, "raw criticObsText should be dropped after hydration");
+    assert.equal(bundle.vizbinBytes, undefined, "raw vizbinBytes should be dropped after hydration");
+
+    // Simulate race retry/remount with the same ai.vizBundle: must still hydrate with 0 extra parses.
+    disposeAICriticHud();
+    disposeAINetworkHud();
+    const retryAi = { input: { tickMs: 50, ticks: [] }, vizBundle: bundle, restore() {} } as any;
+    updateAICriticHud(retryAi, host, {}, 50);
+    updateAINetworkHud(retryAi, host, {}, 50);
+    assert.equal(criticObsParseCalls, 1, "HUD retry must reuse cached parsed state with 0 extra JSON.parse");
+  } finally {
+    JSON.parse = origJsonParse;
+    disposeAICriticHud();
+    disposeAINetworkHud();
+    if (savedWindow) Object.defineProperty(globalThis, "window", savedWindow);
+    else delete (globalThis as any).window;
+    if (savedDocument) Object.defineProperty(globalThis, "document", savedDocument);
+    else delete (globalThis as any).document;
+    if (savedStorage) Object.defineProperty(globalThis, "localStorage", savedStorage);
+    else delete (globalThis as any).localStorage;
+    if (savedHTMLElement) Object.defineProperty(globalThis, "HTMLElement", savedHTMLElement);
+    else delete (globalThis as any).HTMLElement;
+  }
 });
 
 test("ai-lidar-hud caches 10 sector gradients across redraws and clears on resize/dispose", () => {

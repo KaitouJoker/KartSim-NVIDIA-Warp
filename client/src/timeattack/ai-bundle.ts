@@ -24,6 +24,74 @@ export interface AIBundleAssets {
   manifest?: Record<string, unknown>;
 }
 
+export type AIBundleHydrationPart = "critic" | "networkObs" | "networkModel";
+
+interface AIBundleHydrationState {
+  criticObsDoc?: unknown;
+  criticTrace?: unknown;
+  obsTrace?: unknown;
+  vizModel?: unknown;
+  criticHydrated?: boolean;
+  networkObsHydrated?: boolean;
+  networkModelHydrated?: boolean;
+}
+
+const bundleHydrationCache = new WeakMap<AIBundleAssets, AIBundleHydrationState>();
+
+function getBundleHydrationState(bundle: AIBundleAssets): AIBundleHydrationState {
+  let state = bundleHydrationCache.get(bundle);
+  if (!state) {
+    state = {};
+    bundleHydrationCache.set(bundle, state);
+  }
+  return state;
+}
+
+/**
+ * Parses `bundle.criticObsText` at most once per bundle and drops the raw string immediately.
+ * The parsed document stays cached only until both critic and network HUDs finish hydrating.
+ */
+export function getOrParseCriticObsDoc(bundle: AIBundleAssets): unknown | undefined {
+  const state = getBundleHydrationState(bundle);
+  if (state.criticObsDoc !== undefined) return state.criticObsDoc;
+  if (!bundle.criticObsText) return undefined;
+  const doc = JSON.parse(bundle.criticObsText) as unknown;
+  state.criticObsDoc = doc;
+  bundle.criticObsText = undefined;
+  return doc;
+}
+
+export function getCachedBundleValue<K extends "criticTrace" | "obsTrace" | "vizModel">(
+  bundle: AIBundleAssets,
+  key: K,
+): unknown | undefined {
+  return bundleHydrationCache.get(bundle)?.[key];
+}
+
+export function setCachedBundleValue<K extends "criticTrace" | "obsTrace" | "vizModel">(
+  bundle: AIBundleAssets,
+  key: K,
+  value: unknown,
+): void {
+  getBundleHydrationState(bundle)[key] = value;
+}
+
+export function markBundlePartHydrated(bundle: AIBundleAssets, part: AIBundleHydrationPart): void {
+  const state = getBundleHydrationState(bundle);
+  if (part === "critic") {
+    state.criticHydrated = true;
+  } else if (part === "networkObs") {
+    state.networkObsHydrated = true;
+  } else {
+    state.networkModelHydrated = true;
+    bundle.vizbinBytes = undefined;
+  }
+  if (state.criticHydrated && state.networkObsHydrated) {
+    state.criticObsDoc = undefined;
+    bundle.criticObsText = undefined;
+  }
+}
+
 const ZIP_LOCAL_FILE_MAGIC = [0x50, 0x4b, 0x03, 0x04] as const;
 
 export function isZipBytes(bytes: Uint8Array, fileName?: string): boolean {

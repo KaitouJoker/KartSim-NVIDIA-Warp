@@ -37,6 +37,7 @@ export class ToonOutlineBatch {
   readonly material: RawShaderMaterial;
   readonly object: Mesh<BufferGeometry, RawShaderMaterial>;
   readonly registered = new Set<OutlineBatchFrame>();
+  private readonly flushFrames: OutlineBatchFrame[] = [];
   positions = new Float32Array(65536);
   colors = new Float32Array(65536);
   indices = new Uint32Array(16384);
@@ -110,48 +111,54 @@ export class ToonOutlineBatch {
   flush(): void {
     const serial = this.dependencies.currentSerial();
     if (serial === this.lastFlushWatermark) return;
-    const frames: OutlineBatchFrame[] = [];
-    for (const frame of this.registered)
-      if (frame.takeFrame(this.lastFlushWatermark, serial)) frames.push(frame);
-    frames.sort((a, b) => b.frameSortDepth - a.frameSortDepth);
-    if (frames.length === 0) {
+    const frames = this.flushFrames;
+    frames.length = 0;
+    try {
+      for (const frame of this.registered)
+        if (frame.takeFrame(this.lastFlushWatermark, serial)) frames.push(frame);
+      frames.sort((a, b) => b.frameSortDepth - a.frameSortDepth);
+      if (frames.length === 0) {
+        this.lastFlushWatermark = serial;
+        this.geometry.setDrawRange(0, 0);
+        return;
+      }
+      const backmost = frames[frames.length - 1]!;
+      this.object.position.set(backmost.frameWorldX, backmost.frameWorldY,
+        backmost.frameWorldZ);
+      this.object.updateWorldMatrix(true, false);
+      let vertices = 0;
+      let indices = 0;
+      let viewport: { width: number; height: number } | undefined;
+      for (const frame of frames) {
+        const count = frame.frameVertexCount;
+        const triangles = frame.frameTriangleCount;
+        if (count === 0 || triangles === 0) continue;
+        if ((vertices + count) * 4 > this.positions.length ||
+            indices + triangles > this.indices.length)
+          throw new Error("Toon outline batch capacity exceeded。 ");
+        frame.copyFrameInto(this.positions, this.colors, this.indices,
+          vertices * 4, indices, vertices);
+        if (frame.frameViewport) viewport = frame.frameViewport;
+        vertices += count;
+        indices += triangles;
+      }
       this.lastFlushWatermark = serial;
-      this.geometry.setDrawRange(0, 0);
-      return;
-    }
-    const backmost = frames[frames.length - 1]!;
-    this.object.position.set(backmost.frameWorldX, backmost.frameWorldY,
-      backmost.frameWorldZ);
-    this.object.updateWorldMatrix(true, false);
-    let vertices = 0;
-    let indices = 0;
-    let viewport: { width: number; height: number } | undefined;
-    for (const frame of frames) {
-      const count = frame.frameVertexCount;
-      const triangles = frame.frameTriangleCount;
-      if (count === 0 || triangles === 0) continue;
-      if ((vertices + count) * 4 > this.positions.length ||
-          indices + triangles > this.indices.length)
-        throw new Error("Toon outline batch capacity exceeded。 ");
-      frame.copyFrameInto(this.positions, this.colors, this.indices,
-        vertices * 4, indices, vertices);
-      if (frame.frameViewport) viewport = frame.frameViewport;
-      vertices += count;
-      indices += triangles;
-    }
-    this.lastFlushWatermark = serial;
-    this.geometry.setDrawRange(0, indices);
-    if (viewport) this.material.uniforms.viewportPx!.value.set(
-      viewport.width, viewport.height);
-    if (indices !== 0) {
-      this.publish(this.positionAttribute, vertices * 4);
-      this.publish(this.colorAttribute, vertices * 4);
-      this.publish(this.indexAttribute, indices);
+      this.geometry.setDrawRange(0, indices);
+      if (viewport) this.material.uniforms.viewportPx!.value.set(
+        viewport.width, viewport.height);
+      if (indices !== 0) {
+        this.publish(this.positionAttribute, vertices * 4);
+        this.publish(this.colorAttribute, vertices * 4);
+        this.publish(this.indexAttribute, indices);
+      }
+    } finally {
+      frames.length = 0;
     }
   }
 
   dispose(): void {
     this.registered.clear();
+    this.flushFrames.length = 0;
     this.geometry.dispose();
     this.material.dispose();
     this.object.removeFromParent();

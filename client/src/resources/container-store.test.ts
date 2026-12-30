@@ -452,3 +452,35 @@ test("a whole download short of space frees the kept blocks first", async () => 
   assert.deepEqual([...keptRuns(directory)], []);
   assert.equal(directory.files.get("whole.rho")?.length, 2 * MiB);
 });
+
+test("cached blocks from merged Range responses own their backing buffers", async () => {
+  const big = content(4 * MiB, 17);
+  const { store: containers, requests } = store({ "big.rho": big });
+  // Blocks 0 and 2 merge into one 96 KiB Range response (blocks 0, 1, 2); block 10 is a single 32 KiB response.
+  const [a, b, c] = await Promise.all([
+    read(containers, "big.rho", 0, 16),
+    read(containers, "big.rho", 70_000, 70_016),
+    read(containers, "big.rho", 320 * 1024, 320 * 1024 + 16),
+  ]);
+  assert.deepEqual(a, big.slice(0, 16));
+  assert.deepEqual(b, big.slice(70_000, 70_016));
+  assert.deepEqual(c, big.slice(320 * 1024, 320 * 1024 + 16));
+  assert.deepEqual(requests.sort(), ["big.rho bytes=0-98303", "big.rho bytes=327680-360447"]);
+
+  const cached = (containers as unknown as { blocks: Map<string, Promise<Uint8Array>> }).blocks;
+  assert.equal(cached.size, 4, "blocks 0, 1, 2, and 10 are cached");
+  const buffers = new Set<ArrayBufferLike>();
+  for (const [id, entry] of cached) {
+    const block = await entry;
+    assert.equal(block.byteLength, 32 * 1024, `${id} block length`);
+    assert.equal(block.buffer.byteLength, block.byteLength, `${id} must not pin merged response buffer`);
+    assert.equal(block.byteOffset, 0, `${id} byteOffset`);
+    buffers.add(block.buffer);
+  }
+  assert.equal(buffers.size, 4, "every cached block has its own independent ArrayBuffer");
+
+  // Cached blocks still serve exact bytes for subsequent reads (including gap block 1).
+  assert.deepEqual(await read(containers, "big.rho", 32 * 1024 + 100, 32 * 1024 + 200),
+    big.slice(32 * 1024 + 100, 32 * 1024 + 200));
+  assert.equal(requests.length, 2);
+});

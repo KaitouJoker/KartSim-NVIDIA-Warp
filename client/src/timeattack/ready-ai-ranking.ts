@@ -496,6 +496,7 @@ async function start(controller: ReadyHomeController, state: State, prepared: Pi
       mapPath: track.path, trackId: track.id, vehiclePath: kart.path, vehicleItemId: kart.itemId, vehicleSystemKey: kart.systemKey },
     { ...previousOptions, speed: input.speed === 4 ? 4 : 7, settingSpeed: input.speed, version: "国服", booster: input.booster, showGhost: false });
     if (host.shell.current === "Ready") throw new Error(view ? "跑法未能开始播放，请重试。" : "跑图未能开始，文件已保留，可在我的上传中重试。");
+    if (state.prepared?.vizBundle === prepared.vizBundle) state.prepared = undefined;
     if (view && !ai.result) keys = AIKeyOverlay.open(host.root, ai, `AI 指法 · ${view.nickname}`);
   } catch (error) {
     if (!controller.disposed && !host.shell.started) host.getBgm()?.playReady?.();

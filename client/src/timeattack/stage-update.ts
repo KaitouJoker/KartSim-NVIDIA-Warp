@@ -17,6 +17,39 @@ import { disposeAINetworkHud } from "./ai-network-hud";
 const EMPTY_GHOST_POSES: any[] = [];
 const ghostSpeedsByStage = new WeakMap<TimeAttackUpdateStage, number[]>();
 
+interface CharacterMotionScratch {
+  forwardSpeed: number;
+  rawSteer: number;
+  tireTransient: number;
+  boosterState: number;
+  instantAccelerationActive: boolean;
+  motorcycle: boolean;
+  landingTrigger: boolean;
+  collisionHit: boolean;
+  collisionStrength: number;
+  visualScaleMode: number;
+  finishMotion: number;
+}
+
+const scratchCharacterMotion: CharacterMotionScratch = {
+  forwardSpeed: 0,
+  rawSteer: 0,
+  tireTransient: 0,
+  boosterState: 0,
+  instantAccelerationActive: false,
+  motorcycle: false,
+  landingTrigger: false,
+  collisionHit: false,
+  collisionStrength: 0,
+  visualScaleMode: 0,
+  finishMotion: 0,
+};
+
+const scratchLinkedCharacterMotion: CharacterMotionScratch & { linkedPresentationMotion: unknown } = {
+  ...scratchCharacterMotion,
+  linkedPresentationMotion: undefined,
+};
+
 // Presentation owners still come from the generated client. Their renderer,
 // physics and asset types will be narrowed as those systems are migrated.
 interface LegacyFrameHost {
@@ -305,31 +338,48 @@ export function updateTimeAttackStage(
   const finishMotion = host.session.pendingCharacterFinishMotion;
   if (!host.paused) host.session.pendingCharacterFinishMotion = 0;
   const effectiveTimeNow = host.session.lifecycle.effectiveTime(rawNowMs);
-  const characterMotion = !host.paused && (host.session.characterRender || host.session.linkedCharacterRender)
-    ? {
-        forwardSpeed: host.getPhysics().state.forwardSpeed,
-        rawSteer: host.drivingInput.snapshot().rawSteer,
-        tireTransient: cameraState.tireTransient,
-        boosterState: cameraState.stateCode,
-        instantAccelerationActive: cameraState.action8,
-        motorcycle: cameraState.motorcycleType,
-        landingTrigger: cameraState.landingMotionTrigger,
-        collisionHit: cameraState.collisionMotionHit,
-        collisionStrength: cameraState.collisionMotionStrength,
-        visualScaleMode: cameraState.visualScaleMode,
-        finishMotion,
-      }
-    : undefined;
+  let characterMotion: CharacterMotionScratch | undefined;
+  if (!host.paused && (host.session.characterRender || host.session.linkedCharacterRender)) {
+    const physics = host.getPhysics();
+    characterMotion = scratchCharacterMotion;
+    characterMotion.forwardSpeed = physics.state.forwardSpeed;
+    characterMotion.rawSteer = host.drivingInput.snapshot().rawSteer;
+    characterMotion.tireTransient = cameraState.tireTransient;
+    characterMotion.boosterState = cameraState.stateCode;
+    characterMotion.instantAccelerationActive = cameraState.action8;
+    characterMotion.motorcycle = cameraState.motorcycleType;
+    characterMotion.landingTrigger = cameraState.landingMotionTrigger;
+    characterMotion.collisionHit = cameraState.collisionMotionHit;
+    characterMotion.collisionStrength = cameraState.collisionMotionStrength;
+    characterMotion.visualScaleMode = cameraState.visualScaleMode;
+    characterMotion.finishMotion = finishMotion;
+  }
   host.session.characterRender?.update(effectiveTimeNow,
     host.camera, dependencies.worldAxis, dependencies.depthAxis,
     characterMotion);
   host.session.flyingPet?.update(effectiveNowMs, host.camera,
     dependencies.worldAxis, dependencies.depthAxis,
     host.gameOptions.inGameFlyingPetVisible);
+  let linkedMotionPayload: (CharacterMotionScratch & { linkedPresentationMotion: unknown }) | undefined;
+  if (characterMotion && host.session.linkedCharacterRender) {
+    linkedMotionPayload = scratchLinkedCharacterMotion;
+    linkedMotionPayload.forwardSpeed = characterMotion.forwardSpeed;
+    linkedMotionPayload.rawSteer = characterMotion.rawSteer;
+    linkedMotionPayload.tireTransient = characterMotion.tireTransient;
+    linkedMotionPayload.boosterState = characterMotion.boosterState;
+    linkedMotionPayload.instantAccelerationActive = characterMotion.instantAccelerationActive;
+    linkedMotionPayload.motorcycle = characterMotion.motorcycle;
+    linkedMotionPayload.landingTrigger = characterMotion.landingTrigger;
+    linkedMotionPayload.collisionHit = characterMotion.collisionHit;
+    linkedMotionPayload.collisionStrength = characterMotion.collisionStrength;
+    linkedMotionPayload.visualScaleMode = characterMotion.visualScaleMode;
+    linkedMotionPayload.finishMotion = characterMotion.finishMotion;
+    linkedMotionPayload.linkedPresentationMotion = linkedMotion;
+  }
   host.session.linkedCharacterRender?.update(
     effectiveTimeNow,
     host.camera, dependencies.worldAxis, dependencies.depthAxis,
-    characterMotion ? { ...characterMotion, linkedPresentationMotion: linkedMotion } : undefined,
+    linkedMotionPayload,
   );
   mark?.("character");
 
