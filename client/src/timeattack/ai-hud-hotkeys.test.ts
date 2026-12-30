@@ -33,7 +33,20 @@ class FakeStyle {
 class FakeTextNode {
   readonly nodeType = 3;
   nextSibling = null;
-  constructor(public nodeValue: string) {}
+  nodeValueReads = 0;
+  nodeValueWrites = 0;
+  private value: string;
+  constructor(initial: string) {
+    this.value = initial;
+  }
+  get nodeValue(): string {
+    this.nodeValueReads += 1;
+    return this.value;
+  }
+  set nodeValue(next: string) {
+    this.nodeValueWrites += 1;
+    this.value = next;
+  }
 }
 
 class FakeElement {
@@ -255,6 +268,10 @@ function installFakeDom(): Env {
       if (!list) return;
       const idx = list.indexOf(listener);
       if (idx >= 0) list.splice(idx, 1);
+    },
+    dispatchEvent(event: { type: string }): void {
+      const list = windowListeners.get(event.type) ?? [];
+      for (const listener of [...list]) listener(event);
     },
   };
 
@@ -608,14 +625,68 @@ test("AI telemetry HUD reuses Text nodes in place, throttles continuous text to 
     assert.equal(mechSpeedEl.textContent, "100");
     assert.equal(keyHeldEl.textContent, "유지 0.00초");
 
+    // Verify setText pure-JS WeakMap cache: repeated same-value calls (via resize -> applyPanelState)
+    // perform 0 nodeValue reads and 0 nodeValue writes after the first write.
+    const keyScaleBtn = keyRoot.findAll(el => el.tagName === "BUTTON" && el.className.includes("ai-hud-scale-val"))[0]!;
+    const keyPinBtn = keyRoot.findAll(el => el.tagName === "BUTTON" && el.title.includes("위치 고정"))[0]!;
+    const keyPlusBtn = keyRoot.findAll(el => el.tagName === "BUTTON" && el.textContent === "+")[0]!;
+    const scaleNode = keyScaleBtn.firstChild as FakeTextNode;
+    const pinNode = keyPinBtn.firstChild as FakeTextNode;
+    const scaleReads0 = scaleNode.nodeValueReads;
+    const scaleWrites0 = scaleNode.nodeValueWrites;
+    const scaleSetters0 = keyScaleBtn.textSetterCalls;
+    const pinReads0 = pinNode.nodeValueReads;
+    const pinWrites0 = pinNode.nodeValueWrites;
+    for (let i = 0; i < 5; i += 1) {
+      env.window.dispatchEvent({ type: "resize" });
+    }
+    assert.equal(scaleNode.nodeValueReads, scaleReads0, "repeated setText(same) must do 0 nodeValue reads");
+    assert.equal(scaleNode.nodeValueWrites, scaleWrites0, "repeated setText(same) must do 0 nodeValue writes");
+    assert.equal(keyScaleBtn.textSetterCalls, scaleSetters0);
+    assert.equal(pinNode.nodeValueReads, pinReads0, "repeated setText(same) must do 0 nodeValue reads");
+    assert.equal(pinNode.nodeValueWrites, pinWrites0, "repeated setText(same) must do 0 nodeValue writes");
+
+    // Changing scale updates the same Text node in place with 0 nodeValue reads and 1 write.
+    keyPlusBtn.click();
+    assert.equal(keyScaleBtn.firstChild, scaleNode);
+    assert.equal(keyScaleBtn.textSetterCalls, scaleSetters0);
+    assert.equal(scaleNode.nodeValueReads, scaleReads0, "changing setText must do 0 nodeValue reads");
+    assert.equal(scaleNode.nodeValueWrites, scaleWrites0 + 1, "changing setText must do 1 nodeValue write");
+    assert.equal(keyScaleBtn.textContent, "110%");
+    const scaleReadsAfterChange = scaleNode.nodeValueReads;
+    const scaleWritesAfterChange = scaleNode.nodeValueWrites;
+    for (let i = 0; i < 3; i += 1) {
+      env.window.dispatchEvent({ type: "resize" });
+    }
+    assert.equal(scaleNode.nodeValueReads, scaleReadsAfterChange);
+    assert.equal(scaleNode.nodeValueWrites, scaleWritesAfterChange);
+
+    // Snapshot nodeValue counters for hot-path leaves before testing throttled & discrete updates.
+    const heldReads0 = heldNode.nodeValueReads;
+    const heldWrites0 = heldNode.nodeValueWrites;
+    const speedReads0 = speedNode.nodeValueReads;
+    const speedWrites0 = speedNode.nodeValueWrites;
+    const nextReads0 = nextNode.nodeValueReads;
+    const nextWrites0 = nextNode.nodeValueWrites;
+
     // +10ms (< 33ms) with no discrete state change: continuous text/speed stay throttled.
     kmh = 115;
     updateAITelemetryHud(ai, host, {}, 1010);
-    assert.equal(mechSpeedEl.textContent, "100");
-    assert.equal(keyHeldEl.textContent, "유지 0.00초");
+    assert.equal(heldNode.nodeValueReads, heldReads0);
+    assert.equal(heldNode.nodeValueWrites, heldWrites0);
+    assert.equal(speedNode.nodeValueReads, speedReads0);
+    assert.equal(speedNode.nodeValueWrites, speedWrites0);
+    assert.equal(nextNode.nodeValueReads, nextReads0);
+    assert.equal(nextNode.nodeValueWrites, nextWrites0);
 
-    // +40ms (>= 33ms): continuous values update by mutating nodeValue in place (same Text node).
+    // +40ms (>= 33ms): continuous values update by mutating nodeValue in place (0 reads, 1 write, same Text node).
     updateAITelemetryHud(ai, host, {}, 1040);
+    assert.equal(heldNode.nodeValueReads, heldReads0);
+    assert.equal(heldNode.nodeValueWrites, heldWrites0 + 1);
+    assert.equal(speedNode.nodeValueReads, speedReads0);
+    assert.equal(speedNode.nodeValueWrites, speedWrites0 + 1);
+    assert.equal(nextNode.nodeValueReads, nextReads0);
+    assert.equal(nextNode.nodeValueWrites, nextWrites0 + 1);
     assert.equal(mechSpeedEl.textContent, "115");
     assert.equal(keyHeldEl.textContent, "유지 0.04초");
     assert.equal(mechNextEl.textContent, "주행 경과 0.04초");
@@ -628,11 +699,19 @@ test("AI telemetry HUD reuses Text nodes in place, throttles continuous text to 
 
     // Next discrete key/chip flip fires immediately even only +10ms after the prior update.
     updateAITelemetryHud(ai, host, {}, 1090);
+    const heldReads1 = heldNode.nodeValueReads;
+    const heldWrites1 = heldNode.nodeValueWrites;
+    const speedReads1 = speedNode.nodeValueReads;
+    const speedWrites1 = speedNode.nodeValueWrites;
     drifting = true;
     kmh = 123;
     updateAITelemetryHud(ai, host, {}, 1100);
     assert.equal(shiftCap.classList.contains("is-held"), true);
     assert.equal(driftChip.classList.contains("is-active"), true);
+    assert.equal(heldNode.nodeValueReads, heldReads1);
+    assert.equal(heldNode.nodeValueWrites, heldWrites1 + 1);
+    assert.equal(speedNode.nodeValueReads, speedReads1);
+    assert.equal(speedNode.nodeValueWrites, speedWrites1 + 1);
     assert.equal(keyHeldEl.textContent, "유지 0.00초");
     assert.equal(mechSpeedEl.textContent, "123");
     assert.equal(keyHeldEl.firstChild, heldNode);

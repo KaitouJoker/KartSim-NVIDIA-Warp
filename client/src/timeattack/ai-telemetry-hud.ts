@@ -378,12 +378,16 @@ function ensureStyles(): void {
   document.head.appendChild(style);
 }
 
-/** Reuse the existing single Text node in place to avoid allocating detached Text nodes per update. */
+const textCache = new WeakMap<Element, string>();
+
+/** Reuse the existing single Text node in place, guarded by a pure-JS cache to skip Blink DOM reads/writes. */
 function setText(el: Element | null, next: string): void {
   if (!el) return;
+  if (textCache.get(el) === next) return;
+  textCache.set(el, next);
   const first = el.firstChild;
   if (first && first.nodeType === 3 && !first.nextSibling) {
-    if (first.nodeValue !== next) first.nodeValue = next;
+    first.nodeValue = next;
   } else {
     el.textContent = next;
   }
@@ -639,6 +643,10 @@ class AITelemetryHud {
   private prevMechShown = false;
   private prevKeyMode = -1;
   private prevCapHeldMask = -1;
+  private prevKeyHoldIndex = -1;
+  private prevKeyTickIdx = -1;
+  private cachedKeyCombo = "";
+  private cachedKeyNextChange = "";
   private prevKeyCombo = "";
   private prevKeyHeld = "";
   private prevKeyNext = "";
@@ -1131,6 +1139,10 @@ class AITelemetryHud {
     this.lastKeyTextMs = NaN;
     this.lastMechTextMs = NaN;
     this.prevKeyMode = -1;
+    this.prevKeyHoldIndex = -1;
+    this.prevKeyTickIdx = -1;
+    this.cachedKeyCombo = "";
+    this.cachedKeyNextChange = "";
     this.prevMechPhase = -1;
     this.prevMechRecentOpen = null;
     this.prevMechRecentMini = null;
@@ -1209,48 +1221,93 @@ class AITelemetryHud {
       nowMs - this.lastKeyTextMs >= TEXT_UPDATE_INTERVAL_MS;
     if (keyStateChanged || keyTimeDue) {
       this.lastKeyTextMs = nowMs;
-      let nextCombo: string;
-      let nextHeld: string;
-      let nextNext: string;
-      let nextTick: string;
       if (isCountdown) {
-        const first = track.holds.find(h => h.mask !== 0);
-        nextCombo = "카운트다운";
-        nextHeld = "";
-        nextNext = !first
-          ? "입력 없음"
-          : `${first.start < 0.005 ? "출발 시" : `출발 후 ${first.start.toFixed(2)}초`} · ${changeText(0, first.mask)}`;
-        nextTick = `총 ${track.ticks}틱`;
+        if (keyStateChanged) {
+          this.prevKeyHoldIndex = -1;
+          this.prevKeyTickIdx = -1;
+          const first = track.holds.find(h => h.mask !== 0);
+          const nextCombo = "카운트다운";
+          const nextHeld = "";
+          const nextNext = !first
+            ? "입력 없음"
+            : `${first.start < 0.005 ? "출발 시" : `출발 후 ${first.start.toFixed(2)}초`} · ${changeText(0, first.mask)}`;
+          const nextTick = `총 ${track.ticks}틱`;
+          if (nextCombo !== this.prevKeyCombo) {
+            this.prevKeyCombo = nextCombo;
+            setText(this.keyComboEl, nextCombo);
+          }
+          if (nextHeld !== this.prevKeyHeld) {
+            this.prevKeyHeld = nextHeld;
+            setText(this.keyHeldEl, nextHeld);
+          }
+          if (nextNext !== this.prevKeyNext) {
+            this.prevKeyNext = nextNext;
+            setText(this.keyNextEl, nextNext);
+          }
+          if (nextTick !== this.prevKeyTick) {
+            this.prevKeyTick = nextTick;
+            setText(this.keyTickEl, nextTick);
+          }
+        }
       } else if (isFinished) {
-        nextCombo = "주행 완료";
-        nextHeld = "";
-        nextNext = `총 키 전환 ${track.changes}회`;
-        nextTick = `총 ${track.ticks}틱`;
+        if (keyStateChanged) {
+          this.prevKeyHoldIndex = -1;
+          this.prevKeyTickIdx = -1;
+          const nextCombo = "주행 완료";
+          const nextHeld = "";
+          const nextNext = `총 키 전환 ${track.changes}회`;
+          const nextTick = `총 ${track.ticks}틱`;
+          if (nextCombo !== this.prevKeyCombo) {
+            this.prevKeyCombo = nextCombo;
+            setText(this.keyComboEl, nextCombo);
+          }
+          if (nextHeld !== this.prevKeyHeld) {
+            this.prevKeyHeld = nextHeld;
+            setText(this.keyHeldEl, nextHeld);
+          }
+          if (nextNext !== this.prevKeyNext) {
+            this.prevKeyNext = nextNext;
+            setText(this.keyNextEl, nextNext);
+          }
+          if (nextTick !== this.prevKeyTick) {
+            this.prevKeyTick = nextTick;
+            setText(this.keyTickEl, nextTick);
+          }
+        }
       } else {
         const following = track.holds[hold.index + 1];
-        nextCombo = comboText(hold.mask);
-        nextHeld = `${hold.mask ? "유지" : "뗌"} ${Math.max(0, querySec - hold.start).toFixed(2)}초`;
-        nextNext = following
-          ? `${Math.max(0, following.start - querySec).toFixed(2)}초 후 · ${changeText(hold.mask, following.mask)}`
+        if (hold.index !== this.prevKeyHoldIndex) {
+          this.prevKeyHoldIndex = hold.index;
+          this.cachedKeyCombo = comboText(hold.mask);
+          this.cachedKeyNextChange = following ? changeText(hold.mask, following.mask) : "";
+        }
+        const nextCombo = this.cachedKeyCombo;
+        const nextHeld = `${hold.mask ? "유지" : "뗌"} ${Math.max(0, querySec - hold.start).toFixed(2)}초`;
+        const nextNext = following
+          ? `${Math.max(0, following.start - querySec).toFixed(2)}초 후 · ${this.cachedKeyNextChange}`
           : "이후 키 변화 없음";
-        nextTick = `${Math.min(track.ticks, Math.floor(querySec * 1000 / track.tickMs + 1e-6))}틱`;
-      }
 
-      if (nextCombo !== this.prevKeyCombo) {
-        this.prevKeyCombo = nextCombo;
-        setText(this.keyComboEl, nextCombo);
-      }
-      if (nextHeld !== this.prevKeyHeld) {
-        this.prevKeyHeld = nextHeld;
-        setText(this.keyHeldEl, nextHeld);
-      }
-      if (nextNext !== this.prevKeyNext) {
-        this.prevKeyNext = nextNext;
-        setText(this.keyNextEl, nextNext);
-      }
-      if (nextTick !== this.prevKeyTick) {
-        this.prevKeyTick = nextTick;
-        setText(this.keyTickEl, nextTick);
+        if (nextCombo !== this.prevKeyCombo) {
+          this.prevKeyCombo = nextCombo;
+          setText(this.keyComboEl, nextCombo);
+        }
+        if (nextHeld !== this.prevKeyHeld) {
+          this.prevKeyHeld = nextHeld;
+          setText(this.keyHeldEl, nextHeld);
+        }
+        if (nextNext !== this.prevKeyNext) {
+          this.prevKeyNext = nextNext;
+          setText(this.keyNextEl, nextNext);
+        }
+        const tickIdx = Math.min(track.ticks, Math.floor(querySec * 1000 / track.tickMs + 1e-6));
+        if (tickIdx !== this.prevKeyTickIdx) {
+          this.prevKeyTickIdx = tickIdx;
+          const nextTick = `${tickIdx}틱`;
+          if (nextTick !== this.prevKeyTick) {
+            this.prevKeyTick = nextTick;
+            setText(this.keyTickEl, nextTick);
+          }
+        }
       }
     }
 

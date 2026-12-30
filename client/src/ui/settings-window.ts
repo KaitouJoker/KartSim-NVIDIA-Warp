@@ -8,6 +8,10 @@ import type {
 } from "./settings-window-assets";
 import { resourceButtonName, resourceSettingName } from "./settings-window-assets";
 import { withItemHudOptions } from "./item-hud-options";
+import {
+  formatRenderFpsCapLabel, loadRenderFpsCap, RENDER_FPS_CAP_OPTIONS, saveRenderFpsCap,
+  type RenderFpsCap,
+} from "../app/render-fps-cap";
 import { tr } from "../i18n/locale";
 import {
   activateSettingsControl, applySettingsGraphicsPreset, applySettingsPreset,
@@ -113,6 +117,7 @@ const DISABLED_INK = "#bfbfbf";
 const SPEED_VERSION = "raceSpeedVersion";
 const SPEED_CHANNEL = "raceSpeedChannel";
 const SPEED_HINT = "raceSpeedHint";
+const RENDER_FPS_CAP = "renderFpsCap";
 const CHECK_FIELDS: Record<string, string> = {
   bgmMute: "bgmEnabled", fxMute: "fxEnabled", enableRoadSound: "enableRoadSound",
   verticalSync: "verticalSync", boostBlur: "boostBlur",
@@ -210,6 +215,8 @@ export class SettingsWindow {
   speedCombo?: { rect: UiRectangle; client: UiRectangle };
   versionCombo?: { rect: UiRectangle; client: UiRectangle };
   bgmCombo?: { rect: UiRectangle; client: UiRectangle };
+  renderFpsCapCombo?: { rect: UiRectangle; client: UiRectangle };
+  renderFpsCap: RenderFpsCap;
   bgmOffset = 0;
   bgmChoices: SettingsBgmChoice[] = [];
   gamepadPoll?: ReturnType<typeof setInterval>;
@@ -227,6 +234,7 @@ export class SettingsWindow {
       (new.target as typeof SettingsWindow).dependencies) {
     if (!dependencies) throw new Error("设置窗口缺少运行依赖。");
     this.draft = withItemHudOptions({ ...options.initial });
+    this.renderFpsCap = loadRenderFpsCap();
     this.raceSpeed = options.initialSpeed;
     this.raceVersion = options.initialVersion ?? dependencies.defaultVersion;
     this.tab = dependencies.tabs[0]!;
@@ -334,6 +342,7 @@ export class SettingsWindow {
     this.speedCombo = undefined;
     this.versionCombo = undefined;
     this.bgmCombo = undefined;
+    this.renderFpsCapCombo = undefined;
     this.drawNode(this.assets.definition, UI_BOUNDS);
     this.errorElement.hidden = !this.keyError;
     if (this.keyError) this.drawNode(this.assets.keyMessageBox, UI_BOUNDS);
@@ -344,6 +353,7 @@ export class SettingsWindow {
       this.drawSpeedMenu();
       this.drawVersionMenu();
       this.drawBgmMenu();
+      this.drawRenderFpsCapMenu();
     }
   }
 
@@ -552,6 +562,7 @@ export class SettingsWindow {
     if (id === SPEED_VERSION) return this.drawVersionCombo(rectangle, frame);
     if (id === SPEED_CHANNEL) return this.drawSpeedCombo(rectangle, frame);
     if (id === "mainMenuBgm") return this.drawBgmCombo(rectangle, frame);
+    if (id === RENDER_FPS_CAP) return this.drawRenderFpsCapCombo(rectangle, frame);
     this.drawFrame(frame, rectangle);
     const texts: Record<string, string> = {
       resol: "1600 X 900 (16:9)", windowed: "#sb(windowed)",
@@ -598,6 +609,24 @@ export class SettingsWindow {
     this.button("mainMenuBgm", tr("主页面音乐：{track}", { track: tr(text) }), rectangle,
       this.bgmChoices.length === 0, () => this.toggleCombo("bgm"));
     this.drawComboRoles("mainMenuBgm", "bgm");
+  }
+
+  drawRenderFpsCapCombo(rectangle: UiRectangle, frame: SettingsFrame): void {
+    this.drawFrame(frame, rectangle);
+    const client = this.dependencies.clientRect(frame, rectangle);
+    this.renderFpsCapCombo = { rect: rectangle, client };
+    const current = this.renderFpsCap ?? loadRenderFpsCap();
+    const text = formatRenderFpsCapLabel(current);
+    this.drawText(text, client, "bold16", "left", INK, "button");
+    this.button(RENDER_FPS_CAP, `렌더 주사율 (FPS): ${text}`, rectangle, false,
+      () => this.toggleRenderFpsCapCombo());
+    this.drawComboRoles(RENDER_FPS_CAP, RENDER_FPS_CAP);
+  }
+
+  toggleRenderFpsCapCombo(): void {
+    this.options.onActivate();
+    this.openCombo = this.openCombo === RENDER_FPS_CAP ? undefined : RENDER_FPS_CAP;
+    this.render();
   }
 
   drawComboRoles(id: string, combo: string): void {
@@ -662,6 +691,27 @@ export class SettingsWindow {
         this.render();
       });
       if (choice.path === this.draft.mainMenuBgmPath)
+        this.controls.get(id)?.setAttribute("aria-selected", "true");
+    });
+  }
+
+  drawRenderFpsCapMenu(): void {
+    if (this.openCombo !== RENDER_FPS_CAP || !this.renderFpsCapCombo) return;
+    const current = this.renderFpsCap ?? loadRenderFpsCap();
+    const { rows, list } = this.comboBoxGeometries(
+      this.renderFpsCapCombo, RENDER_FPS_CAP_OPTIONS.length);
+    this.drawComboListFrame(list);
+    RENDER_FPS_CAP_OPTIONS.forEach((cap, index) => {
+      const rectangle = { ...rows, y: rows.y + index * KEY_ROW_HEIGHT,
+        height: KEY_ROW_HEIGHT };
+      const id = `${RENDER_FPS_CAP}-${cap}`;
+      this.drawComboRow(id, rectangle, formatRenderFpsCapLabel(cap), true, undefined, () => {
+        this.options.onActivate();
+        this.renderFpsCap = saveRenderFpsCap(cap);
+        this.openCombo = undefined;
+        this.render();
+      });
+      if (current === cap)
         this.controls.get(id)?.setAttribute("aria-selected", "true");
     });
   }
@@ -752,6 +802,15 @@ export class SettingsWindow {
   }
 
   moveSelection(direction: number): void {
+    if (this.openCombo === RENDER_FPS_CAP) {
+      const current = this.renderFpsCap ?? loadRenderFpsCap();
+      const previous = RENDER_FPS_CAP_OPTIONS.indexOf(current);
+      const next = RENDER_FPS_CAP_OPTIONS[
+        (Math.max(0, previous) + direction + RENDER_FPS_CAP_OPTIONS.length) %
+        RENDER_FPS_CAP_OPTIONS.length]!;
+      this.renderFpsCap = saveRenderFpsCap(next);
+      return;
+    }
     moveSettingsSelection(this as unknown as SettingsInteractionHost,
       direction, this.interactionDependencies());
   }

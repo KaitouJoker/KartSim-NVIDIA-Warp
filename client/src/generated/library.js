@@ -1171,7 +1171,14 @@ const GQ = {
 
 function Qc(n, e) {
   const t = va(n);
-  ((t.options = { ...e }), t.sounds.forEach(Z6));
+  ((t.options = { ...e }),
+    t.fxBus &&
+      VR(
+        t.fxBus.gain,
+        t.options.fxEnabled ? t.options.fxVolume : 0,
+        n.currentTime,
+      ),
+    t.sounds.forEach(Z6));
 }
 
 function qM(n, e) {
@@ -1187,19 +1194,30 @@ function BQ(n) {
   return va(n).options.enableRoadSound;
 }
 
-function S9(n, e, t = "fx", i = n.createGain(), r) {
-  const s = va(n),
-    o = { context: n, gain: i, group: t, volume: DR.get(i.gain) ?? 1 };
+function S9(n, e, t = "fx", i, r) {
+  const s = va(n);
+  if (t === "fx" && !i) {
+    let a = s.fxBus;
+    (a ||
+      ((a = n.createGain()),
+      a.connect(n.destination),
+      VR(a.gain, s.options.fxEnabled ? s.options.fxVolume : 0, n.currentTime),
+      (s.fxBus = a)),
+      r ? e.connect(r).connect(a) : e.connect(a));
+    return;
+  }
+  const g = i ?? n.createGain(),
+    o = { context: n, gain: g, group: t, volume: DR.get(g.gain) ?? 1 };
   (s.sounds.add(o),
-    Zp.set(i.gain, o),
+    Zp.set(g.gain, o),
     r
-      ? e.connect(r).connect(i).connect(n.destination)
-      : e.connect(i).connect(n.destination),
+      ? e.connect(r).connect(g).connect(n.destination)
+      : e.connect(g).connect(n.destination),
     Z6(o),
     e.addEventListener(
       "ended",
       () => {
-        (s.sounds.delete(o), Zp.delete(i.gain), i.disconnect());
+        (s.sounds.delete(o), Zp.delete(g.gain), g.disconnect());
       },
       { once: !0 },
     ));

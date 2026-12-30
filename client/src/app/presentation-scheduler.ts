@@ -1,4 +1,5 @@
 import { aiRaceOf } from "../timeattack/ai-race";
+import { loadRenderFpsCap, parseRenderFpsCap, subscribeRenderFpsCap, type RenderFpsCap } from "./render-fps-cap";
 
 export type PresentationCallback = (nowMs: number) => void;
 
@@ -12,12 +13,26 @@ export interface PresentationSchedulerEnvironment {
   disposeTasks?(): void;
 }
 
+export interface PresentationSchedulerOptions {
+  /** Render FPS cap (0 = uncapped). Omit to read localStorage and follow live updates. */
+  renderFpsCap?: number;
+  /** Whether to subscribe to live cap updates via saveRenderFpsCap(). */
+  followStoredCap?: boolean;
+}
+
 /**
  * Minimum spacing (ms) between unlocked background simulation tasks between
  * display refreshes. 4 ms (~250 Hz cap) stays well above the fastest AI tick
  * (8 ms / 125 Hz) while preventing tight back-to-back spin loops.
  */
 export const UNLOCKED_TASK_INTERVAL_MS = 4;
+
+/**
+ * Sub-frame tolerance (ms) for the rAF deadline accumulator so minor jitter on
+ * a 240 Hz display (4 x 4.167 ms = 16.667 ms) hits exact 60.000 FPS without
+ * missing a refresh and dropping to 48 FPS.
+ */
+const FRAME_CAP_TOLERANCE_MS = 1.0;
 
 /**
  * Owns one cancellable presentation request, independently of the physics clock.
@@ -30,12 +45,38 @@ export class PresentationScheduler {
   private pending?: { id: number; callback: PresentationCallback; unlocked: boolean; task?: number };
   private displayFrame?: { token: number; handle: number };
   private lastTaskAtMs = -Infinity;
+  private renderFpsCap: RenderFpsCap;
+  private nextDueMs = 0;
+  private unsubscribeCap?: () => void;
   disposed = false;
   lastFrameUnlocked = false;
   /** Whether the frame being delivered runs in a display refresh and should draw. */
   lastFramePresents = true;
 
-  constructor(private readonly environment: PresentationSchedulerEnvironment) {}
+  constructor(
+    private readonly environment: PresentationSchedulerEnvironment,
+    options: PresentationSchedulerOptions = {},
+  ) {
+    this.renderFpsCap = options.renderFpsCap !== undefined
+      ? parseRenderFpsCap(options.renderFpsCap)
+      : loadRenderFpsCap();
+    const follow = options.followStoredCap ?? (options.renderFpsCap === undefined);
+    if (follow) {
+      this.unsubscribeCap = subscribeRenderFpsCap(cap => this.setRenderFpsCap(cap));
+    }
+  }
+
+  getRenderFpsCap(): RenderFpsCap {
+    return this.renderFpsCap;
+  }
+
+  /** Apply a new render FPS cap immediately without resetting the loop or reloading. */
+  setRenderFpsCap(cap: number): void {
+    const next = parseRenderFpsCap(cap);
+    if (this.renderFpsCap === next) return;
+    this.renderFpsCap = next;
+    this.nextDueMs = 0;
+  }
 
   request(callback: PresentationCallback, unlocked: boolean): number {
     if (this.disposed) return 0;
@@ -88,6 +129,16 @@ export class PresentationScheduler {
   private deliverDisplayFrame(atMs: number): void {
     const pending = this.pending;
     if (this.disposed || !pending) return;
+    if (this.renderFpsCap > 0) {
+      const intervalMs = 1000 / this.renderFpsCap;
+      if (this.nextDueMs > 0 && atMs < this.nextDueMs - FRAME_CAP_TOLERANCE_MS) {
+        this.requestDisplayFrame();
+        return;
+      }
+      this.nextDueMs = this.nextDueMs > 0 && atMs - this.nextDueMs <= 2 * intervalMs
+        ? Math.max(atMs + 0.5 * intervalMs, this.nextDueMs + intervalMs)
+        : atMs + intervalMs;
+    }
     if (pending.task !== undefined) this.environment.cancelTask(pending.task);
     this.pending = undefined;
     this.lastFrameUnlocked = pending.unlocked;
@@ -108,6 +159,9 @@ export class PresentationScheduler {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.nextDueMs = 0;
+    this.unsubscribeCap?.();
+    this.unsubscribeCap = undefined;
     this.cancel();
     this.environment.disposeTasks?.();
   }

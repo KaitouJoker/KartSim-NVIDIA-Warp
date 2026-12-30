@@ -5,10 +5,15 @@ import {
   PresentationScheduler, UNLOCKED_TASK_INTERVAL_MS, createBrowserPresentationScheduler,
   disposePresentationLoop, isPresentationUnlocked,
   schedulePresentationFrame, startPresentationLoop,
-  type PresentationLoopPresenter,
+  type PresentationLoopPresenter, type PresentationSchedulerOptions,
 } from "./presentation-scheduler";
+import {
+  DEFAULT_RENDER_FPS_CAP, formatRenderFpsCapLabel, loadRenderFpsCap,
+  parseRenderFpsCap, RENDER_FPS_CAP_OPTIONS, RENDER_FPS_CAP_STORAGE_KEY,
+  saveRenderFpsCap,
+} from "./render-fps-cap";
 
-function harness() {
+function harness(options: PresentationSchedulerOptions = { renderFpsCap: 0 }) {
   let nowMs = 100;
   let visible = true;
   let nextId = 0;
@@ -23,7 +28,7 @@ function harness() {
     requestTask(callback, delayMs) { const id = ++nextId; tasks.set(id, { callback, delayMs }); return id; },
     cancelTask(id) { tasks.delete(id); },
     disposeTasks() { disposals++; },
-  });
+  }, options);
   return {
     scheduler, frames, tasks,
     get disposals() { return disposals; },
@@ -36,11 +41,17 @@ function harness() {
       nowMs += task.delayMs;
       task.callback();
     },
-    runFrame() {
+    runFrame(deltaMs = 16) {
       const [id, callback] = [...frames][0]!;
       frames.delete(id);
-      nowMs += 16;
+      nowMs += deltaMs;
       callback(nowMs);
+    },
+    runFrameAt(atMs: number) {
+      const [id, callback] = [...frames][0]!;
+      frames.delete(id);
+      nowMs = atMs;
+      callback(atMs);
     },
   };
 }
@@ -335,5 +346,176 @@ test("browser backend dispatches through real asynchronous tasks and cancels pen
       if (descriptor) Object.defineProperty(globalThis, name, descriptor);
       else Reflect.deleteProperty(globalThis, name);
     }
+  }
+});
+
+test("renderFpsCap defaults to 60, validates values, and persists safely in localStorage", () => {
+  assert.equal(DEFAULT_RENDER_FPS_CAP, 60);
+  assert.deepEqual(RENDER_FPS_CAP_OPTIONS, [60, 120, 144, 165, 240, 0]);
+  assert.equal(parseRenderFpsCap(undefined), 60);
+  assert.equal(parseRenderFpsCap(null), 60);
+  assert.equal(parseRenderFpsCap(""), 60);
+  assert.equal(parseRenderFpsCap("   "), 60);
+  assert.equal(parseRenderFpsCap("invalid"), 60);
+  assert.equal(parseRenderFpsCap("90"), 60);
+  assert.equal(parseRenderFpsCap("-1"), 60);
+  assert.equal(parseRenderFpsCap(NaN), 60);
+  assert.equal(parseRenderFpsCap(Infinity), 60);
+  for (const cap of RENDER_FPS_CAP_OPTIONS) {
+    assert.equal(parseRenderFpsCap(cap), cap);
+    assert.equal(parseRenderFpsCap(String(cap)), cap);
+  }
+  assert.equal(formatRenderFpsCapLabel(60), "60 Hz (기본)");
+  assert.equal(formatRenderFpsCapLabel(120), "120 Hz");
+  assert.equal(formatRenderFpsCapLabel(0), "무제한");
+
+  const previousStorage = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  const data = new Map<string, string>();
+  Object.defineProperty(globalThis, "localStorage", {
+    configurable: true,
+    value: {
+      getItem: (key: string) => data.get(key) ?? null,
+      setItem: (key: string, value: string) => { data.set(key, value); },
+    },
+  });
+  try {
+    assert.equal(loadRenderFpsCap(), 60);
+    data.set(RENDER_FPS_CAP_STORAGE_KEY, "999");
+    assert.equal(loadRenderFpsCap(), 60);
+    assert.equal(saveRenderFpsCap(144), 144);
+    assert.equal(data.get(RENDER_FPS_CAP_STORAGE_KEY), "144");
+    assert.equal(loadRenderFpsCap(), 144);
+    assert.equal(saveRenderFpsCap(0), 0);
+    assert.equal(data.get(RENDER_FPS_CAP_STORAGE_KEY), "0");
+    assert.equal(loadRenderFpsCap(), 0);
+  } finally {
+    if (previousStorage) Object.defineProperty(globalThis, "localStorage", previousStorage);
+    else Reflect.deleteProperty(globalThis, "localStorage");
+  }
+});
+
+test("60 Hz cap hits exact 60.000 FPS on a simulated 240 Hz rAF clock (4.167 ms ticks)", () => {
+  const env = harness({ renderFpsCap: 60 });
+  const executed: number[] = [];
+  const callback = (atMs: number) => {
+    executed.push(atMs);
+    env.scheduler.request(callback, false);
+  };
+  env.scheduler.request(callback, false);
+  const tickMs = 1000 / 240;
+  for (let i = 0; i < 240; i++) {
+    env.runFrameAt(1000 + i * tickMs);
+  }
+  assert.equal(executed.length, 60);
+  // Every 4th 240 Hz tick executes cleanly.
+  assert.deepEqual(
+    executed.slice(0, 5).map(t => Math.round((t - 1000) / tickMs)),
+    [0, 4, 8, 12, 16],
+  );
+  env.scheduler.dispose();
+});
+
+test("120 Hz cap executes every 2nd tick on a simulated 240 Hz rAF clock", () => {
+  const env = harness({ renderFpsCap: 120 });
+  const executed: number[] = [];
+  const callback = (atMs: number) => {
+    executed.push(atMs);
+    env.scheduler.request(callback, false);
+  };
+  env.scheduler.request(callback, false);
+  const tickMs = 1000 / 240;
+  for (let i = 0; i < 240; i++) {
+    env.runFrameAt(1000 + i * tickMs);
+  }
+  assert.equal(executed.length, 120);
+  env.scheduler.dispose();
+});
+
+test("cap of 0 runs every rAF tick uncapped", () => {
+  const env = harness({ renderFpsCap: 0 });
+  const executed: number[] = [];
+  const callback = (atMs: number) => {
+    executed.push(atMs);
+    env.scheduler.request(callback, false);
+  };
+  env.scheduler.request(callback, false);
+  const tickMs = 1000 / 240;
+  for (let i = 0; i < 240; i++) {
+    env.runFrameAt(1000 + i * tickMs);
+  }
+  assert.equal(executed.length, 240);
+  env.scheduler.dispose();
+});
+
+test("tab background gap resets deadline accumulator with no catch-up burst", () => {
+  const env = harness({ renderFpsCap: 60 });
+  const executed: number[] = [];
+  const callback = (atMs: number) => {
+    executed.push(atMs);
+    env.scheduler.request(callback, false);
+  };
+  env.scheduler.request(callback, false);
+  env.runFrameAt(1000);
+  // Simulate 5 seconds in background.
+  env.runFrameAt(6000);
+  // Next 240 Hz ticks must wait a full 16.667 ms interval instead of bursting.
+  env.runFrameAt(6004.167);
+  env.runFrameAt(6008.333);
+  env.runFrameAt(6012.5);
+  env.runFrameAt(6016.667);
+  assert.equal(executed.length, 3);
+  assert.equal(executed[0], 1000);
+  assert.equal(executed[1], 6000);
+  assert.equal(executed[2], 6016.667);
+  env.scheduler.dispose();
+});
+
+test("live cap changes via saveRenderFpsCap update a running scheduler immediately", () => {
+  const previousStorage = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  const data = new Map<string, string>();
+  Object.defineProperty(globalThis, "localStorage", {
+    configurable: true,
+    value: {
+      getItem: (key: string) => data.get(key) ?? null,
+      setItem: (key: string, value: string) => { data.set(key, value); },
+    },
+  });
+  try {
+    // No options passed -> defaults to 60 Hz and subscribes to live changes.
+    const env = harness({});
+    assert.equal(env.scheduler.getRenderFpsCap(), 60);
+    const executed: number[] = [];
+    const callback = (atMs: number) => {
+      executed.push(atMs);
+      env.scheduler.request(callback, false);
+    };
+    env.scheduler.request(callback, false);
+    env.runFrameAt(1000);
+    env.runFrameAt(1004.167);
+    assert.equal(executed.length, 1);
+
+    // Switch live to uncapped (0) -> next 4.167 ms tick renders immediately.
+    saveRenderFpsCap(0);
+    assert.equal(env.scheduler.getRenderFpsCap(), 0);
+    env.runFrameAt(1008.333);
+    assert.equal(executed.length, 2);
+
+    // Switch live back to 60 Hz -> resets deadline cleanly and skips next 4.167 ms tick.
+    saveRenderFpsCap(60);
+    assert.equal(env.scheduler.getRenderFpsCap(), 60);
+    env.runFrameAt(1012.5);
+    assert.equal(executed.length, 3);
+    env.runFrameAt(1016.667);
+    assert.equal(executed.length, 3);
+    env.runFrameAt(1029.167);
+    assert.equal(executed.length, 4);
+
+    // After dispose, updates no longer affect the disposed scheduler.
+    env.scheduler.dispose();
+    saveRenderFpsCap(240);
+    assert.equal(env.scheduler.getRenderFpsCap(), 60);
+  } finally {
+    if (previousStorage) Object.defineProperty(globalThis, "localStorage", previousStorage);
+    else Reflect.deleteProperty(globalThis, "localStorage");
   }
 });
