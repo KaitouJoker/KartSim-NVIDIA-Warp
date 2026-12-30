@@ -100,7 +100,7 @@ function isValidSpan(a, b, roll) {
 
 function setWallRoll(wall, rollDeg) {
   const wrapped = wrapDegrees(rollDeg);
-  if (Math.abs(wrapped) < 1e-4) delete wall.roll;
+  if (Math.abs(wrapped) < ROLL_EPS) delete wall.roll;
   else wall.roll = clamp(wrapped, -180, 180);
 }
 
@@ -128,7 +128,7 @@ function triangleGeometry(wall) {
 }
 
 function edgeGeometry(wall) {
-  const points = wallLineSegments(wall).flat();
+  const points = wallLineSegments(wall).flat(2);
   const geometry = new BufferGeometry();
   geometry.setAttribute("position", new Float32BufferAttribute(points, 3));
   geometry.computeBoundingSphere();
@@ -374,7 +374,8 @@ export function createWallEditor({ root, camera, renderer, overlay, pickMeshes, 
       ];
       const { side0, up0 } = zeroRollFrame(newDir);
       const rollDeg = wrapDegrees(Math.atan2(dot3(newUp, side0), dot3(newUp, up0)) * RAD2DEG);
-      const cleanRoll = Math.abs(rollDeg) < 1e-4 ? 0 : roundAngle(rollDeg, 100);
+      const cleanRoll = Math.abs(rollDeg) < ROLL_EPS ? 0
+        : (Math.abs(rollDeg) < 0.01 ? rollDeg : roundAngle(rollDeg, 100));
       if (!isValidSpan(nextA, nextB, cleanRoll)) return;
       wall.a = nextA;
       wall.b = nextB;
@@ -673,6 +674,7 @@ export function createWallEditor({ root, camera, renderer, overlay, pickMeshes, 
       pending = null; preview.visible = false; selectedIndex = -1;
       rebuild();
     } else {
+      if (selectedIndex < 0 && walls.length) selectedIndex = walls.length - 1;
       $("wallHint").textContent = "노면을 클릭해 점을 찍으세요. 벽을 선택한 뒤 XYZ 화살표를 끌어 이동할 수 있으며, 빈 구간은 현재 높이로 보간됩니다.";
       rebuild();
     }

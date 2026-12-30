@@ -548,7 +548,8 @@ input[type=checkbox] {
   top:72px;
   right:20px;
   z-index:12;
-  width:min(360px,calc(100% - 40px));
+  display:block;
+  width:min(388px,calc(100% - 40px));
   max-height:calc(100% - 110px);
   overflow:auto;
   background:#fffffff2;
@@ -586,7 +587,7 @@ input[type=checkbox] {
 .wall-editor-row input[type=text] { width:76px; }
 .wall-editor-row input[type=number] { width:50px; }
 .wall-angle-row { gap:5px; }
-.wall-angle-row input[type=number] { width:46px; }
+.wall-angle-row input[type=number] { width:60px; padding:4px 4px; }
 .wall-flat-btn { margin-left:auto; white-space:nowrap; }
 .wall-mode-row { gap:4px; }
 .wall-target-sep { color:#cbd5dc; user-select:none; padding:0 1px; }
