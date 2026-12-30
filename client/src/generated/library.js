@@ -1,7 +1,7 @@
 import { loadMultiplayerModeImage } from "../multiplayer/mode-art.ts";
 import { resolveLocalizedPngPath } from "../resources/localized-png.ts";
 import { trackDisplayTitle } from "../resources/track-names.ts";
-import { tr as translateGeneratedLabel } from "../i18n/locale.ts";
+import { gameLocale, tr as translateGeneratedLabel } from "../i18n/locale.ts";
 import { resourceText } from "../i18n/locale.ts";
 // Generated from the verified KartSim v39.11 release bundle.
 // Rebuild with: node tools/generate-modules.mjs
@@ -3748,7 +3748,7 @@ function t00(n) {
 }
 
 async function n00(n) {
-  const e = s2(await ln(n, `${l3}/timeInfo@cn.bml`, u3).bytes()),
+  const e = s2(await ln(n, `${l3}/timeInfo@${gameLocale() === "ko" ? "zz" : "cn"}.bml`, u3).bytes()),
     t = w1(e, "lapPlus"),
     i = { ...e, children: e.children.filter((o) => o !== t) },
     r = e7(i);
@@ -3840,7 +3840,11 @@ async function J6(n, e, t, i) {
 }
 
 async function a00(n, e, t, i) {
-  const r = i.endsWith("@zz") ? [`${i.slice(0, -3)}@cn`, i] : [i];
+  const r = i.endsWith("@zz")
+    ? gameLocale() === "ko"
+      ? [`${i.slice(0, -3)}@kr`, i, `${i.slice(0, -3)}@cn`]
+      : [`${i.slice(0, -3)}@cn`, i]
+    : [i];
   for (const s of r) {
     const o = `${e}/${s}.png`,
       a = n.canonicalCandidates(o);
@@ -4510,12 +4514,26 @@ const N00 = uI(4),
   O00 = uI(10);
 
 async function hI(n, e = !1) {
-  const t = s2(await pI(n, k00).bytes()),
+  const ko = gameLocale() === "ko",
+    bml = ko ? "stage_/speedIndiGame/action2d@zz.bml" : k00,
+    sfx = ko ? "@kr" : "@cn",
+    pick = (base) => {
+      const order = ko ? ["@kr", "@zz", "@cn"] : ["@cn", "@zz"];
+      for (const tag of order) {
+        const path = `stage_/speedIndiGame/${base}${tag}.png`,
+          cands = n.canonicalCandidates(path);
+        if (cands.length > 1)
+          throw new Error(`${path} source 数量最多为 1，实际 ${cands.length}。`);
+        if (cands.length === 1) return path;
+      }
+      return `stage_/speedIndiGame/${base}@cn.png`;
+    };
+  const t = s2(await pI(n, bml).bytes()),
     [i, r, s, o] = await Promise.all([
-      Jr(n, L00),
-      Jr(n, P00),
-      Jr(n, F00),
-      Jr(n, D00),
+      Jr(n, ko ? pick("s_03") : L00),
+      Jr(n, ko ? pick("2d_1S_통합2") : P00),
+      Jr(n, ko ? pick("2d_1S_통합3") : F00),
+      Jr(n, ko ? pick("2d_1S_통합") : D00),
     ]);
   let a;
   if (e) {
@@ -4542,40 +4560,40 @@ async function hI(n, e = !1) {
     ...(e
       ? {
           finishCount: a,
-          winner: vt(t, "finish", "winner@zz", "TonPanel", "2d_1S_통합@cn", o),
-          retire: vt(t, "finish", "retire@zz", "TonPanel", "2d_1S_통합@cn", o),
+          winner: vt(t, "finish", "winner@zz", "TonPanel", `2d_1S_통합${sfx}`, o),
+          retire: vt(t, "finish", "retire@zz", "TonPanel", `2d_1S_통합${sfx}`, o),
           raceOver: vt(
             t,
             "finish",
             "raceover@zz",
             "TonPanel",
-            "2d_1S_통합@cn",
+            `2d_1S_통합${sfx}`,
             o,
           ),
         }
       : {}),
     start: vt(t, "start", "start@zz", "TonCharPanel", "s_03@zz", i),
     laps: new Map([
-      [2, vt(t, "lap", "2lap@zz", "TonPanel", "2d_1S_통합2@cn", r)],
-      [3, vt(t, "lap", "3lap@zz", "TonPanel", "2d_1S_통합2@cn", r)],
-      [4, vt(t, "lap", "4lap@zz", "TonPanel", "2d_1S_통합2@cn", r)],
-      [5, vt(t, "lap", "5lap@zz", "TonPanel", "2d_1S_통합3@cn", s)],
+      [2, vt(t, "lap", "2lap@zz", "TonPanel", `2d_1S_통합2${sfx}`, r)],
+      [3, vt(t, "lap", "3lap@zz", "TonPanel", `2d_1S_통합2${sfx}`, r)],
+      [4, vt(t, "lap", "4lap@zz", "TonPanel", `2d_1S_통합2${sfx}`, r)],
+      [5, vt(t, "lap", "5lap@zz", "TonPanel", `2d_1S_통합3${sfx}`, s)],
     ]),
     finalLap: vt(
       t,
       "final-lap",
       "finallap@zz",
       "TonPanel",
-      "2d_1S_통합2@cn",
+      `2d_1S_통합2${sfx}`,
       r,
     ),
-    finish: vt(t, "finish", "finish@zz", "TonPanel", "2d_1S_통합@cn", o),
+    finish: vt(t, "finish", "finish@zz", "TonPanel", `2d_1S_통합${sfx}`, o),
     newRecord: vt(
       t,
       "new-record",
       "newRecord@zz",
       "TonPanel",
-      "2d_1S_통합2@cn",
+      `2d_1S_통합2${sfx}`,
       r,
     ),
   };

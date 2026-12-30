@@ -1,4 +1,4 @@
-import { tr } from "../i18n/locale.ts";
+import { gameLocale, tr } from "../i18n/locale.ts";
 import { rhoAdler32 } from "../codecs/common.ts";
 // Generated from the verified KartSim v39.11 release bundle.
 // Rebuild with: node tools/generate-modules.mjs
@@ -4387,7 +4387,11 @@ function vX(n, e) {
   const t = QB.get(e);
   if (!t)
     throw new Error(`P3528 training result texture ${e} 未被资源账本准入。`);
-  const i = e.endsWith("@zz") ? [`${e.slice(0, -3)}@cn`, e] : [e];
+  const i = e.endsWith("@zz")
+    ? gameLocale() === "ko"
+      ? [`${e.slice(0, -3)}@kr`, e, `${e.slice(0, -3)}@cn`]
+      : [`${e.slice(0, -3)}@cn`, e]
+    : [e];
   for (const r of i) {
     const s = `${t.directory}/${r}.png`,
       o = n.canonicalCandidates(s);
