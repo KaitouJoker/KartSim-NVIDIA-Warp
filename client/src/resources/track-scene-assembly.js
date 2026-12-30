@@ -64,6 +64,7 @@ export async function assembleTrackScene(model, library, label, resolveTexture,
   let cameraBasis;
   let frameTime = 0;
   let lastLightFactor;
+  let blackPlaneCulling = true;
 
   const object = new Group();
   object.name = label;
@@ -176,6 +177,9 @@ export async function assembleTrackScene(model, library, label, resolveTexture,
       for (const entry of materialEntries)
         materialControllers(entry.state).forEach(controller => controller.setCycleMode(mode));
       morphControllers.forEach(controller => controller.setCycleMode(mode));
+    },
+    setBlackPlaneCulling(enabled) {
+      blackPlaneCulling = enabled !== false;
     },
     stopControllers(time) {
       eachPrs(store, (controller, runtime) => stopPrs(controller, runtime, time));
@@ -323,14 +327,14 @@ export async function assembleTrackScene(model, library, label, resolveTexture,
     }
     if (!(camera instanceof PerspectiveCamera))
       throw new Error("P3528 scene hierarchy culling 需要 perspective camera。");
-    if (blackPlaneMask) {
+    if (blackPlaneMask && blackPlaneCulling) {
       collectVisible(store);
       const elements = camera.matrixWorld.elements;
       cullBlackPlanes(store, blackPlanes,
         [elements[12], elements[13], elements[14]], blackPlaneMask,
         object.matrixWorld);
     }
-    updateCulling(store, camera, blackPlaneMask);
+    updateCulling(store, camera, blackPlaneCulling ? blackPlaneMask : undefined);
   }
 
   async function buildNode(node, parentWorld, inheritedAnimation) {

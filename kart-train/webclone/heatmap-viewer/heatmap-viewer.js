@@ -548,9 +548,10 @@ export function startHeatmapViewer({ root = document } = {}) {
         renderNeeded = false;
         const w = Math.max(1, viewport.clientWidth);
         const h = Math.max(1, viewport.clientHeight);
-        // Disable occlusion culling (null camera) so road surfaces stay solid from every viewing angle.
+        // Pass the active camera so ReBillboard nodes orient properly while
+        // ToBlackPlane occlusion culling stays bypassed for free-orbit inspection.
         currentMapEnv?.stageBinding?.beginFrame?.(TICK);
-        world.renderScene?.update?.(TICK, null, w, h);
+        world.renderScene?.update?.(TICK, camera, w, h);
         renderer.autoClear = false;
         renderer.clear(true, true, true);
         renderer.setTransparentSort(jm);
@@ -717,6 +718,8 @@ export function startHeatmapViewer({ root = document } = {}) {
     const routeTopology = analyzeRouteTopology(map.data.sections, map.data.firstSection);
 
     world = new _L(map.data, map.scene, map.renderScene, map.skydome);
+    // Bypass driving-level ToBlackPlane occlusion culling during free-orbit/overhead inspection.
+    world.renderScene?.setBlackPlaneCulling?.(false);
     scene = new Scene();
     scene.add(world.group);
     kv(scene, { fog: world.fog, cameraFar: 12000 });
@@ -781,7 +784,7 @@ export function startHeatmapViewer({ root = document } = {}) {
       onProgress: (done, total) => setLoading(true, `${choice.id} 노면 히트맵 메쉬 생성 중`, `${done} / ${total} 구간`),
     });
 
-    world.resetRender(TICK, null, viewport.clientWidth, viewport.clientHeight);
+    world.resetRender(TICK, camera, viewport.clientWidth, viewport.clientHeight);
     world.skydomeScene?.update(TICK, camera, viewport.clientWidth, viewport.clientHeight);
     frameOverview();
     setLoading(false);

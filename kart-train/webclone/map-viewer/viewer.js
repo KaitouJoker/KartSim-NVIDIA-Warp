@@ -727,9 +727,9 @@ function renderFrame(now) {
   sliceUniforms.viewerSliceEnabled.value = isSliceActive();
   sliceUniforms.viewerSliceCeiling.value = sliceCeiling;
   map.stageBinding?.beginFrame?.(TICK);
-  // Bypass driving-level ToBlackPlane occlusion culling during free-orbit/overhead inspection,
-  // while keeping skydome centered on the active camera.
-  world.renderScene?.update(TICK, null, width, height);
+  // Pass the active camera so ReBillboard nodes orient properly while
+  // driving-level ToBlackPlane occlusion culling stays bypassed.
+  world.renderScene?.update(TICK, camera, width, height);
   world.skydomeScene?.update(TICK, camera, width, height);
   renderer.info.reset();
   renderer.autoClear = false;
@@ -795,6 +795,8 @@ async function boot(library) {
   routeTopology = analyzeRouteTopology(map.data.sections, map.data.firstSection);
   loadingStage = 'render';
   world = new _L(map.data, map.scene, map.renderScene, map.skydome);
+  // Bypass driving-level ToBlackPlane occlusion culling during free-orbit/overhead inspection.
+  world.renderScene?.setBlackPlaneCulling?.(false);
   scene = new Scene();
   scene.add(world.group);
   const materials = new Set();
@@ -968,7 +970,7 @@ async function boot(library) {
   overview(false);
   loadingStage = 'ready';
   renderDiagnostics();
-  world.resetRender(TICK, null, viewport.clientWidth, viewport.clientHeight);
+  world.resetRender(TICK, camera, viewport.clientWidth, viewport.clientHeight);
   world.skydomeScene?.update(TICK, camera, viewport.clientWidth, viewport.clientHeight);
   $('loading').hidden = true;
   // Compact diagnostics for the smoke test; no control over the game/vehicle state.
