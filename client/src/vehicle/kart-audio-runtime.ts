@@ -297,6 +297,7 @@ export class KartAudioRuntime {
   landingShockGain?: GainNode;
   resetSources = new Set<AudioBufferSourceNode>();
   steeringCollisionSources = new Set<AudioBufferSourceNode>();
+  private steeringCollisionGains = new Map<AudioBufferSourceNode, GainNode>();
   lastCollisionMs?: number;
   lastUpdateMs = 0;
   lastMotorPitch?: number;
@@ -405,6 +406,7 @@ export class KartAudioRuntime {
     source.buffer = this.reset;
     this.ops.route(this.context, source);
     source.onended = () => {
+      source.onended = null;
       if (this.resetSources.delete(source)) source.disconnect();
     };
     this.resetSources.add(source);
@@ -421,6 +423,7 @@ export class KartAudioRuntime {
     this.ops.setGain(gain.gain, collisionLevel(strength), this.context.currentTime);
     this.ops.route(this.context, source, "fx", gain);
     source.onended = () => {
+      source.onended = null;
       if (this.collisionSource === source) {
         source.disconnect();
         gain.disconnect();
@@ -451,11 +454,14 @@ export class KartAudioRuntime {
     this.ops.setGain(gain.gain, gainValue, this.context.currentTime);
     this.ops.route(this.context, source, "fx", gain);
     source.onended = () => {
+      source.onended = null;
       if (this.steeringCollisionSources.delete(source)) {
+        this.steeringCollisionGains.delete(source);
         source.disconnect(); gain.disconnect();
       }
     };
     this.steeringCollisionSources.add(source);
+    this.steeringCollisionGains.set(source, gain);
     source.start();
   }
 
@@ -469,6 +475,7 @@ export class KartAudioRuntime {
       this.context.currentTime);
     this.ops.route(this.context, source, "fx", gain);
     source.onended = () => {
+      source.onended = null;
       if (this.landingShockSource === source) {
         source.disconnect(); gain.disconnect();
         this.landingShockSource = undefined;
@@ -519,6 +526,7 @@ export class KartAudioRuntime {
     source.buffer = this.transforming;
     this.ops.route(this.context, source);
     source.onended = () => {
+      source.onended = null;
       if (this.transformingSource === source) {
         source.disconnect(); this.transformingSource = undefined;
       }
@@ -555,23 +563,21 @@ export class KartAudioRuntime {
   startStateSource(buffer: AudioBuffer | undefined): void {
     if (!buffer) return;
     const source = this.context.createBufferSource();
-    const gain = this.context.createGain();
     source.buffer = buffer;
-    this.ops.route(this.context, source, "fx", gain);
+    this.ops.route(this.context, source, "fx");
     source.start();
     this.stateSource = source;
-    this.stateGain = gain;
+    this.stateGain = undefined;
   }
 
   startDualSource(buffer: AudioBuffer | undefined, mode: number): void {
     if (!buffer) return;
     const source = this.context.createBufferSource();
-    const gain = this.context.createGain();
     source.buffer = buffer;
-    this.ops.route(this.context, source, "fx", gain);
+    this.ops.route(this.context, source, "fx");
     source.start();
     this.dualSource = source;
-    this.dualGain = gain;
+    this.dualGain = undefined;
     this.dualSourceMode = mode;
   }
 
@@ -612,6 +618,7 @@ export class KartAudioRuntime {
 
   stopTransformingSource(): void {
     if (!this.transformingSource) return;
+    this.transformingSource.onended = null;
     try { this.transformingSource.stop(); } catch { /* Source may already have ended. */ }
     this.transformingSource.disconnect();
     this.transformingSource = undefined;
@@ -694,6 +701,7 @@ export class KartAudioRuntime {
     this.ops.setGain(gain.gain, volume, this.context.currentTime);
     this.ops.route(this.context, source, "fx", gain);
     source.onended = () => {
+      source.onended = null;
       if (this.roadSource === source) {
         source.disconnect(); gain.disconnect();
         this.roadSource = undefined;
@@ -713,6 +721,7 @@ export class KartAudioRuntime {
 
   stopRoad(): void {
     if (this.roadSource) {
+      this.roadSource.onended = null;
       try { this.roadSource.stop(); } catch { /* Source may already have ended. */ }
       this.roadSource.disconnect();
       this.roadGain?.disconnect();
@@ -741,6 +750,7 @@ export class KartAudioRuntime {
 
   stopEffectSources(): void {
     if (this.collisionSource) {
+      this.collisionSource.onended = null;
       this.collisionSource.stop();
       this.collisionSource.disconnect();
       this.collisionGain?.disconnect();
@@ -761,6 +771,7 @@ export class KartAudioRuntime {
     }
     this.stopRoad();
     if (this.landingShockSource) {
+      this.landingShockSource.onended = null;
       try { this.landingShockSource.stop(); } catch { /* Already ended. */ }
       this.landingShockSource.disconnect();
       this.landingShockGain?.disconnect();
@@ -768,15 +779,19 @@ export class KartAudioRuntime {
       this.landingShockGain = undefined;
     }
     for (const source of this.steeringCollisionSources) {
+      source.onended = null;
       try { source.stop(); } catch { /* Already ended. */ }
       source.disconnect();
+      this.steeringCollisionGains.get(source)?.disconnect();
     }
     this.steeringCollisionSources.clear();
+    this.steeringCollisionGains.clear();
     this.stopResetSources();
   }
 
   stopResetSources(): void {
     for (const source of this.resetSources) {
+      source.onended = null;
       try { source.stop(); } catch { /* Already ended. */ }
       source.disconnect();
     }

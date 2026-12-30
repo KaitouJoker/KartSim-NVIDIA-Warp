@@ -157,6 +157,7 @@ export class SlipstreamAudio {
       source.buffer = this.draftBuffer;
       this.#ops.connect(this.context, source);
       source.onended = () => {
+        source.onended = null;
         if (this.draft === source) {
           source.disconnect();
           this.draft = undefined;
@@ -170,6 +171,7 @@ export class SlipstreamAudio {
   reset(): void {
     this.stopCharging();
     if (this.draft) {
+      this.draft.onended = null;
       try { this.draft.stop(); } catch { /* Already stopped by the audio engine. */ }
       this.draft.disconnect();
       this.draft = undefined;
