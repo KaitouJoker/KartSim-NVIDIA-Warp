@@ -1,6 +1,7 @@
 import { activeBrowserSession } from "../account/account-runtime";
 import type { AccountSession } from "../account/account-session";
 import { newRequestId } from "../account/rewards";
+import { he, Q9, S9 } from "../generated/library.js";
 import { _7, ny } from "../generated/ui.js";
 import { trackDisplayTitle } from "../resources/track-names";
 import { translateItemName } from "../i18n/item-names";
@@ -24,7 +25,7 @@ import { startAIVersus } from "./ai-versus";
 import { downloadReplayFile } from "./replay-file";
 import type { RankingRow } from "./timeattack-api";
 import { isXmasTrack, XMAS_BGM_THEME } from "../resources/xmas-theme";
-import { raceBgmArchiveTracks, selectRaceBgmTheme, type BgmArchiveLibrary, type BgmTrackMetadata } from "./race-bgm-resources";
+import { decodeBgmResource, raceBgmArchiveTracks, selectRaceBgmTheme, type BgmArchiveLibrary, type BgmResource, type BgmTrackMetadata } from "./race-bgm-resources";
 
 const BGM_OVERRIDE_KEY = "kartsim.bgmOverride";
 const BGM_PICKER_STYLE_ID = "ai-bgm-picker-style";
@@ -35,6 +36,11 @@ const BGM_PICKER_CSS = `
 .ai-bgm-picker select{font:inherit;min-width:136px;max-width:240px;padding:3px 6px;border:1px solid #4e6f8c;border-radius:5px;background:#12243a;color:#eef6ff;cursor:pointer}
 .ai-bgm-picker select:hover{border-color:#7fd4f5}
 .ai-bgm-picker select:focus-visible{outline:2px solid #8ae7ff;outline-offset:1px}
+.ai-bgm-picker .ai-bgm-preview{display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;padding:0;border:1px solid #4e6f8c;border-radius:5px;background:#12243a;color:#eef6ff;font:12px/1 sans-serif;cursor:pointer;flex:0 0 auto}
+.ai-bgm-picker .ai-bgm-preview:hover:not(:disabled){border-color:#7fd4f5;background:#1a3554}
+.ai-bgm-picker .ai-bgm-preview:focus-visible{outline:2px solid #8ae7ff;outline-offset:1px}
+.ai-bgm-picker .ai-bgm-preview[aria-pressed="true"]{border-color:#7fd4f5;background:#1b3b5c;color:#8ae7ff}
+.ai-bgm-picker .ai-bgm-preview:disabled{opacity:.42;cursor:not-allowed}
 .ai-bgm-picker .ai-bgm-url-note{font-size:11px;color:#ffd166;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:220px}
 `;
 
@@ -46,7 +52,7 @@ interface State {
   busy: boolean; generation: number; message: string; owner: string; saving: Map<string, Promise<void>>;
   /** The 对战 result box over the window; closing the window closes it. */
   popup?: AbortController;
-  bgmPicker?: { dispose(): void; refresh(trackId: string): Promise<void> };
+  bgmPicker?: { dispose(restoreLobby?: boolean): void; refresh(trackId: string): Promise<void> };
   rows: Map<RankingRow, AIRunRow>;
 }
 const states = new WeakMap<ReadyHomeController, State>();
@@ -141,11 +147,38 @@ function readUrlBgmOverride(): string {
   try { return new URLSearchParams(globalThis.location?.search ?? "").get("bgm")?.trim() ?? ""; }
   catch { return ""; }
 }
-async function loadTrackBgmNames(controller: ReadyHomeController, trackId: string): Promise<string[]> {
+interface PreviewAudioSource {
+  buffer: unknown;
+  loop: boolean;
+  start(): void;
+  stop(): void;
+  connect(destination: unknown): unknown;
+  disconnect(): void;
+  addEventListener?(type: string, listener: () => void, options?: { once?: boolean }): void;
+}
+interface PreviewAudioGain {
+  gain?: { value?: number; setValueAtTime?: (value: number, time: number) => unknown };
+  connect(destination: unknown): unknown;
+  disconnect(): void;
+}
+interface PreviewAudioContext {
+  state?: string;
+  currentTime?: number;
+  destination?: unknown;
+  resume?(): Promise<unknown>;
+  createBufferSource?(): PreviewAudioSource;
+  createGain?(): PreviewAudioGain;
+}
+const previewBufferCache = new WeakMap<object, Map<string, unknown>>();
+async function loadTrackBgmCatalog(controller: ReadyHomeController, trackId: string): Promise<{
+  names: string[];
+  resources: Map<string, BgmResource>;
+}> {
+  const resourcesByName = new Map<string, BgmResource>();
   const library = controller.host.getLibrary() as unknown as (BgmArchiveLibrary & {
     trackMetadata?: (id: string) => Promise<BgmTrackMetadata | undefined>;
   }) | undefined;
-  if (!library) return [];
+  if (!library) return { names: [], resources: resourcesByName };
   let metadata: BgmTrackMetadata = { id: trackId };
   try {
     const loaded = await library.trackMetadata?.(trackId);
@@ -156,16 +189,21 @@ async function loadTrackBgmNames(controller: ReadyHomeController, trackId: strin
     const resources = xmas.length > 0
       ? xmas
       : [selectRaceBgmTheme(metadata)].flatMap(theme => [theme, `${theme}2`].flatMap(name => raceBgmArchiveTracks(library, name)));
-    const seen = new Set<string>();
     const names: string[] = [];
     for (const resource of resources) {
       const name = resource.name.replace(/\.ogg$/i, "");
-      if (!name || seen.has(name)) continue;
-      seen.add(name);
+      if (!name || resourcesByName.has(name)) continue;
+      resourcesByName.set(name, resource);
       names.push(name);
     }
-    return names;
-  } catch { return []; }
+    return { names, resources: resourcesByName };
+  } catch { return { names: [], resources: new Map() }; }
+}
+function stopPreviewNodes(active: { source: PreviewAudioSource; gain: PreviewAudioGain } | undefined): void {
+  if (!active) return;
+  try { active.source.stop(); } catch { /* Already stopped. */ }
+  try { active.source.disconnect(); } catch { /* Already disconnected. */ }
+  try { active.gain.disconnect(); } catch { /* Already disconnected. */ }
 }
 function populateBgmSelect(select: HTMLSelectElement, names: readonly string[], saved: string): void {
   const doc = select.ownerDocument;
@@ -184,7 +222,7 @@ function populateBgmSelect(select: HTMLSelectElement, names: readonly string[], 
   select.value = saved;
 }
 function mountBgmPicker(controller: ReadyHomeController, hostElement: HTMLElement, trackId: string): {
-  dispose(): void;
+  dispose(restoreLobby?: boolean): void;
   refresh(nextTrackId: string): Promise<void>;
 } {
   const doc = hostElement.ownerDocument;
@@ -203,7 +241,13 @@ function mountBgmPicker(controller: ReadyHomeController, hostElement: HTMLElemen
   const select = doc.createElement("select");
   select.setAttribute("aria-label", "BGM 선택");
   label.append(title, select);
-  wrapper.append(label);
+  const previewButton = doc.createElement("button");
+  previewButton.type = "button";
+  previewButton.className = "ai-bgm-preview";
+  previewButton.textContent = "▶";
+  previewButton.setAttribute("aria-label", "BGM 미리듣기");
+  previewButton.setAttribute("aria-pressed", "false");
+  wrapper.append(label, previewButton);
   const urlOverride = readUrlBgmOverride();
   if (urlOverride) {
     const note = doc.createElement("span");
@@ -218,36 +262,172 @@ function mountBgmPicker(controller: ReadyHomeController, hostElement: HTMLElemen
   wrapper.addEventListener("keydown", stop);
   let disposed = false;
   let refreshGeneration = 0;
+  let currentTrackId = trackId;
   let currentNames: string[] = [];
+  let currentResources = new Map<string, BgmResource>();
+  let previewToken = 0;
+  let previewState: "idle" | "loading" | "playing" = "idle";
+  let playingName = "";
+  let activePreview: { source: PreviewAudioSource; gain: PreviewAudioGain } | undefined;
+  let silencedLobby = false;
+  const syncPreviewButton = (): void => {
+    const selected = select.value;
+    const playable = !!selected && currentResources.has(selected);
+    if (previewState === "loading") {
+      previewButton.textContent = "…";
+      previewButton.disabled = true;
+      previewButton.setAttribute("aria-pressed", "true");
+      previewButton.setAttribute("aria-busy", "true");
+      previewButton.setAttribute("aria-label", "BGM 불러오는 중");
+      previewButton.title = "BGM 불러오는 중…";
+      return;
+    }
+    previewButton.removeAttribute("aria-busy");
+    if (previewState === "playing") {
+      previewButton.textContent = "⏸";
+      previewButton.disabled = false;
+      previewButton.setAttribute("aria-pressed", "true");
+      previewButton.setAttribute("aria-label", "BGM 미리듣기 정지");
+      previewButton.title = "미리듣기 정지";
+      return;
+    }
+    previewButton.textContent = "▶";
+    previewButton.disabled = !playable;
+    previewButton.setAttribute("aria-pressed", "false");
+    previewButton.setAttribute("aria-label", "BGM 미리듣기");
+    previewButton.title = playable
+      ? "선택한 BGM 미리듣기"
+      : selected ? "현재 테마에서 미리듣기를 지원하지 않는 곡입니다." : "트랙을 선택하면 미리 들을 수 있습니다.";
+  };
+  const stopPreview = (restoreLobby: boolean): void => {
+    previewToken++;
+    const active = activePreview;
+    activePreview = undefined;
+    playingName = "";
+    previewState = "idle";
+    stopPreviewNodes(active);
+    if (silencedLobby) {
+      silencedLobby = false;
+      if (restoreLobby && !controller.disposed && !controller.host.shell.started) {
+        controller.host.getBgm()?.playReady?.();
+      }
+    }
+    syncPreviewButton();
+  };
+  const startPreview = async (name: string): Promise<void> => {
+    const resource = currentResources.get(name);
+    if (disposed || !name || !resource) {
+      stopPreview(true);
+      return;
+    }
+    const context = controller.host.getAudioContext() as PreviewAudioContext | undefined;
+    if (!context || typeof context.createBufferSource !== "function" || typeof context.createGain !== "function") {
+      stopPreview(true);
+      return;
+    }
+    const token = ++previewToken;
+    const previous = activePreview;
+    activePreview = undefined;
+    stopPreviewNodes(previous);
+    playingName = name;
+    previewState = "loading";
+    if (!silencedLobby) {
+      controller.host.getBgm()?.silence?.();
+      silencedLobby = true;
+    }
+    syncPreviewButton();
+    try {
+      if (typeof context.resume === "function" && context.state !== "running") {
+        await context.resume();
+      }
+      if (disposed || token !== previewToken || controller.disposed || controller.host.shell.started) return;
+      const cacheKey = `${String(resource.containerId ?? currentTrackId.toLowerCase())}\n${name.toLowerCase()}`;
+      let cache = previewBufferCache.get(context);
+      if (!cache) {
+        cache = new Map();
+        previewBufferCache.set(context, cache);
+      }
+      let buffer = cache.get(cacheKey);
+      if (!buffer) {
+        buffer = await decodeBgmResource(resource, context, Q9);
+        cache.set(cacheKey, buffer);
+      }
+      if (disposed || token !== previewToken || controller.disposed || controller.host.shell.started) return;
+      const source = context.createBufferSource();
+      const gain = context.createGain();
+      source.buffer = buffer;
+      source.loop = true;
+      if (typeof source.addEventListener === "function" && typeof gain.gain?.setValueAtTime === "function") {
+        S9(context, source, "bgm", gain);
+        he(gain.gain, 1, context.currentTime ?? 0);
+      } else {
+        if (gain.gain && typeof gain.gain.value === "number") gain.gain.value = 0.6;
+        source.connect(gain);
+        gain.connect(context.destination);
+      }
+      activePreview = { source, gain };
+      source.start();
+      previewState = "playing";
+      syncPreviewButton();
+    } catch {
+      if (disposed || token !== previewToken) return;
+      stopPreview(true);
+    }
+  };
   populateBgmSelect(select, currentNames, readSavedBgmOverride());
+  syncPreviewButton();
+  previewButton.addEventListener("click", () => {
+    if (previewState === "playing") {
+      stopPreview(true);
+      return;
+    }
+    if (previewState === "idle") {
+      void startPreview(select.value);
+    }
+  });
   select.addEventListener("change", () => {
     const value = select.value;
+    const wasPreviewing = previewState !== "idle";
     writeSavedBgmOverride(value);
     populateBgmSelect(select, currentNames, value);
     controller.host.getInterfaceAudio()?.playClick();
+    if (wasPreviewing) {
+      if (value && currentResources.has(value)) void startPreview(value);
+      else stopPreview(true);
+      return;
+    }
+    syncPreviewButton();
   });
   hostElement.append(wrapper);
   const refresh = async (nextTrackId: string): Promise<void> => {
     const generation = ++refreshGeneration;
-    const names = await loadTrackBgmNames(controller, nextTrackId);
+    const catalog = await loadTrackBgmCatalog(controller, nextTrackId);
     if (disposed || generation !== refreshGeneration) return;
-    currentNames = names;
+    currentTrackId = nextTrackId;
+    currentNames = catalog.names;
+    currentResources = catalog.resources;
     populateBgmSelect(select, currentNames, readSavedBgmOverride());
+    if (previewState !== "idle" && (!playingName || !currentResources.has(playingName))) {
+      stopPreview(true);
+      return;
+    }
+    syncPreviewButton();
   };
   void refresh(trackId);
   return {
     refresh,
-    dispose() {
+    dispose(restoreLobby = true) {
       if (disposed) return;
       disposed = true;
       refreshGeneration++;
+      stopPreview(restoreLobby);
       wrapper.remove();
     },
   };
 }
-function close(controller: ReadyHomeController, state: State): void {
+function close(controller: ReadyHomeController, state: State, restoreBgm = true): void {
   state.popup?.abort(); state.popup = undefined;
-  state.bgmPicker?.dispose(); state.bgmPicker = undefined;
+  state.bgmPicker?.dispose(restoreBgm); state.bgmPicker = undefined;
   state.choice?.dispose(); state.choice = undefined;
   state.records?.dispose(); state.records = undefined;
   state.preview?.dispose(); state.preview = undefined;
@@ -310,7 +490,7 @@ async function start(controller: ReadyHomeController, state: State, prepared: Pi
     state.track = track; state.kart = kart; state.laps = input.laps;
     state.settings = { speed: input.speed, booster: input.booster, showGhost: false }; state.prepared = undefined;
   }
-  close(controller, state);
+  close(controller, state, false);
   try {
     await controller.startRaceFromReady({ ...previous, story: undefined, ranked: undefined, aiRace: ai,
       mapPath: track.path, trackId: track.id, vehiclePath: kart.path, vehicleItemId: kart.itemId, vehicleSystemKey: kart.systemKey },
@@ -318,6 +498,7 @@ async function start(controller: ReadyHomeController, state: State, prepared: Pi
     if (host.shell.current === "Ready") throw new Error(view ? "跑法未能开始播放，请重试。" : "跑图未能开始，文件已保留，可在我的上传中重试。");
     if (view && !ai.result) keys = AIKeyOverlay.open(host.root, ai, `AI 指法 · ${view.nickname}`);
   } catch (error) {
+    if (!controller.disposed && !host.shell.started) host.getBgm()?.playReady?.();
     ai.restore(); notice(state, error instanceof Error ? error.message : String(error));
     await openReadyAIRanking(controller); throw error;
   }
@@ -425,7 +606,7 @@ async function versusRun(controller: ReadyHomeController, state: State, row: AIR
   const bytes = await downloadAIFile(sessionFor(state), row.id, "replay");
   const track = (await library.timeAttackTrackCatalog()).find(track => track.id.toLowerCase() === row.trackId.toLowerCase());
   if (!track) throw new Error("缺少录像对应赛道。");
-  close(controller, state);
+  close(controller, state, false);
   try {
     await startAIVersus(controller, { ksv: bytes, trackId: track.id, trackPath: track.path, riderName: row.nickname,
       laps: row.laps, speed: row.speed, booster: row.booster,
@@ -441,7 +622,10 @@ async function versusRun(controller: ReadyHomeController, state: State, row: AIR
             .catch(() => {}).finally(() => { if (state.popup === popup) state.popup = undefined; });
         });
       } });
-  } catch (error) { await openReadyAIRanking(controller); throw error; }
+  } catch (error) {
+    if (!controller.disposed && !controller.host.shell.started) controller.host.getBgm()?.playReady?.();
+    await openReadyAIRanking(controller); throw error;
+  }
 }
 /** A click on a ranking row: 查看跑法 or 与 AI 对战. */
 function chooseRunAction(controller: ReadyHomeController, state: State, row: AIRunRow): Promise<AIRunChoice | undefined> {
