@@ -215,8 +215,7 @@ async function loadSkidTexture(archive: DriftTextureArchive, textureName: string
     selected.canonicalPath ?? selected.virtualPath, ops);
 }
 
-function makeEffectMesh(texture: any, name: string, vertexCapacity: number,
-  ops: DriftEffectOps): any {
+function makeEffectMaterial(texture: any, blendDst: unknown, ops: DriftEffectOps): any {
   const material = new ops.MeshBasicMaterial({
     map: texture, color: 16777215, transparent: true, depthTest: true,
     depthWrite: false, side: ops.doubleSide, fog: false,
@@ -224,9 +223,15 @@ function makeEffectMesh(texture: any, name: string, vertexCapacity: number,
   material.blending = ops.customBlending;
   material.blendEquation = ops.additiveEquation;
   material.blendSrc = ops.sourceAlpha;
-  material.blendDst = ops.oneMinusSourceAlpha;
+  material.blendDst = blendDst;
   material.toneMapped = false;
   material.forceSinglePass = true;
+  return material;
+}
+
+function makeEffectMesh(texture: any, name: string, vertexCapacity: number,
+  ops: DriftEffectOps): any {
+  const material = makeEffectMaterial(texture, ops.oneMinusSourceAlpha, ops);
   const geometry = new ops.BufferGeometry();
   geometry.setAttribute("position", new ops.BufferAttribute(new Float32Array(vertexCapacity * 3), 3)
     .setUsage(ops.dynamicUsage));
@@ -337,6 +342,8 @@ export function createDriftEffectClass(ops: DriftEffectOps) {
     skidMesh: any;
     driftMesh: any;
     drift2Mesh: any;
+    driftMaterials: [any, any, any];
+    drift2Materials: [any, any];
     skidUpdateRanges = newUpdateRanges();
     driftUpdateRanges = newUpdateRanges();
     drift2UpdateRanges = newUpdateRanges();
@@ -364,6 +371,15 @@ export function createDriftEffectClass(ops: DriftEffectOps) {
       this.skidMesh = makeEffectMesh(skidTexture, "KartRider ReSkidMark", skidVertexCapacity, ops);
       this.driftMesh = makeEffectMesh(driftTexture, "KartRider ReDriftEffect", driftVertexCapacity, ops);
       this.drift2Mesh = makeEffectMesh(drift007Texture, "KartRider ReDrift2Effect", driftVertexCapacity, ops);
+      this.driftMaterials = [
+        this.driftMesh.material,
+        makeEffectMaterial(drift2Texture, ops.oneMinusSourceAlpha, ops),
+        makeEffectMaterial(drift3Texture, ops.oneBlend, ops),
+      ];
+      this.drift2Materials = [
+        this.drift2Mesh.material,
+        makeEffectMaterial(drift005Texture, ops.oneBlend, ops),
+      ];
       this.drift2Mesh.visible = false;
       ops.configureSkidMesh(this.skidMesh, 2000, true);
       ops.configureDriftMesh(this.driftMesh);
@@ -412,11 +428,36 @@ export function createDriftEffectClass(ops: DriftEffectOps) {
       clearGeometry(this.drift2Mesh.geometry);
     }
 
+    warmVariants(prepare: (object: any) => void): void {
+      const group = new ops.Object3D();
+      const variants = [
+        [this.skidMesh.geometry, this.skidMesh.material],
+        [this.driftMesh.geometry, this.driftMaterials[0]],
+        [this.driftMesh.geometry, this.driftMaterials[1]],
+        [this.driftMesh.geometry, this.driftMaterials[2]],
+        [this.drift2Mesh.geometry, this.drift2Materials[0]],
+        [this.drift2Mesh.geometry, this.drift2Materials[1]],
+      ] as const;
+      for (const [geometry, material] of variants) {
+        const mesh = new ops.Mesh(geometry, material);
+        mesh.frustumCulled = false;
+        group.add(mesh);
+      }
+      try {
+        prepare(group);
+      } finally {
+        group.clear();
+      }
+    }
+
     dispose(): void {
       this.object.removeFromParent();
       for (const mesh of [this.skidMesh, this.driftMesh, this.drift2Mesh]) {
         mesh.geometry.dispose();
-        mesh.material.dispose();
+      }
+      this.skidMesh.material.dispose();
+      for (const material of [...this.driftMaterials, ...this.drift2Materials]) {
+        material.dispose();
       }
       for (const texture of [this.skidTexture, this.driftTexture, this.drift2Texture,
         this.drift007Texture, this.drift3Texture, this.drift005Texture]) texture.dispose();
@@ -547,15 +588,10 @@ export function createDriftEffectClass(ops: DriftEffectOps) {
     setDriftMode(mode: number): void {
       if (mode === this.driftMode) return;
       this.driftMode = mode;
-      this.driftMesh.material.map = mode === 0 ? this.driftTexture
-        : mode === 1 ? this.drift2Texture : this.drift3Texture;
-      if (mode !== 0) this.drift2Mesh.material.map = mode === 1
-        ? this.drift007Texture : this.drift005Texture;
-      const blendDestination = mode === 2 ? ops.oneBlend : ops.oneMinusSourceAlpha;
-      this.driftMesh.material.blendDst = blendDestination;
-      this.drift2Mesh.material.blendDst = blendDestination;
-      this.driftMesh.material.needsUpdate = true;
-      this.drift2Mesh.material.needsUpdate = true;
+      this.driftMesh.material = mode === 0 ? this.driftMaterials[0]
+        : mode === 1 ? this.driftMaterials[1] : this.driftMaterials[2];
+      if (mode !== 0) this.drift2Mesh.material = mode === 1
+        ? this.drift2Materials[0] : this.drift2Materials[1];
       this.drift2Mesh.visible = mode !== 0;
     }
 

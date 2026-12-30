@@ -113,7 +113,7 @@ export interface ReadyFlowController {
     getReadyOptions(): ReadyOptions;
     setReadyOptions(options: ReadyOptions): void;
     getLibrary(): ReadyLibrary | undefined;
-    getBgm(): { playReady(): void } | undefined;
+    getBgm(): { playReady(): void; silence?(): void } | undefined;
     getProfile(): unknown;
     setProfile(profile: unknown): void;
     saveProfile(): void;
@@ -504,6 +504,7 @@ export async function startRaceFromReady(
   if (!host.enterRaceStart()) return;
   host.setReadyOptions({ ...options });
   host.hud.beginLoading();
+  host.getBgm()?.silence?.();
   try {
     await host.getAudioContext()?.resume();
     const resolvedSelection = await controller.resolveRandomSelection(selection);

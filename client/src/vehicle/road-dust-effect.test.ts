@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  DEFAULT_ROAD_DUST_SPEED_KMH, groundRoadDust, PoseSpeed, RoadDustEffect,
+  collectRoadDustNames, DEFAULT_ROAD_DUST_SPEED_KMH, groundRoadDust, PoseSpeed, RoadDustEffect,
   roadDustEffectName, vehicleRoadDust, type RoadDustEffectOps,
 } from "./road-dust-effect";
 
@@ -150,4 +150,39 @@ test("a missing effect is asked for once; one loaded after disposal is released"
   assert.deepEqual(events, ["candidates effect/dust/water.1s",
     "load decoded water effect.rho/water.1s effect:dust:water", "dispose water"]);
   assert.deepEqual(errors, []);
+});
+
+test("collectRoadDustNames extracts unique valid dust attributes and preload warms before racing", async () => {
+  const names = collectRoadDustNames(
+    [{ roadDescriptor: road({ dust: "water" }) }, { roadDescriptor: road({ sound: "sand" }) }],
+    [{ roadDescriptor: road({ dust: "desertdust" }) }, { roadDescriptor: road({ dust: "../bad" }) }],
+    [{ roadDescriptor: road({ dust: "water" }) }, {}],
+    undefined,
+  );
+  assert.deepEqual(names, ["water", "desertdust"]);
+
+  const { effect, events, errors } = harness({ water: 1, desertdust: 1 });
+  const warmed: string[] = [];
+  await effect.preload([...names, "missingdust"], object => {
+    warmed.push((object as unknown as { name: string }).name);
+  });
+  assert.deepEqual(warmed, ["water", "desertdust"]);
+  assert.deepEqual(errors, []);
+  events.length = 0;
+  // Already preloaded: first update plays immediately without reloading.
+  effect.update(100, "water", "camera", 1, 2);
+  assert.deepEqual(events, ["play water 100 0", "update water 100 camera"]);
+  effect.dispose();
+});
+
+test("preload after disposal skips warming and releases scenes", async () => {
+  const { effect, events } = harness({ water: 1 });
+  const promise = effect.preload(["water"], () => events.push("warm"));
+  effect.dispose();
+  await promise;
+  assert.deepEqual(events, [
+    "candidates effect/dust/water.1s",
+    "load decoded water effect.rho/water.1s effect:dust:water",
+    "dispose water",
+  ]);
 });

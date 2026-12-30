@@ -39,6 +39,23 @@ export function roadDustEffectName(descriptor: RoadDustDescriptor | undefined,
   return Math.abs(speedKmh) >= minimum ? name : undefined;
 }
 
+/** Unique valid `dust` effect names declared on a track's road descriptors. */
+export function collectRoadDustNames(
+  ...triangleLists: ReadonlyArray<ReadonlyArray<{ roadDescriptor?: RoadDustDescriptor }> | undefined>
+): string[] {
+  const names = new Set<string>();
+  for (const list of triangleLists) {
+    if (!list) continue;
+    for (const entry of list) {
+      const attributes = entry?.roadDescriptor?.road?.attributes;
+      if (!attributes) continue;
+      const name = attributes.find(attr => attr.name === "dust")?.value;
+      if (name && /^\w+$/.test(name)) names.add(name);
+    }
+  }
+  return [...names];
+}
+
 export interface RoadDustEffectOps<ModelData> {
   decodeModel(bytes: unknown): ModelData;
   loadModel(
@@ -89,6 +106,27 @@ export class RoadDustEffect<ModelData = unknown> {
     if (this.playing !== undefined)
       (this.slots.get(this.playing) as { scene: ChargerScene }).scene
         .update(now, frame, environment, options);
+  }
+
+  /** Preload and optionally warm dust effect scenes before racing. */
+  async preload(names: Iterable<string>, warm?: (object: ChargerSceneObject) => void): Promise<void> {
+    if (this.disposed) return;
+    const unique = new Set<string>();
+    for (const name of names) {
+      if (name && /^\w+$/.test(name)) unique.add(name);
+    }
+    const pending: Promise<void>[] = [];
+    for (const name of unique) {
+      if (!this.slots.has(name)) this.load(name);
+      const slot = this.slots.get(name);
+      if (slot && "loading" in slot) pending.push(slot.loading);
+    }
+    if (pending.length > 0) await Promise.all(pending);
+    if (this.disposed || !warm) return;
+    for (const name of unique) {
+      const slot = this.slots.get(name);
+      if (slot && "scene" in slot) warm(slot.scene.object);
+    }
   }
 
   load(name: string): void {

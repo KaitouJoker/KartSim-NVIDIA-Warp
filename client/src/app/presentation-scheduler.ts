@@ -11,9 +11,16 @@ export interface PresentationSchedulerEnvironment {
 }
 
 /**
+ * Minimum spacing (ms) between unlocked background simulation tasks between
+ * display refreshes. 4 ms (~250 Hz cap) stays well above the fastest AI tick
+ * (8 ms / 125 Hz) while preventing tight back-to-back spin loops.
+ */
+export const UNLOCKED_TASK_INTERVAL_MS = 4;
+
+/**
  * Owns one cancellable presentation request, independently of the physics clock.
- * Unlocked requests are delivered by message tasks between display refreshes and
- * by the next display refresh, whichever comes first; only the latter presents.
+ * Unlocked requests are delivered by asynchronous tasks between display refreshes
+ * and by the next display refresh, whichever comes first; only the latter presents.
  */
 export class PresentationScheduler {
   private nextId = 0;
@@ -40,9 +47,9 @@ export class PresentationScheduler {
   }
 
   private postTask(pending: { id: number; task?: number }): void {
-    // The simulation deliberately ignores duplicate integer milliseconds. Avoid
-    // filling the task queue with frames that cannot advance that clock.
-    const delayMs = Math.max(0, 1 - (this.environment.nowMs() - this.lastTaskAtMs));
+    // Space unlocked tasks apart so simulation does not flood the task queue
+    // or starve input, compositing, and capture between display refreshes.
+    const delayMs = Math.max(0, UNLOCKED_TASK_INTERVAL_MS - (this.environment.nowMs() - this.lastTaskAtMs));
     pending.task = this.environment.requestTask(() => this.deliverTask(pending.id), delayMs);
   }
 
@@ -104,10 +111,9 @@ export class PresentationScheduler {
   }
 }
 
-/** Message tasks advance between display refreshes and yield to input and rendering. */
+/** Asynchronous timer tasks advance between display refreshes and yield to input, rendering, and capture. */
 export function createBrowserPresentationScheduler(): PresentationScheduler {
-  const channel = typeof MessageChannel === "undefined" ? undefined : new MessageChannel();
-  const tasks = new Map<number, { callback: () => void; timer?: ReturnType<typeof setTimeout> }>();
+  const tasks = new Map<number, { callback: () => void; timer: ReturnType<typeof setTimeout> }>();
   let nextTask = 0;
   const runTask = (id: number) => {
     const task = tasks.get(id);
@@ -115,7 +121,6 @@ export function createBrowserPresentationScheduler(): PresentationScheduler {
     tasks.delete(id);
     task.callback();
   };
-  if (channel) channel.port1.onmessage = event => runTask(event.data as number);
   return new PresentationScheduler({
     nowMs: () => performance.now(),
     isVisible: () => document.visibilityState !== "hidden",
@@ -123,31 +128,22 @@ export function createBrowserPresentationScheduler(): PresentationScheduler {
     cancelFrame: id => cancelAnimationFrame(id),
     requestTask(callback, delayMs) {
       const id = ++nextTask;
-      const task: { callback: () => void; timer?: ReturnType<typeof setTimeout> } = { callback };
-      tasks.set(id, task);
-      const post = () => {
-        if (!tasks.has(id)) return;
-        if (channel) channel.port2.postMessage(id);
-        else runTask(id);
-      };
-      // Even the timer path posts through the channel, avoiding nested timer
-      // clamping on browsers that support MessageChannel.
-      if (delayMs > 0 || !channel) task.timer = setTimeout(post, delayMs);
-      else post();
+      // Always yield through setTimeout so slow frames cannot spin back-to-back
+      // MessageChannel tasks and starve input, compositing, or capture.
+      const timer = setTimeout(() => runTask(id), Math.max(1, delayMs));
+      tasks.set(id, { callback, timer });
       return id;
     },
     cancelTask(id) {
       const task = tasks.get(id);
-      if (task?.timer !== undefined) clearTimeout(task.timer);
+      if (task) clearTimeout(task.timer);
       tasks.delete(id);
     },
     disposeTasks() {
       for (const task of tasks.values()) {
-        if (task.timer !== undefined) clearTimeout(task.timer);
+        clearTimeout(task.timer);
       }
       tasks.clear();
-      channel?.port1.close();
-      channel?.port2.close();
     },
   });
 }

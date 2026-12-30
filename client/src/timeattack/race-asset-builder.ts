@@ -6,6 +6,7 @@ import { he, Q9, S9, vI } from "../generated/library.js";
 import { LicenseItemRace } from "../license/license-item-race";
 import { loadHazardTraps, type HazardTraps } from "../item/hazard-traps";
 import { uniqueOriginalCoinAsset } from "../vehicle/track-coin-source";
+import { collectRoadDustNames } from "../vehicle/road-dust-effect";
 import { licenseSceneNames } from "../license/license-mission";
 import { itemRaceVehicleSpec } from "../physics/item-race-tuning";
 import { speedLevelForwardDelta } from "../physics/body-param";
@@ -571,6 +572,19 @@ async function buildLoadedSoloRace(
       }
       ops.prepareScene(host.renderer, host.kartView.root, host.scene, true);
       vehicle.effects.warmDetachedScenes(host.renderer, host.scene);
+      vehicle.driftEffects?.warmVariants?.((object: any) =>
+        ops.prepareScene(host.renderer, object, host.scene, true));
+      if (vehicle.roadDust?.preload) {
+        const dustNames = collectRoadDustNames(
+          map.data?.collisionTriangles,
+          map.data?.deferredRoadTriangles,
+          map.data?.movingRoadTriangles,
+        );
+        if (dustNames.length > 0) {
+          await vehicle.roadDust.preload(dustNames, (object: any) =>
+            ops.prepareScene(host.renderer, object, host.scene, true));
+        }
+      }
 
       for (const source of ghostSources) {
         const assets = await builder.loadGhostKartAssets(source,

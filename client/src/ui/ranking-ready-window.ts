@@ -100,6 +100,7 @@ export class RankingReadyWindow {
 
   get settings(): RankingSettings { return this.options.settings; }
   get closed(): boolean { return this.disposed; }
+  get element(): HTMLElement | undefined { return this.view?.element; }
 
   updateAI(changes: Partial<AIRankingPresentation>): void {
     if (this.options.ai) Object.assign(this.options.ai, changes);

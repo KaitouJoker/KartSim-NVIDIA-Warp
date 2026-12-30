@@ -84,6 +84,65 @@ export function playMultiplayerFinishBgm(host: RaceBgmHost,
   host.start(buffer, false, false);
 }
 
+export const BGM_OVERRIDE_STORAGE_KEY = "kartsim.bgmOverride";
+
+function normalizeBgmName(value: string): string {
+  return value.trim().replace(/\.ogg$/i, "").toLowerCase();
+}
+
+function readBgmOverride(): string {
+  try {
+    const search = globalThis.location?.search;
+    if (typeof search === "string" && search.length > 0) {
+      const param = new URLSearchParams(search).get("bgm")?.trim();
+      if (param) return param;
+    }
+  } catch {
+    // Ignore inaccessible location in non-browser runtimes.
+  }
+  try {
+    const stored = globalThis.localStorage?.getItem(BGM_OVERRIDE_STORAGE_KEY)?.trim();
+    if (stored) return stored;
+  } catch {
+    // Ignore inaccessible localStorage in non-browser or restricted runtimes.
+  }
+  return "";
+}
+
+/**
+ * Resolve a `?bgm=` / `localStorage["kartsim.bgmOverride"]` override against `raceNames`.
+ * Order:
+ * 1. Non-negative integer string `0 <= n < raceNames.length`
+ * 2. Case-insensitive exact match (ignoring trailing `.ogg`)
+ * 3. Case-insensitive substring match ONLY if exactly 1 entry matches
+ * Returns `undefined` when absent or unmatched so the caller falls back to random.
+ */
+export function resolveRaceBgmIndex(
+  raceNames: unknown[],
+  override: string,
+): number | undefined {
+  const raw = override.trim();
+  if (!raw || !raceNames.length) return undefined;
+  if (/^\d+$/.test(raw)) {
+    const numeric = Number.parseInt(raw, 10);
+    if (numeric >= 0 && numeric < raceNames.length) return numeric;
+  }
+  const target = normalizeBgmName(raw);
+  if (!target) return undefined;
+  const normalizedNames = raceNames.map(name =>
+    typeof name === "string" ? normalizeBgmName(name) : "");
+  const exactIndex = normalizedNames.findIndex(name => name === target);
+  if (exactIndex >= 0) return exactIndex;
+  let uniqueMatch: number | undefined;
+  for (let index = 0; index < normalizedNames.length; index++) {
+    if (normalizedNames[index]!.includes(target)) {
+      if (uniqueMatch !== undefined) return undefined;
+      uniqueMatch = index;
+    }
+  }
+  return uniqueMatch;
+}
+
 export function restartRaceBgm(host: RaceBgmHost): void {
   const pending = host.racePlaylistLoad;
   if (!host.raceBuffers.length && pending) {
@@ -96,9 +155,13 @@ export function restartRaceBgm(host: RaceBgmHost): void {
     }, () => undefined);
     return;
   }
-  const index = host.random.next() % host.raceBuffers.length;
+  const overrideIndex = resolveRaceBgmIndex(host.raceNames, readBgmOverride());
+  const index = overrideIndex !== undefined && overrideIndex < host.raceBuffers.length
+    ? overrideIndex
+    : host.random.next() % host.raceBuffers.length;
   host.currentRaceNameValue = host.raceNames[index];
-  host.start(host.raceBuffers[index], true, true);
+  // Hard-cut race BGM globally so lobby BGM does not crossfade over the race start.
+  host.start(host.raceBuffers[index], true, false);
 }
 
 export function currentRaceBgmName(host: RaceBgmHost): unknown {

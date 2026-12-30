@@ -23,6 +23,20 @@ import { forgetAIResult, pendingAIResults, retainAIResult, type PendingAIResult 
 import { startAIVersus } from "./ai-versus";
 import { downloadReplayFile } from "./replay-file";
 import type { RankingRow } from "./timeattack-api";
+import { isXmasTrack, XMAS_BGM_THEME } from "../resources/xmas-theme";
+import { raceBgmArchiveTracks, selectRaceBgmTheme, type BgmArchiveLibrary, type BgmTrackMetadata } from "./race-bgm-resources";
+
+const BGM_OVERRIDE_KEY = "kartsim.bgmOverride";
+const BGM_PICKER_STYLE_ID = "ai-bgm-picker-style";
+const BGM_PICKER_CSS = `
+.ai-bgm-picker{position:absolute;left:9%;bottom:1.8%;z-index:2;display:inline-flex;align-items:center;gap:6px;max-width:min(540px,54%);padding:4px 8px;border:1px solid rgba(115,152,186,.62);border-radius:7px;background:rgba(12,24,42,.9);color:#e8f1f3;box-shadow:0 4px 14px rgba(0,0,0,.45);font:12px/1.2 "KartSim Main Menu","Pretendard","Malgun Gothic",sans-serif;user-select:none;pointer-events:auto}
+.ai-bgm-picker label{display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
+.ai-bgm-picker .ai-bgm-label{font-weight:700;color:#cfe4f7;letter-spacing:.3px}
+.ai-bgm-picker select{font:inherit;min-width:136px;max-width:240px;padding:3px 6px;border:1px solid #4e6f8c;border-radius:5px;background:#12243a;color:#eef6ff;cursor:pointer}
+.ai-bgm-picker select:hover{border-color:#7fd4f5}
+.ai-bgm-picker select:focus-visible{outline:2px solid #8ae7ff;outline-offset:1px}
+.ai-bgm-picker .ai-bgm-url-note{font-size:11px;color:#ffd166;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:220px}
+`;
 
 interface Prepared { file: File; input: AIInputRecording; track: ReadyTrack; kart: AIKart; requestId: string; vizBundle?: AIBundleAssets }
 interface State {
@@ -32,6 +46,7 @@ interface State {
   busy: boolean; generation: number; message: string; owner: string; saving: Map<string, Promise<void>>;
   /** The 对战 result box over the window; closing the window closes it. */
   popup?: AbortController;
+  bgmPicker?: { dispose(): void; refresh(trackId: string): Promise<void> };
   rows: Map<RankingRow, AIRunRow>;
 }
 const states = new WeakMap<ReadyHomeController, State>();
@@ -112,8 +127,127 @@ async function execute(state: State, action: () => Promise<void>): Promise<void>
   catch (error) { notice(state, error instanceof Error ? error.message : String(error)); }
   finally { state.busy = false; state.window?.updateAI({ busy: false }); }
 }
+function readSavedBgmOverride(): string {
+  try { return localStorage.getItem(BGM_OVERRIDE_KEY)?.trim() ?? ""; }
+  catch { return ""; }
+}
+function writeSavedBgmOverride(value: string): void {
+  try {
+    if (value) localStorage.setItem(BGM_OVERRIDE_KEY, value);
+    else localStorage.removeItem(BGM_OVERRIDE_KEY);
+  } catch { /* Private browsing or restricted storage can disable writes. */ }
+}
+function readUrlBgmOverride(): string {
+  try { return new URLSearchParams(globalThis.location?.search ?? "").get("bgm")?.trim() ?? ""; }
+  catch { return ""; }
+}
+async function loadTrackBgmNames(controller: ReadyHomeController, trackId: string): Promise<string[]> {
+  const library = controller.host.getLibrary() as unknown as (BgmArchiveLibrary & {
+    trackMetadata?: (id: string) => Promise<BgmTrackMetadata | undefined>;
+  }) | undefined;
+  if (!library) return [];
+  let metadata: BgmTrackMetadata = { id: trackId };
+  try {
+    const loaded = await library.trackMetadata?.(trackId);
+    if (loaded) metadata = { ...loaded, id: loaded.id || trackId };
+  } catch { /* Fall back to trackId-based theme resolution. */ }
+  try {
+    const xmas = isXmasTrack(trackId) ? raceBgmArchiveTracks(library, XMAS_BGM_THEME) : [];
+    const resources = xmas.length > 0
+      ? xmas
+      : [selectRaceBgmTheme(metadata)].flatMap(theme => [theme, `${theme}2`].flatMap(name => raceBgmArchiveTracks(library, name)));
+    const seen = new Set<string>();
+    const names: string[] = [];
+    for (const resource of resources) {
+      const name = resource.name.replace(/\.ogg$/i, "");
+      if (!name || seen.has(name)) continue;
+      seen.add(name);
+      names.push(name);
+    }
+    return names;
+  } catch { return []; }
+}
+function populateBgmSelect(select: HTMLSelectElement, names: readonly string[], saved: string): void {
+  const doc = select.ownerDocument;
+  select.replaceChildren();
+  const add = (value: string, label: string) => {
+    const option = doc.createElement("option");
+    option.value = value;
+    option.textContent = label;
+    select.append(option);
+  };
+  add("", "랜덤 (기본)");
+  for (const name of names) add(name, name);
+  if (saved && !names.includes(saved)) {
+    add(saved, names.length > 0 ? `${saved} (다른 테마 저장값)` : `${saved} (저장값)`);
+  }
+  select.value = saved;
+}
+function mountBgmPicker(controller: ReadyHomeController, hostElement: HTMLElement, trackId: string): {
+  dispose(): void;
+  refresh(nextTrackId: string): Promise<void>;
+} {
+  const doc = hostElement.ownerDocument;
+  if (!doc.getElementById(BGM_PICKER_STYLE_ID)) {
+    const style = doc.createElement("style");
+    style.id = BGM_PICKER_STYLE_ID;
+    style.textContent = BGM_PICKER_CSS;
+    doc.head.append(style);
+  }
+  const wrapper = doc.createElement("div");
+  wrapper.className = "ai-bgm-picker";
+  const label = doc.createElement("label");
+  const title = doc.createElement("span");
+  title.className = "ai-bgm-label";
+  title.textContent = "BGM";
+  const select = doc.createElement("select");
+  select.setAttribute("aria-label", "BGM 선택");
+  label.append(title, select);
+  wrapper.append(label);
+  const urlOverride = readUrlBgmOverride();
+  if (urlOverride) {
+    const note = doc.createElement("span");
+    note.className = "ai-bgm-url-note";
+    note.textContent = `URL ?bgm=${urlOverride} 우선 적용`;
+    note.title = `현재 URL 파라미터 ?bgm=${urlOverride} 값이 저장값보다 우선 적용됩니다.`;
+    wrapper.append(note);
+  }
+  const stop = (event: Event) => event.stopPropagation();
+  wrapper.addEventListener("pointerdown", stop);
+  wrapper.addEventListener("click", stop);
+  wrapper.addEventListener("keydown", stop);
+  let disposed = false;
+  let refreshGeneration = 0;
+  let currentNames: string[] = [];
+  populateBgmSelect(select, currentNames, readSavedBgmOverride());
+  select.addEventListener("change", () => {
+    const value = select.value;
+    writeSavedBgmOverride(value);
+    populateBgmSelect(select, currentNames, value);
+    controller.host.getInterfaceAudio()?.playClick();
+  });
+  hostElement.append(wrapper);
+  const refresh = async (nextTrackId: string): Promise<void> => {
+    const generation = ++refreshGeneration;
+    const names = await loadTrackBgmNames(controller, nextTrackId);
+    if (disposed || generation !== refreshGeneration) return;
+    currentNames = names;
+    populateBgmSelect(select, currentNames, readSavedBgmOverride());
+  };
+  void refresh(trackId);
+  return {
+    refresh,
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      refreshGeneration++;
+      wrapper.remove();
+    },
+  };
+}
 function close(controller: ReadyHomeController, state: State): void {
   state.popup?.abort(); state.popup = undefined;
+  state.bgmPicker?.dispose(); state.bgmPicker = undefined;
   state.choice?.dispose(); state.choice = undefined;
   state.records?.dispose(); state.records = undefined;
   state.preview?.dispose(); state.preview = undefined;
@@ -459,6 +593,7 @@ async function buildReadyAIRanking(controller: ReadyHomeController): Promise<voi
     });
     if (controller.disposed || !controller.activeHome || window.closed) { window.dispose(); return; }
     s.window = window; controller.aiRankingWindow = window;
+    if (window.element) s.bgmPicker = mountBgmPicker(controller, window.element, s.track.id);
     void Promise.all([refreshPending(s), loadRanking(s), loadPreview(controller, s)]);
   })().finally(() => { s.opening = undefined; });
   return s.opening;

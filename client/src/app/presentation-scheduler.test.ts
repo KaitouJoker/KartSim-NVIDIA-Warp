@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { advancePresentationFrame, renderPresentationFrame, type FramePresenter } from "./frame-loop";
 import {
-  PresentationScheduler, createBrowserPresentationScheduler,
+  PresentationScheduler, UNLOCKED_TASK_INTERVAL_MS, createBrowserPresentationScheduler,
   disposePresentationLoop, isPresentationUnlocked,
   schedulePresentationFrame, startPresentationLoop,
   type PresentationLoopPresenter,
@@ -96,12 +96,12 @@ test("unlocked frames yield asynchronously and pace duplicate milliseconds", () 
   assert.equal(env.frames.size, 1);
   assert.deepEqual(times, []);
   env.runTask();
-  assert.equal([...env.tasks.values()][0]!.delayMs, 1);
+  assert.equal([...env.tasks.values()][0]!.delayMs, UNLOCKED_TASK_INTERVAL_MS);
   env.runTask();
   env.runTask();
   assert.equal(env.frames.size, 1);
   env.runFrame();
-  assert.deepEqual(times, [100, 101, 102, 118]);
+  assert.deepEqual(times, [100, 100 + UNLOCKED_TASK_INTERVAL_MS, 100 + UNLOCKED_TASK_INTERVAL_MS * 2, 116 + UNLOCKED_TASK_INTERVAL_MS * 2]);
   assert.deepEqual(presents, [false, false, false, true]);
   assert.equal(env.scheduler.lastFrameUnlocked, true);
   assert.equal(env.tasks.size + env.frames.size, 0);
@@ -123,7 +123,7 @@ test("a display refresh delivers the pending unlocked frame and replaces its tas
   assert.equal(calls, 1);
   assert.equal(env.tasks.size, 1);
   assert.equal(env.frames.size, 1);
-  assert.equal([...env.tasks.values()][0]!.delayMs, 1);
+  assert.equal([...env.tasks.values()][0]!.delayMs, UNLOCKED_TASK_INTERVAL_MS);
 });
 
 test("hidden pages use RAF, including a task posted before visibility changes", () => {
@@ -278,7 +278,7 @@ test("unlocked task frames only advance; display refreshes advance, draw and set
   env.runFrame();
   assert.deepEqual([calls.update, calls.render], [4, 2]);
   // Presented frame time spans every simulated millisecond since the previous draw.
-  assert.deepEqual(calls.performanceFrames.map(Math.round), [17, 16]);
+  assert.deepEqual(calls.performanceFrames.map(Math.round), [UNLOCKED_TASK_INTERVAL_MS + 16, 16]);
   assert.equal(env.tasks.size, 1);
   assert.equal(env.frames.size, 1);
 });
