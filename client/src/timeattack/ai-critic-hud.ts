@@ -332,13 +332,9 @@ function ensureStyle(): void {
   const style = document.createElement("style");
   style.id = STYLE_ID;
   style.textContent = `
-@keyframes ai-chud-pulse-warn {
-  0%, 100% { box-shadow: 0 0 0 0 rgba(255,193,7,.35); }
-  50% { box-shadow: 0 0 10px 1px rgba(255,193,7,.55); }
-}
-@keyframes ai-chud-pulse-clip {
-  0%, 100% { box-shadow: 0 0 0 0 rgba(255,82,82,.45); }
-  50% { box-shadow: 0 0 12px 2px rgba(255,82,82,.72); }
+@keyframes ai-chud-pulse-opacity {
+  0%, 100% { opacity: 0.15; }
+  50% { opacity: 1; }
 }
 .ai-chud-wrap { display:flex; flex-direction:column; gap:5px; font-size:10.5px; color:#e6eef9; }
 .ai-chud-row { display:flex; align-items:center; gap:4px; flex-wrap:wrap; }
@@ -378,9 +374,14 @@ function ensureStyle(): void {
 .ai-chud-sub { font-size:9px; color:#8ba1bd; font-variant-numeric:tabular-nums; }
 .ai-chud-canvas { width:100%; display:block; border-radius:5px; }
 .ai-chud-clip {
+  position: relative;
   display:flex; align-items:center; gap:6px; border-radius:7px; padding:3px 6px;
   border:1px solid rgba(120,160,210,.22); background:rgba(16,26,42,.7); font-size:9.5px;
   height:22px; line-height:14px;
+}
+.ai-chud-clip::after {
+  content: ""; position: absolute; inset: -1px; border-radius: inherit;
+  pointer-events: none; opacity: 0;
 }
 .ai-chud-clip-label {
   white-space:nowrap; flex:0 0 auto; min-width:58px; line-height:14px;
@@ -388,11 +389,19 @@ function ensureStyle(): void {
 .ai-chud-clip.is-ok { border-color:rgba(73,209,125,.38); background:rgba(16,52,32,.48); color:#9cf0b8; }
 .ai-chud-clip.is-warn {
   border-color:rgba(255,193,7,.7); background:rgba(86,58,6,.55); color:#ffe082;
-  animation: ai-chud-pulse-warn 1.8s ease-in-out infinite;
+}
+.ai-chud-clip.is-warn::after {
+  box-shadow: 0 0 10px 1px rgba(255,193,7,.55);
+  will-change: opacity;
+  animation: ai-chud-pulse-opacity 1.8s ease-in-out infinite;
 }
 .ai-chud-clip.is-clip {
   border-color:rgba(255,82,82,.85); background:rgba(98,18,22,.68); color:#ffc2bd; font-weight:700;
-  animation: ai-chud-pulse-clip 1.0s ease-in-out infinite;
+}
+.ai-chud-clip.is-clip::after {
+  box-shadow: 0 0 12px 2px rgba(255,82,82,.72);
+  will-change: opacity;
+  animation: ai-chud-pulse-opacity 1.0s ease-in-out infinite;
 }
 .ai-chud-clip-canvas { flex:1; min-width:0; height:14px; display:block; }
 .ai-chud-toggle { display:flex; gap:2px; }
@@ -513,9 +522,11 @@ class AICriticHudController {
   private sparkCssW = 0;
 
   // Offscreen static layer caches
+  private readonly ctxCache = new WeakMap<HTMLCanvasElement, CanvasRenderingContext2D>();
   private longBgCache: DistBgCache | null = null;
   private shortBgCache: DistBgCache | null = null;
   private sparkBgCanvas: HTMLCanvasElement | null = null;
+  private sparkBgCtx: CanvasRenderingContext2D | null = null;
   private sparkBgTrace: CriticTraceData | null = null;
   private sparkBgMode: SparkMode | null = null;
   private sparkBgW = -1;
@@ -826,8 +837,12 @@ class AICriticHudController {
     const h = Math.round(cssH * effDpr);
     if (canvas.width !== w) canvas.width = w;
     if (canvas.height !== h) canvas.height = h;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return [null, cssW, cssH, effDpr];
+    let ctx = this.ctxCache.get(canvas) ?? null;
+    if (!ctx) {
+      ctx = canvas.getContext("2d");
+      if (!ctx) return [null, cssW, cssH, effDpr];
+      this.ctxCache.set(canvas, ctx);
+    }
     ctx.setTransform(effDpr, 0, 0, effDpr, 0, 0);
     ctx.clearRect(0, 0, cssW, cssH);
     return [ctx, cssW, cssH, effDpr];
@@ -858,8 +873,12 @@ class AICriticHudController {
     const bgCanvas = existing?.canvas ?? document.createElement("canvas");
     bgCanvas.width = Math.round(w * effDpr);
     bgCanvas.height = Math.round(h * effDpr);
-    const bctx = bgCanvas.getContext("2d");
-    if (!bctx) return null;
+    let bctx = this.ctxCache.get(bgCanvas) ?? null;
+    if (!bctx) {
+      bctx = bgCanvas.getContext("2d");
+      if (!bctx) return null;
+      this.ctxCache.set(bgCanvas, bctx);
+    }
 
     bctx.setTransform(effDpr, 0, 0, effDpr, 0, 0);
     const bg = bctx.createLinearGradient(0, 0, 0, h);
@@ -1292,8 +1311,12 @@ class AICriticHudController {
     const bgCanvas = this.sparkBgCanvas ?? document.createElement("canvas");
     bgCanvas.width = Math.round(w * effDpr);
     bgCanvas.height = Math.round(h * effDpr);
-    const bctx = bgCanvas.getContext("2d");
-    if (!bctx) return;
+    let bctx = this.sparkBgCtx;
+    if (!bctx || bgCanvas !== this.sparkBgCanvas) {
+      bctx = bgCanvas.getContext("2d");
+      if (!bctx) return;
+      this.sparkBgCtx = bctx;
+    }
 
     bctx.setTransform(effDpr, 0, 0, effDpr, 0, 0);
     bctx.fillStyle = "rgba(6,11,20,.9)";
@@ -1554,6 +1577,7 @@ class AICriticHudController {
     this.longBgCache = null;
     this.shortBgCache = null;
     this.sparkBgCanvas = null;
+    this.sparkBgCtx = null;
     this.sparkBgTrace = null;
     this.longPanel.dispose();
     this.shortPanel.dispose();

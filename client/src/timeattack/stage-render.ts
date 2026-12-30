@@ -1,4 +1,9 @@
 import { observeOf } from "./replay-observe";
+import { aiRaceOf } from "./ai-race";
+import { updateAITelemetryHud } from "./ai-telemetry-hud";
+import { updateAILidarHud } from "./ai-lidar-hud";
+import { updateAICriticHud } from "./ai-critic-hud";
+import { updateAINetworkHud } from "./ai-network-hud";
 
 interface Renderer {
   getDrawingBufferSize(target: unknown): void;
@@ -8,6 +13,7 @@ interface Renderer {
 interface RenderPhysics {
   consumeTimeAttackTachometerGaugePreserve(): unknown;
   consumeTimeAttackTachometerNormalBooster(): unknown;
+  driveCameraRuntime?(): unknown;
 }
 
 interface RenderLifecycle {
@@ -20,10 +26,12 @@ export interface TimeAttackRenderStage {
   milliseconds: number;
   effectiveNowMs: number;
   ghostPoses: unknown;
+  lastAICameraState?: unknown;
   host: {
     renderer: Renderer;
     drawingBufferSize: unknown;
     session: {
+      selection?: unknown;
       lifecycle: RenderLifecycle;
       warpHud?: { hidden: boolean };
       tachometer?: unknown;
@@ -99,7 +107,7 @@ export function renderTimeAttackStage(
       const gameplayVisible = !dependencies.isRaceFinished(host.session.lifecycle) &&
         !host.session.warpHud?.hidden;
       stage.renderGameplayUi(effectiveNowMs, ghostPoses);
-      host.workProfiler?.mark("ui", dependencies.nowMs());
+      mark?.("ui");
       const preserveRequest = host.getPhysics().consumeTimeAttackTachometerGaugePreserve();
       const normalizedNowMs = Math.trunc(rawNowMs) >>> 0;
       const preserve = host.tachometerGaugePreserve.update(effectiveNowMs, preserveRequest);
@@ -116,11 +124,11 @@ export function renderTimeAttackStage(
           preserve,
           booster,
         );
-        host.workProfiler?.mark("tacho-update", dependencies.nowMs());
+        mark?.("tacho-update");
         if (gameplayVisible) {
           dependencies.renderTachometer(host.session.tachometer, host.renderer);
         }
-        host.workProfiler?.mark("tacho-render", dependencies.nowMs());
+        mark?.("tacho-render");
       }
       if (gameplayVisible) host.session.wrongWay?.render(host.renderer, effectiveNowMs);
       if (gameplayVisible) host.session.autopilot?.render(host.renderer, effectiveNowMs,
@@ -128,28 +136,37 @@ export function renderTimeAttackStage(
       stage.ui?.result?.render(host.renderer, dependencies.worldAxis, dependencies.depthAxis);
       stage.ui?.action2D?.render(host.renderer, effectiveNowMs,
         dependencies.worldAxis, dependencies.depthAxis);
-      host.workProfiler?.mark("ui-action2d", dependencies.nowMs());
+      mark?.("ui-action2d");
     },
     () => {
       host.session.outlineBatch?.flush();
       dependencies.prepareWorldScene(host.scene, host.camera, false, mark);
-      host.workProfiler?.mark("rw-keys", dependencies.nowMs());
+      mark?.("rw-keys");
       dependencies.renderWithColorPipeline(host.renderer,
         () => host.renderer.render(host.scene, host.camera));
-      host.workProfiler?.mark("rw-render", dependencies.nowMs());
-      host.workProfiler?.mark("render-world", dependencies.nowMs());
+      mark?.("rw-render");
+      mark?.("render-world");
     },
     host.getTrack().skydome
       ? () => {
           dependencies.prepareWorldScene(host.getTrack().skydome, host.camera);
           dependencies.renderWithColorPipeline(host.renderer,
             () => host.renderer.render(host.getTrack().skydome, host.camera));
-          host.workProfiler?.mark("render-skydome", dependencies.nowMs());
+          mark?.("render-skydome");
         }
       : undefined,
     () => {
       host.session.kartMotionBlur?.render(host.renderer, effectiveNowMs);
-      host.workProfiler?.mark("render-post", dependencies.nowMs());
+      mark?.("render-post");
     },
   );
+  const ai = aiRaceOf(host.session.selection);
+  if (ai && !stage.released) {
+    const cameraState = stage.lastAICameraState ?? host.getPhysics().driveCameraRuntime?.();
+    updateAITelemetryHud(ai, host, cameraState, effectiveNowMs);
+    updateAILidarHud(ai, host, cameraState, effectiveNowMs);
+    updateAICriticHud(ai, host, cameraState, effectiveNowMs);
+    updateAINetworkHud(ai, host, cameraState, effectiveNowMs);
+    mark?.("ai-hud");
+  }
 }

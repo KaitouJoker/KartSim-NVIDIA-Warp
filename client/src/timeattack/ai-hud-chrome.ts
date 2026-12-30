@@ -190,11 +190,10 @@ const XHUD_CSS = `
   position: fixed;
   z-index: 42;
   color: #e8f1f3;
-  background: #0a1218e8;
+  background: rgba(8, 16, 22, 0.94);
   border: 1px solid #ffffff24;
   border-radius: 9px;
   box-shadow: 0 8px 28px #0006;
-  backdrop-filter: blur(5px);
   font-size: 11px;
   pointer-events: auto;
   transform: scale(var(--xhud-scale));

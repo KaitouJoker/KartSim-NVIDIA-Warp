@@ -89,11 +89,13 @@ export class GiantRaceEffects {
   readonly textures = new Map<string, { dispose(): void }>();
   readonly actors: ActorEffects[] = [];
   readonly explosions: ActiveExplosion[] = [];
+  readonly explosionMounts = new WeakMap<BuiltEffect, GroupNode>();
   readonly sounds = new Map<string, unknown>();
   readonly sources = new Set<SoundSource>();
   threat: SoundSource | undefined;
   warning: GiantWarning | undefined;
   firePath = "";
+  fireParsed: unknown;
   arrowLife = 0;
   fireLife = 0;
 
@@ -131,7 +133,10 @@ export class GiantRaceEffects {
         this.world.add(mount);
         const effects: ActorEffects = { actor, arrow, mount, spare: [] };
         this.actors.push(effects);
-        effects.spare.push(await this.build(this.firePath));
+        const burst = await this.build(this.firePath, this.fireParsed);
+        this.fireParsed ??= burst.parsed;
+        this.mountFor(burst);
+        effects.spare.push(burst);
       }
 
       const soundPaths: [string, string][] = [
@@ -162,6 +167,28 @@ export class GiantRaceEffects {
 
   build(path: string, parsed?: unknown): Promise<BuiltEffect> {
     return this.dependencies.build(this.library, path, this.textures, this.options, false, parsed);
+  }
+
+  private mountFor(burst: BuiltEffect): GroupNode {
+    const existing = this.explosionMounts.get(burst);
+    if (existing) return existing;
+    const mount = this.dependencies.createGroup();
+    mount.matrixAutoUpdate = false;
+    mount.visible = false;
+    mount.add(burst.scene.object);
+    this.explosionMounts.set(burst, mount);
+    return mount;
+  }
+
+  /** Scene objects for arrow, spare explosions, and warning mesh to warm pre-GO. */
+  warmTargets(): unknown[] {
+    const targets: unknown[] = [];
+    for (const actor of this.actors) {
+      targets.push(actor.arrow.scene.object);
+      for (const burst of actor.spare) targets.push(burst.scene.object);
+    }
+    if (this.warning?.mesh) targets.push(this.warning.mesh);
+    return targets;
   }
 
   replenish(actor: ActorEffects, parsed: unknown): void {
@@ -228,14 +255,15 @@ export class GiantRaceEffects {
         }
         if (visual.kind === "reset") {
           const burst = effects.spare.pop();
-          if (!burst) throw new Error("巨人爆炸原模型克隆尚未补回。");
-          const mount = this.dependencies.createGroup();
-          mount.matrixAutoUpdate = false;
-          mount.add(burst.scene.object);
+          if (!burst) {
+            this.replenish(effects, this.fireParsed);
+            throw new Error("巨人爆炸原模型克隆尚未补回。");
+          }
+          const mount = this.mountFor(burst);
+          mount.visible = true;
           this.world.add(mount);
           burst.scene.reset(visual.atMs);
           this.explosions.push({ model: burst, mount, actor: effects, start: visual.atMs });
-          this.replenish(effects, burst.parsed);
         }
         if (effects.actor.logic.local) this.play(visual.kind);
       }
@@ -259,7 +287,9 @@ export class GiantRaceEffects {
       const explosion = this.explosions[index]!;
       if (((time - explosion.start) >>> 0) >= this.fireLife) {
         explosion.mount.removeFromParent();
-        explosion.model.scene.dispose();
+        explosion.mount.visible = false;
+        explosion.model.scene.reset(0);
+        explosion.actor.spare.push(explosion.model);
         this.explosions.splice(index, 1);
         continue;
       }

@@ -177,6 +177,11 @@ export class FlyingPetModel {
     this.frame = { animation, camera, width, height, now };
   }
 
+  /** All decoded expression face textures so race warmup can initTexture them before GO. */
+  warmTextures(): unknown[] {
+    return [...this.faces.values()];
+  }
+
   collect(): void {
     if (this.disposed || !this.frame) return;
     const { animation, camera, width, height, now } = this.frame;

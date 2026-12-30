@@ -39,7 +39,7 @@ class Bf0 {
   root;
   scene = new D1();
   camera = new Z9(62, 1, 0.1, 700);
-  renderer = new I4({ powerPreference: "high-performance" });
+  renderer = new I4({ powerPreference: "high-performance", stencil: false });
   importer = new Tr();
   hud;
   canvasDiagnostics;

@@ -72,6 +72,9 @@ test("default race scheduling unlocks solo and multiplayer, retaining RAF for ot
   target.host!.shell.started = false;
   assert.equal(isPresentationUnlocked(target), false);
   target.host!.shell.started = true;
+  target.host!.session.selection = { aiRace: {} };
+  assert.equal(isPresentationUnlocked(target), false);
+  target.host!.session.selection = undefined;
   target.stages!.currentName = "TimeAttackReadyStage";
   assert.equal(isPresentationUnlocked(target), false);
   target.stages!.currentName = "MultiplayerDrivingStage";

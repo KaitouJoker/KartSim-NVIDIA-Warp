@@ -138,7 +138,15 @@ function updateQuadGeometry(geometry: BufferGeometry, command: OverlayCommand): 
       uvRect?.left ?? 0, uvRect?.top ?? 0, uvRect?.right ?? 1, uvRect?.bottom ?? 1);
   }
   geometry.setDrawRange(0, count * 6);
+  if (position instanceof BufferAttribute) {
+    position.clearUpdateRanges();
+    position.addUpdateRange(0, count * 4 * 3);
+  }
   position.needsUpdate = true;
+  if (uv instanceof BufferAttribute) {
+    uv.clearUpdateRanges();
+    uv.addUpdateRange(0, count * 4 * 2);
+  }
   uv.needsUpdate = true;
 }
 
@@ -191,6 +199,39 @@ export class DerivedOverlayRenderer {
   }
 
   enableUiSmoothing(): void { this.smoothTextures = true; }
+
+  /** Pre-materialize overlay texture/material entries, upload textures, and compile shaders. */
+  warm(renderer: WebGLRenderer, images?: Iterable<OverlayImage>, width = 1, height = 1): void {
+    if (images) {
+      for (const image of images) this.material(image, width, height);
+    }
+    for (const command of this.commands) {
+      if (command.texture) this.material(command.texture, width, height);
+    }
+    if (typeof renderer.initTexture === "function") {
+      for (const texture of this.textures.values()) renderer.initTexture(texture);
+    }
+    if (typeof renderer.compile === "function") {
+      const previousMaterial = this.overlayMesh.material;
+      try {
+        this.overlayMesh.material = this.solidMaterial;
+        renderer.compile(this.overlayScene, this.overlayCamera);
+        const compiledDefines = new Set<string>();
+        for (const material of this.materials.values()) {
+          const key = material.defines?.HUD_ALPHA_WEIGHTED ? "weighted" : "plain";
+          if (compiledDefines.has(key)) continue;
+          compiledDefines.add(key);
+          this.overlayMesh.material = material;
+          renderer.compile(this.overlayScene, this.overlayCamera);
+        }
+        for (const runtime of this.playRuntimes.values()) {
+          renderer.compile(runtime.scene.object, this.playCamera);
+        }
+      } finally {
+        this.overlayMesh.material = previousMaterial;
+      }
+    }
+  }
 
   update(commands: OverlayCommand[], time: number): void {
     this.commands = commands;

@@ -571,30 +571,23 @@ function currentRaceMs(host: any, effectiveNowMs: number): number {
 
 // Precomputed 257-entry diverging color LUT (index 128 = exact neutral 0)
 const DIVERGING_LUT_MAX = 256;
-const DIVERGING_LUT: string[] = (() => {
-  const lut = new Array<string>(DIVERGING_LUT_MAX + 1);
+const DIVERGING_LUT_RGB = new Uint8Array((DIVERGING_LUT_MAX + 1) * 3);
+(() => {
   for (let i = 0; i <= DIVERGING_LUT_MAX; i += 1) {
     const t = i / 128 - 1;
+    const off = i * 3;
     if (t >= 0) {
-      const r = Math.round(14 + (255 - 14) * t);
-      const g = Math.round(21 + (176 - 21) * t);
-      const b = Math.round(32 + (32 - 32) * t);
-      lut[i] = `rgb(${r},${g},${b})`;
+      DIVERGING_LUT_RGB[off] = Math.round(14 + (255 - 14) * t);
+      DIVERGING_LUT_RGB[off + 1] = Math.round(21 + (176 - 21) * t);
+      DIVERGING_LUT_RGB[off + 2] = Math.round(32 + (32 - 32) * t);
     } else {
       const u = -t;
-      const r = Math.round(14 + (47 - 14) * u);
-      const g = Math.round(21 + (136 - 21) * u);
-      const b = Math.round(32 + (255 - 32) * u);
-      lut[i] = `rgb(${r},${g},${b})`;
+      DIVERGING_LUT_RGB[off] = Math.round(14 + (47 - 14) * u);
+      DIVERGING_LUT_RGB[off + 1] = Math.round(21 + (136 - 21) * u);
+      DIVERGING_LUT_RGB[off + 2] = Math.round(32 + (255 - 32) * u);
     }
   }
-  return lut;
 })();
-
-function divergingColor(v: number, clampAbs = 2.5): string {
-  const idx = Math.max(0, Math.min(DIVERGING_LUT_MAX, Math.round((v / clampAbs + 1) * 128)));
-  return DIVERGING_LUT[idx]!;
-}
 
 function ensureStyle(): void {
   if (typeof document === "undefined" || document.getElementById(STYLE_ID)) return;
@@ -725,8 +718,15 @@ class AINetworkHudController {
   private flowCssW = 0;
   private weightCssW = 0;
 
-  // Cached static layers / gradients & reusable scratch array
+  // Cached static layers / gradients, 2D contexts & reusable scratch buffers
+  private readonly ctxCache = new WeakMap<HTMLCanvasElement, CanvasRenderingContext2D>();
   private flowBgCanvas: HTMLCanvasElement | null = null;
+  private flowBgCtx: CanvasRenderingContext2D | null = null;
+  private heatCanvas: HTMLCanvasElement | null = null;
+  private heatCtx: CanvasRenderingContext2D | null = null;
+  private heatImageData: ImageData | null = null;
+  private heatCols = 0;
+  private heatRows = 0;
   private flowBgW = -1;
   private flowBgH = -1;
   private flowBgDpr = -1;
@@ -1173,8 +1173,12 @@ class AINetworkHudController {
     const h = Math.round(cssH * effDpr);
     if (canvas.width !== w) canvas.width = w;
     if (canvas.height !== h) canvas.height = h;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return [null, cssW, cssH];
+    let ctx = this.ctxCache.get(canvas) ?? null;
+    if (!ctx) {
+      ctx = canvas.getContext("2d");
+      if (!ctx) return [null, cssW, cssH];
+      this.ctxCache.set(canvas, ctx);
+    }
     ctx.setTransform(effDpr, 0, 0, effDpr, 0, 0);
     ctx.textAlign = "left";
     ctx.textBaseline = "alphabetic";
@@ -1457,8 +1461,12 @@ class AINetworkHudController {
     const bgCanvas = this.flowBgCanvas ?? document.createElement("canvas");
     bgCanvas.width = Math.round(w * effDpr);
     bgCanvas.height = Math.round(h * effDpr);
-    const bctx = bgCanvas.getContext("2d");
-    if (!bctx) return null;
+    let bctx = this.flowBgCtx;
+    if (!bctx || bgCanvas !== this.flowBgCanvas) {
+      bctx = bgCanvas.getContext("2d");
+      if (!bctx) return null;
+      this.flowBgCtx = bctx;
+    }
 
     const krFont = "'Pretendard', 'Malgun Gothic', system-ui, sans-serif";
     const snapLine = (v: number) => Math.round(v) + 0.5;
@@ -1816,30 +1824,60 @@ class AINetworkHudController {
         ctx.font = `bold 7.5px ${krFont}`;
         ctx.fillText(bi === 0 ? `은닉 B${bi}` : `B${bi}`, Math.round(bx + blkW * 0.5), by - 3.5);
 
-        // 2D 히트맵 스트립 (pixel-snapped, smoothing disabled)
+        // 2D 히트맵 스트립 (reusable offscreen ImageData blit, smoothing disabled)
         const rows = 4;
         const cols = Math.max(8, Math.floor(blkW / 3));
-        const cellW = blkW / cols;
-        const cellH = heatH / rows;
         const totalCells = rows * cols;
         const d = blk.out;
         const chunk = d.length / totalCells;
 
-        ctx.imageSmoothingEnabled = false;
-        for (let rr = 0; rr < rows; rr += 1) {
-          const y0 = snap(by + rr * cellH);
-          const y1 = snap(by + (rr + 1) * cellH);
-          for (let cc = 0; cc < cols; cc += 1) {
-            const x0 = snap(bx + cc * cellW);
-            const x1 = snap(bx + (cc + 1) * cellW);
-            const idx = rr * cols + cc;
-            const s0 = Math.floor(idx * chunk);
-            const s1 = Math.max(s0 + 1, Math.floor((idx + 1) * chunk));
-            let sum = 0;
-            for (let k = s0; k < s1 && k < d.length; k += 1) sum += d[k]!;
-            ctx.fillStyle = divergingColor(sum / (s1 - s0), 2.5);
-            ctx.fillRect(x0, y0, Math.max(1 / effDpr, x1 - x0), Math.max(1 / effDpr, y1 - y0));
+        if (!this.heatCanvas) {
+          this.heatCanvas = document.createElement("canvas");
+          this.heatCtx = this.heatCanvas.getContext("2d");
+        }
+        const heatCanvas = this.heatCanvas;
+        const heatCtx = this.heatCtx;
+        if (heatCanvas && heatCtx) {
+          if (this.heatCols !== cols || this.heatRows !== rows || !this.heatImageData) {
+            this.heatCols = cols;
+            this.heatRows = rows;
+            heatCanvas.width = cols;
+            heatCanvas.height = rows;
+            this.heatImageData = heatCtx.createImageData(cols, rows);
           }
+          const pixels = this.heatImageData.data;
+          const invClamp = 1 / 2.5;
+          for (let rr = 0; rr < rows; rr += 1) {
+            const rowBase = rr * cols;
+            for (let cc = 0; cc < cols; cc += 1) {
+              const idx = rowBase + cc;
+              const s0 = Math.floor(idx * chunk);
+              const s1 = Math.max(s0 + 1, Math.floor((idx + 1) * chunk));
+              let sum = 0;
+              for (let k = s0; k < s1 && k < d.length; k += 1) sum += d[k]!;
+              const val = sum / (s1 - s0);
+              const lutIdx = Math.max(0, Math.min(DIVERGING_LUT_MAX, Math.round((val * invClamp + 1) * 128)));
+              const p = idx * 4;
+              const lutOff = lutIdx * 3;
+              pixels[p] = DIVERGING_LUT_RGB[lutOff]!;
+              pixels[p + 1] = DIVERGING_LUT_RGB[lutOff + 1]!;
+              pixels[p + 2] = DIVERGING_LUT_RGB[lutOff + 2]!;
+              pixels[p + 3] = 255;
+            }
+          }
+          heatCtx.putImageData(this.heatImageData, 0, 0);
+          ctx.imageSmoothingEnabled = false;
+          const hx0 = snap(bx);
+          const hy0 = snap(by);
+          const hx1 = snap(bx + blkW);
+          const hy1 = snap(by + heatH);
+          ctx.drawImage(
+            heatCanvas,
+            hx0,
+            hy0,
+            Math.max(1 / effDpr, hx1 - hx0),
+            Math.max(1 / effDpr, hy1 - hy0),
+          );
         }
         ctx.strokeStyle = "rgba(255,255,255,.22)";
         ctx.lineWidth = 1;
@@ -1995,6 +2033,12 @@ class AINetworkHudController {
     this.resizeObserver?.disconnect();
     this.resizeObserver = null;
     this.flowBgCanvas = null;
+    this.flowBgCtx = null;
+    this.heatCanvas = null;
+    this.heatCtx = null;
+    this.heatImageData = null;
+    this.heatCols = 0;
+    this.heatRows = 0;
     this.actionMeterGrads = [];
     this.actionPanel.dispose();
     this.flowPanel.dispose();

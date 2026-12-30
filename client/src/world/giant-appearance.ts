@@ -23,15 +23,76 @@ interface MaterialClone {
   restore: () => void;
 }
 
+interface CachedVariant {
+  source: any;
+  clone: any;
+  synchronize: () => void;
+}
+
 /** Applies giant kart outline color and temporary translucent materials. */
 export class GiantAppearance {
   readonly clones: MaterialClone[] = [];
+  readonly variants = new Map<MaterialBinding, CachedVariant>();
   transparent = false;
   purple = false;
 
   constructor(readonly local: boolean, readonly kart: MaterialBinding[],
     readonly character: MaterialBinding[],
-    readonly dependencies: GiantAppearanceDependencies) {}
+    readonly dependencies: GiantAppearanceDependencies) {
+    if (this.local) this.prepareMaterials(true);
+  }
+
+  /** Pre-create and cache translucent material variants so state transitions never clone/dispose. */
+  prepareMaterials(skipInvalid = false): void {
+    for (const binding of [...this.kart, ...this.character]) {
+      const source = binding.mesh?.material;
+      if (Array.isArray(source) || !this.dependencies.isMaterial(source)) {
+        if (skipInvalid) continue;
+        throw new Error("巨人模型缺少已闭合的单材质 root consumer。");
+      }
+      if (!this.dependencies.hasNormalUvOffset(source) && !binding.inheritsRootAlpha)
+        continue;
+      const existing = this.variants.get(binding);
+      if (existing && existing.source === source) continue;
+      if (existing) {
+        existing.clone.dispose();
+        this.variants.delete(binding);
+      }
+      this.variants.set(binding, this.createVariant(binding, source));
+    }
+  }
+
+  /** Cached translucent material clones for pre-race warmup. */
+  warmTargets(): any[] {
+    return [...this.variants.values()].map(variant => variant.clone);
+  }
+
+  private createVariant(binding: MaterialBinding, source: any): CachedVariant {
+    const clone = source.clone();
+    const synchronize = () => {
+      for (const [name, uniform] of Object.entries(source.uniforms) as [string, any][]) {
+        const value = uniform.value;
+        const target = clone.uniforms[name];
+        if (!target) continue;
+        if (value?.isTexture) target.value = value;
+        else if (target.value?.copy && value?.clone) target.value.copy(value);
+        else target.value = value;
+      }
+      if (this.dependencies.hasNormalUvOffset(clone))
+        clone.uniforms.normalUvOffset.value.y = this.dependencies.normalUvY;
+      if (binding.inheritsRootAlpha) {
+        clone.uniforms.alphaTestEnabled.value = 1;
+        clone.uniforms.alphaFunction.value = 5;
+        clone.uniforms.alphaReference.value = 0;
+        clone.transparent = true;
+        clone.blending = this.dependencies.blending;
+        clone.blendSrc = this.dependencies.sourceAlpha;
+        clone.blendDst = this.dependencies.oneMinusSourceAlpha;
+        clone.blendEquation = this.dependencies.addEquation;
+      }
+    };
+    return { source, clone, synchronize };
+  }
 
   update(state: number, effect: number): void {
     if (state === 0) this.purple = false;
@@ -52,38 +113,14 @@ export class GiantAppearance {
     this.transparent = translucent;
     if (!translucent) return;
     try {
+      this.prepareMaterials(false);
       for (const binding of [...this.kart, ...this.character]) {
-        const source = binding.mesh.material;
-        if (Array.isArray(source) || !this.dependencies.isMaterial(source))
-          throw new Error("巨人模型缺少已闭合的单材质 root consumer。");
-        if (!this.dependencies.hasNormalUvOffset(source) && !binding.inheritsRootAlpha)
-          continue;
-        const clone = source.clone();
+        const variant = this.variants.get(binding);
+        if (!variant) continue;
+        const { source, clone, synchronize } = variant;
         const callback = binding.mesh.onBeforeRender;
         const restore = binding.inheritsRootAlpha
           ? this.dependencies.restoreRootConsumer(binding.mesh) : () => {};
-        const synchronize = () => {
-          for (const [name, uniform] of Object.entries(source.uniforms) as [string, any][]) {
-            const value = uniform.value;
-            const target = clone.uniforms[name];
-            if (!target) continue;
-            if (value?.isTexture) target.value = value;
-            else if (target.value?.copy && value?.clone) target.value.copy(value);
-            else target.value = value;
-          }
-          if (this.dependencies.hasNormalUvOffset(clone))
-            clone.uniforms.normalUvOffset.value.y = this.dependencies.normalUvY;
-          if (binding.inheritsRootAlpha) {
-            clone.uniforms.alphaTestEnabled.value = 1;
-            clone.uniforms.alphaFunction.value = 5;
-            clone.uniforms.alphaReference.value = 0;
-            clone.transparent = true;
-            clone.blending = this.dependencies.blending;
-            clone.blendSrc = this.dependencies.sourceAlpha;
-            clone.blendDst = this.dependencies.oneMinusSourceAlpha;
-            clone.blendEquation = this.dependencies.addEquation;
-          }
-        };
         this.clones.push({ binding, source, clone, callback, restore });
         binding.mesh.material = clone;
         binding.mesh.onBeforeRender = function (this: unknown, ...args: any[]) {
@@ -103,12 +140,13 @@ export class GiantAppearance {
       entry.binding.mesh.material = entry.source;
       entry.binding.mesh.onBeforeRender = entry.callback;
       entry.restore();
-      entry.clone.dispose();
     }
   }
 
   dispose(): void {
     this.restoreMaterials();
+    for (const variant of this.variants.values()) variant.clone.dispose();
+    this.variants.clear();
     this.transparent = false;
     this.purple = false;
     for (const { mesh } of [...this.kart, ...this.character])

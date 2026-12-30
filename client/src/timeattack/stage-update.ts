@@ -9,10 +9,13 @@ import { sampleWrongWay, wrongWayOf } from "../ui/wrong-way-warning";
 import { autopilotOf } from "../ui/autopilot-prank";
 import { formulaOf } from "../formula/formula-runtime";
 import { aiRaceOf } from "./ai-race";
-import { disposeAITelemetryHud, updateAITelemetryHud } from "./ai-telemetry-hud";
-import { disposeAILidarHud, updateAILidarHud } from "./ai-lidar-hud";
-import { disposeAICriticHud, updateAICriticHud } from "./ai-critic-hud";
-import { disposeAINetworkHud, updateAINetworkHud } from "./ai-network-hud";
+import { disposeAITelemetryHud } from "./ai-telemetry-hud";
+import { disposeAILidarHud } from "./ai-lidar-hud";
+import { disposeAICriticHud } from "./ai-critic-hud";
+import { disposeAINetworkHud } from "./ai-network-hud";
+
+const EMPTY_GHOST_POSES: any[] = [];
+const ghostSpeedsByStage = new WeakMap<TimeAttackUpdateStage, number[]>();
 
 // Presentation owners still come from the generated client. Their renderer,
 // physics and asset types will be narrowed as those systems are migrated.
@@ -45,6 +48,7 @@ export interface TimeAttackUpdateStage {
   released: boolean;
   ghostPoseBuffer: any[];
   ghostPoses: any[];
+  lastAICameraState?: unknown;
   ghostRouteProgress: {
     update(ghost: any, playback: any, timeMs: number, position: any): void;
     distance(ghost: any): number;
@@ -107,13 +111,14 @@ export function updateTimeAttackStage(
   } else {
     host.presentationClockMs += ai ? aiFrameMs : host.frameTimeSeconds * 1000;
     host.getTrack().updateMovingRoads(effectiveNowMs);
-    host.workProfiler?.mark("moving-roads", dependencies.nowMs());
+    mark?.("moving-roads");
     if (!ai) host.nitroSeamless.update(host.getPhysics(), effectiveNowMs);
     stage.updateDriving(rawNowMs);
     if (host.resourceVersion === "p3553") host.clientFramerate.sample(effectiveNowMs);
-    host.workProfiler?.mark("driving", dependencies.nowMs());
+    mark?.("driving");
     if (!host.shell.started) {
       if (ai) {
+        stage.lastAICameraState = undefined;
         disposeAITelemetryHud(ai);
         disposeAILidarHud(ai);
         disposeAICriticHud();
@@ -138,7 +143,7 @@ export function updateTimeAttackStage(
     host.autoForward.isActive(host.drivingInput.snapshot()),
   );
   host.lightFactor.update();
-  host.workProfiler?.mark("light", dependencies.nowMs());
+  mark?.("light");
   // 创世 9 自动版: from GO the kart stays at the start and its rider drives on.
   const autopilot = autopilotOf(host.session);
   if (autopilot?.seat) {
@@ -157,7 +162,7 @@ export function updateTimeAttackStage(
   if (animationState !== undefined) host.getPhysics().setAnimationSlot(animationState);
   mark?.("kt-player-anim");
 
-  let ghostPoses: any[] = [];
+  let ghostPoses: any[] = EMPTY_GHOST_POSES;
   // OB 观看: the local kart stays hidden and the ghost runs off the replay clock.
   const observe = observeOf(host.session);
   if (observe) host.kartView.root.visible = false;
@@ -169,8 +174,13 @@ export function updateTimeAttackStage(
       observe.naturalMs = ghostTimeMs;
       ghostTimeMs = observe.clock.advance(ghostTimeMs);
     }
-    const speeds: number[] = [];
     const ghosts = host.session.ghosts;
+    let speeds = ghostSpeedsByStage.get(stage);
+    if (!speeds) {
+      speeds = [];
+      ghostSpeedsByStage.set(stage, speeds);
+    }
+    speeds.length = ghosts.length;
     if (stage.ghostPoseBuffer.length !== ghosts.length) {
       stage.ghostPoseBuffer = ghosts.map(() => dependencies.newGhostPoseBuffer());
     }
@@ -203,13 +213,16 @@ export function updateTimeAttackStage(
   mark?.("kt-ghost");
 
   const cameraState = host.getPhysics().driveCameraRuntime();
+  if (ai) stage.lastAICameraState = cameraState;
   host.session.balloonDecoration?.scene.update(effectiveNowMs, host.camera,
     dependencies.worldAxis, dependencies.depthAxis);
-  host.session.characterDecorations.forEach(({ kind, render }) => {
+  const decorations = host.session.characterDecorations;
+  for (let i = 0; i < decorations.length; i += 1) {
+    const { kind, render } = decorations[i]!;
     if (kind === "headBand") render.setOwnerState?.(cameraState.stateCode, effectiveNowMs);
     render.scene.update(effectiveNowMs, host.camera,
       dependencies.worldAxis, dependencies.depthAxis);
-  });
+  }
   stage.ghostPoses = ghostPoses;
   mark?.("kt-decor");
   dependencies.setVisualScaleMode(cameraState.visualScaleMode);
@@ -219,7 +232,7 @@ export function updateTimeAttackStage(
   host.session.vehicleRender?.update(host.camera,
     dependencies.worldAxis, dependencies.depthAxis);
   mark?.("kt-player-render");
-  host.workProfiler?.mark("kart", dependencies.nowMs());
+  mark?.("kart");
 
   const effectRequests = host.getPhysics().consumeTrackEventEffectRequests();
   if (effectRequests.length > 0 && !host.session.trackEventEffects) {
@@ -233,7 +246,7 @@ export function updateTimeAttackStage(
   }
   host.session.trackEventEffects?.update(effectiveNowMs, host.camera,
     dependencies.worldAxis, dependencies.depthAxis);
-  host.workProfiler?.mark("track-events", dependencies.nowMs());
+  mark?.("track-events");
 
   let linkedMotion: unknown;
   if (!host.paused) {
@@ -291,31 +304,34 @@ export function updateTimeAttackStage(
 
   const finishMotion = host.session.pendingCharacterFinishMotion;
   if (!host.paused) host.session.pendingCharacterFinishMotion = 0;
-  const characterMotion = () => ({
-    forwardSpeed: host.getPhysics().state.forwardSpeed,
-    rawSteer: host.drivingInput.snapshot().rawSteer,
-    tireTransient: cameraState.tireTransient,
-    boosterState: cameraState.stateCode,
-    instantAccelerationActive: cameraState.action8,
-    motorcycle: cameraState.motorcycleType,
-    landingTrigger: cameraState.landingMotionTrigger,
-    collisionHit: cameraState.collisionMotionHit,
-    collisionStrength: cameraState.collisionMotionStrength,
-    visualScaleMode: cameraState.visualScaleMode,
-    finishMotion,
-  });
-  host.session.characterRender?.update(host.session.lifecycle.effectiveTime(rawNowMs),
+  const effectiveTimeNow = host.session.lifecycle.effectiveTime(rawNowMs);
+  const characterMotion = !host.paused && (host.session.characterRender || host.session.linkedCharacterRender)
+    ? {
+        forwardSpeed: host.getPhysics().state.forwardSpeed,
+        rawSteer: host.drivingInput.snapshot().rawSteer,
+        tireTransient: cameraState.tireTransient,
+        boosterState: cameraState.stateCode,
+        instantAccelerationActive: cameraState.action8,
+        motorcycle: cameraState.motorcycleType,
+        landingTrigger: cameraState.landingMotionTrigger,
+        collisionHit: cameraState.collisionMotionHit,
+        collisionStrength: cameraState.collisionMotionStrength,
+        visualScaleMode: cameraState.visualScaleMode,
+        finishMotion,
+      }
+    : undefined;
+  host.session.characterRender?.update(effectiveTimeNow,
     host.camera, dependencies.worldAxis, dependencies.depthAxis,
-    host.paused ? undefined : characterMotion());
+    characterMotion);
   host.session.flyingPet?.update(effectiveNowMs, host.camera,
     dependencies.worldAxis, dependencies.depthAxis,
     host.gameOptions.inGameFlyingPetVisible);
   host.session.linkedCharacterRender?.update(
-    host.session.lifecycle.effectiveTime(rawNowMs),
+    effectiveTimeNow,
     host.camera, dependencies.worldAxis, dependencies.depthAxis,
-    host.paused ? undefined : { ...characterMotion(), linkedPresentationMotion: linkedMotion },
+    characterMotion ? { ...characterMotion, linkedPresentationMotion: linkedMotion } : undefined,
   );
-  host.workProfiler?.mark("character", dependencies.nowMs());
+  mark?.("character");
 
   // 驾照考试 item steps: the magnet item's field (item presenter) replaces the kart's own magnet state look.
   const licenseItems = licenseItemsOf(host.session);
@@ -333,7 +349,7 @@ export function updateTimeAttackStage(
     host.camera, host.session.vehicleRender !== undefined);
   host.session.lampFlares?.update(host.session.lifecycle.effectiveTime(rawNowMs),
     host.camera, host.session.vehicleRender !== undefined);
-  host.workProfiler?.mark("kart-effects", dependencies.nowMs());
+  mark?.("kart-effects");
 
   if (!host.paused) {
     host.audio.kartAudio?.update(host.session.lifecycle.effectiveTime(rawNowMs),
@@ -361,7 +377,7 @@ export function updateTimeAttackStage(
       host.frameTimeSeconds,
     );
   }
-  host.workProfiler?.mark("kart-audio", dependencies.nowMs());
+  mark?.("kart-audio");
   host.getTrack().updateRender(host.session.lifecycle.effectiveTime(rawNowMs),
     host.camera, dependencies.worldAxis, dependencies.depthAxis);
   // 驾照考试 item steps: the boxes, targets and item effects follow the track scene.
@@ -372,22 +388,16 @@ export function updateTimeAttackStage(
     Number(dependencies.worldAxis), Number(dependencies.depthAxis), host.getPhysics().body);
   host.updateDevToolsTrackObjects(host.session.lifecycle.effectiveTime(rawNowMs),
     dependencies.worldAxis, dependencies.depthAxis);
-  host.workProfiler?.mark("track-render", dependencies.nowMs());
+  mark?.("track-render");
   host.session.trackEventAudio?.update(effectiveNowMs, host.getPhysics().body.position);
   host.session.trackDummyAudio?.update(host.camera);
   host.session.rain?.update(host.presentationClockMs, host.camera,
     dependencies.worldAxis, dependencies.depthAxis);
   host.session.snow?.update(host.presentationClockMs, host.camera,
     dependencies.worldAxis, dependencies.depthAxis);
-  host.workProfiler?.mark("weather", dependencies.nowMs());
+  mark?.("weather");
   host.updateHud();
-  if (ai) {
-    updateAITelemetryHud(ai, host, cameraState, effectiveNowMs);
-    updateAILidarHud(ai, host, cameraState, effectiveNowMs);
-    updateAICriticHud(ai, host, cameraState, effectiveNowMs);
-    updateAINetworkHud(ai, host, cameraState, effectiveNowMs);
-  }
-  host.workProfiler?.mark("hud", dependencies.nowMs());
+  mark?.("hud");
 }
 
 /**

@@ -5,11 +5,15 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 import {
-  BoxGeometry, Fog, Group, Mesh, MeshBasicMaterial, PerspectiveCamera,
-  Scene, ShaderMaterial, Sprite, SpriteMaterial, Texture, Vector4,
-  type WebGLRenderer,
+  BoxGeometry, BufferAttribute, BufferGeometry, Fog, Group, InstancedMesh,
+  Line, LineBasicMaterial, Mesh, MeshBasicMaterial, MeshStandardMaterial,
+  PerspectiveCamera, Points, PointsMaterial, Scene, ShaderMaterial, Skeleton,
+  SkinnedMesh, Bone, Sprite, SpriteMaterial, Texture, Uint16BufferAttribute,
+  Vector4, type WebGLRenderer,
 } from "three";
-import { warmRendererResources } from "./renderer-warmup";
+import {
+  warmRendererResources, warmRendererResourcesAsync, warmRendererTextures,
+} from "./renderer-warmup";
 
 const require = createRequire(import.meta.url);
 const { parse } = require("@babel/parser") as typeof import("@babel/parser");
@@ -117,4 +121,71 @@ test("单像素预热出错仍恢复渲染状态", async () => {
     environment, true), { message: "render failure" });
   assert.deepEqual(actual.calls, expected.calls);
   assert.equal(actual.state(), expected.state());
+});
+
+test("warmup collects all *Map keys, Texture[] uniforms, Points/Line/Skinned/Instanced, and compileAsync", async () => {
+  const normalMap = new Texture(); normalMap.name = "normal";
+  const roughnessMap = new Texture(); roughnessMap.name = "roughness";
+  const arrayTex0 = new Texture(); arrayTex0.name = "arr0";
+  const arrayTex1 = new Texture(); arrayTex1.name = "arr1";
+  const pointsTex = new Texture(); pointsTex.name = "points";
+  const lineTex = new Texture(); lineTex.name = "line";
+  const extraTex = new Texture(); extraTex.name = "extra";
+
+  const root = new Group();
+  const stdMesh = new Mesh(new BoxGeometry(1, 1, 1), new MeshStandardMaterial({
+    normalMap, roughnessMap,
+  }));
+  const arrMesh = new Mesh(new BoxGeometry(1, 1, 1), new ShaderMaterial({
+    uniforms: { maps: { value: [arrayTex0, arrayTex1] } },
+  }));
+  const lineGeo = new BufferGeometry();
+  lineGeo.setAttribute("position", new BufferAttribute(new Float32Array([0, 0, 0, 1, 1, 1]), 3));
+  const line = new Line(lineGeo, new ShaderMaterial({
+    uniforms: { map: { value: lineTex } },
+  }));
+  const pointsGeo = new BufferGeometry();
+  pointsGeo.setAttribute("position", new BufferAttribute(new Float32Array([0, 0, 0]), 3));
+  const points = new Points(pointsGeo, new PointsMaterial({ map: pointsTex }));
+  const inst = new InstancedMesh(new BoxGeometry(1, 1, 1), new MeshBasicMaterial(), 2);
+  const badSkinGeo = new BufferGeometry();
+  badSkinGeo.setAttribute("position", new BufferAttribute(new Float32Array([0, 0, 0]), 3));
+  const badSkin = new SkinnedMesh(badSkinGeo, new MeshBasicMaterial());
+  const goodSkinGeo = new BoxGeometry(1, 1, 1);
+  const count = goodSkinGeo.attributes.position!.count;
+  goodSkinGeo.setAttribute("skinIndex", new Uint16BufferAttribute(new Uint16Array(count * 4), 4));
+  goodSkinGeo.setAttribute("skinWeight", new BufferAttribute(new Float32Array(count * 4).fill(0.25), 4));
+  const goodSkin = new SkinnedMesh(goodSkinGeo, new LineBasicMaterial() as never);
+  goodSkin.bind(new Skeleton([new Bone()]));
+  root.add(stdMesh, arrMesh, line, points, inst, badSkin, goodSkin);
+  root.updateMatrixWorld(true);
+
+  const f = fakeRenderer(false);
+  let asyncCompiled = false;
+  (f.renderer as unknown as { compileAsync: () => Promise<Scene> }).compileAsync = async () => {
+    asyncCompiled = true;
+    return new Scene();
+  };
+  await warmRendererResourcesAsync(f.renderer, root, undefined, true);
+  assert.equal(asyncCompiled, true);
+  const texNames = f.calls.filter((c): c is [string, string] =>
+    Array.isArray(c) && c[0] === "texture").map(c => c[1]);
+  for (const expected of ["normal", "roughness", "arr0", "arr1", "points", "line"]) {
+    assert.ok(texNames.includes(expected), `missing ${expected}`);
+  }
+  const renderCall = f.calls.find(c => Array.isArray(c) && c[0] === "render") as
+    [string, string, unknown, { type: string }[]];
+  const types = renderCall[3].map(entry => entry.type);
+  assert.ok(types.includes("Points"));
+  assert.ok(types.includes("Line"));
+  assert.ok(types.includes("SkinnedMesh"));
+  assert.equal(types.filter(t => t === "SkinnedMesh").length, 1);
+
+  const fFallback = fakeRenderer(false);
+  await warmRendererResourcesAsync(fFallback.renderer, root, undefined, false);
+  assert.ok(fFallback.calls.some(c => Array.isArray(c) && c[0] === "compile"));
+
+  const fExtra = fakeRenderer(false);
+  warmRendererTextures(fExtra.renderer, [extraTex, extraTex, null, "not-a-tex"]);
+  assert.deepEqual(fExtra.calls, [["texture", "extra"]]);
 });

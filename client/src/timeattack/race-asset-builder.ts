@@ -1,4 +1,6 @@
 import { updateSpecInspector } from "./spec-inspector-overlay";
+import { warmRendererResourcesAsync, warmRendererTextures } from "../resources/renderer-warmup";
+import type { OverlayImage } from "../ui/derived-overlay-renderer";
 import { trackDisplayTitle } from "../resources/track-names";
 import { beginRaceLoad } from "../resources/resource-manager";
 import { c5, y9 } from "../generated/formats.js";
@@ -22,6 +24,48 @@ import { racePlaylistReady } from "./race-bgm-loading";
 import { FormulaRuntime } from "../formula/formula-runtime";
 import { aiRaceOf } from "./ai-race";
 import { decodeKartBuild, garageRecord } from "./ai-kart-build";
+
+function isOverlayImage(value: unknown): value is OverlayImage {
+  if (!value || typeof value !== "object") return false;
+  const candidate = value as { pixels?: unknown; width?: unknown; height?: unknown };
+  return candidate.pixels instanceof Uint8Array &&
+    typeof candidate.width === "number" && candidate.width > 0 &&
+    typeof candidate.height === "number" && candidate.height > 0 &&
+    candidate.pixels.length === candidate.width * candidate.height * 4;
+}
+
+function collectOverlayImages(root: unknown, maxDepth = 8): OverlayImage[] {
+  const images = new Set<OverlayImage>();
+  const visited = new WeakSet<object>();
+  const visit = (value: unknown, depth: number): void => {
+    if (!value || typeof value !== "object" || depth > maxDepth) return;
+    if (visited.has(value)) return;
+    visited.add(value);
+    if (isOverlayImage(value)) {
+      images.add(value);
+      return;
+    }
+    const record = value as Record<string, unknown>;
+    if (record.isObject3D || record.isTexture || record.isMaterial || record.isBufferGeometry) return;
+    if (value instanceof Map) {
+      for (const entry of value.values()) visit(entry, depth + 1);
+      return;
+    }
+    if (value instanceof Set || Array.isArray(value)) {
+      for (const entry of value) visit(entry, depth + 1);
+      return;
+    }
+    if (ArrayBuffer.isView(value)) return;
+    for (const key of Object.keys(record)) {
+      if (key === "textures" || key === "image" || key === "texture" ||
+          depth < 3) {
+        visit(record[key], depth + 1);
+      }
+    }
+  };
+  visit(root, 0);
+  return [...images];
+}
 
 /** The item presenter's model and sound ops (the multiplayer race's itemPresenterOps). */
 const hazardTrapOps = {
@@ -586,6 +630,50 @@ async function buildLoadedSoloRace(
         }
       }
 
+      const warmObject = async (object: unknown): Promise<void> => {
+        if (!object || !host.renderer) return;
+        await warmRendererResourcesAsync(host.renderer, object as never, host.scene, true);
+      };
+      const bypassedObjects: unknown[] = [
+        vehicle.trails?.object,
+        vehicle.driftEffects?.object,
+        vehicle.zetAirEffect?.object,
+        vehicle.shockWaveEffect?.object,
+        vehicle.exhaustEffect?.object,
+        vehicle.crashEffect?.object,
+        vehicle.simpleShadow?.object,
+        rain?.object,
+        snow?.object,
+        track?.lensFlare?.object,
+        licenseItems?.object,
+        hazardTraps?.object,
+      ];
+      for (const object of bypassedObjects) await warmObject(object);
+      const eventSpareTargets = eventEffects?.warmTargets?.();
+      if (Array.isArray(eventSpareTargets)) {
+        for (const target of eventSpareTargets) await warmObject(target);
+      }
+      vehicle.motionBlur?.warm?.(host.renderer);
+      const petFaceTextures: unknown[] = [];
+      for (const petModel of [flyingPet?.first, flyingPet?.second]) {
+        const textures = petModel?.warmTextures?.();
+        if (Array.isArray(textures)) petFaceTextures.push(...textures);
+      }
+      if (petFaceTextures.length > 0 && host.renderer) {
+        warmRendererTextures(host.renderer, petFaceTextures);
+      }
+      vehicle.tachometerRenderer?.warm?.(host.renderer);
+      const warmOverlayOwner = (owner: any): void => {
+        const target = owner instanceof StoryAction2D ? owner.release : owner;
+        const renderer = target?.renderer;
+        if (!renderer?.warm || !host.renderer) return;
+        const images = collectOverlayImages(target?.definition);
+        renderer.warm(host.renderer, images);
+      };
+      warmOverlayOwner(gameplayUi);
+      warmOverlayOwner(action2D);
+      warmOverlayOwner(result);
+
       for (const source of ghostSources) {
         const assets = await builder.loadGhostKartAssets(source,
           map.environment, map.stageBinding, ops.speed(raceOptions),
@@ -610,14 +698,16 @@ async function buildLoadedSoloRace(
           map.stageBinding, undefined, ops.ghostEffectNames(source.record),
           boosterVisuals);
         ghostView.setEffects(effects);
-        ghostView.setTrails(await ops.loadGhostTrails(host.getLibrary(),
-          assets.visual, renderScene, "shadow-driving"),
+        const ghostTrails = await ops.loadGhostTrails(host.getLibrary(),
+          assets.visual, renderScene, "shadow-driving");
+        ghostView.setTrails(ghostTrails,
           { kartId: source.equipment.kart, engineGrade: assets.engineGrade });
         const decorations = await builder.loadGhostDecorations(
           ops.ghostItemIds(source.equipment), host.getLibrary(),
           map.environment, map.stageBinding);
         ghostView.setDecorations(decorations.balloon, decorations.accessories);
         ops.prepareScene(host.renderer, ghostView.root, host.scene, true);
+        await warmObject(ghostTrails?.object);
         effects.warmDetachedScenes(host.renderer, host.scene);
       }
       if (!track || !gameplayUi || !action2D || !result || !pause ||

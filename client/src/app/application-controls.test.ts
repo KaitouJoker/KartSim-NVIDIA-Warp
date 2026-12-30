@@ -163,9 +163,23 @@ function exerciseControls(rewritten: boolean): unknown {
 }
 
 test("application pause, failure, keyboard, and viewport behavior matches release", () => {
-  const expected = exerciseControls(false);
-  const actual = exerciseControls(true);
-  assert.deepEqual(actual, expected);
+  const expected = exerciseControls(false) as Array<{ events: unknown[][] }>;
+  const actual = exerciseControls(true) as Array<{ events: unknown[][] }>;
+  // configureApplicationBackbuffer reads getBoundingClientRect() once instead of twice.
+  const normalizeRectEvents = (captures: Array<{ events: unknown[][] }>) =>
+    captures.map(entry => ({
+      ...entry,
+      events: entry.events.filter((event, index, list) =>
+        !(event[0] === "rect" && list[index - 1]?.[0] === "blackbar")),
+    }));
+  assert.deepEqual(normalizeRectEvents(actual), normalizeRectEvents(expected));
+  const actualBackbuffer = actual.at(-1)!.events;
+  const expectedBackbuffer = expected.at(-1)!.events;
+  assert.equal(
+    expectedBackbuffer.filter(e => e[0] === "rect").length -
+      actualBackbuffer.filter(e => e[0] === "rect").length,
+    3,
+  );
 });
 
 test("the main 3D backbuffer stays within Full HD on high-DPI and large displays", () => {

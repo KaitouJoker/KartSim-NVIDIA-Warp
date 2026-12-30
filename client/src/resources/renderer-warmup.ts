@@ -1,48 +1,117 @@
-import { Mesh, PerspectiveCamera, Scene, Sprite, Texture, Vector4,
-  type Object3D, type WebGLRenderer } from "three";
+import { InstancedMesh, Line, Mesh, PerspectiveCamera, Points, Scene, SkinnedMesh,
+  Sprite, Texture, Vector4, type Object3D, type WebGLRenderer } from "three";
 
-/** Compile scene shaders and upload every material texture before racing. */
-export function warmRendererResources(renderer: WebGLRenderer, root: Object3D,
-  environment?: Scene, renderOnePixel = false): void {
-  const camera = new PerspectiveCamera();
-  if (environment) renderer.compile(root, camera, environment);
-  else renderer.compile(root, camera);
+type WarmableDrawable = Object3D & {
+  isMesh?: boolean;
+  isSkinnedMesh?: boolean;
+  isInstancedMesh?: boolean;
+  isSprite?: boolean;
+  isPoints?: boolean;
+  isLine?: boolean;
+  material?: Mesh["material"] | Sprite["material"];
+  geometry?: Mesh["geometry"];
+};
 
+function isTextureLike(value: unknown): value is Texture {
+  return value instanceof Texture ||
+    (typeof value === "object" && value !== null &&
+      (value as { isTexture?: boolean }).isTexture === true);
+}
+
+function collectMaterialTextures(material: unknown, textures: Set<Texture>): void {
+  if (!material || typeof material !== "object") return;
+  const record = material as Record<string, unknown>;
+  for (const key of Object.keys(record)) {
+    if (key === "map" || key === "matcap" || key.endsWith("Map")) {
+      const candidate = record[key];
+      if (isTextureLike(candidate)) textures.add(candidate);
+    }
+  }
+  const uniforms = record.uniforms as Record<string, { value?: unknown } | undefined> | undefined;
+  if (!uniforms || typeof uniforms !== "object") return;
+  for (const uniform of Object.values(uniforms)) {
+    const value = uniform?.value;
+    if (isTextureLike(value)) {
+      textures.add(value);
+    } else if (Array.isArray(value)) {
+      for (const entry of value) {
+        if (isTextureLike(entry)) textures.add(entry);
+      }
+    }
+  }
+}
+
+function collectRootTextures(root: Object3D): Set<Texture> {
   const textures = new Set<Texture>();
   root.traverse(object => {
-    const drawable = object as Object3D & {
-      isMesh?: boolean; isSprite?: boolean;
-      material: Mesh["material"] | Sprite["material"];
-    };
-    if (!drawable.isMesh && !drawable.isSprite) return;
+    const drawable = object as WarmableDrawable;
+    if (!drawable.isMesh && !drawable.isSprite && !drawable.isPoints && !drawable.isLine) return;
+    if (!drawable.material) return;
     const materials = Array.isArray(drawable.material)
       ? drawable.material : [drawable.material];
-    for (const material of materials) {
-      const value = material as typeof material & {
-        uniforms?: Record<string, { value?: unknown }>;
-        map?: unknown;
-      };
-      if (value.map instanceof Texture) textures.add(value.map);
-      if (value.uniforms)
-        for (const uniform of Object.values(value.uniforms))
-          if (uniform?.value instanceof Texture) textures.add(uniform.value);
-    }
+    for (const material of materials) collectMaterialTextures(material, textures);
   });
-  for (const texture of textures) renderer.initTexture(texture);
-  if (!renderOnePixel) return;
+  return textures;
+}
 
+/** Upload explicit extra textures to the GPU before racing. */
+export function warmRendererTextures(renderer: WebGLRenderer,
+  textures: Iterable<unknown>): void {
+  const unique = new Set<Texture>();
+  for (const texture of textures) {
+    if (isTextureLike(texture)) unique.add(texture);
+  }
+  for (const texture of unique) renderer.initTexture(texture);
+}
+
+function buildPreviewDrawable(object: Object3D): Object3D | undefined {
+  const candidate = object as WarmableDrawable;
+  if (candidate.isSkinnedMesh) {
+    const mesh = object as SkinnedMesh;
+    if (!mesh.skeleton || !mesh.geometry?.attributes?.skinIndex ||
+        !mesh.geometry?.attributes?.skinWeight) return undefined;
+    const previewMesh = new SkinnedMesh(mesh.geometry, mesh.material);
+    previewMesh.bind(mesh.skeleton, mesh.bindMatrix);
+    return previewMesh;
+  }
+  if (candidate.isInstancedMesh) {
+    const mesh = object as InstancedMesh;
+    if (!mesh.geometry?.attributes?.position || !mesh.instanceMatrix ||
+        mesh.count <= 0) return undefined;
+    const previewMesh = new InstancedMesh(mesh.geometry, mesh.material, mesh.count);
+    previewMesh.instanceMatrix = mesh.instanceMatrix;
+    return previewMesh;
+  }
+  if (object.type === "Mesh" || candidate.isMesh) {
+    const mesh = object as Mesh;
+    if (!mesh.geometry?.attributes?.position) return undefined;
+    return new Mesh(mesh.geometry, mesh.material);
+  }
+  if (candidate.isSprite) {
+    return new Sprite((object as Sprite).material);
+  }
+  if (candidate.isPoints) {
+    const points = object as Points;
+    if (!points.geometry?.attributes?.position) return undefined;
+    return new Points(points.geometry, points.material);
+  }
+  if (candidate.isLine) {
+    const line = object as Line;
+    if (!line.geometry?.attributes?.position) return undefined;
+    return new Line(line.geometry, line.material);
+  }
+  return undefined;
+}
+
+function renderOnePixelPreview(renderer: WebGLRenderer, root: Object3D,
+  camera: PerspectiveCamera, environment?: Scene): void {
   // A tiny render forces texture and material initialization without showing
   // the assembled scene. Restore the caller's renderer state even on failure.
   const preview = new Scene();
   preview.fog = environment?.fog ?? null;
   root.traverse(object => {
-    let drawable: Mesh | Sprite;
-    if (object.type === "Mesh") {
-      const mesh = object as Mesh;
-      drawable = new Mesh(mesh.geometry, mesh.material);
-    } else if ((object as Sprite).isSprite) {
-      drawable = new Sprite((object as Sprite).material);
-    } else return;
+    const drawable = buildPreviewDrawable(object);
+    if (!drawable) return;
     drawable.matrixAutoUpdate = false;
     drawable.matrix.copy(object.matrixWorld);
     drawable.frustumCulled = false;
@@ -69,4 +138,37 @@ export function warmRendererResources(renderer: WebGLRenderer, root: Object3D,
     renderer.setScissorTest(scissorEnabled);
     preview.clear();
   }
+}
+
+/** Compile scene shaders and upload every material texture before racing. */
+export function warmRendererResources(renderer: WebGLRenderer, root: Object3D,
+  environment?: Scene, renderOnePixel = false): void {
+  const camera = new PerspectiveCamera();
+  if (environment) renderer.compile(root, camera, environment);
+  else renderer.compile(root, camera);
+
+  for (const texture of collectRootTextures(root)) renderer.initTexture(texture);
+  if (!renderOnePixel) return;
+  renderOnePixelPreview(renderer, root, camera, environment);
+}
+
+/** Async shader warmup using compileAsync when supported, falling back to compile. */
+export async function warmRendererResourcesAsync(renderer: WebGLRenderer, root: Object3D,
+  environment?: Scene, renderOnePixel = false): Promise<void> {
+  const camera = new PerspectiveCamera();
+  const compileAsync = (renderer as WebGLRenderer & {
+    compileAsync?: (scene: Object3D, camera: PerspectiveCamera,
+      targetScene?: Scene) => Promise<Object3D>;
+  }).compileAsync;
+  if (typeof compileAsync === "function") {
+    if (environment) await compileAsync.call(renderer, root, camera, environment);
+    else await compileAsync.call(renderer, root, camera);
+  } else {
+    if (environment) renderer.compile(root, camera, environment);
+    else renderer.compile(root, camera);
+  }
+
+  for (const texture of collectRootTextures(root)) renderer.initTexture(texture);
+  if (!renderOnePixel) return;
+  renderOnePixelPreview(renderer, root, camera, environment);
 }

@@ -1,3 +1,5 @@
+import { aiRaceOf } from "../timeattack/ai-race";
+
 export type PresentationCallback = (nowMs: number) => void;
 
 export interface PresentationSchedulerEnvironment {
@@ -157,7 +159,7 @@ export interface PresentationLoopPresenter {
     gameOptions?: { verticalSync?: boolean };
     paused: boolean;
     shell: { started: boolean; halted?: boolean };
-    session: { lifecycle: unknown };
+    session: { lifecycle: unknown; selection?: unknown };
   };
   stages?: { currentName?: string };
   multiplayerStage?: { touchDrivingAvailable: boolean };
@@ -179,7 +181,7 @@ export function isPresentationUnlocked(
     return presenter.multiplayerStage?.touchDrivingAvailable === true;
   }
   return presenter.stages?.currentName === "TimeAttackStage" && host.shell.started &&
-    !isRaceFinished?.(host.session.lifecycle);
+    !aiRaceOf(host.session.selection) && !isRaceFinished?.(host.session.lifecycle);
 }
 
 export function schedulePresentationFrame(

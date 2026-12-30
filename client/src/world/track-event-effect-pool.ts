@@ -123,17 +123,28 @@ export class TrackEventEffectPool {
     }
   }
 
+  /** Spare scene objects available for pre-race shader/texture warmup. */
+  warmTargets(): EventEffectScene["object"][] {
+    const targets: EventEffectScene["object"][] = [];
+    for (const template of this.templates.values()) {
+      for (const scene of template.spare) targets.push(scene.object);
+    }
+    return targets;
+  }
+
   trigger(effect: TrackEventEffect, time: number): void {
     this.throwFailure();
     const template = this.templates.get(assetKey(effect.model));
     if (!template) return;
     const scene = template.spare.pop();
-    if (!scene) throw new Error(`${template.path} event effect clone pool 尚未补回。`);
+    if (!scene) {
+      this.replenish(template);
+      throw new Error(`${template.path} event effect clone pool 尚未补回。`);
+    }
     scene.reset(Math.trunc(time) >>> 0);
     this.mount.add(scene.object);
     this.activeScenes.push({ effect, scene });
     this.playSound(effect);
-    this.replenish(template);
   }
 
   remove(effect: TrackEventEffect): void {
@@ -141,7 +152,13 @@ export class TrackEventEffectPool {
     if (index < 0) return;
     const { scene } = this.activeScenes.splice(index, 1)[0]!;
     scene.object.removeFromParent();
-    scene.dispose();
+    const template = this.templates.get(assetKey(effect.model));
+    if (!this.disposed && template) {
+      scene.reset(0);
+      template.spare.push(scene);
+    } else {
+      scene.dispose();
+    }
   }
 
   update(time: number, camera: unknown, width: number, height: number): void {

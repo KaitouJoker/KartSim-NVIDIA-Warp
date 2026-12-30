@@ -106,7 +106,7 @@ export function advancePresentationFrame(
     }
     presenter.redrawOnly = true;
   } else {
-    presenter.lastUpdateMs = Math.trunc(dependencies.nowMs()) >>> 0;
+    presenter.lastUpdateMs = Math.trunc(now) >>> 0;
   }
   presenter.updateAndRender(now);
 }
@@ -154,7 +154,7 @@ export function renderPresentationFrame(
         (1 - Math.exp(-3 * presentSeconds));
     }
     if (advances) {
-      host.workProfiler?.mark("prep", dependencies.nowMs());
+      if (host.workProfiler) host.workProfiler.mark("prep", dependencies.nowMs());
       presenter.stages.enter();
       const frame = { nowMs, rawMs: nowMs };
       presenter.stages.update(frame);
@@ -170,8 +170,11 @@ export function renderPresentationFrame(
     for (const callback of presenter.nextFrameCallbacks.splice(0)) callback.reject(error);
     host.haltRuntime(error, nowMs);
   } finally {
-    host.workProfiler?.mark("tail", dependencies.nowMs());
-    host.workProfiler?.end(dependencies.nowMs());
+    if (host.workProfiler) {
+      const tailAtMs = dependencies.nowMs();
+      host.workProfiler.mark("tail", tailAtMs);
+      host.workProfiler.end(tailAtMs);
+    }
     if (presents) {
       const render = host.renderer.info.render;
       host.engineRenderStats.calls = render.calls;

@@ -182,3 +182,30 @@ test("smoothed panels clamp at their edges instead of the release's repeat", () 
   assert.equal(texture.wrapT, Three.ClampToEdgeWrapping);
   renderer.dispose();
 });
+
+test("derived overlay update sets updateRanges and warm pre-materializes images", () => {
+  const { deps, runtimes } = setup();
+  const renderer = new DerivedOverlayRenderer(runtimes, 8, deps);
+  const image = { pixels: new Uint8Array([10, 20, 30, 255]), width: 1, height: 1 };
+  const inited: unknown[] = [];
+  let compiled = 0;
+  renderer.warm({
+    initTexture(texture: unknown) { inited.push(texture); },
+    compile() { compiled += 1; },
+  } as unknown as Three.WebGLRenderer, [image], 800, 600);
+  assert.equal(inited.length, 1);
+  assert.ok(compiled >= 2);
+  assert.equal(renderer.materials.size, 1);
+
+  const fake = fakeRenderer();
+  renderer.render2D(fake.renderer, {
+    kind: "panel", node: { name: "speed" }, texture: image,
+    framebufferRect: { left: 0, top: 0, right: 10, bottom: 10 },
+    uv: { left: 0, top: 0, right: 1, bottom: 1 },
+  }, 800, 600);
+  const pos = renderer.overlayGeometry.getAttribute("position") as Three.BufferAttribute;
+  const uv = renderer.overlayGeometry.getAttribute("uv") as Three.BufferAttribute;
+  assert.deepEqual(pos.updateRanges, [{ start: 0, count: 12 }]);
+  assert.deepEqual(uv.updateRanges, [{ start: 0, count: 8 }]);
+  renderer.dispose();
+});

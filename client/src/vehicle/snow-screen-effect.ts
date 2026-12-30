@@ -96,6 +96,10 @@ export class SnowScreenEffect {
   positions = new Float32Array(maximumSnowflakes * 4 * 3);
   colors = new Float32Array(maximumSnowflakes * 4 * 4);
   uvs = new Float32Array(maximumSnowflakes * 4 * 2);
+  private visiblePool: ProjectedSnowflake[] = Array.from({ length: maximumSnowflakes }, () => ({
+    particle: undefined as unknown as Snowflake, projected: new Vector3(), alpha: 0,
+  }));
+  private visible: ProjectedSnowflake[] = [];
   enabled = false;
   previousMs = 0;
   spawnAccumulatorMs = 0;
@@ -194,7 +198,8 @@ export class SnowScreenEffect {
     this.queuedSpawns = 0;
     if (this.enabled) this.spawn(spawnCount, camera);
     const wind = float32(float32((this.random.next() % 50) - 25) * float32(elapsed) * float32(0.001));
-    const visible: ProjectedSnowflake[] = [];
+    const visible = this.visible;
+    visible.length = 0;
     for (const particle of this.particles) {
       if (!particle.active) continue;
       if (particle.lifeMs <= elapsed) {
@@ -208,14 +213,17 @@ export class SnowScreenEffect {
       const driftX = float32(wind * (this.random.next() % 20) * float32(0.05));
       particle.position.z = float32(particle.position.z - driftZ);
       particle.position.x = float32(particle.position.x + driftX);
-      const projected = particle.position.clone().project(camera);
+      const entry = this.visiblePool[visible.length]!;
+      const projected = entry.projected.copy(particle.position).project(camera);
       if (projected.z < -1 || projected.z > 1 || projected.x < -1 || projected.x > 1 || projected.y < -1 || projected.y > 1) {
         particle.lifeMs = 0;
         this.queuedSpawns++;
         continue;
       }
       const remaining = particle.lifeMs >= 1000 ? 1 : particle.lifeMs * 0.001;
-      visible.push({ particle, projected, alpha: float32(remaining * fade) });
+      entry.particle = particle;
+      entry.alpha = float32(remaining * fade);
+      visible.push(entry);
     }
     this.writeQuads(visible, width, height);
   }
@@ -252,28 +260,58 @@ export class SnowScreenEffect {
   }
 
   writeQuads(visible: readonly ProjectedSnowflake[], width: number, height: number): void {
+    if (visible.length === 0) {
+      this.object.geometry.setDrawRange(0, 0);
+      return;
+    }
+    const invWidth = 1 / Math.max(1, width);
+    const invHeight = 1 / Math.max(1, height);
     let vertex = 0;
-    for (const { particle, projected, alpha } of visible) {
+    for (let i = 0; i < visible.length; i++) {
+      const { particle, projected, alpha } = visible[i]!;
       const depth = float32(float32(projected.z + 1) * float32(0.5));
       const size = float32(float32(1.8 - depth) * particle.size) * flakeScale;
-      const halfWidth = size * 2 / Math.max(1, width);
-      const halfHeight = size * stripAspect * 2 / Math.max(1, height);
-      const corners = [
-        [projected.x - halfWidth, projected.y + halfHeight, particle.u0, 0],
-        [projected.x - halfWidth, projected.y - halfHeight, particle.u0, 0.5],
-        [projected.x + halfWidth, projected.y - halfHeight, particle.u1, 0.5],
-        [projected.x + halfWidth, projected.y + halfHeight, particle.u1, 0],
-      ];
-      for (const [x, y, u, v] of corners) {
-        this.positions.set([x!, y!, projected.z], vertex * 3);
-        this.colors.set([1, 1, 1, alpha], vertex * 4);
-        this.uvs.set([u!, v!], vertex * 2);
-        vertex++;
-      }
+      const halfWidth = size * 2 * invWidth;
+      const halfHeight = size * stripAspect * 2 * invHeight;
+      const left = projected.x - halfWidth;
+      const right = projected.x + halfWidth;
+      const top = projected.y + halfHeight;
+      const bottom = projected.y - halfHeight;
+      const z = projected.z;
+      const u0 = particle.u0;
+      const u1 = particle.u1;
+      let p = vertex * 3;
+      let c = vertex * 4;
+      let uv = vertex * 2;
+      this.positions[p] = left; this.positions[p + 1] = top; this.positions[p + 2] = z;
+      this.colors[c] = 1; this.colors[c + 1] = 1; this.colors[c + 2] = 1; this.colors[c + 3] = alpha;
+      this.uvs[uv] = u0; this.uvs[uv + 1] = 0;
+      p += 3; c += 4; uv += 2;
+      this.positions[p] = left; this.positions[p + 1] = bottom; this.positions[p + 2] = z;
+      this.colors[c] = 1; this.colors[c + 1] = 1; this.colors[c + 2] = 1; this.colors[c + 3] = alpha;
+      this.uvs[uv] = u0; this.uvs[uv + 1] = 0.5;
+      p += 3; c += 4; uv += 2;
+      this.positions[p] = right; this.positions[p + 1] = bottom; this.positions[p + 2] = z;
+      this.colors[c] = 1; this.colors[c + 1] = 1; this.colors[c + 2] = 1; this.colors[c + 3] = alpha;
+      this.uvs[uv] = u1; this.uvs[uv + 1] = 0.5;
+      p += 3; c += 4; uv += 2;
+      this.positions[p] = right; this.positions[p + 1] = top; this.positions[p + 2] = z;
+      this.colors[c] = 1; this.colors[c + 1] = 1; this.colors[c + 2] = 1; this.colors[c + 3] = alpha;
+      this.uvs[uv] = u1; this.uvs[uv + 1] = 0;
+      vertex += 4;
     }
-    this.object.geometry.getAttribute("position").needsUpdate = true;
-    this.object.geometry.getAttribute("color").needsUpdate = true;
-    this.object.geometry.getAttribute("uv").needsUpdate = true;
+    const positionAttr = this.object.geometry.getAttribute("position") as BufferAttribute;
+    const colorAttr = this.object.geometry.getAttribute("color") as BufferAttribute;
+    const uvAttr = this.object.geometry.getAttribute("uv") as BufferAttribute;
+    positionAttr.clearUpdateRanges();
+    positionAttr.addUpdateRange(0, vertex * 3);
+    positionAttr.needsUpdate = true;
+    colorAttr.clearUpdateRanges();
+    colorAttr.addUpdateRange(0, vertex * 4);
+    colorAttr.needsUpdate = true;
+    uvAttr.clearUpdateRanges();
+    uvAttr.addUpdateRange(0, vertex * 2);
+    uvAttr.needsUpdate = true;
     this.object.geometry.setDrawRange(0, visible.length * 6);
   }
 }

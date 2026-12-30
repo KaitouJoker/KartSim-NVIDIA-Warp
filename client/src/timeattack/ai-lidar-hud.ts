@@ -25,7 +25,6 @@ const MAX_OBS_DIST_M = 120;
 const THROTTLE_MS = 33; // ~30 Hz
 const BADGE_FONT = "700 9.5px Inter, 'Malgun Gothic', sans-serif";
 const BADGE_WIDTH_CACHE_MAX = 512;
-const SECTOR_SPRITE_SIZE = 128;
 const HIT_GLOW_SPRITE_SIZE = 64;
 const OBS_GLOW_SPRITE_SIZE = 64;
 
@@ -198,13 +197,16 @@ class AILidarHud {
   private readonly hitX = new Float32Array(RAY_DEG.length);
   private readonly hitY = new Float32Array(RAY_DEG.length);
   private readonly obsHistory = new WeakMap<object, ObsTrack>();
+  private readonly rayOrigin: Vec3 = { x: 0, y: 0, z: 0 };
+  private readonly rayDir: Vec3 = { x: 0, y: 0, z: 0 };
   private readonly badgeWidthCache = new Map<string, number>();
-  private readonly sectorSpriteCache = new Map<number, HTMLCanvasElement>();
   private readonly hitGlowSpriteCache = new Map<number, HTMLCanvasElement>();
+  private ctx: CanvasRenderingContext2D | null = null;
   private obsGlowSprite: HTMLCanvasElement | null = null;
   private headlightSprite: HTMLCanvasElement | null = null;
   private headlightSpriteDpr = -1;
   private bgCanvas: HTMLCanvasElement | null = null;
+  private bgCtx: CanvasRenderingContext2D | null = null;
   private bgCssW = -1;
   private bgCssH = -1;
   private bgEffDpr = -1;
@@ -325,18 +327,24 @@ class AILidarHud {
 
     // 1. Ground probe matching lidar.py: (p.x, p.y + 1.0, p.z) downward 30m
     let groundY = p.y;
+    const origin = this.rayOrigin;
+    const dir = this.rayDir;
     try {
-      const groundHit = track.rayQuery(
-        { x: p.x, y: p.y + 1.0, z: p.z },
-        { x: 0, y: -FALL_PROBE_M, z: 0 },
-        false,
-      );
+      origin.x = p.x;
+      origin.y = p.y + 1.0;
+      origin.z = p.z;
+      dir.x = 0;
+      dir.y = -FALL_PROBE_M;
+      dir.z = 0;
+      const groundHit = track.rayQuery(origin, dir, false);
       if (groundHit && typeof groundHit.fraction === "number" && groundHit.fraction <= 1) {
         groundY = p.y + 1.0 - FALL_PROBE_M * groundHit.fraction;
       }
     } catch { /* fallback to p.y */ }
 
-    const origin: Vec3 = { x: p.x, y: groundY + WALL_ORIGIN_OFFSET_Y, z: p.z };
+    origin.x = p.x;
+    origin.y = groundY + WALL_ORIGIN_OFFSET_Y;
+    origin.z = p.z;
     this.drops.fill(0);
 
     let minAllDist = Number.POSITIVE_INFINITY;
@@ -344,6 +352,7 @@ class AILidarHud {
     let cliffCount = 0;
 
     // 2. 11-ray wall LiDAR (static + moving + dynamic obstacle surfaces)
+    dir.y = 0;
     for (let i = 0; i < RAY_DEG.length; i += 1) {
       const c = RAY_COS[i]!;
       const s = RAY_SIN[i]!;
@@ -352,11 +361,9 @@ class AILidarHud {
       const maxRange = RAY_RANGE[i]!;
       let dist = maxRange;
       try {
-        const hit = track.rayQuery(
-          origin,
-          { x: dx * maxRange, y: 0, z: dz * maxRange },
-          true,
-        );
+        dir.x = dx * maxRange;
+        dir.z = dz * maxRange;
+        const hit = track.rayQuery(origin, dir, true);
         if (hit && typeof hit.fraction === "number" && hit.fraction >= 0 && hit.fraction <= 1) {
           dist = maxRange * hit.fraction;
         }
@@ -367,20 +374,20 @@ class AILidarHud {
     }
 
     // 3. Cheap vertical cliff/drop probes along 5 forward/angled rays (1 grid cell each!)
+    origin.y = groundY + 3.0;
+    dir.x = 0;
+    dir.y = -7.0;
+    dir.z = 0;
     for (const idx of CLIFF_CHECK_INDICES) {
       const dist = this.dists[idx]!;
       const probeDist = Math.min(CLIFF_PROBE_DIST_M, dist * 0.85);
       if (probeDist < 2) continue;
       const c = RAY_COS[idx]!;
       const s = RAY_SIN[idx]!;
-      const px = p.x + (fx * c + rx * s) * probeDist;
-      const pz = p.z + (fz * c + rz * s) * probeDist;
+      origin.x = p.x + (fx * c + rx * s) * probeDist;
+      origin.z = p.z + (fz * c + rz * s) * probeDist;
       try {
-        const floorHit = track.rayQuery(
-          { x: px, y: groundY + 3.0, z: pz },
-          { x: 0, y: -7.0, z: 0 },
-          false,
-        );
+        const floorHit = track.rayQuery(origin, dir, false);
         if (!floorHit || !(floorHit.fraction <= 1)) {
           this.drops[idx] = 1;
           cliffCount += 1;
@@ -445,8 +452,14 @@ class AILidarHud {
                 vz = prev.vz * 0.45 + rvz * 0.55;
               }
             }
+            prev.x = center.x;
+            prev.z = center.z;
+            prev.ms = effectiveNowMs;
+            prev.vx = vx;
+            prev.vz = vz;
+          } else {
+            this.obsHistory.set(anim, { x: center.x, z: center.z, ms: effectiveNowMs, vx, vz });
           }
-          this.obsHistory.set(anim, { x: center.x, z: center.z, ms: effectiveNowMs, vx, vz });
 
           const relX = center.x - p.x;
           const relZ = center.z - p.z;
@@ -511,8 +524,12 @@ class AILidarHud {
     if (canvas.width !== width) canvas.width = width;
     if (canvas.height !== height) canvas.height = height;
 
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return undefined;
+    let ctx = this.ctx;
+    if (!ctx) {
+      ctx = canvas.getContext("2d");
+      if (!ctx) return undefined;
+      this.ctx = ctx;
+    }
     ctx.setTransform(effDpr, 0, 0, effDpr, 0, 0);
     ctx.textAlign = "left";
     ctx.textBaseline = "alphabetic";
@@ -533,8 +550,12 @@ class AILidarHud {
     const height = Math.round(cssH * effDpr);
     bgCanvas.width = width;
     bgCanvas.height = height;
-    const ctx = bgCanvas.getContext("2d");
-    if (!ctx) return null;
+    let ctx = this.bgCtx;
+    if (!ctx || bgCanvas !== this.bgCanvas) {
+      ctx = bgCanvas.getContext("2d");
+      if (!ctx) return null;
+      this.bgCtx = ctx;
+    }
 
     ctx.setTransform(effDpr, 0, 0, effDpr, 0, 0);
     ctx.textAlign = "left";
@@ -604,33 +625,6 @@ class AILidarHud {
     this.bgCssH = cssH;
     this.bgEffDpr = effDpr;
     return bgCanvas;
-  }
-
-  private getSectorSprite(rgb: [number, number, number], tier: number): HTMLCanvasElement {
-    const rq = rgb[0] >> 2;
-    const gq = rgb[1] >> 2;
-    const bq = rgb[2] >> 2;
-    const key = (tier << 18) | (rq << 12) | (gq << 6) | bq;
-    let sprite = this.sectorSpriteCache.get(key);
-    if (sprite) return sprite;
-    sprite = document.createElement("canvas");
-    sprite.width = SECTOR_SPRITE_SIZE;
-    sprite.height = SECTOR_SPRITE_SIZE;
-    const sctx = sprite.getContext("2d");
-    if (sctx) {
-      const half = SECTOR_SPRITE_SIZE * 0.5;
-      const alphaNear = tier === 0 ? 0.34 : tier === 1 ? 0.22 : 0.13;
-      const alphaEdge = tier === 0 ? 0.44 : tier === 1 ? 0.28 : 0.16;
-      const qRgb: [number, number, number] = [rq << 2, gq << 2, bq << 2];
-      const grad = sctx.createRadialGradient(half, half, 1, half, half, half);
-      grad.addColorStop(0, rgba(qRgb, 0.03));
-      grad.addColorStop(0.65, rgba(qRgb, alphaNear));
-      grad.addColorStop(1, rgba(qRgb, alphaEdge));
-      sctx.fillStyle = grad;
-      sctx.fillRect(0, 0, SECTOR_SPRITE_SIZE, SECTOR_SPRITE_SIZE);
-    }
-    this.sectorSpriteCache.set(key, sprite);
-    return sprite;
   }
 
   private getHitGlowSprite(rgb: [number, number, number]): HTMLCanvasElement {
@@ -741,7 +735,7 @@ class AILidarHud {
       ctx.setTransform(effDpr, 0, 0, effDpr, 0, 0);
     }
 
-    // 1. Color-graded translucent LiDAR danger fan polygon (cached radial sprite stamps)
+    // 1. Color-graded translucent LiDAR danger fan polygon (direct wedge fill, zero save/clip/restore)
     const hitX = this.hitX;
     const hitY = this.hitY;
     for (let i = 0; i < RAY_DEG.length; i += 1) {
@@ -758,17 +752,20 @@ class AILidarHud {
       const rgb = proximityRgb(minD);
       const sectorR = Math.max(12, maxD * pxPerM);
       const tier = minD < 6 ? 0 : minD < 18 ? 1 : 2;
-      const sprite = this.getSectorSprite(rgb, tier);
+      const alphaNear = tier === 0 ? 0.34 : tier === 1 ? 0.22 : 0.13;
+      const alphaEdge = tier === 0 ? 0.44 : tier === 1 ? 0.28 : 0.16;
+      const grad = ctx.createRadialGradient(cx, cy, 1, cx, cy, sectorR);
+      grad.addColorStop(0, rgba(rgb, 0.03));
+      grad.addColorStop(0.65, rgba(rgb, alphaNear));
+      grad.addColorStop(1, rgba(rgb, alphaEdge));
 
-      ctx.save();
+      ctx.fillStyle = grad;
       ctx.beginPath();
       ctx.moveTo(cx, cy);
       ctx.lineTo(hitX[i]!, hitY[i]!);
       ctx.lineTo(hitX[i + 1]!, hitY[i + 1]!);
       ctx.closePath();
-      ctx.clip();
-      ctx.drawImage(sprite, cx - sectorR, cy - sectorR, sectorR * 2, sectorR * 2);
-      ctx.restore();
+      ctx.fill();
     }
 
     // Glowing wall contour polyline connecting adjacent hit points
@@ -1112,9 +1109,10 @@ class AILidarHud {
     this.resizeObserver?.disconnect();
     this.resizeObserver = null;
     this.bgCanvas = null;
+    this.bgCtx = null;
+    this.ctx = null;
     this.obsGlowSprite = null;
     this.headlightSprite = null;
-    this.sectorSpriteCache.clear();
     this.hitGlowSpriteCache.clear();
     this.badgeWidthCache.clear();
     this.panel.dispose();

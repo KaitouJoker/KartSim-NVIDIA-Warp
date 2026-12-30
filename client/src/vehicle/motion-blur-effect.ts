@@ -225,6 +225,8 @@ interface MotionBlurLayer {
 }
 export interface MotionBlurRenderer {
   setRenderTarget(target: any): void;
+  getRenderTarget?(): any;
+  initTexture?(texture: any): void;
   copyFramebufferToTexture(texture: any): void;
   render(scene: any, camera: any): void;
   getDrawingBufferSize(out: any): void;
@@ -300,6 +302,56 @@ export function createMotionBlurEffectClass(ops: MotionBlurRendererOps) {
       }
       this.layers.forEach(layer => this.renderLayer(renderer, layer, opacity, now));
     }
+    /** Pre-allocate screenTexture and warm all 3 shaders plus capture/history RTs before GO. */
+    warm(renderer: MotionBlurRenderer): void {
+      const screen = this.currentScreenTexture(renderer);
+      if (!screen) return;
+      if (typeof renderer.initTexture === "function") {
+        renderer.initTexture(screen);
+        for (const layer of this.layers) renderer.initTexture(layer.mask);
+      }
+      const previousTarget = renderer.getRenderTarget?.();
+      const previousMaterial = this.quad.material;
+      const previousCopyMap = this.copyMaterial.uniforms.map.value;
+      const previousFeedbackMap = this.feedbackMaterial.uniforms.map.value;
+      const previousFeedbackOpacity = this.feedbackMaterial.uniforms.opacity.value;
+      const previousOverlayHistory = this.overlayMaterial.uniforms.history.value;
+      const previousOverlayMask = this.overlayMaterial.uniforms.mask.value;
+      const previousOverlayOpacity = this.overlayMaterial.uniforms.opacity.value;
+      try {
+        this.copyMaterial.uniforms.map.value = screen;
+        this.quad.material = this.copyMaterial;
+        renderer.setRenderTarget(this.capture);
+        renderer.render(this.scene, this.camera);
+
+        this.feedbackMaterial.uniforms.map.value = this.capture.texture;
+        this.feedbackMaterial.uniforms.opacity.value = 0;
+        this.quad.material = this.feedbackMaterial;
+        for (const layer of this.layers) {
+          renderer.setRenderTarget(layer.history);
+          renderer.render(this.scene, this.camera);
+        }
+
+        const primary = this.layers[0];
+        if (primary) {
+          this.overlayMaterial.uniforms.history.value = primary.history.texture;
+          this.overlayMaterial.uniforms.mask.value = primary.mask;
+          this.overlayMaterial.uniforms.opacity.value = 0;
+          this.quad.material = this.overlayMaterial;
+          renderer.setRenderTarget(this.capture);
+          renderer.render(this.scene, this.camera);
+        }
+      } finally {
+        this.quad.material = previousMaterial;
+        this.copyMaterial.uniforms.map.value = previousCopyMap;
+        this.feedbackMaterial.uniforms.map.value = previousFeedbackMap;
+        this.feedbackMaterial.uniforms.opacity.value = previousFeedbackOpacity;
+        this.overlayMaterial.uniforms.history.value = previousOverlayHistory;
+        this.overlayMaterial.uniforms.mask.value = previousOverlayMask;
+        this.overlayMaterial.uniforms.opacity.value = previousOverlayOpacity;
+        if (previousTarget !== undefined) renderer.setRenderTarget(previousTarget);
+      }
+    }
     reset(): void {
       this.enabled = false;
       this.drawable = false;
@@ -363,6 +415,7 @@ export function createMotionBlurEffectClass(ops: MotionBlurRendererOps) {
       renderer.getDrawingBufferSize(this.drawingBufferSize);
       const width = this.drawingBufferSize.x;
       const height = this.drawingBufferSize.y;
+      if (width <= 0 || height <= 0) return this.screenTexture;
       if (this.screenTexture && width === this.screenWidth && height === this.screenHeight)
         return this.screenTexture;
       this.screenTexture?.dispose();

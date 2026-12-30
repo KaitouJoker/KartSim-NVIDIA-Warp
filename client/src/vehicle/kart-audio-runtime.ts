@@ -299,6 +299,10 @@ export class KartAudioRuntime {
   steeringCollisionSources = new Set<AudioBufferSourceNode>();
   lastCollisionMs?: number;
   lastUpdateMs = 0;
+  lastMotorPitch?: number;
+  lastMotorGain?: number;
+  lastRoadVolume?: number;
+  roadGainElapsed = 0;
   motorInterrupted = false;
 
   constructor(
@@ -352,6 +356,8 @@ export class KartAudioRuntime {
     this.source = source;
     this.gain = gain;
     this.lastUpdateMs = 0;
+    this.lastMotorPitch = 0.25;
+    this.lastMotorGain = 0;
   }
 
   update(timeMs: number, speed: number): void {
@@ -363,8 +369,14 @@ export class KartAudioRuntime {
     const now = Math.trunc(timeMs) >>> 0;
     if (((now - this.lastUpdateMs) >>> 0) <= 64) return;
     const { pitch, gain } = motorLevel(speed);
-    this.source.playbackRate.setValueAtTime(pitch, this.context.currentTime);
-    this.ops.setGain(this.gain.gain, gain, this.context.currentTime);
+    if (pitch !== this.lastMotorPitch) {
+      this.source.playbackRate.setValueAtTime(pitch, this.context.currentTime);
+      this.lastMotorPitch = pitch;
+    }
+    if (gain !== this.lastMotorGain) {
+      this.ops.setGain(this.gain.gain, gain, this.context.currentTime);
+      this.lastMotorGain = gain;
+    }
     this.lastUpdateMs = now;
   }
 
@@ -382,6 +394,8 @@ export class KartAudioRuntime {
       this.source = undefined;
     }
     if (this.gain) { this.gain.disconnect(); this.gain = undefined; }
+    this.lastMotorPitch = undefined;
+    this.lastMotorGain = undefined;
     this.stopEffectSources();
     this.motorInterrupted = false;
   }
@@ -422,13 +436,14 @@ export class KartAudioRuntime {
 
   playSteeringCollision(gainValue: number): void {
     if (!(gainValue > 0)) return;
-    if (this.source) {
-      this.source.stop();
-      this.source.disconnect();
-      this.gain?.disconnect();
-      this.source = undefined;
-      this.gain = undefined;
-      this.motorInterrupted = true;
+    // Duck the looping motor gain temporarily instead of tearing down and
+    // recreating the motor AudioBufferSourceNode graph on the next update().
+    if (this.source && this.gain) {
+      this.ops.setGain(this.gain.gain, 0, this.context.currentTime);
+      this.source.playbackRate.setValueAtTime(0.25, this.context.currentTime);
+      this.lastUpdateMs = 0;
+      this.lastMotorGain = 0;
+      this.lastMotorPitch = 0.25;
     }
     const source = this.context.createBufferSource();
     const gain = this.context.createGain();
@@ -624,11 +639,25 @@ export class KartAudioRuntime {
     const positiveSpeed = Math.fround(Math.max(0, speed));
     const volume = roadLevel(positiveSpeed, road.volume0, road.volume100);
     if (!road.spacing) {
-      if (!this.roadSource) this.startRoad(road, true, volume);
-      this.ops.setGain(this.roadGain?.gain, volume, this.context.currentTime);
+      if (!this.roadSource) {
+        this.startRoad(road, true, volume);
+        return;
+      }
+      this.applyRoadGain(volume, elapsed);
       return;
     }
     this.updateSpacedRoad(road, positiveSpeed, volume, elapsed);
+  }
+
+  private applyRoadGain(volume: number, elapsed: number): void {
+    this.roadGainElapsed += Math.max(0, elapsed);
+    if (volume === this.lastRoadVolume) return;
+    if (this.lastRoadVolume === undefined || volume === 0 || volume === 1 ||
+      this.roadGainElapsed >= 0.048) {
+      this.ops.setGain(this.roadGain?.gain, volume, this.context.currentTime);
+      this.lastRoadVolume = volume;
+      this.roadGainElapsed = 0;
+    }
   }
 
   selectRoad(name: string | undefined): RoadSound | undefined {
@@ -643,7 +672,7 @@ export class KartAudioRuntime {
   updateSpacedRoad(road: RoadSound, speed: number, volume: number,
     elapsed: number): void {
     if (this.roadSource) {
-      this.ops.setGain(this.roadGain?.gain, volume, this.context.currentTime);
+      this.applyRoadGain(volume, elapsed);
       return;
     }
     if (this.roadSpacingElapsed === undefined) {
@@ -669,11 +698,15 @@ export class KartAudioRuntime {
         source.disconnect(); gain.disconnect();
         this.roadSource = undefined;
         this.roadGain = undefined;
+        this.lastRoadVolume = undefined;
+        this.roadGainElapsed = 0;
         this.roadSpacingElapsed = loop ? undefined : 0;
       }
     };
     this.roadSource = source;
     this.roadGain = gain;
+    this.lastRoadVolume = volume;
+    this.roadGainElapsed = 0;
     this.roadSpacingElapsed = undefined;
     source.start();
   }
@@ -686,6 +719,8 @@ export class KartAudioRuntime {
     }
     this.roadSource = undefined;
     this.roadGain = undefined;
+    this.lastRoadVolume = undefined;
+    this.roadGainElapsed = 0;
     this.roadSpacingElapsed = undefined;
   }
 
@@ -697,6 +732,8 @@ export class KartAudioRuntime {
       this.source = undefined;
       this.gain = undefined;
     }
+    this.lastMotorPitch = undefined;
+    this.lastMotorGain = undefined;
     this.stopEffectSources();
     this.motorInterrupted = false;
     if (closeContext) await this.context.close();

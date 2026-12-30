@@ -178,8 +178,8 @@ export function configureApplicationBackbuffer(host: ApplicationControlHost,
   scaleForViewport: (width: number, height: number, pixelRatio: number,
     targetWidth: number, targetHeight: number) => number,
   pixelRatio: number): void {
-  host.activeBlackBar?.setViewportHeight(host.root.getBoundingClientRect().height);
   const rect = host.root.getBoundingClientRect();
+  host.activeBlackBar?.setViewportHeight(rect.height);
   const nativeScale = scaleForViewport(rect.width, rect.height, pixelRatio,
     dimensions.width, dimensions.height);
   const scale = Math.min(nativeScale,

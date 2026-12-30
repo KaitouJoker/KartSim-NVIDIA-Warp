@@ -53,6 +53,35 @@ interface MqPoolEntry {
 const quadCapacity = 4096;
 const f32 = Math.fround;
 
+function populateStaticQuadIndices(
+  indices: ArrayLike<number> & { [index: number]: number },
+  capacity: number,
+): void {
+  for (let quadIndex = 0; quadIndex < capacity; quadIndex += 1) {
+    const firstVertex = quadIndex * 4;
+    const indexOffset = quadIndex * 6;
+    indices[indexOffset] = firstVertex;
+    indices[indexOffset + 1] = firstVertex + 1;
+    indices[indexOffset + 2] = firstVertex + 2;
+    indices[indexOffset + 3] = firstVertex + 2;
+    indices[indexOffset + 4] = firstVertex + 1;
+    indices[indexOffset + 5] = firstVertex + 3;
+  }
+}
+
+function collectDefinitionTextures(definition: { type: string; textures?: unknown }): MqTextureSource[] {
+  const source = definition.textures;
+  if (!(source instanceof Map)) return [];
+  const result: MqTextureSource[] = [];
+  for (const value of source.values()) {
+    if (value && typeof value === "object" && "pixels" in value &&
+        "width" in value && "height" in value) {
+      result.push(value as MqTextureSource);
+    }
+  }
+  return result;
+}
+
 /** The release compares this quantized gauge count alongside speed and viewport size. */
 export function mqGaugeCount(speed: number): number {
   return Math.trunc(f32(f32(speed) * f32(19 / 350))) >>> 0;
@@ -117,6 +146,37 @@ export function createMqTachometerClass(ops: MqTachometerOps) {
 
     enableUiSmoothing(): void { this.smoothTextures = true; }
 
+    /** Pre-materialize all definition textures/materials, init textures, and compile shaders. */
+    warm(renderer: {
+      initTexture?(texture: any): void;
+      compile?(scene: any, camera: any): void;
+    }, width = 1, height = 1): void {
+      const sources = collectDefinitionTextures(this.definition as { type: string; textures?: unknown });
+      for (const source of sources) this.material(source, width, height);
+      if (typeof renderer.initTexture === "function") {
+        for (const texture of this.textures.values()) renderer.initTexture(texture);
+      }
+      if (typeof renderer.compile === "function" && this.materials.size > 0) {
+        const entry = this.poolEntry(0);
+        const previousMaterial = entry.mesh.material;
+        const previousVisible = entry.mesh.visible;
+        try {
+          entry.mesh.visible = true;
+          const compiledDefines = new Set<string>();
+          for (const material of this.materials.values()) {
+            const key = material.defines?.HUD_ALPHA_WEIGHTED ? "weighted" : "plain";
+            if (compiledDefines.has(key)) continue;
+            compiledDefines.add(key);
+            entry.mesh.material = material;
+            renderer.compile(this.scene, this.camera);
+          }
+        } finally {
+          entry.mesh.material = previousMaterial;
+          entry.mesh.visible = previousVisible;
+        }
+      }
+    }
+
     update(speed: number, width: number, height: number, preserve: unknown): void {
       const integerSpeed = Math.trunc(speed);
       const gaugeCount = mqGaugeCount(speed);
@@ -164,6 +224,8 @@ export function createMqTachometerClass(ops: MqTachometerOps) {
       const positions = new ops.BufferAttribute(new Float32Array(quadCapacity * 4 * 3), 3);
       const uvs = new ops.BufferAttribute(new Float32Array(quadCapacity * 4 * 2), 2);
       const indices = new ops.BufferAttribute(new Uint16Array(quadCapacity * 6), 1);
+      populateStaticQuadIndices(indices.array, quadCapacity);
+      indices.needsUpdate = true;
       geometry.setAttribute("position", positions);
       geometry.setAttribute("uv", uvs);
       geometry.setIndex(indices);
@@ -179,7 +241,6 @@ export function createMqTachometerClass(ops: MqTachometerOps) {
     fillGeometry(entry: MqPoolEntry, command: MqDrawCommand): void {
       const positions = entry.positions.array;
       const uvs = entry.uvs.array;
-      const indices = entry.indices.array;
       const count = command.kind === "panel" ? 1 : command.framebufferQuads.length;
       for (let quadIndex = 0; quadIndex < count; quadIndex += 1) {
         const quad: MqQuad = command.kind === "panel"
@@ -219,18 +280,14 @@ export function createMqTachometerClass(ops: MqTachometerOps) {
         uvOffset += 2;
         uvs[uvOffset] = quad.u1;
         uvs[uvOffset + 1] = quad.v1;
-        const indexOffset = quadIndex * 6;
-        indices[indexOffset] = firstVertex;
-        indices[indexOffset + 1] = firstVertex + 1;
-        indices[indexOffset + 2] = firstVertex + 2;
-        indices[indexOffset + 3] = firstVertex + 2;
-        indices[indexOffset + 4] = firstVertex + 1;
-        indices[indexOffset + 5] = firstVertex + 3;
       }
       entry.geometry.setDrawRange(0, count * 6);
+      entry.positions.clearUpdateRanges?.();
+      entry.positions.addUpdateRange?.(0, count * 4 * 3);
       entry.positions.needsUpdate = true;
+      entry.uvs.clearUpdateRanges?.();
+      entry.uvs.addUpdateRange?.(0, count * 4 * 2);
       entry.uvs.needsUpdate = true;
-      entry.indices.needsUpdate = true;
     }
 
     material(source: MqTextureSource, width: number, height: number): any {

@@ -26,6 +26,10 @@ export class RainScreenEffect {
   }));
   positions = new Float32Array(maximumRaindrops * 4 * 3);
   colors = new Float32Array(maximumRaindrops * 4 * 4);
+  private visiblePool: ProjectedRaindrop[] = Array.from({ length: maximumRaindrops }, () => ({
+    particle: undefined as unknown as Raindrop, projected: new Vector3(), alpha: 0,
+  }));
+  private visible: ProjectedRaindrop[] = [];
   enabled = false;
   previousMs = 0;
   spawnAccumulatorMs = 0;
@@ -113,7 +117,8 @@ export class RainScreenEffect {
     this.queuedSpawns = 0;
     if (this.enabled) this.spawn(spawnCount, camera);
     const wind = float32(float32((this.random.next() % 50) - 25) * float32(elapsed) * float32(0.001));
-    const visible: ProjectedRaindrop[] = [];
+    const visible = this.visible;
+    visible.length = 0;
     for (const particle of this.particles) {
       if (!particle.active) continue;
       if (particle.lifeMs <= elapsed) {
@@ -127,14 +132,17 @@ export class RainScreenEffect {
       const driftX = float32(wind * (this.random.next() % 20) * float32(0.05));
       particle.position.z = float32(particle.position.z - driftZ);
       particle.position.x = float32(particle.position.x + driftX);
-      const projected = particle.position.clone().project(camera);
+      const entry = this.visiblePool[visible.length]!;
+      const projected = entry.projected.copy(particle.position).project(camera);
       if (projected.z < -1 || projected.z > 1 || projected.x < -1.2 || projected.x > 1.2 || projected.y < -1 || projected.y > 1.5) {
         particle.lifeMs = 0;
         this.queuedSpawns++;
         continue;
       }
       const remaining = particle.lifeMs >= 1000 ? 1 : particle.lifeMs * 0.001;
-      visible.push({ particle, projected, alpha: float32(remaining * fade) });
+      entry.particle = particle;
+      entry.alpha = float32(remaining * fade);
+      visible.push(entry);
     }
     this.writeQuads(visible, width, height);
   }
@@ -169,28 +177,50 @@ export class RainScreenEffect {
   }
 
   writeQuads(visible: readonly ProjectedRaindrop[], width: number, height: number): void {
+    if (visible.length === 0) {
+      this.object.geometry.setDrawRange(0, 0);
+      return;
+    }
+    const invWidth = 1 / Math.max(1, width);
+    const invHeight = 1 / Math.max(1, height);
     let vertex = 0;
-    for (const { particle, projected, alpha } of visible) {
+    for (let i = 0; i < visible.length; i++) {
+      const { particle, projected, alpha } = visible[i]!;
       const depth = float32(float32(projected.z + 1) * float32(0.5));
       const size = float32(float32(1.8 - depth) * particle.size);
       // The port has no raindrop texture, so a drop is a thin translucent streak
       // (about 2 px wide and up to 100 px tall) rather than a solid block.
-      const halfWidth = Math.max(1, size * 0.12) / Math.max(1, width);
-      const halfHeight = size * 2.4 * 2 / Math.max(1, height);
-      const corners = [
-        [projected.x - halfWidth, projected.y + halfHeight],
-        [projected.x - halfWidth, projected.y - halfHeight],
-        [projected.x + halfWidth, projected.y - halfHeight],
-        [projected.x + halfWidth, projected.y + halfHeight],
-      ];
-      for (const [x, y] of corners) {
-        this.positions.set([x!, y!, projected.z], vertex * 3);
-        this.colors.set([0.85, 0.9, 1, alpha * 0.45], vertex * 4);
-        vertex++;
-      }
+      const halfWidth = Math.max(1, size * 0.12) * invWidth;
+      const halfHeight = size * 2.4 * 2 * invHeight;
+      const left = projected.x - halfWidth;
+      const right = projected.x + halfWidth;
+      const top = projected.y + halfHeight;
+      const bottom = projected.y - halfHeight;
+      const z = projected.z;
+      const a = alpha * 0.45;
+      let p = vertex * 3;
+      let c = vertex * 4;
+      this.positions[p] = left; this.positions[p + 1] = top; this.positions[p + 2] = z;
+      this.colors[c] = 0.85; this.colors[c + 1] = 0.9; this.colors[c + 2] = 1; this.colors[c + 3] = a;
+      p += 3; c += 4;
+      this.positions[p] = left; this.positions[p + 1] = bottom; this.positions[p + 2] = z;
+      this.colors[c] = 0.85; this.colors[c + 1] = 0.9; this.colors[c + 2] = 1; this.colors[c + 3] = a;
+      p += 3; c += 4;
+      this.positions[p] = right; this.positions[p + 1] = bottom; this.positions[p + 2] = z;
+      this.colors[c] = 0.85; this.colors[c + 1] = 0.9; this.colors[c + 2] = 1; this.colors[c + 3] = a;
+      p += 3; c += 4;
+      this.positions[p] = right; this.positions[p + 1] = top; this.positions[p + 2] = z;
+      this.colors[c] = 0.85; this.colors[c + 1] = 0.9; this.colors[c + 2] = 1; this.colors[c + 3] = a;
+      vertex += 4;
     }
-    this.object.geometry.getAttribute("position").needsUpdate = true;
-    this.object.geometry.getAttribute("color").needsUpdate = true;
+    const positionAttr = this.object.geometry.getAttribute("position") as BufferAttribute;
+    const colorAttr = this.object.geometry.getAttribute("color") as BufferAttribute;
+    positionAttr.clearUpdateRanges();
+    positionAttr.addUpdateRange(0, vertex * 3);
+    positionAttr.needsUpdate = true;
+    colorAttr.clearUpdateRanges();
+    colorAttr.addUpdateRange(0, vertex * 4);
+    colorAttr.needsUpdate = true;
     this.object.geometry.setDrawRange(0, visible.length * 6);
   }
 }

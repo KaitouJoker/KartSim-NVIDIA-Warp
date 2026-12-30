@@ -161,8 +161,8 @@ const HUD_CSS = `
   position: fixed; left: 12px; bottom: 12px; z-index: 40;
   width: 292px;
   padding: 8px 9px;
-  color: #e8f1f3; background: #0a1218e8; border: 1px solid #ffffff24; border-radius: 9px;
-  box-shadow: 0 8px 28px #0005; backdrop-filter: blur(5px); font-size: 11px;
+  color: #e8f1f3; background: rgba(8, 16, 22, 0.94); border: 1px solid #ffffff24; border-radius: 9px;
+  box-shadow: 0 8px 28px #0005; font-size: 11px;
   pointer-events: auto; cursor: grab; touch-action: none;
   transform: scale(var(--hud-scale));
   transform-origin: bottom left;
@@ -236,8 +236,8 @@ const HUD_CSS = `
   position: fixed; right: 12px; bottom: 12px; z-index: 40;
   width: 310px;
   padding: 8px 9px;
-  color: #e8f1f3; background: #0a1218e8; border: 1px solid #ffffff24; border-radius: 9px;
-  box-shadow: 0 8px 28px #0005; backdrop-filter: blur(5px); font-size: 11px;
+  color: #e8f1f3; background: rgba(8, 16, 22, 0.94); border: 1px solid #ffffff24; border-radius: 9px;
+  box-shadow: 0 8px 28px #0005; font-size: 11px;
   pointer-events: auto; cursor: grab; touch-action: none;
   transform: scale(var(--hud-scale));
   transform-origin: bottom right;
@@ -255,7 +255,7 @@ const HUD_CSS = `
 .ai-mechanic-chip {
   min-width: 0; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   opacity: .36; border: 1px solid #ffffff1c; border-radius: 99px; padding: 2px 2px; font-size: 9px;
-  color: #c8d7da; background: #122027; transition: opacity .12s, background .12s, color .12s;
+  color: #c8d7da; background: #122027;
 }
 .ai-mechanic-chip.is-active { opacity: 1; color: #101619; font-weight: 700; background: #c8d7da; border-color: #fff; }
 .ai-mechanic-chip[data-kind="drift"].is-active { background: #7fc8ff; border-color: #bfe8ff; }
@@ -321,7 +321,11 @@ const HUD_CSS = `
 .ai-mechanic-angle-track::before {
   content: ""; position: absolute; left: 50%; top: -1px; bottom: -1px; width: 1px; background: #ffffff4d;
 }
-.ai-mechanic-angle-track i { position: absolute; top: 0; bottom: 0; background: #7fc8ff; border-radius: 2px; }
+.ai-mechanic-angle-track i {
+  position: absolute; left: 50%; width: 50%; top: 0; bottom: 0;
+  background: #7fc8ff; border-radius: 2px;
+  transform-origin: left; transform: scaleX(0);
+}
 
 .ai-mechanic-line {
   display: grid; grid-template-columns: 98px minmax(0, 1fr) 56px;
@@ -334,8 +338,10 @@ const HUD_CSS = `
 }
 .ai-mechanic-bar { position: relative; height: 5px; border-radius: 3px; background: #ffffff12; overflow: hidden; }
 .ai-mechanic-bar i {
-  position: absolute; left: 0; top: 0; bottom: 0; width: 0;
-  background: #7fc8ff; border-radius: 3px; transition: width .08s linear;
+  position: absolute; left: 0; top: 0; bottom: 0; width: 100%;
+  background: #7fc8ff; border-radius: 3px;
+  transform-origin: left; transform: scaleX(0);
+  transition: transform .08s linear;
 }
 .ai-mech-mini-open-fill { background: #ffd166 !important; }
 .ai-mech-mini-open-fill.is-hit { background: #8ce99a !important; }
@@ -598,7 +604,8 @@ class AITelemetryHud {
   private readonly onWindowResize: () => void;
   private readonly unregisterHotkeys: () => void;
 
-  // Cached canvas dimensions & draw gating (avoid per-frame forced reflow and redundant redraws)
+  // Cached canvas context, dimensions & draw gating (avoid per-frame forced reflow and redundant redraws)
+  private keyCtx: CanvasRenderingContext2D | null = null;
   private keyCanvasObserver: ResizeObserver | null = null;
   private keyCanvasCssW = 0;
   private keyCanvasCssH = 0;
@@ -607,6 +614,11 @@ class AITelemetryHud {
   private lastRollW = -1;
   private lastRollH = -1;
   private rollDirty = true;
+  private readonly scratchFlags: MechanicFlags = {
+    drift: false, miniOpportunity: false, mini: false, boost: false,
+    dualReady: false, dual: false, exceed: false, draftCharge: false,
+    draftBurst: false, wall: false, catchup: false, start: false,
+  };
 
   // Dirty-check caches for DOM mutations (idle/paused/unchanged frames do zero DOM writes)
   private prevCapHeldMask = -1;
@@ -620,15 +632,14 @@ class AITelemetryHud {
   private prevMechAccelClass = "";
   private prevMechAngle = "";
   private prevMechSteer = "";
-  private prevMechAngleLeft = "";
-  private prevMechAngleWidth = "";
-  private prevMechDriftWidth = "";
+  private prevMechAngleTransform = "";
+  private prevMechDriftTransform = "";
   private prevMechDriftVal = "";
   private prevMechMiniOpenHit: boolean | null = null;
-  private prevMechMiniOpenWidth = "";
+  private prevMechMiniOpenTransform = "";
   private prevMechMiniOpenVal = "";
   private prevMechBoostHit: boolean | null = null;
-  private prevMechBoostWidth = "";
+  private prevMechBoostTransform = "";
   private prevMechBoostVal = "";
   private prevMechNote = "";
   private prevMechNext = "";
@@ -1217,7 +1228,7 @@ class AITelemetryHud {
     if (
       !this.rollDirty &&
       Number.isFinite(this.lastRollSec) &&
-      Math.abs(elapsed - this.lastRollSec) < 0.008 &&
+      Math.abs(elapsed - this.lastRollSec) < 0.016 &&
       ratio === this.lastRollRatio &&
       width === this.lastRollW &&
       height === this.lastRollH
@@ -1233,8 +1244,12 @@ class AITelemetryHud {
     if (canvas.width !== width) canvas.width = width;
     if (canvas.height !== height) canvas.height = height;
 
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return;
+    let ctx = this.keyCtx;
+    if (!ctx) {
+      ctx = canvas.getContext("2d");
+      if (!ctx) return;
+      this.keyCtx = ctx;
+    }
 
     const from = elapsed - ROLL_PAST_SECONDS;
     const span = ROLL_PAST_SECONDS + ROLL_AHEAD_SECONDS;
@@ -1342,10 +1357,20 @@ class AITelemetryHud {
     this.prevMini = mini;
     const miniOpportunity = sec >= 0 && sec < this.miniWindowUntilSec;
 
-    return {
-      drift, miniOpportunity, mini, boost, dualReady, dual,
-      exceed, draftCharge, draftBurst, wall, catchup, start,
-    };
+    const out = this.scratchFlags;
+    out.drift = drift;
+    out.miniOpportunity = miniOpportunity;
+    out.mini = mini;
+    out.boost = boost;
+    out.dualReady = dualReady;
+    out.dual = dual;
+    out.exceed = exceed;
+    out.draftCharge = draftCharge;
+    out.draftBurst = draftBurst;
+    out.wall = wall;
+    out.catchup = catchup;
+    out.start = start;
+    return out;
   }
 
   private computeSignedSlipAndSteer(host: any, state: any, phase: number): { slipDeg: number; steer: number } {
@@ -1471,40 +1496,27 @@ class AITelemetryHud {
     }
 
     const norm = Math.max(-1, Math.min(1, slipDeg / 45));
-    let angleLeft: string;
-    let angleWidth: string;
-    if (norm >= 0) {
-      angleLeft = "50%";
-      angleWidth = `${(norm * 50).toFixed(1)}%`;
-    } else {
-      const w = -norm * 50;
-      angleLeft = `${(50 - w).toFixed(1)}%`;
-      angleWidth = `${w.toFixed(1)}%`;
-    }
-    if (angleLeft !== this.prevMechAngleLeft) {
-      this.prevMechAngleLeft = angleLeft;
-      this.mechAngleBarEl.style.left = angleLeft;
-    }
-    if (angleWidth !== this.prevMechAngleWidth) {
-      this.prevMechAngleWidth = angleWidth;
-      this.mechAngleBarEl.style.width = angleWidth;
+    const angleTransform = `scaleX(${norm.toFixed(3)})`;
+    if (angleTransform !== this.prevMechAngleTransform) {
+      this.prevMechAngleTransform = angleTransform;
+      this.mechAngleBarEl.style.transform = angleTransform;
     }
 
-    let driftWidth: string;
+    let driftTransform: string;
     let driftVal: string;
     if (flags.drift && this.driftStartSec >= 0 && sec >= 0) {
       const driftDur = Math.max(0, sec - this.driftStartSec);
-      driftWidth = `${Math.min(100, (driftDur / 3) * 100).toFixed(1)}%`;
+      driftTransform = `scaleX(${Math.min(1, driftDur / 3).toFixed(3)})`;
       driftVal = `${driftDur.toFixed(1)}초`;
     } else {
-      driftWidth = "0%";
+      driftTransform = "scaleX(0)";
       driftVal = this.lastDriftDuration > 0
         ? `직전 ${this.lastDriftDuration.toFixed(1)}s`
         : "—";
     }
-    if (driftWidth !== this.prevMechDriftWidth) {
-      this.prevMechDriftWidth = driftWidth;
-      this.mechDriftFillEl.style.width = driftWidth;
+    if (driftTransform !== this.prevMechDriftTransform) {
+      this.prevMechDriftTransform = driftTransform;
+      this.mechDriftFillEl.style.transform = driftTransform;
     }
     if (driftVal !== this.prevMechDriftVal) {
       this.prevMechDriftVal = driftVal;
@@ -1518,23 +1530,23 @@ class AITelemetryHud {
       this.prevMechMiniOpenHit = miniOpportunityTriggered;
       this.mechMiniOpenFillEl.classList.toggle("is-hit", miniOpportunityTriggered);
     }
-    let miniOpenWidth: string;
+    let miniOpenTransform: string;
     let miniOpenVal: string;
     if (flags.miniOpportunity && this.miniWindowStartSec >= 0) {
       const rem = Math.max(0, this.miniWindowUntilSec - sec);
       const progress = Math.max(0, Math.min(1, (sec - this.miniWindowStartSec) / MINI_WINDOW_SECONDS));
-      miniOpenWidth = `${(progress * 100).toFixed(1)}%`;
+      miniOpenTransform = `scaleX(${progress.toFixed(3)})`;
       miniOpenVal = `남음 ${rem.toFixed(2)}s`;
     } else if (recentOpen) {
-      miniOpenWidth = "100%";
+      miniOpenTransform = "scaleX(1)";
       miniOpenVal = this.lastMiniWindowTriggered ? "발동됨" : "미사용";
     } else {
-      miniOpenWidth = "0%";
+      miniOpenTransform = "scaleX(0)";
       miniOpenVal = "—";
     }
-    if (miniOpenWidth !== this.prevMechMiniOpenWidth) {
-      this.prevMechMiniOpenWidth = miniOpenWidth;
-      this.mechMiniOpenFillEl.style.width = miniOpenWidth;
+    if (miniOpenTransform !== this.prevMechMiniOpenTransform) {
+      this.prevMechMiniOpenTransform = miniOpenTransform;
+      this.mechMiniOpenFillEl.style.transform = miniOpenTransform;
     }
     if (miniOpenVal !== this.prevMechMiniOpenVal) {
       this.prevMechMiniOpenVal = miniOpenVal;
@@ -1547,25 +1559,25 @@ class AITelemetryHud {
       this.prevMechBoostHit = flags.mini;
       this.mechBoostFillEl.classList.toggle("is-hit", flags.mini);
     }
-    let boostWidth: string;
+    let boostTransform: string;
     let boostVal: string;
     if (flags.mini && this.miniStartSec >= 0 && sec >= 0) {
       const miniDur = Math.max(0, sec - this.miniStartSec);
       const driftBoostTick = Number(physics?.tuning?.driftBoostTick ?? 0);
       const miniDurationSec = driftBoostTick > 0 ? driftBoostTick / 1000 : 0.5;
       const progress = Math.max(0, Math.min(1, miniDur / miniDurationSec));
-      boostWidth = `${(progress * 100).toFixed(1)}%`;
+      boostTransform = `scaleX(${progress.toFixed(3)})`;
       boostVal = `${miniDur.toFixed(2)}s`;
     } else if (recentMini) {
-      boostWidth = "100%";
+      boostTransform = "scaleX(1)";
       boostVal = "방금 발동";
     } else {
-      boostWidth = "0%";
+      boostTransform = "scaleX(0)";
       boostVal = "—";
     }
-    if (boostWidth !== this.prevMechBoostWidth) {
-      this.prevMechBoostWidth = boostWidth;
-      this.mechBoostFillEl.style.width = boostWidth;
+    if (boostTransform !== this.prevMechBoostTransform) {
+      this.prevMechBoostTransform = boostTransform;
+      this.mechBoostFillEl.style.transform = boostTransform;
     }
     if (boostVal !== this.prevMechBoostVal) {
       this.prevMechBoostVal = boostVal;

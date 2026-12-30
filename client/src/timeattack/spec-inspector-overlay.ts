@@ -308,8 +308,8 @@ function ensureStyles(): void {
       position: fixed; top: 12px; right: 12px; z-index: 99998;
       display: inline-flex; align-items: center; gap: 6px;
       padding: 6px 12px; border-radius: 8px;
-      background: rgba(16, 20, 25, 0.88); color: #e8ecf2;
-      border: 1px solid #242b35; backdrop-filter: blur(10px);
+      background: rgba(16, 20, 25, 0.94); color: #e8ecf2;
+      border: 1px solid #242b35;
       font: 600 12.5px/18px "Segoe UI", "Malgun Gothic", sans-serif;
       cursor: pointer; transition: background 0.15s, border-color 0.15s;
     }
@@ -321,9 +321,8 @@ function ensureStyles(): void {
       position: fixed; top: 50px; right: 12px; z-index: 99999;
       width: min(680px, calc(100vw - 24px)); max-height: calc(100vh - 68px);
       display: none; flex-direction: column; overflow: hidden;
-      background: rgba(16, 20, 25, 0.94); color: #e8ecf2;
+      background: rgba(16, 20, 25, 0.96); color: #e8ecf2;
       border: 1px solid #242b35; border-radius: 12px;
-      backdrop-filter: blur(14px);
       box-shadow: 0 16px 40px rgba(0, 0, 0, 0.55);
       font: 13px/1.45 "Segoe UI", "Malgun Gothic", sans-serif;
     }

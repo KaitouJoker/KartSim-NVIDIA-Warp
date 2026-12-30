@@ -1752,6 +1752,7 @@ class IS {
   random;
   config;
   particles = [];
+  free = [];
   active = !1;
   emitterStartedAtMs = 0;
   previousUpdateMs = 0;
@@ -1773,6 +1774,7 @@ class IS {
     (this.updateParticles(e, i), (this.previousUpdateMs = e));
   }
   reset() {
+    for (let i = 0; i < this.particles.length; i += 1) this.free.push(this.particles[i]);
     ((this.particles.length = 0),
       (this.active = !1),
       (this.emitterStartedAtMs = 0),
@@ -1783,23 +1785,41 @@ class IS {
     const t = I2(
         I2(I2(this.random.next() / 32767) * I2(Math.PI)) - I2(Math.PI / 2),
       ),
-      i = new H(I2(Math.sin(t)), I2(Math.cos(t)), 0),
-      r = I2(I2(this.random.next() / 32767) * Ge0),
-      s = i.clone().multiplyScalar(r);
-    (dg(s),
-      this.particles.length === f7 && this.particles.shift(),
-      this.particles.push({
-        direction: i,
-        position: s,
-        bornAtMs: e,
+      r = I2(I2(this.random.next() / 32767) * Ge0);
+    let p;
+    if (this.particles.length === f7) {
+      let oldest = 0;
+      let maxAge = (e - this.particles[0].bornAtMs) >>> 0;
+      for (let k = 1; k < f7; k += 1) {
+        const age = (e - this.particles[k].bornAtMs) >>> 0;
+        if (age > maxAge) {
+          maxAge = age;
+          oldest = k;
+        }
+      }
+      p = this.particles[oldest];
+    } else {
+      p = this.free.pop() ?? {
+        direction: new H(),
+        position: new H(),
+        bornAtMs: 0,
         scale: 1,
-      }));
+      };
+      this.particles.push(p);
+    }
+    p.direction.set(I2(Math.sin(t)), I2(Math.cos(t)), 0);
+    p.position.copy(p.direction).multiplyScalar(r);
+    dg(p.position);
+    p.bornAtMs = e;
+    p.scale = 1;
   }
   updateParticles(e, t) {
     for (let i = this.particles.length - 1; i >= 0; i -= 1) {
       const r = this.particles[i];
       if ((e - r.bornAtMs) >>> 0 > this.config.particleLifetimeMs) {
-        this.particles.splice(i, 1);
+        const last = this.particles.pop();
+        if (i < this.particles.length) this.particles[i] = last;
+        this.free.push(r);
         continue;
       }
       (r.position.set(
@@ -1814,21 +1834,31 @@ class IS {
 
 function Ie0(n, e, t, i, r) {
   const s = n.getAttribute("position"),
-    o = s.array;
+    o = s.array,
+    len1 = e.particles.length,
+    len2 = t.particles.length;
   (kS(o, 0, e, i, r),
     kS(o, f7, t, i, r),
-    (s.needsUpdate = !0),
-    Mk(n, e.particles.length, t.particles.length));
+    Mk(n, len1, len2));
+  if (len1 > 0 || len2 > 0) {
+    s.clearUpdateRanges();
+    len1 > 0 && s.addUpdateRange(0, len1 * hg * 3);
+    len2 > 0 && s.addUpdateRange(f7 * hg * 3, len2 * hg * 3);
+    s.needsUpdate = !0;
+  }
 }
 
 function kS(n, e, t, i, r) {
-  t.particles.forEach((s, o) => {
+  const particles = t.particles;
+  for (let o = 0; o < particles.length; o += 1) {
+    const s = particles[o];
     const a = I2(I2(t.config.size * s.scale) * I2(0.5));
-    bk.forEach(([c, l], u) => {
-      const h = (e + o) * hg + u;
-      ke0(n, h, s.position, i, r, I2(c * a), I2(l * a));
-    });
-  });
+    const base = (e + o) * hg;
+    for (let u = 0; u < bk.length; u += 1) {
+      const corner = bk[u];
+      ke0(n, base + u, s.position, i, r, I2(corner[0] * a), I2(corner[1] * a));
+    }
+  }
 }
 
 function ke0(n, e, t, i, r, s, o) {
@@ -2015,6 +2045,7 @@ class rv {
   portOffsets;
   object;
   particles = [];
+  particleHead = 0;
   kartQuaternion = new s5();
   exhaustDirection = new H();
   vehicleDirection = new H();
@@ -2039,6 +2070,7 @@ class rv {
   }
   reset() {
     ((this.particles.length = 0),
+      (this.particleHead = 0),
       (this.previousTick = 0),
       (this.lastEmissionTick = 0),
       this.object.geometry.setDrawRange(0, 0));
@@ -2092,7 +2124,11 @@ class rv {
       (s.alpha = it0));
   }
   reserveParticle() {
-    this.particles.length === rl && this.particles.shift();
+    if (this.particles.length === rl) {
+      const e = this.particles[this.particleHead];
+      this.particleHead = (this.particleHead + 1) % rl;
+      return e;
+    }
     const e = {
       position: new H(),
       exhaustDirection: new H(),
@@ -2110,8 +2146,12 @@ class rv {
     const t = e.matrixWorld.elements;
     (this.cameraRight.set(t[0], t[1], t[2]).normalize(),
       this.cameraUp.set(t[4], t[5], t[6]).normalize());
-    const i = this.object.geometry,
-      r = i.getAttribute("position"),
+    const i = this.object.geometry;
+    if (this.particles.length === 0) {
+      i.setDrawRange(0, 0);
+      return;
+    }
+    const r = i.getAttribute("position"),
       s = i.getAttribute("color"),
       o = r.array,
       a = s.array,
@@ -2132,9 +2172,14 @@ class rv {
           (a[g + 3] = W0(u.alpha / 255)));
       }
     }
-    ((r.needsUpdate = !0),
-      (s.needsUpdate = !0),
-      i.setDrawRange(0, this.particles.length * wg));
+    const verts = this.particles.length * mg;
+    r.clearUpdateRanges();
+    r.addUpdateRange(0, verts * 3);
+    r.needsUpdate = !0;
+    s.clearUpdateRanges();
+    s.addUpdateRange(0, verts * 4);
+    s.needsUpdate = !0;
+    i.setDrawRange(0, this.particles.length * wg);
   }
 }
 
@@ -3084,6 +3129,7 @@ class lv {
   spawnPosition = new H();
   previousUpdateTick;
   lastEmissionTick = 0;
+  particleHead = 0;
   static async load(e, t) {
     return new lv(t, await M50(e));
   }
@@ -3144,29 +3190,40 @@ class lv {
         .applyAxisAngle(g50, a)
         .multiplyScalar(i.radius);
       const c = i.index < 2 ? this.random.next() & 2 : this.random.next() & 3;
-      (this.particles.length === Pk && this.particles.shift(),
-        this.particles.push({
-          angle: a,
-          frame: c,
-          position: new H(
-            A2(this.spawnPosition.x),
-            A2(this.spawnPosition.y),
-            A2(this.spawnPosition.z),
-          ),
-        }));
+      let p;
+      if (this.particles.length === Pk) {
+        p = this.particles[this.particleHead];
+        this.particleHead = (this.particleHead + 1) % Pk;
+      } else {
+        p = { angle: 0, frame: 0, position: new H() };
+        this.particles.push(p);
+      }
+      p.angle = a;
+      p.frame = c;
+      p.position.set(
+        A2(this.spawnPosition.x),
+        A2(this.spawnPosition.y),
+        A2(this.spawnPosition.z),
+      );
     }
   }
   writeGeometry() {
+    if (this.particles.length === 0) {
+      this.object.geometry.setDrawRange(0, 0);
+      return;
+    }
     const e = this.object.geometry.getAttribute("position"),
       t = this.object.geometry.getAttribute("uv"),
       i = e.array,
       r = t.array;
     let s = 0;
-    for (const o of this.particles) {
+    for (let oIdx = 0; oIdx < this.particles.length; oIdx += 1) {
+      const o = this.particles[oIdx];
       const a = A2(Math.cos(o.angle)),
         c = A2(Math.sin(o.angle)),
         l = A2(A2(o.frame * l50) / u50);
-      for (const u of m50) {
+      for (let mIdx = 0; mIdx < m50.length; mIdx += 1) {
+        const u = m50[mIdx];
         const [h, d, f] = w50[u];
         ((i[s * 3] = A2(A2(A2(h) * a + A2(A2(d) * c)) + o.position.x)),
           (i[s * 3 + 1] = A2(A2(A2(-h) * c + A2(A2(d) * a)) + o.position.y)),
@@ -3176,9 +3233,13 @@ class lv {
           (s += 1));
       }
     }
-    ((e.needsUpdate = !0),
-      (t.needsUpdate = !0),
-      this.object.geometry.setDrawRange(0, s));
+    e.clearUpdateRanges();
+    e.addUpdateRange(0, s * 3);
+    e.needsUpdate = !0;
+    t.clearUpdateRanges();
+    t.addUpdateRange(0, s * 2);
+    t.needsUpdate = !0;
+    this.object.geometry.setDrawRange(0, s);
   }
 }
 
@@ -4132,8 +4193,11 @@ class fr {
       this.hide();
       return;
     }
-    ((this.object.geometry.getAttribute("position").needsUpdate = !0),
-      (this.object.visible = !0));
+    const shadowPos = this.object.geometry.getAttribute("position");
+    shadowPos.clearUpdateRanges();
+    shadowPos.addUpdateRange(0, 12);
+    shadowPos.needsUpdate = !0;
+    this.object.visible = !0;
   }
   hide() {
     this.object.visible = !1;
@@ -4517,44 +4581,78 @@ function wn0(n, e, t, i, r, s) {
   );
   ((c = hX(c, n.blinkButtons, (h) => e.blinkButtons.get(h.node)?.button)),
     (c = ow(c, n.play1SPanels)));
-  const l = new Map();
+  const l = wn0GaugeMap;
+  l.clear();
   for (let h = 0; h < c.length; h += 1) {
     const d = c[h];
     bC(d) && l.set(o(d.node), d);
   }
   const u = n.type;
-  return c.map((h) => {
+  const out = wn0Output;
+  out.length = c.length;
+  for (let idx = 0; idx < c.length; idx += 1) {
+    const h = c[idx];
     if (
       h.kind === "play-1s-panel" &&
       "binding" in h &&
       u === "V1GenTacho" &&
       (h.binding.name === "playWarnBg" || h.binding.name === "playCrashBg")
-    )
-      return { ...h, useV1CollisionDepthRange: !0 };
-    if (!bC(h)) return h;
+    ) {
+      let slot = wn0PanelScratch.get(h.node);
+      if (!slot) {
+        slot = {};
+        wn0PanelScratch.set(h.node, slot);
+      }
+      Object.assign(slot, h);
+      slot.useV1CollisionDepthRange = !0;
+      out[idx] = slot;
+      continue;
+    }
+    if (!bC(h)) {
+      out[idx] = h;
+      continue;
+    }
     const d = o(h.node);
-    return d === "indiBoostGauge"
-      ? Os(h, e.mainRatio, u)
-      : d === "instAccelGauge" ||
-          d === "instAccelGaugeUsable" ||
-          d === "instAccelGaugeOn"
-        ? Os(h, e.instantRatio, u)
-        : d === "indiBoostBar"
-          ? j8(sh(MC(l, "indiBoostGauge"), h, e.mainRatio, u), e.barAlpha)
-          : d === "teamBoostGauge"
-            ? Os(h, e.teamRatio, u)
-            : d === "teamBoostBar"
-              ? sh(MC(l, "teamBoostGauge"), h, e.teamRatio, u)
-              : d === "teamBoostFullFrame"
-                ? j8(h, e.teamFullAlpha)
-                : d === "indiBoostFullFrame"
-                  ? j8(h, e.mainFullAlpha)
-                  : d === "instAccelBar"
-                    ? j8(sh(xn0(l, mn0), h, e.instantRatio, u), e.barAlpha)
-                    : d === "instChargerGauge" && e.chargerRatio !== void 0
-                      ? BJ(h, e.chargerRatio)
-                      : h;
-  });
+    out[idx] =
+      d === "indiBoostGauge"
+        ? Os(h, e.mainRatio, u)
+        : d === "instAccelGauge" ||
+            d === "instAccelGaugeUsable" ||
+            d === "instAccelGaugeOn"
+          ? Os(h, e.instantRatio, u)
+          : d === "indiBoostBar"
+            ? wn0WithAlpha(sh(MC(l, "indiBoostGauge"), h, e.mainRatio, u), e.barAlpha, h.node)
+            : d === "teamBoostGauge"
+              ? Os(h, e.teamRatio, u)
+              : d === "teamBoostBar"
+                ? sh(MC(l, "teamBoostGauge"), h, e.teamRatio, u)
+                : d === "teamBoostFullFrame"
+                  ? wn0WithAlpha(h, e.teamFullAlpha, h.node)
+                  : d === "indiBoostFullFrame"
+                    ? wn0WithAlpha(h, e.mainFullAlpha, h.node)
+                    : d === "instAccelBar"
+                      ? wn0WithAlpha(sh(xn0(l, mn0), h, e.instantRatio, u), e.barAlpha, h.node)
+                      : d === "instChargerGauge" && e.chargerRatio !== void 0
+                        ? BJ(h, e.chargerRatio)
+                        : h;
+  }
+  return out;
+}
+
+const wn0GaugeMap = new Map();
+const wn0Output = [];
+const wn0PanelScratch = new WeakMap();
+const wn0AlphaScratch = new WeakMap();
+
+function wn0WithAlpha(n, e, node) {
+  let slot = wn0AlphaScratch.get(node);
+  if (!slot) {
+    slot = {};
+    wn0AlphaScratch.set(node, slot);
+  }
+  Object.assign(slot, n);
+  slot.alpha = e;
+  return slot;
 }
 
 const vn0 = new Set([
