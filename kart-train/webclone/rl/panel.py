@@ -3709,7 +3709,9 @@ def _build_unified_job_replay(task, row, snapshot, output, track_name, laps, lab
         raise RuntimeError("리플레이 형식 변환에 실패했습니다." + (f"\n{detail}" if detail else ""))
     race = json.loads(output.read_text("utf-8"))
     meta = race.setdefault("metadata", {})
-    meta.setdefault("track", {})["id"] = row["map"]
+    track_meta = meta.setdefault("track", {})
+    if not track_meta.get("id"):
+        track_meta["id"] = newmap.virtual_walls.base_track(row["map"])
     meta.setdefault("replay", {})["ksvSteering"] = True
     if traj_out.is_file():
         try:
@@ -3772,7 +3774,8 @@ def build_job_replay(task, row, model, seconds, force=False, source="best", mode
             race = json.loads(output.read_text("utf-8"))
         metadata = race.get("metadata") or {}
         race_track = (metadata.get("track") or {}).get("id", "")
-        if race.get("format") != "kart-race" or race_track.lower() != row["map"].lower() or \
+        if race.get("format") != "kart-race" or \
+                newmap.virtual_walls.base_track(race_track).lower() != newmap.virtual_walls.base_track(row["map"]).lower() or \
                 len(race.get("participants") or []) != 1 or not race.get("frames"):
             raise ValueError("경기 리플레이 파일 형식이 올바르지 않아 리플레이 목록에 추가하지 않았습니다.")
         standings = race.get("standings") or [{}]
@@ -4066,6 +4069,39 @@ def _evict_job_caches(job_name, moved_paths=()):
                     STAMP_FUTURES.pop(key, None)
 
 
+def _is_connection_refused(err):
+    import errno
+    seen = set()
+    cur = err
+    while cur is not None and id(cur) not in seen:
+        seen.add(id(cur))
+        if isinstance(cur, (urllib.error.HTTPError, TimeoutError)):
+            return False
+        if isinstance(cur, ConnectionRefusedError):
+            return True
+        if isinstance(cur, OSError):
+            if cur.errno in (errno.ECONNREFUSED, 10061) or getattr(cur, "winerror", None) == 10061:
+                return True
+        reason = getattr(cur, "reason", None)
+        if reason is not None and reason is not cur:
+            cur = reason
+            continue
+        cur = getattr(cur, "__cause__", None) or getattr(cur, "__context__", None)
+    return False
+
+
+def _hub_admin_call(body):
+    try:
+        resp = farm.ask(body)
+    except (SystemExit, OSError) as err:
+        if _is_connection_refused(err):
+            return True, None
+        raise ValueError(str(err) or "작업 허브 요청 실패") from None
+    if isinstance(resp, dict) and resp.get("error"):
+        raise ValueError(resp["error"])
+    return False, resp
+
+
 def trash_job(job_name):
     if not isinstance(job_name, str) or not re.fullmatch(r"[A-Za-z0-9._-]{1,160}", job_name) or ".." in job_name:
         raise ValueError("유효하지 않은 작업명입니다.")
@@ -4075,14 +4111,9 @@ def trash_job(job_name):
         raise ValueError("실행 중이거나 대기 중인 작업은 휴지통으로 이동할 수 없습니다. 먼저 중지해 주세요.")
     removed_hub_job = None
     if hub_job is not None:
-        if port_status(farm.PORT):
-            try:
-                resp = farm.ask({"cmd": "delete-job", "job": job_name})
-            except SystemExit as err:
-                raise ValueError(str(err) or "작업 허브 요청 실패") from None
-            if isinstance(resp, dict) and resp.get("error"):
-                raise ValueError(resp["error"])
-            removed_hub_job = resp.get("job") if isinstance(resp, dict) else hub_job
+        hub_offline, resp = _hub_admin_call({"cmd": "delete-job", "job": job_name})
+        if not hub_offline:
+            removed_hub_job = resp.get("job") if isinstance(resp, dict) and isinstance(resp.get("job"), dict) else hub_job
         else:
             hub_file = farm.STATE / "hub.json"
             if hub_file.is_file():
@@ -4277,33 +4308,58 @@ def restore_trash_item(trash_id):
         if dest_path.exists():
             raise ValueError(f"복구 대상 경로가 이미 존재합니다: {dest_path}")
         plans.append((src_path, dest_path))
-    restored_files = 0
-    for src_path, dest_path in plans:
-        dest_path.parent.mkdir(parents=True, exist_ok=True)
-        shutil.move(str(src_path), str(dest_path))
-        restored_files += 1
+    hub_registered = False
+    hub_offline = False
+    prev_hub_raw = None
     if hub_job is not None:
-        if port_status(farm.PORT):
-            try:
-                resp = farm.ask({"cmd": "restore-job", "job": job_name, "record": hub_job})
-            except SystemExit as err:
-                raise ValueError(str(err) or "작업 허브 요청 실패") from None
-            if isinstance(resp, dict) and resp.get("error"):
-                raise ValueError(resp["error"])
-        else:
+        hub_offline, _resp = _hub_admin_call({"cmd": "restore-job", "job": job_name, "record": hub_job})
+        if hub_offline:
             hub_file = farm.STATE / "hub.json"
-            if hub_file.is_file():
-                raw = json.loads(hub_file.read_text("utf-8"))
-            else:
-                raw = {"jobs": {}, "workers": {}}
+            prev_hub_raw = hub_file.read_text("utf-8") if hub_file.is_file() else None
+            raw = json.loads(prev_hub_raw) if prev_hub_raw is not None else {"jobs": {}, "workers": {}}
             restored_rec = dict(hub_job)
             if restored_rec.get("status") in ("queued", "running", "stopping"):
                 restored_rec["status"] = "stopped"
             raw.setdefault("jobs", {})[job_name] = restored_rec
+            hub_file.parent.mkdir(parents=True, exist_ok=True)
             tmp = hub_file.with_name(f"hub.{os.getpid()}.tmp")
             tmp.write_text(json.dumps(raw, ensure_ascii=False, indent=2), "utf-8")
             os.replace(tmp, hub_file)
+        hub_registered = True
+    moved_back = []
+    try:
+        for src_path, dest_path in plans:
+            dest_path.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(src_path), str(dest_path))
+            moved_back.append((src_path, dest_path))
+    except Exception:
+        for src_path, dest_path in reversed(moved_back):
+            try:
+                src_path.parent.mkdir(parents=True, exist_ok=True)
+                shutil.move(str(dest_path), str(src_path))
+            except OSError:
+                pass
+        if hub_registered:
+            if hub_offline:
+                try:
+                    hub_file = farm.STATE / "hub.json"
+                    if prev_hub_raw is None:
+                        hub_file.unlink(missing_ok=True)
+                    else:
+                        tmp = hub_file.with_name(f"hub.{os.getpid()}.tmp")
+                        tmp.write_text(prev_hub_raw, "utf-8")
+                        os.replace(tmp, hub_file)
+                except OSError:
+                    pass
+            else:
+                try:
+                    farm.ask({"cmd": "delete-job", "job": job_name})
+                except (SystemExit, OSError, ValueError):
+                    pass
+        raise
+    restored_files = len(moved_back)
     shutil.rmtree(entry, ignore_errors=True)
+    _evict_job_caches(job_name, [dest_path for _, dest_path in plans])
     return {
         "ok": True,
         "id": trash_id,

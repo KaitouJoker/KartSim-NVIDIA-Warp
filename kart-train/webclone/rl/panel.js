@@ -3361,8 +3361,9 @@ async function showAnalysisReplay(replay) {
   }
   closeAnalysis();
   await loadReplays(true);
-  const item = S.replays.find(row => row.id === replay.id && !row.error);
-  if (item) openReplay(item.id);
+  const found = S.replays.find(row => row.id === replay.id);
+  if (found && !found.error) openReplay(found.id);
+  else if (found?.error) note(false, `경기 리플레이가 생성되었으나 불러오지 못했습니다: ${found.error}`);
   else note(false, "경기 리플레이가 생성되었으나 목록에 아직 반영되지 않았습니다. '전체 리플레이'를 새로고침한 뒤 다시 시도하세요.");
 }
 

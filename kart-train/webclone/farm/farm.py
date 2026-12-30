@@ -1267,6 +1267,7 @@ def ask(body):
     if "error" in answer:
         raise SystemExit("ERROR " + answer["error"])
     print("\n".join(answer["lines"]))
+    return answer
 
 
 def main():
