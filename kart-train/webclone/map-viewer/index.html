@@ -52,13 +52,22 @@
         <aside id="wallEditor" class="wall-editor" hidden aria-label="가상 벽 에디터">
           <div class="wall-editor-head"><strong>가상 벽 에디터</strong><span id="wallCount">배치된 벽 없음</span></div>
           <p id="wallHint" class="wall-hint">노면을 클릭해 점을 찍으세요. 벽을 선택한 뒤 XYZ 화살표를 끌어 이동할 수 있으며, 빈 구간은 현재 높이로 보간됩니다.</p>
-          <div class="wall-editor-row">
+          <div class="wall-editor-row wall-dim-row">
             <label>이름 <input id="wallName" type="text" value="walls" maxlength="32" spellcheck="false"></label>
-            <label>높이 <input id="wallHeight" type="number" value="1.6" min="0.1" max="20" step="0.1"></label>
-            <label>두께 <input id="wallThickness" type="number" value="0.2" min="0.02" max="2" step="0.02"></label>
+            <label title="높이 (m)">높이(m) <input id="wallHeight" type="number" value="1.6" min="0.1" max="20" step="0.1"></label>
+            <label title="두께 (m)">두께(m) <input id="wallThickness" type="number" value="0.2" min="0.02" max="2" step="0.02"></label>
           </div>
-          <div class="wall-editor-row">
-            <span class="wall-target-label">이동 축</span>
+          <div class="wall-editor-row wall-angle-row">
+            <label title="수평 방향각 (°)">Yaw <input id="wallYaw" type="number" value="0" min="-180" max="180" step="1"></label>
+            <label title="상하 경사각 (°)">Pitch <input id="wallPitch" type="number" value="0" min="-180" max="180" step="1"></label>
+            <label title="좌우 기울기각 (°), ±90°는 수평 발판">Roll <input id="wallRoll" type="number" value="0" min="-180" max="180" step="1"></label>
+            <button id="wallLayFlat" type="button" class="wall-target wall-flat-btn" aria-pressed="false" title="선택된 벽의 Roll을 90°(수평 발판) 또는 0°(수직 벽)로 전환">90° 눕힘</button>
+          </div>
+          <div class="wall-editor-row wall-mode-row">
+            <span class="wall-target-label">모드</span>
+            <button type="button" class="wall-target active" data-wall-gizmo="translate" aria-pressed="true">이동</button>
+            <button type="button" class="wall-target" data-wall-gizmo="rotate" aria-pressed="false">회전</button>
+            <span class="wall-target-sep" aria-hidden="true">|</span>
             <button type="button" class="wall-target active" data-wall-move="wall" aria-pressed="true">벽 전체</button>
             <button type="button" class="wall-target" data-wall-move="a" aria-pressed="false">끝점 A</button>
             <button type="button" class="wall-target" data-wall-move="b" aria-pressed="false">끝점 B</button>

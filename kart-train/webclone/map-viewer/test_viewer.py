@@ -7,7 +7,10 @@ from pathlib import Path
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
-from serve import LEGACY_TRACKS, byte_range, make_handler, section_payload, runtime_section_payload
+from serve import (
+    LEGACY_TRACKS, byte_range, make_handler, runtime_section_payload,
+    section_payload, virtual_wall_document,
+)
 
 
 class RangeTests(unittest.TestCase):
@@ -106,6 +109,25 @@ class ServerTests(unittest.TestCase):
                 with urlopen(base + "/api/virtual-walls?track=village_I04&id=village_I04-vw-short-cut") as response:
                     document = json.loads(response.read())
                 self.assertEqual(document["walls"][0]["height"], 1.5)
+                self.assertNotIn("roll", document["walls"][0])
+
+                rolled_doc = virtual_wall_document("village_I04", "rolled", [
+                    {"id": "r0", "a": [0, 0, 0], "b": [0, 0, 5], "roll": 0},
+                    {"id": "rtiny", "a": [0, 0, 0], "b": [0, 0, 5], "roll": 1e-7},
+                    {"id": "r90", "a": [0, 0, 0], "b": [0, 4, 0], "height": 2.0, "thickness": 0.2, "roll": 90},
+                    {"id": "rm45", "a": [0, 1, 0], "b": [5, 2, 0], "roll": -45},
+                ])
+                self.assertNotIn("roll", rolled_doc["walls"][0])
+                self.assertNotIn("roll", rolled_doc["walls"][1])
+                self.assertEqual(rolled_doc["walls"][2]["roll"], 90.0)
+                self.assertEqual(rolled_doc["walls"][3]["roll"], -45.0)
+                for bad_roll in (181, -181, float("nan"), float("inf"), "90", None, True):
+                    with self.subTest(bad_roll=bad_roll), self.assertRaisesRegex(ValueError, "roll"):
+                        virtual_wall_document("village_I04", "bad", [{"a": [0, 0, 0], "b": [1, 0, 0], "roll": bad_roll}])
+                with self.assertRaisesRegex(ValueError, "짧"):
+                    virtual_wall_document("village_I04", "short0", [{"a": [0, 0, 0], "b": [0, 4, 0]}])
+                with self.assertRaisesRegex(ValueError, "짧"):
+                    virtual_wall_document("village_I04", "short90", [{"a": [0, 0, 0], "b": [0, 0.02, 0], "roll": 90}])
 
                 chinese = json.dumps({"track": "village_I04", "name": "近道",
                                       "walls": [{"a": [1, 2, 3], "b": [1, 2, 8]}]}).encode()

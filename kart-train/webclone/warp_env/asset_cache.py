@@ -84,7 +84,7 @@ def ensure_exporter_bundle(client_dir: Path = CLIENT) -> Path:
         shutil.copyfile(src, dst)
     # Rebuild whenever export-warp-assets.ts or core bench sources changed
     deps = [dst]
-    for name in ("kartenv.ts", "kartrl.ts", "foundation-sensors.ts", "ray-grid.ts", "rail-config.ts", "finish-context.ts", "obstacle-scene.ts", "event-scene.ts", "kart-build.ts", "flying-pet.ts"):
+    for name in ("kartenv.ts", "kartrl.ts", "foundation-sensors.ts", "ray-grid.ts", "rail-config.ts", "finish-context.ts", "obstacle-scene.ts", "event-scene.ts", "kart-build.ts", "flying-pet.ts", "virtual-walls.mjs"):
         src_dep = BENCH / name
         p = client_dir / name
         if src_dep.is_file() and (not p.exists() or p.read_bytes() != src_dep.read_bytes()):
@@ -147,7 +147,7 @@ def compute_cache_key(
     h = hashlib.sha256()
     h.update(f"schema:{SCHEMA_VERSION}\0".encode())
     h.update(track_path.read_bytes())
-    for dep_name in ("export-warp-assets.ts", "kartenv.ts"):
+    for dep_name in ("export-warp-assets.ts", "kartenv.ts", "virtual-walls.mjs"):
         dep_src = BENCH / dep_name
         if dep_src.is_file():
             h.update(dep_src.read_bytes())

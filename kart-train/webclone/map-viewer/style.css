@@ -583,8 +583,13 @@ input[type=checkbox] {
   gap:4px;
   color:#5d7281;
 }
-.wall-editor-row input[type=text] { width:88px; }
-.wall-editor-row input[type=number] { width:54px; }
+.wall-editor-row input[type=text] { width:76px; }
+.wall-editor-row input[type=number] { width:50px; }
+.wall-angle-row { gap:5px; }
+.wall-angle-row input[type=number] { width:46px; }
+.wall-flat-btn { margin-left:auto; white-space:nowrap; }
+.wall-mode-row { gap:4px; }
+.wall-target-sep { color:#cbd5dc; user-select:none; padding:0 1px; }
 .wall-editor-row input, .wall-editor-row select {
   border:1px solid #d7e1e7;
   border-radius:5px;
@@ -595,12 +600,13 @@ input[type=checkbox] {
 }
 .wall-editor-row select { flex:1; min-width:120px; }
 .wall-target-label { color:#5d7281; }
-.wall-editor-row .wall-target { padding:4px 8px; font-size:10px; }
+.wall-editor-row .wall-target { padding:4px 7px; font-size:10px; }
 .wall-editor-row .wall-target.active {
   border-color:#d49300;
   background:#fff7d8;
   color:#7b5200;
 }
+.wall-editor-row .wall-target.dim { opacity:0.55; }
 .wall-save { width:100%; }
 .wall-status { min-height:15px; margin:6px 0; color:#5d7281; }
 .wall-status[data-kind=ok] { color:#087f63; }

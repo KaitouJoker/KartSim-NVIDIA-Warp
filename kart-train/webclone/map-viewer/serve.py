@@ -71,20 +71,29 @@ def virtual_wall_document(track, name, walls):
         if not isinstance(wall, dict) or not isinstance(wall.get("a"), list) or not isinstance(wall.get("b"), list):
             raise ValueError(f"{index + 1}번째 가상 벽에 양 끝점 좌표가 없습니다")
         for key in ("a", "b"):
-            if len(wall[key]) != 3 or not all(isinstance(value, (int, float)) and math.isfinite(value)
-                                               for value in wall[key]):
+            if len(wall[key]) != 3 or not all(isinstance(value, (int, float)) and not isinstance(value, bool)
+                                               and math.isfinite(value) for value in wall[key]):
                 raise ValueError(f"{index + 1}번째 가상 벽의 {key} 좌표가 올바르지 않습니다")
-        if math.hypot(wall["b"][0] - wall["a"][0], wall["b"][2] - wall["a"][2]) < 0.05:
+        roll = wall.get("roll", 0)
+        if isinstance(roll, bool) or not isinstance(roll, (int, float)) or not math.isfinite(roll) or not -180 <= roll <= 180:
+            raise ValueError(f"{index + 1}번째 가상 벽의 기울기(roll)가 올바르지 않습니다")
+        has_roll = abs(roll) >= 1e-6
+        dx, dy, dz = (wall["b"][i] - wall["a"][i] for i in range(3))
+        length = math.hypot(dx, dy, dz) if has_roll else math.hypot(dx, dz)
+        if length < 0.05:
             raise ValueError(f"{index + 1}번째 가상 벽이 너무 짧습니다")
         height, thickness = wall.get("height", 1.6), wall.get("thickness", 0.2)
-        if not isinstance(height, (int, float)) or not math.isfinite(height) or not 0.1 <= height <= 20:
+        if isinstance(height, bool) or not isinstance(height, (int, float)) or not math.isfinite(height) or not 0.1 <= height <= 20:
             raise ValueError(f"{index + 1}번째 가상 벽의 높이가 올바르지 않습니다")
-        if not isinstance(thickness, (int, float)) or not math.isfinite(thickness) or not 0.02 <= thickness <= 2:
+        if isinstance(thickness, bool) or not isinstance(thickness, (int, float)) or not math.isfinite(thickness) or not 0.02 <= thickness <= 2:
             raise ValueError(f"{index + 1}번째 가상 벽의 두께가 올바르지 않습니다")
-        cleaned.append({"id": str(wall.get("id", f"w{index + 1}"))[:64],
-                        "a": [float(value) for value in wall["a"]],
-                        "b": [float(value) for value in wall["b"]],
-                        "height": float(height), "thickness": float(thickness)})
+        entry = {"id": str(wall.get("id", f"w{index + 1}"))[:64],
+                 "a": [float(value) for value in wall["a"]],
+                 "b": [float(value) for value in wall["b"]],
+                 "height": float(height), "thickness": float(thickness)}
+        if has_roll:
+            entry["roll"] = float(roll)
+        cleaned.append(entry)
     slug = virtual_slug(name)
     return {"version": 1, "track": track, "name": str(name).strip()[:80], "slug": slug, "walls": cleaned}
 

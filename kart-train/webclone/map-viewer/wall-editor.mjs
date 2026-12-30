@@ -3,7 +3,7 @@
 // appends to its collision surface.
 import {
   BufferGeometry, DoubleSide, Float32BufferAttribute, Group, Line, LineBasicMaterial,
-  LineSegments, Mesh, MeshBasicMaterial, Plane, Raycaster, Vector2, Vector3,
+  LineSegments, Matrix4, Mesh, MeshBasicMaterial, Plane, Quaternion, Raycaster, Vector2, Vector3,
 } from "three";
 import { TransformControls } from "three/addons/controls/TransformControls.js";
 import {
@@ -12,6 +12,103 @@ import {
 } from "../bench/virtual-walls.mjs";
 
 const DRAFT_PREFIX = "kart-virtual-walls:draft:";
+const DEG2RAD = Math.PI / 180;
+const RAD2DEG = 180 / Math.PI;
+const ROLL_EPS = 1e-6;
+
+function clamp(value, low, high) { return Math.min(high, Math.max(low, value)); }
+
+function wrapDegrees(deg) {
+  let wrapped = ((deg + 180) % 360 + 360) % 360 - 180;
+  if (wrapped === -180 && deg > 0) wrapped = 180;
+  return wrapped;
+}
+
+function roundAngle(deg, precision = 100) {
+  const rounded = Math.round(deg * precision) / precision;
+  return Object.is(rounded, -0) ? 0 : rounded;
+}
+
+function formatAngle(deg) {
+  const rounded = roundAngle(deg, 10);
+  return String(rounded);
+}
+
+function cross3(a, b) {
+  return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+}
+
+function dot3(a, b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
+
+function normalize3(v) {
+  const length = Math.hypot(v[0], v[1], v[2]);
+  return length > 0 ? [v[0] / length, v[1] / length, v[2] / length] : [0, 0, 0];
+}
+
+// Orthonormal zero-roll reference frame matching virtual-walls.mjs wallFrame().
+function zeroRollFrame(dir) {
+  const rawSide = cross3(dir, [0, 1, 0]);
+  const vertical = Math.hypot(rawSide[0], rawSide[1], rawSide[2]) < 1e-6;
+  const side0 = vertical ? [1, 0, 0] : normalize3(rawSide);
+  const up0 = normalize3(cross3(side0, dir));
+  const sideBase = vertical ? normalize3(cross3(dir, up0)) : side0;
+  return { side0: sideBase, up0 };
+}
+
+function wallFrame(wall) {
+  const dx = wall.b[0] - wall.a[0], dy = wall.b[1] - wall.a[1], dz = wall.b[2] - wall.a[2];
+  const len3d = Math.hypot(dx, dy, dz);
+  const dir = len3d > 0 ? [dx / len3d, dy / len3d, dz / len3d] : [0, 0, 1];
+  const { side0, up0 } = zeroRollFrame(dir);
+  const roll = Number.isFinite(wall.roll) ? wall.roll : 0;
+  const r = roll * DEG2RAD;
+  const c = Math.cos(r), s = Math.sin(r);
+  const up = [up0[0] * c + side0[0] * s, up0[1] * c + side0[1] * s, up0[2] * c + side0[2] * s];
+  const side = [side0[0] * c - up0[0] * s, side0[1] * c - up0[1] * s, side0[2] * c - up0[2] * s];
+  return { dir, up, side, side0, up0, len3d, roll };
+}
+
+function wallAngles(wall) {
+  const dx = wall.b[0] - wall.a[0], dy = wall.b[1] - wall.a[1], dz = wall.b[2] - wall.a[2];
+  const horiz = Math.hypot(dx, dz);
+  const yaw = horiz < 1e-6 ? 0 : Math.atan2(dx, dz) * RAD2DEG;
+  const pitch = Math.atan2(dy, horiz) * RAD2DEG;
+  const roll = Number.isFinite(wall.roll) ? wall.roll : 0;
+  return { yaw, pitch, roll };
+}
+
+function endpointsFromAngles(mid, len3d, yawDeg, pitchDeg) {
+  const y = yawDeg * DEG2RAD, p = pitchDeg * DEG2RAD;
+  const cp = Math.cos(p);
+  const dir = [Math.sin(y) * cp, Math.sin(p), Math.cos(y) * cp];
+  const half = len3d / 2;
+  return {
+    a: [mid[0] - dir[0] * half, mid[1] - dir[1] * half, mid[2] - dir[2] * half],
+    b: [mid[0] + dir[0] * half, mid[1] + dir[1] * half, mid[2] + dir[2] * half],
+  };
+}
+
+function isWallRolled(wall) {
+  return Math.abs(wall?.roll ?? 0) >= ROLL_EPS;
+}
+
+function isValidSpan(a, b, roll) {
+  if (Math.abs(roll) >= ROLL_EPS)
+    return Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]) >= 0.05;
+  return Math.hypot(b[0] - a[0], b[2] - a[2]) >= 0.05;
+}
+
+function setWallRoll(wall, rollDeg) {
+  const wrapped = wrapDegrees(rollDeg);
+  if (Math.abs(wrapped) < 1e-4) delete wall.roll;
+  else wall.roll = clamp(wrapped, -180, 180);
+}
+
+function displayWallLength(wall) {
+  if (Math.abs(wall.b[1] - wall.a[1]) > 1e-3)
+    return Math.hypot(wall.b[0] - wall.a[0], wall.b[1] - wall.a[1], wall.b[2] - wall.a[2]);
+  return wallLength(wall);
+}
 
 function canvasPoint(renderer, event) {
   const rect = renderer.domElement.getBoundingClientRect();
@@ -65,7 +162,7 @@ export function createWallEditor({ root, camera, renderer, overlay, pickMeshes, 
   const previewMaterial = new LineBasicMaterial({ color: "#fff3b0" });
 
   let track = "", enabled = false, walls = [], selectedIndex = -1, pending = null, pointerDown = null;
-  let targetMode = "wall", dragBase = null;
+  let gizmoMode = "translate", targetMode = "wall", dragBase = null, syncingGizmo = false;
   let meshes = [], edges = [];
   let preview = null;
   const cleanups = [];
@@ -80,7 +177,7 @@ export function createWallEditor({ root, camera, renderer, overlay, pickMeshes, 
   preview.renderOrder = 20;
   group.add(preview);
 
-  // World-space X/Y/Z arrows for the selected wall (or one of its endpoints).
+  // World-space translate arrows or local-space rotate rings for the selected wall.
   const gizmoTarget = new Group();
   gizmoTarget.name = "virtual-wall-gizmo-target";
   const gizmo = new TransformControls(camera, renderer.domElement);
@@ -93,7 +190,11 @@ export function createWallEditor({ root, camera, renderer, overlay, pickMeshes, 
   overlay.add(gizmoHelper);
   gizmo.addEventListener("dragging-changed", event => {
     onGizmoDrag(!!event.value);
-    if (!event.value) { saveDraft(); renderList(); }
+    if (!event.value) {
+      saveDraft();
+      renderList();
+      syncGizmoPose();
+    }
   });
   gizmo.addEventListener("objectChange", applyGizmo);
 
@@ -151,6 +252,90 @@ export function createWallEditor({ root, camera, renderer, overlay, pickMeshes, 
     if (line) { line.geometry.dispose(); line.geometry = edgeGeometry(wall); }
   }
 
+  function syncFlatButton(rollValue) {
+    const button = $("wallLayFlat");
+    if (!button) return;
+    const isFlat = Math.abs(Math.abs(rollValue) - 90) < 1e-2;
+    button.classList.toggle("active", isFlat);
+    button.setAttribute("aria-pressed", isFlat ? "true" : "false");
+  }
+
+  function syncInputs(wall, { skipId = "" } = {}) {
+    const setVal = (id, text) => {
+      if (id === skipId) return;
+      const el = $(id);
+      if (el) el.value = text;
+    };
+    if (!wall) {
+      const roll = Number($("wallRoll")?.value);
+      syncFlatButton(Number.isFinite(roll) ? roll : 0);
+      return;
+    }
+    const angles = wallAngles(wall);
+    setVal("wallHeight", String(roundAngle(wall.height, 100)));
+    setVal("wallThickness", String(roundAngle(wall.thickness, 1000)));
+    setVal("wallYaw", formatAngle(angles.yaw));
+    setVal("wallPitch", formatAngle(angles.pitch));
+    setVal("wallRoll", formatAngle(angles.roll));
+    syncFlatButton(angles.roll);
+  }
+
+  function updateModeButtons() {
+    for (const button of root.querySelectorAll("[data-wall-gizmo]")) {
+      const active = button.dataset.wallGizmo === gizmoMode;
+      button.classList.toggle("active", active);
+      button.setAttribute("aria-pressed", active ? "true" : "false");
+    }
+    for (const button of root.querySelectorAll("[data-wall-move]")) {
+      const active = gizmoMode === "translate" && button.dataset.wallMove === targetMode;
+      button.classList.toggle("active", active);
+      button.classList.toggle("dim", gizmoMode === "rotate");
+      button.setAttribute("aria-pressed", active ? "true" : "false");
+    }
+  }
+
+  function syncGizmoPose() {
+    dragBase = null;
+    if (!enabled || selectedIndex < 0 || selectedIndex >= walls.length) return;
+    const wall = walls[selectedIndex];
+    syncingGizmo = true;
+    try {
+      if (gizmoMode === "rotate") {
+        const mid = wallPoint(wall, "wall");
+        const frame = wallFrame(wall);
+        const basis = new Matrix4().makeBasis(
+          new Vector3(...frame.dir),
+          new Vector3(...frame.up),
+          new Vector3(...frame.side),
+        );
+        const quat0 = new Quaternion().setFromRotationMatrix(basis);
+        gizmoTarget.position.set(mid[0], mid[1], mid[2]);
+        gizmoTarget.quaternion.copy(quat0);
+        dragBase = {
+          mode: "rotate",
+          mid,
+          len3d: frame.len3d,
+          dir0: frame.dir,
+          up0: frame.up,
+          side0: frame.side,
+          quat0,
+        };
+      } else {
+        const point = wallPoint(wall, targetMode);
+        gizmoTarget.position.set(point[0], point[1], point[2]);
+        gizmoTarget.quaternion.identity();
+        dragBase = {
+          mode: "translate",
+          a: [...wall.a],
+          b: [...wall.b],
+          position: [...point],
+        };
+      }
+    } finally {
+      syncingGizmo = false;
+    }
+  }
+
   function attachGizmo() {
     dragBase = null;
     if (!enabled || selectedIndex < 0 || selectedIndex >= walls.length) {
@@ -158,23 +343,55 @@ export function createWallEditor({ root, camera, renderer, overlay, pickMeshes, 
       requestRender();
       return;
     }
-    const point = wallPoint(walls[selectedIndex], targetMode);
-    gizmoTarget.position.set(point[0], point[1], point[2]);
-    dragBase = { a: [...walls[selectedIndex].a], b: [...walls[selectedIndex].b], position: [...point] };
+    gizmo.setMode(gizmoMode);
+    gizmo.setSpace(gizmoMode === "rotate" ? "local" : "world");
+    syncGizmoPose();
     gizmo.attach(gizmoTarget);
     gizmoHelper.visible = true;
     requestRender();
   }
 
   function applyGizmo() {
+    if (syncingGizmo) return;
     const wall = walls[selectedIndex];
     if (!wall || !dragBase) return;
+    if (dragBase.mode === "rotate") {
+      const deltaQ = gizmoTarget.quaternion.clone().multiply(dragBase.quat0.clone().invert());
+      const newDirVec = new Vector3(...dragBase.dir0).applyQuaternion(deltaQ).normalize();
+      const newUpVec = new Vector3(...dragBase.up0).applyQuaternion(deltaQ).normalize();
+      const newDir = [newDirVec.x, newDirVec.y, newDirVec.z];
+      const newUp = [newUpVec.x, newUpVec.y, newUpVec.z];
+      const half = dragBase.len3d / 2;
+      const nextA = [
+        dragBase.mid[0] - newDir[0] * half,
+        dragBase.mid[1] - newDir[1] * half,
+        dragBase.mid[2] - newDir[2] * half,
+      ];
+      const nextB = [
+        dragBase.mid[0] + newDir[0] * half,
+        dragBase.mid[1] + newDir[1] * half,
+        dragBase.mid[2] + newDir[2] * half,
+      ];
+      const { side0, up0 } = zeroRollFrame(newDir);
+      const rollDeg = wrapDegrees(Math.atan2(dot3(newUp, side0), dot3(newUp, up0)) * RAD2DEG);
+      const cleanRoll = Math.abs(rollDeg) < 1e-4 ? 0 : roundAngle(rollDeg, 100);
+      if (!isValidSpan(nextA, nextB, cleanRoll)) return;
+      wall.a = nextA;
+      wall.b = nextB;
+      setWallRoll(wall, cleanRoll);
+      updateWallVisual(selectedIndex);
+      syncInputs(wall);
+      requestRender();
+      return;
+    }
     const delta = [gizmoTarget.position.x - dragBase.position[0],
       gizmoTarget.position.y - dragBase.position[1], gizmoTarget.position.z - dragBase.position[2]];
     const nextA = targetMode === "b" ? [...wall.a] : moved(dragBase.a, delta);
     const nextB = targetMode === "a" ? [...wall.b] : moved(dragBase.b, delta);
-    if (Math.hypot(nextB[0] - nextA[0], nextB[2] - nextA[2]) < 0.05) {
+    if (!isValidSpan(nextA, nextB, wall.roll ?? 0)) {
+      syncingGizmo = true;
       gizmoTarget.position.set(...dragBase.position);
+      syncingGizmo = false;
       return;
     }
     wall.a = nextA;
@@ -183,13 +400,16 @@ export function createWallEditor({ root, camera, renderer, overlay, pickMeshes, 
     requestRender();
   }
 
+  function setGizmoMode(mode) {
+    gizmoMode = mode === "rotate" ? "rotate" : "translate";
+    updateModeButtons();
+    attachGizmo();
+  }
+
   function setTargetMode(mode) {
     targetMode = ["wall", "a", "b"].includes(mode) ? mode : "wall";
-    for (const button of root.querySelectorAll("[data-wall-move]")) {
-      const active = button.dataset.wallMove === targetMode;
-      button.classList.toggle("active", active);
-      button.setAttribute("aria-pressed", active ? "true" : "false");
-    }
+    gizmoMode = "translate";
+    updateModeButtons();
     attachGizmo();
   }
 
@@ -208,6 +428,7 @@ export function createWallEditor({ root, camera, renderer, overlay, pickMeshes, 
       group.add(line); edges.push(line);
     });
     renderList();
+    syncInputs(walls[selectedIndex] ?? null);
     attachGizmo();
     requestRender();
   }
@@ -220,7 +441,8 @@ export function createWallEditor({ root, camera, renderer, overlay, pickMeshes, 
       const button = document.createElement("button");
       button.type = "button";
       button.className = "wall-row" + (index === selectedIndex ? " selected" : "");
-      button.textContent = `${index + 1}. ${wallLength(wall).toFixed(1)} m · 높이 ${wall.height.toFixed(1)}`;
+      const rollLabel = isWallRolled(wall) ? ` [${formatAngle(wall.roll)}°]` : "";
+      button.textContent = `${index + 1}. ${displayWallLength(wall).toFixed(1)} m · 높이 ${wall.height.toFixed(1)}${rollLabel}`;
       button.addEventListener("click", () => { selectedIndex = index; rebuild(); });
       const remove = document.createElement("button");
       remove.type = "button"; remove.className = "wall-delete"; remove.textContent = "삭제";
@@ -284,10 +506,14 @@ export function createWallEditor({ root, camera, renderer, overlay, pickMeshes, 
     }
     let wall;
     try {
-      wall = wallFromPoints(pending, point, {
-        height: Number($("wallHeight").value), thickness: Number($("wallThickness").value),
+      const roll = Number($("wallRoll").value);
+      const options = {
+        height: Number($("wallHeight").value),
+        thickness: Number($("wallThickness").value),
         id: `w${walls.length + 1}`,
-      });
+      };
+      if (Number.isFinite(roll) && Math.abs(roll) >= ROLL_EPS) options.roll = clamp(roll, -180, 180);
+      wall = wallFromPoints(pending, point, options);
     } catch (error) {
       status(error.message, "error");
       return;
@@ -452,15 +678,102 @@ export function createWallEditor({ root, camera, renderer, overlay, pickMeshes, 
     }
   }
 
+  function applyNumericInput(id, { commit = false } = {}) {
+    const wall = walls[selectedIndex];
+    const text = String($(id)?.value ?? "").trim();
+    if (!text) return;
+    const raw = Number(text);
+    if (!Number.isFinite(raw)) return;
+    if (!wall) {
+      if (id === "wallRoll") syncFlatButton(clamp(raw, -180, 180));
+      return;
+    }
+    let updated = false;
+    if (id === "wallHeight") {
+      const next = clamp(raw, 0.1, 20);
+      if (next !== wall.height) { wall.height = next; updated = true; }
+      if (commit) $(id).value = String(roundAngle(next, 100));
+    } else if (id === "wallThickness") {
+      const next = clamp(raw, 0.02, 2);
+      if (next !== wall.thickness) { wall.thickness = next; updated = true; }
+      if (commit) $(id).value = String(roundAngle(next, 1000));
+    } else if (id === "wallYaw" || id === "wallPitch") {
+      const angles = wallAngles(wall);
+      const yaw = id === "wallYaw" ? clamp(raw, -180, 180) : angles.yaw;
+      const pitch = id === "wallPitch" ? clamp(raw, -180, 180) : angles.pitch;
+      const mid = wallPoint(wall, "wall");
+      const len3d = Math.hypot(wall.b[0] - wall.a[0], wall.b[1] - wall.a[1], wall.b[2] - wall.a[2]);
+      const { a, b } = endpointsFromAngles(mid, len3d, yaw, pitch);
+      if (!isValidSpan(a, b, wall.roll ?? 0)) {
+        if (commit) {
+          status("수직 벽(Roll 0°)은 수평 길이가 0.05m 이상이어야 합니다. Roll을 먼저 설정하세요.", "error");
+          syncInputs(wall);
+        }
+        return;
+      }
+      wall.a = a;
+      wall.b = b;
+      updated = true;
+      if (commit) $(id).value = formatAngle(id === "wallYaw" ? yaw : pitch);
+    } else if (id === "wallRoll") {
+      const next = clamp(raw, -180, 180);
+      if (!isValidSpan(wall.a, wall.b, next)) {
+        if (commit) {
+          status("수직 벽(Roll 0°)은 수평 길이가 0.05m 이상이어야 합니다.", "error");
+          syncInputs(wall);
+        }
+        return;
+      }
+      setWallRoll(wall, next);
+      syncFlatButton(wall.roll ?? 0);
+      updated = true;
+      if (commit) $(id).value = formatAngle(wall.roll ?? 0);
+    }
+    if (!updated) return;
+    updateWallVisual(selectedIndex);
+    renderList();
+    syncGizmoPose();
+    saveDraft();
+    requestRender();
+    if (commit) syncInputs(wall, { skipId: id });
+  }
+
+  function toggleLayFlat() {
+    const wall = walls[selectedIndex];
+    if (!wall) {
+      const current = Number($("wallRoll").value) || 0;
+      const next = Math.abs(Math.abs(current) - 90) < 1e-2 ? 0 : 90;
+      $("wallRoll").value = String(next);
+      syncFlatButton(next);
+      status(next === 90 ? "다음 벽을 수평 발판(Roll 90°)으로 배치합니다." : "다음 벽을 수직 벽(Roll 0°)으로 배치합니다.", "ok");
+      return;
+    }
+    const current = wall.roll ?? 0;
+    const next = Math.abs(Math.abs(current) - 90) < 1e-2 ? 0 : 90;
+    if (!isValidSpan(wall.a, wall.b, next)) {
+      status("수직 벽(Roll 0°)은 수평 길이가 0.05m 이상이어야 합니다.", "error");
+      return;
+    }
+    setWallRoll(wall, next);
+    status(next === 90 ? "선택한 벽을 수평 발판(Roll 90°)으로 눕혔습니다." : "선택한 벽을 수직 벽(Roll 0°)으로 세웠습니다.", "ok");
+    changed();
+  }
+
   function reset(nextTrack) {
     track = nextTrack;
     const draft = readDraft();
     walls = draft?.walls ?? [];
     selectedIndex = walls.length - 1;
     pending = null; preview.visible = false;
+    gizmoMode = "translate";
+    targetMode = "wall";
     $("wallName").value = draft?.name || "walls";
     $("wallHeight").value = "1.6";
     $("wallThickness").value = "0.2";
+    $("wallYaw").value = "0";
+    $("wallPitch").value = "0";
+    $("wallRoll").value = "0";
+    updateModeButtons();
     $("wallHint").textContent = "노면을 클릭해 점을 찍으세요. 벽을 선택한 뒤 XYZ 화살표를 끌어 이동할 수 있으며, 빈 구간은 현재 높이로 보간됩니다.";
     status(draft?.walls?.length ? `저장되지 않은 임시 벽 ${draft.walls.length}개를 복구했습니다.` : "아직 배치된 벽이 없습니다.", draft?.walls?.length ? "ok" : "");
     rebuild();
@@ -474,7 +787,10 @@ export function createWallEditor({ root, camera, renderer, overlay, pickMeshes, 
     ["wallClear", () => { walls = []; pending = null; preview.visible = false; changed(); }],
     ["wallExport", exportJson],
     ["wallImport", () => $("wallFile").click()],
+    ["wallLayFlat", toggleLayFlat],
   ]) listen($(id), "click", handler);
+  for (const button of root.querySelectorAll("[data-wall-gizmo]"))
+    listen(button, "click", () => setGizmoMode(button.dataset.wallGizmo));
   for (const button of root.querySelectorAll("[data-wall-move]"))
     listen(button, "click", () => setTargetMode(button.dataset.wallMove));
   listen($("wallLoad"), "click", () => loadVariant($("wallVariants").value));
@@ -484,7 +800,10 @@ export function createWallEditor({ root, camera, renderer, overlay, pickMeshes, 
     if (file) importJson(file);
     event.target.value = "";
   });
-  for (const id of ["wallHeight", "wallThickness"]) listen($(id), "change", changed);
+  for (const id of ["wallHeight", "wallThickness", "wallYaw", "wallPitch", "wallRoll"]) {
+    listen($(id), "input", () => applyNumericInput(id, { commit: false }));
+    listen($(id), "change", () => applyNumericInput(id, { commit: true }));
+  }
 
   return {
     reset, setEnabled,
