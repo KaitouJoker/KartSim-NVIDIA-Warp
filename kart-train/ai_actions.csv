@@ -1,0 +1,97 @@
+﻿action_id,group,steer_id,steer,accel_id,accel,drift,boost,exceed,keys,description
+0,legacy_0_71,0,none,0,none,0,0,0,없음,중립 (키 입력 없음)
+1,legacy_0_71,1,left,0,none,0,0,0,←,좌회전
+2,legacy_0_71,2,right,0,none,0,0,0,→,우회전
+3,legacy_0_71,0,none,1,up,0,0,0,↑,전진
+4,legacy_0_71,1,left,1,up,0,0,0,↑ + ←,전진 + 좌회전
+5,legacy_0_71,2,right,1,up,0,0,0,↑ + →,전진 + 우회전
+6,legacy_0_71,0,none,2,down,0,0,0,↓,후진/브레이크
+7,legacy_0_71,1,left,2,down,0,0,0,↓ + ←,후진/브레이크 + 좌회전
+8,legacy_0_71,2,right,2,down,0,0,0,↓ + →,후진/브레이크 + 우회전
+9,legacy_0_71,0,none,0,none,1,0,0,Shift,드리프트
+10,legacy_0_71,1,left,0,none,1,0,0,← + Shift,좌회전 + 드리프트
+11,legacy_0_71,2,right,0,none,1,0,0,→ + Shift,우회전 + 드리프트
+12,legacy_0_71,0,none,1,up,1,0,0,↑ + Shift,전진 + 드리프트
+13,legacy_0_71,1,left,1,up,1,0,0,↑ + ← + Shift,전진 + 좌회전 + 드리프트
+14,legacy_0_71,2,right,1,up,1,0,0,↑ + → + Shift,전진 + 우회전 + 드리프트
+15,legacy_0_71,0,none,2,down,1,0,0,↓ + Shift,후진/브레이크 + 드리프트
+16,legacy_0_71,1,left,2,down,1,0,0,↓ + ← + Shift,후진/브레이크 + 좌회전 + 드리프트
+17,legacy_0_71,2,right,2,down,1,0,0,↓ + → + Shift,후진/브레이크 + 우회전 + 드리프트
+18,legacy_0_71,0,none,0,none,0,1,0,Ctrl,부스터
+19,legacy_0_71,1,left,0,none,0,1,0,← + Ctrl,좌회전 + 부스터
+20,legacy_0_71,2,right,0,none,0,1,0,→ + Ctrl,우회전 + 부스터
+21,legacy_0_71,0,none,1,up,0,1,0,↑ + Ctrl,전진 + 부스터
+22,legacy_0_71,1,left,1,up,0,1,0,↑ + ← + Ctrl,전진 + 좌회전 + 부스터
+23,legacy_0_71,2,right,1,up,0,1,0,↑ + → + Ctrl,전진 + 우회전 + 부스터
+24,legacy_0_71,0,none,2,down,0,1,0,↓ + Ctrl,후진/브레이크 + 부스터
+25,legacy_0_71,1,left,2,down,0,1,0,↓ + ← + Ctrl,후진/브레이크 + 좌회전 + 부스터
+26,legacy_0_71,2,right,2,down,0,1,0,↓ + → + Ctrl,후진/브레이크 + 우회전 + 부스터
+27,legacy_0_71,0,none,0,none,1,1,0,Shift + Ctrl,드리프트 + 부스터
+28,legacy_0_71,1,left,0,none,1,1,0,← + Shift + Ctrl,좌회전 + 드리프트 + 부스터
+29,legacy_0_71,2,right,0,none,1,1,0,→ + Shift + Ctrl,우회전 + 드리프트 + 부스터
+30,legacy_0_71,0,none,1,up,1,1,0,↑ + Shift + Ctrl,전진 + 드리프트 + 부스터
+31,legacy_0_71,1,left,1,up,1,1,0,↑ + ← + Shift + Ctrl,전진 + 좌회전 + 드리프트 + 부스터
+32,legacy_0_71,2,right,1,up,1,1,0,↑ + → + Shift + Ctrl,전진 + 우회전 + 드리프트 + 부스터
+33,legacy_0_71,0,none,2,down,1,1,0,↓ + Shift + Ctrl,후진/브레이크 + 드리프트 + 부스터
+34,legacy_0_71,1,left,2,down,1,1,0,↓ + ← + Shift + Ctrl,후진/브레이크 + 좌회전 + 드리프트 + 부스터
+35,legacy_0_71,2,right,2,down,1,1,0,↓ + → + Shift + Ctrl,후진/브레이크 + 우회전 + 드리프트 + 부스터
+36,legacy_0_71,0,none,0,none,0,0,1,Space,익시드
+37,legacy_0_71,1,left,0,none,0,0,1,← + Space,좌회전 + 익시드
+38,legacy_0_71,2,right,0,none,0,0,1,→ + Space,우회전 + 익시드
+39,legacy_0_71,0,none,1,up,0,0,1,↑ + Space,전진 + 익시드
+40,legacy_0_71,1,left,1,up,0,0,1,↑ + ← + Space,전진 + 좌회전 + 익시드
+41,legacy_0_71,2,right,1,up,0,0,1,↑ + → + Space,전진 + 우회전 + 익시드
+42,legacy_0_71,0,none,2,down,0,0,1,↓ + Space,후진/브레이크 + 익시드
+43,legacy_0_71,1,left,2,down,0,0,1,↓ + ← + Space,후진/브레이크 + 좌회전 + 익시드
+44,legacy_0_71,2,right,2,down,0,0,1,↓ + → + Space,후진/브레이크 + 우회전 + 익시드
+45,legacy_0_71,0,none,0,none,1,0,1,Shift + Space,드리프트 + 익시드
+46,legacy_0_71,1,left,0,none,1,0,1,← + Shift + Space,좌회전 + 드리프트 + 익시드
+47,legacy_0_71,2,right,0,none,1,0,1,→ + Shift + Space,우회전 + 드리프트 + 익시드
+48,legacy_0_71,0,none,1,up,1,0,1,↑ + Shift + Space,전진 + 드리프트 + 익시드
+49,legacy_0_71,1,left,1,up,1,0,1,↑ + ← + Shift + Space,전진 + 좌회전 + 드리프트 + 익시드
+50,legacy_0_71,2,right,1,up,1,0,1,↑ + → + Shift + Space,전진 + 우회전 + 드리프트 + 익시드
+51,legacy_0_71,0,none,2,down,1,0,1,↓ + Shift + Space,후진/브레이크 + 드리프트 + 익시드
+52,legacy_0_71,1,left,2,down,1,0,1,↓ + ← + Shift + Space,후진/브레이크 + 좌회전 + 드리프트 + 익시드
+53,legacy_0_71,2,right,2,down,1,0,1,↓ + → + Shift + Space,후진/브레이크 + 우회전 + 드리프트 + 익시드
+54,legacy_0_71,0,none,0,none,0,1,1,Ctrl + Space,부스터 + 익시드
+55,legacy_0_71,1,left,0,none,0,1,1,← + Ctrl + Space,좌회전 + 부스터 + 익시드
+56,legacy_0_71,2,right,0,none,0,1,1,→ + Ctrl + Space,우회전 + 부스터 + 익시드
+57,legacy_0_71,0,none,1,up,0,1,1,↑ + Ctrl + Space,전진 + 부스터 + 익시드
+58,legacy_0_71,1,left,1,up,0,1,1,↑ + ← + Ctrl + Space,전진 + 좌회전 + 부스터 + 익시드
+59,legacy_0_71,2,right,1,up,0,1,1,↑ + → + Ctrl + Space,전진 + 우회전 + 부스터 + 익시드
+60,legacy_0_71,0,none,2,down,0,1,1,↓ + Ctrl + Space,후진/브레이크 + 부스터 + 익시드
+61,legacy_0_71,1,left,2,down,0,1,1,↓ + ← + Ctrl + Space,후진/브레이크 + 좌회전 + 부스터 + 익시드
+62,legacy_0_71,2,right,2,down,0,1,1,↓ + → + Ctrl + Space,후진/브레이크 + 우회전 + 부스터 + 익시드
+63,legacy_0_71,0,none,0,none,1,1,1,Shift + Ctrl + Space,드리프트 + 부스터 + 익시드
+64,legacy_0_71,1,left,0,none,1,1,1,← + Shift + Ctrl + Space,좌회전 + 드리프트 + 부스터 + 익시드
+65,legacy_0_71,2,right,0,none,1,1,1,→ + Shift + Ctrl + Space,우회전 + 드리프트 + 부스터 + 익시드
+66,legacy_0_71,0,none,1,up,1,1,1,↑ + Shift + Ctrl + Space,전진 + 드리프트 + 부스터 + 익시드
+67,legacy_0_71,1,left,1,up,1,1,1,↑ + ← + Shift + Ctrl + Space,전진 + 좌회전 + 드리프트 + 부스터 + 익시드
+68,legacy_0_71,2,right,1,up,1,1,1,↑ + → + Shift + Ctrl + Space,전진 + 우회전 + 드리프트 + 부스터 + 익시드
+69,legacy_0_71,0,none,2,down,1,1,1,↓ + Shift + Ctrl + Space,후진/브레이크 + 드리프트 + 부스터 + 익시드
+70,legacy_0_71,1,left,2,down,1,1,1,↓ + ← + Shift + Ctrl + Space,후진/브레이크 + 좌회전 + 드리프트 + 부스터 + 익시드
+71,legacy_0_71,2,right,2,down,1,1,1,↓ + → + Shift + Ctrl + Space,후진/브레이크 + 우회전 + 드리프트 + 부스터 + 익시드
+72,both_chord_72_95,3,both,0,none,0,0,0,← + →,좌+우 동시
+73,both_chord_72_95,3,both,1,up,0,0,0,↑ + ← + →,전진 + 좌+우 동시
+74,both_chord_72_95,3,both,2,down,0,0,0,↓ + ← + →,후진/브레이크 + 좌+우 동시
+75,both_chord_72_95,3,both,0,none,1,0,0,← + → + Shift,좌+우 동시 + 드리프트
+76,both_chord_72_95,3,both,1,up,1,0,0,↑ + ← + → + Shift,전진 + 좌+우 동시 + 드리프트
+77,both_chord_72_95,3,both,2,down,1,0,0,↓ + ← + → + Shift,후진/브레이크 + 좌+우 동시 + 드리프트
+78,both_chord_72_95,3,both,0,none,0,1,0,← + → + Ctrl,좌+우 동시 + 부스터
+79,both_chord_72_95,3,both,1,up,0,1,0,↑ + ← + → + Ctrl,전진 + 좌+우 동시 + 부스터
+80,both_chord_72_95,3,both,2,down,0,1,0,↓ + ← + → + Ctrl,후진/브레이크 + 좌+우 동시 + 부스터
+81,both_chord_72_95,3,both,0,none,1,1,0,← + → + Shift + Ctrl,좌+우 동시 + 드리프트 + 부스터
+82,both_chord_72_95,3,both,1,up,1,1,0,↑ + ← + → + Shift + Ctrl,전진 + 좌+우 동시 + 드리프트 + 부스터
+83,both_chord_72_95,3,both,2,down,1,1,0,↓ + ← + → + Shift + Ctrl,후진/브레이크 + 좌+우 동시 + 드리프트 + 부스터
+84,both_chord_72_95,3,both,0,none,0,0,1,← + → + Space,좌+우 동시 + 익시드
+85,both_chord_72_95,3,both,1,up,0,0,1,↑ + ← + → + Space,전진 + 좌+우 동시 + 익시드
+86,both_chord_72_95,3,both,2,down,0,0,1,↓ + ← + → + Space,후진/브레이크 + 좌+우 동시 + 익시드
+87,both_chord_72_95,3,both,0,none,1,0,1,← + → + Shift + Space,좌+우 동시 + 드리프트 + 익시드
+88,both_chord_72_95,3,both,1,up,1,0,1,↑ + ← + → + Shift + Space,전진 + 좌+우 동시 + 드리프트 + 익시드
+89,both_chord_72_95,3,both,2,down,1,0,1,↓ + ← + → + Shift + Space,후진/브레이크 + 좌+우 동시 + 드리프트 + 익시드
+90,both_chord_72_95,3,both,0,none,0,1,1,← + → + Ctrl + Space,좌+우 동시 + 부스터 + 익시드
+91,both_chord_72_95,3,both,1,up,0,1,1,↑ + ← + → + Ctrl + Space,전진 + 좌+우 동시 + 부스터 + 익시드
+92,both_chord_72_95,3,both,2,down,0,1,1,↓ + ← + → + Ctrl + Space,후진/브레이크 + 좌+우 동시 + 부스터 + 익시드
+93,both_chord_72_95,3,both,0,none,1,1,1,← + → + Shift + Ctrl + Space,좌+우 동시 + 드리프트 + 부스터 + 익시드
+94,both_chord_72_95,3,both,1,up,1,1,1,↑ + ← + → + Shift + Ctrl + Space,전진 + 좌+우 동시 + 드리프트 + 부스터 + 익시드
+95,both_chord_72_95,3,both,2,down,1,1,1,↓ + ← + → + Shift + Ctrl + Space,후진/브레이크 + 좌+우 동시 + 드리프트 + 부스터 + 익시드
