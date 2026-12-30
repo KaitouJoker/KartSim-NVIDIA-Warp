@@ -94,6 +94,7 @@ export async function buildCharacterScene(model, bodyBytes, faceSources,
       geometries.add(skin.geometry);
       object = buildMesh(skin.geometry, skin.outlineSource, bodyTexture,
         properties, node.sortDepthBias, false);
+      skin.targetMesh = object.children[0];
       skins.push({ skin, object });
       registerSkinCulling(object, () => {
         if (currentPose) collectBoneMatrices(node.geometry.value, currentPose);
@@ -191,6 +192,7 @@ export async function buildCharacterScene(model, bodyBytes, faceSources,
 
   function dispose() {
     scene.removeFromParent();
+    skins.forEach(({ skin }) => { skin.targetMesh = undefined; });
     outlines.forEach(({ outline }) => outline.dispose());
     geometries.forEach(geometry => geometry.dispose());
     materials.forEach(material => material.dispose());

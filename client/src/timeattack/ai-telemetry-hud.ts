@@ -14,6 +14,7 @@ const SCALE_STEP = 0.1;
 const ROLL_PAST_SECONDS = 0.8;
 const ROLL_AHEAD_SECONDS = 2.2;
 const MINI_WINDOW_SECONDS = 0.5;
+const TEXT_UPDATE_INTERVAL_MS = 33;
 const BOOST_STATES = new Set([1, 3, 4, 13, 14, 18]);
 const START_BOOST_STATES = new Set([13, 14]);
 const MINI_STATE = 2;
@@ -368,13 +369,24 @@ function ensureStyles(): void {
   if (typeof document === "undefined") return;
   const existing = document.getElementById(STYLE_ID);
   if (existing) {
-    existing.textContent = HUD_CSS;
+    if (existing.textContent !== HUD_CSS) existing.textContent = HUD_CSS;
     return;
   }
   const style = document.createElement("style");
   style.id = STYLE_ID;
   style.textContent = HUD_CSS;
   document.head.appendChild(style);
+}
+
+/** Reuse the existing single Text node in place to avoid allocating detached Text nodes per update. */
+function setText(el: Element | null, next: string): void {
+  if (!el) return;
+  const first = el.firstChild;
+  if (first && first.nodeType === 3 && !first.nextSibling) {
+    if (first.nodeValue !== next) first.nodeValue = next;
+  } else {
+    el.textContent = next;
+  }
 }
 
 function clampScale(value: number): number {
@@ -620,13 +632,21 @@ class AITelemetryHud {
     draftBurst: false, wall: false, catchup: false, start: false,
   };
 
-  // Dirty-check caches for DOM mutations (idle/paused/unchanged frames do zero DOM writes)
+  // Dirty-check caches and ~30 Hz throttle timers for DOM mutations
+  private lastKeyTextMs = NaN;
+  private lastMechTextMs = NaN;
+  private prevKeyShown = false;
+  private prevMechShown = false;
+  private prevKeyMode = -1;
   private prevCapHeldMask = -1;
   private prevKeyCombo = "";
   private prevKeyHeld = "";
   private prevKeyNext = "";
   private prevKeyTick = "";
+  private prevMechPhase = -1;
   private prevMechChipMask = -1;
+  private prevMechRecentOpen: boolean | null = null;
+  private prevMechRecentMini: boolean | null = null;
   private prevMechSpeed = "";
   private prevMechAccel = "";
   private prevMechAccelClass = "";
@@ -1019,11 +1039,11 @@ class AITelemetryHud {
 
     el.hidden = !pref.visible || isAiHudMasterHidden();
     el.style.setProperty("--hud-scale", String(pref.scale));
-    scaleBtn.textContent = `${Math.round(pref.scale * 100)}%`;
+    setText(scaleBtn, `${Math.round(pref.scale * 100)}%`);
 
     el.classList.toggle("is-pinned", pref.pinned);
     pinBtn.classList.toggle("is-pinned", pref.pinned);
-    pinBtn.textContent = pref.pinned ? "고정" : "핀";
+    setText(pinBtn, pref.pinned ? "고정" : "핀");
     pinBtn.setAttribute("aria-pressed", String(pref.pinned));
 
     if (pref.pos) {
@@ -1108,6 +1128,12 @@ class AITelemetryHud {
     this.lastActiveMask = 0;
     this.lastRollSec = NaN;
     this.rollDirty = true;
+    this.lastKeyTextMs = NaN;
+    this.lastMechTextMs = NaN;
+    this.prevKeyMode = -1;
+    this.prevMechPhase = -1;
+    this.prevMechRecentOpen = null;
+    this.prevMechRecentMini = null;
   }
 
   update(ai: AIRaceRequest, host: any, cameraState: any, effectiveNowMs: number): void {
@@ -1129,11 +1155,18 @@ class AITelemetryHud {
     this.lastActiveMask = (!isCountdown && !isFinished) ? hold.mask : 0;
 
     const masterHidden = isAiHudMasterHidden();
-    if (this.prefs.key.visible && !masterHidden) {
-      this.updateKeyHud(raceSec, phase, hold, isCountdown, isFinished, querySec);
+    const keyShown = this.prefs.key.visible && !masterHidden;
+    const mechShown = this.prefs.mech.visible && !masterHidden;
+    if (keyShown && !this.prevKeyShown) this.lastKeyTextMs = NaN;
+    if (mechShown && !this.prevMechShown) this.lastMechTextMs = NaN;
+    this.prevKeyShown = keyShown;
+    this.prevMechShown = mechShown;
+
+    if (keyShown) {
+      this.updateKeyHud(raceSec, phase, hold, isCountdown, isFinished, querySec, effectiveNowMs);
     }
-    if (this.prefs.mech.visible && !masterHidden) {
-      this.updateMechanicHud(raceSec, phase, host, cameraState);
+    if (mechShown) {
+      this.updateMechanicHud(raceSec, phase, host, cameraState, effectiveNowMs);
     }
     if (raceSec >= 0) {
       this.lastRaceSec = raceSec;
@@ -1147,13 +1180,21 @@ class AITelemetryHud {
     isCountdown: boolean,
     isFinished: boolean,
     querySec: number,
+    nowMs: number,
   ): void {
     const track = this.keyTrack;
     const activeMask = this.lastActiveMask;
+    const keyMode = isCountdown ? 0 : isFinished ? 2 : 1;
+    let keyStateChanged = false;
 
+    if (keyMode !== this.prevKeyMode) {
+      this.prevKeyMode = keyMode;
+      keyStateChanged = true;
+    }
     if (activeMask !== this.prevCapHeldMask) {
       const prevMask = this.prevCapHeldMask;
       this.prevCapHeldMask = activeMask;
+      keyStateChanged = true;
       for (const [item, cap] of this.keyCaps) {
         const held = (activeMask & item.bit) !== 0;
         if (prevMask < 0 || ((prevMask & item.bit) !== 0) !== held) {
@@ -1162,48 +1203,55 @@ class AITelemetryHud {
       }
     }
 
-    let nextCombo: string;
-    let nextHeld: string;
-    let nextNext: string;
-    let nextTick: string;
-    if (isCountdown) {
-      const first = track.holds.find(h => h.mask !== 0);
-      nextCombo = "카운트다운";
-      nextHeld = "";
-      nextNext = !first
-        ? "입력 없음"
-        : `${first.start < 0.005 ? "출발 시" : `출발 후 ${first.start.toFixed(2)}초`} · ${changeText(0, first.mask)}`;
-      nextTick = `총 ${track.ticks}틱`;
-    } else if (isFinished) {
-      nextCombo = "주행 완료";
-      nextHeld = "";
-      nextNext = `총 키 전환 ${track.changes}회`;
-      nextTick = `총 ${track.ticks}틱`;
-    } else {
-      const following = track.holds[hold.index + 1];
-      nextCombo = comboText(hold.mask);
-      nextHeld = `${hold.mask ? "유지" : "뗌"} ${Math.max(0, querySec - hold.start).toFixed(2)}초`;
-      nextNext = following
-        ? `${Math.max(0, following.start - querySec).toFixed(2)}초 후 · ${changeText(hold.mask, following.mask)}`
-        : "이후 키 변화 없음";
-      nextTick = `${Math.min(track.ticks, Math.floor(querySec * 1000 / track.tickMs + 1e-6))}틱`;
-    }
+    const keyTimeDue =
+      !Number.isFinite(this.lastKeyTextMs) ||
+      nowMs < this.lastKeyTextMs ||
+      nowMs - this.lastKeyTextMs >= TEXT_UPDATE_INTERVAL_MS;
+    if (keyStateChanged || keyTimeDue) {
+      this.lastKeyTextMs = nowMs;
+      let nextCombo: string;
+      let nextHeld: string;
+      let nextNext: string;
+      let nextTick: string;
+      if (isCountdown) {
+        const first = track.holds.find(h => h.mask !== 0);
+        nextCombo = "카운트다운";
+        nextHeld = "";
+        nextNext = !first
+          ? "입력 없음"
+          : `${first.start < 0.005 ? "출발 시" : `출발 후 ${first.start.toFixed(2)}초`} · ${changeText(0, first.mask)}`;
+        nextTick = `총 ${track.ticks}틱`;
+      } else if (isFinished) {
+        nextCombo = "주행 완료";
+        nextHeld = "";
+        nextNext = `총 키 전환 ${track.changes}회`;
+        nextTick = `총 ${track.ticks}틱`;
+      } else {
+        const following = track.holds[hold.index + 1];
+        nextCombo = comboText(hold.mask);
+        nextHeld = `${hold.mask ? "유지" : "뗌"} ${Math.max(0, querySec - hold.start).toFixed(2)}초`;
+        nextNext = following
+          ? `${Math.max(0, following.start - querySec).toFixed(2)}초 후 · ${changeText(hold.mask, following.mask)}`
+          : "이후 키 변화 없음";
+        nextTick = `${Math.min(track.ticks, Math.floor(querySec * 1000 / track.tickMs + 1e-6))}틱`;
+      }
 
-    if (nextCombo !== this.prevKeyCombo) {
-      this.prevKeyCombo = nextCombo;
-      this.keyComboEl.textContent = nextCombo;
-    }
-    if (nextHeld !== this.prevKeyHeld) {
-      this.prevKeyHeld = nextHeld;
-      this.keyHeldEl.textContent = nextHeld;
-    }
-    if (nextNext !== this.prevKeyNext) {
-      this.prevKeyNext = nextNext;
-      this.keyNextEl.textContent = nextNext;
-    }
-    if (nextTick !== this.prevKeyTick) {
-      this.prevKeyTick = nextTick;
-      this.keyTickEl.textContent = nextTick;
+      if (nextCombo !== this.prevKeyCombo) {
+        this.prevKeyCombo = nextCombo;
+        setText(this.keyComboEl, nextCombo);
+      }
+      if (nextHeld !== this.prevKeyHeld) {
+        this.prevKeyHeld = nextHeld;
+        setText(this.keyHeldEl, nextHeld);
+      }
+      if (nextNext !== this.prevKeyNext) {
+        this.prevKeyNext = nextNext;
+        setText(this.keyNextEl, nextNext);
+      }
+      if (nextTick !== this.prevKeyTick) {
+        this.prevKeyTick = nextTick;
+        setText(this.keyTickEl, nextTick);
+      }
     }
 
     this.drawKeyRoll(isCountdown ? Math.min(0, elapsed) : querySec);
@@ -1435,11 +1483,17 @@ class AITelemetryHud {
     return { slipDeg: this.smoothedSlipDeg, steer: this.smoothedSteer };
   }
 
-  private updateMechanicHud(sec: number, phase: number, host: any, cameraState: any): void {
+  private updateMechanicHud(sec: number, phase: number, host: any, cameraState: any, nowMs: number): void {
     const physics = host.getPhysics();
     const state = physics?.state ?? {};
     const kmh = Number(physics?.displaySpeedKmh?.() ?? 0);
     const flags = this.sampleMechanicFlags(sec, host, cameraState);
+
+    let mechStateChanged = false;
+    if (phase !== this.prevMechPhase) {
+      this.prevMechPhase = phase;
+      mechStateChanged = true;
+    }
 
     let chipMask = 0;
     for (let i = 0; i < MECHANIC_CHIPS.length; i += 1) {
@@ -1448,12 +1502,26 @@ class AITelemetryHud {
     if (chipMask !== this.prevMechChipMask) {
       const prevMask = this.prevMechChipMask;
       this.prevMechChipMask = chipMask;
+      mechStateChanged = true;
       for (let i = 0; i < MECHANIC_CHIPS.length; i += 1) {
         const active = (chipMask & (1 << i)) !== 0;
         if (prevMask < 0 || ((prevMask & (1 << i)) !== 0) !== active) {
           this.mechChips.get(MECHANIC_CHIPS[i]!.kind)?.classList.toggle("is-active", active);
         }
       }
+    }
+
+    const recentOpen = this.lastMiniWindowEndSec >= 0 && sec >= this.lastMiniWindowEndSec
+      && sec - this.lastMiniWindowEndSec <= 0.35;
+    const recentMini = this.lastMiniEndSec >= 0 && sec >= this.lastMiniEndSec
+      && sec - this.lastMiniEndSec <= 0.35;
+    if (recentOpen !== this.prevMechRecentOpen) {
+      this.prevMechRecentOpen = recentOpen;
+      mechStateChanged = true;
+    }
+    if (recentMini !== this.prevMechRecentMini) {
+      this.prevMechRecentMini = recentMini;
+      mechStateChanged = true;
     }
 
     const dt = this.lastRaceSec >= 0 && sec > this.lastRaceSec ? sec - this.lastRaceSec : 0;
@@ -1465,15 +1533,24 @@ class AITelemetryHud {
     }
     this.lastKmh = kmh;
 
+    const { slipDeg, steer } = this.computeSignedSlipAndSteer(host, state, phase);
+
+    const mechTimeDue =
+      !Number.isFinite(this.lastMechTextMs) ||
+      nowMs < this.lastMechTextMs ||
+      nowMs - this.lastMechTextMs >= TEXT_UPDATE_INTERVAL_MS;
+    if (!mechStateChanged && !mechTimeDue) return;
+    this.lastMechTextMs = nowMs;
+
     const speedText = String(Math.round(kmh));
     if (speedText !== this.prevMechSpeed) {
       this.prevMechSpeed = speedText;
-      this.mechSpeedValEl.textContent = speedText;
+      setText(this.mechSpeedValEl, speedText);
     }
     const accelText = `${this.smoothedAccel >= 0 ? "+" : ""}${this.smoothedAccel.toFixed(1)}`;
     if (accelText !== this.prevMechAccel) {
       this.prevMechAccel = accelText;
-      this.mechAccelEl.textContent = accelText;
+      setText(this.mechAccelEl, accelText);
     }
     const accelClass = this.smoothedAccel >= 2 ? "is-up" : this.smoothedAccel <= -2 ? "is-down" : "";
     if (accelClass !== this.prevMechAccelClass) {
@@ -1481,18 +1558,17 @@ class AITelemetryHud {
       this.mechAccelEl.className = accelClass;
     }
 
-    const { slipDeg, steer } = this.computeSignedSlipAndSteer(host, state, phase);
     const angleText = `${Math.round(Math.abs(slipDeg))}°`;
     if (angleText !== this.prevMechAngle) {
       this.prevMechAngle = angleText;
-      this.mechAngleValEl.textContent = angleText;
+      setText(this.mechAngleValEl, angleText);
     }
     const steerText = Math.abs(steer) < 0.05
       ? "중립"
       : `${steer < 0 ? "좌" : "우"} ${Math.abs(steer).toFixed(2)}`;
     if (steerText !== this.prevMechSteer) {
       this.prevMechSteer = steerText;
-      this.mechSteerEl.textContent = steerText;
+      setText(this.mechSteerEl, steerText);
     }
 
     const norm = Math.max(-1, Math.min(1, slipDeg / 45));
@@ -1520,11 +1596,9 @@ class AITelemetryHud {
     }
     if (driftVal !== this.prevMechDriftVal) {
       this.prevMechDriftVal = driftVal;
-      this.mechDriftValEl.textContent = driftVal;
+      setText(this.mechDriftValEl, driftVal);
     }
 
-    const recentOpen = this.lastMiniWindowEndSec >= 0 && sec >= this.lastMiniWindowEndSec
-      && sec - this.lastMiniWindowEndSec <= 0.35;
     const miniOpportunityTriggered = recentOpen && this.lastMiniWindowTriggered;
     if (miniOpportunityTriggered !== this.prevMechMiniOpenHit) {
       this.prevMechMiniOpenHit = miniOpportunityTriggered;
@@ -1550,11 +1624,9 @@ class AITelemetryHud {
     }
     if (miniOpenVal !== this.prevMechMiniOpenVal) {
       this.prevMechMiniOpenVal = miniOpenVal;
-      this.mechMiniOpenValEl.textContent = miniOpenVal;
+      setText(this.mechMiniOpenValEl, miniOpenVal);
     }
 
-    const recentMini = this.lastMiniEndSec >= 0 && sec >= this.lastMiniEndSec
-      && sec - this.lastMiniEndSec <= 0.35;
     if (flags.mini !== this.prevMechBoostHit) {
       this.prevMechBoostHit = flags.mini;
       this.mechBoostFillEl.classList.toggle("is-hit", flags.mini);
@@ -1581,7 +1653,7 @@ class AITelemetryHud {
     }
     if (boostVal !== this.prevMechBoostVal) {
       this.prevMechBoostVal = boostVal;
-      this.mechBoostValEl.textContent = boostVal;
+      setText(this.mechBoostValEl, boostVal);
     }
 
     const activeLabels: string[] = [];
@@ -1594,7 +1666,7 @@ class AITelemetryHud {
     const noteText = activeLabels.length > 0 ? activeLabels.join(" · ") : "일반 주행";
     if (noteText !== this.prevMechNote) {
       this.prevMechNote = noteText;
-      this.mechNoteEl.textContent = noteText;
+      setText(this.mechNoteEl, noteText);
     }
 
     let nextText: string;
@@ -1619,7 +1691,7 @@ class AITelemetryHud {
     }
     if (nextText !== this.prevMechNext) {
       this.prevMechNext = nextText;
-      this.mechNextEl.textContent = nextText;
+      setText(this.mechNextEl, nextText);
     }
   }
 

@@ -30,11 +30,16 @@ class FakeStyle {
   getPropertyValue(name: string): string { return this.props.get(name) ?? ""; }
 }
 
+class FakeTextNode {
+  readonly nodeType = 3;
+  nextSibling = null;
+  constructor(public nodeValue: string) {}
+}
+
 class FakeElement {
   tagName: string;
   id = "";
   className = "";
-  textContent = "";
   hidden = false;
   type = "";
   title = "";
@@ -48,12 +53,24 @@ class FakeElement {
   dataset: Record<string, string> = {};
   style = new FakeStyle();
   classList = new FakeClassList();
+  textSetterCalls = 0;
+  private textNode: FakeTextNode | null = null;
   private readonly attrs = new Map<string, string>();
   private readonly listeners = new Map<string, Listener[]>();
   private inner = "";
 
   constructor(tagName: string) {
     this.tagName = tagName.toUpperCase();
+  }
+
+  get firstChild(): FakeTextNode | FakeElement | null {
+    return this.children[0] ?? this.textNode;
+  }
+
+  get textContent(): string { return this.textNode ? this.textNode.nodeValue : ""; }
+  set textContent(val: string) {
+    this.textSetterCalls += 1;
+    this.textNode = new FakeTextNode(String(val));
   }
 
   get innerHTML(): string { return this.inner; }
@@ -528,6 +545,102 @@ test("AI HUD user-hidden state and master toggle stay consistent across race res
     assert.equal(isAiHudMasterHidden(), false);
     env.pressKey({ code: "Backquote", key: "`", target: input });
     assert.equal(env.getHudRoot("criticShort").hidden, true);
+  } finally {
+    resetMasterViaBackquote(env);
+    env.restore();
+  }
+});
+
+test("AI telemetry HUD reuses Text nodes in place, throttles continuous text to >=33ms, and keeps discrete states instant", () => {
+  const env = installFakeDom();
+  try {
+    resetMasterViaBackquote(env);
+    env.storage.clear();
+
+    const ai = {
+      input: {
+        tickMs: 50,
+        ticks: [
+          [{ action: 2, down: true }],
+          [],
+          [{ action: 4, down: true }],
+          [],
+          [],
+        ],
+      },
+      restore() {},
+    } as unknown as AIRaceRequest;
+
+    let kmh = 100;
+    let drifting = false;
+    const host = {
+      root: env.document.body,
+      session: { lifecycle: { phase: 2, startAtMs: 1000 } },
+      getPhysics: () => ({
+        state: { drifting },
+        displaySpeedKmh: () => kmh,
+        dualBoosterState: () => 0,
+        dualBoosterMode: () => 0,
+      }),
+      drivingInput: { snapshot: () => ({ rawSteer: 0 }) },
+    };
+
+    // Initial frame populates immediately and allocates a single Text node per leaf.
+    updateAITelemetryHud(ai, host, {}, 1000);
+    const keyRoot = env.getHudRoot("key");
+    const mechRoot = env.getHudRoot("mech");
+    const keyHeldEl = keyRoot.findAll(el => el.tagName === "SPAN" && el.textContent.startsWith("유지 "))[0]!;
+    const keyTickEl = keyRoot.findAll(el => el.tagName === "EM" && el.textContent.endsWith("틱"))[0]!;
+    const mechSpeedEl = mechRoot.findAll(el => el.tagName === "STRONG")[0]!;
+    const mechNextEl = mechRoot.findAll(el => el.className === "ai-mechanic-next-line")[0]!;
+    const driftChip = mechRoot.findAll(el => el.dataset.kind === "drift")[0]!;
+    const shiftCap = keyRoot.findAll(el => el.dataset.key === "drift")[0]!;
+
+    assert.ok(keyHeldEl && keyTickEl && mechSpeedEl && mechNextEl);
+    const heldNode = keyHeldEl.firstChild as FakeTextNode;
+    const speedNode = mechSpeedEl.firstChild as FakeTextNode;
+    const nextNode = mechNextEl.firstChild as FakeTextNode;
+    const initialHeldSetterCalls = keyHeldEl.textSetterCalls;
+    const initialSpeedSetterCalls = mechSpeedEl.textSetterCalls;
+    const initialNextSetterCalls = mechNextEl.textSetterCalls;
+
+    assert.equal(heldNode.nodeType, 3);
+    assert.equal(mechSpeedEl.textContent, "100");
+    assert.equal(keyHeldEl.textContent, "유지 0.00초");
+
+    // +10ms (< 33ms) with no discrete state change: continuous text/speed stay throttled.
+    kmh = 115;
+    updateAITelemetryHud(ai, host, {}, 1010);
+    assert.equal(mechSpeedEl.textContent, "100");
+    assert.equal(keyHeldEl.textContent, "유지 0.00초");
+
+    // +40ms (>= 33ms): continuous values update by mutating nodeValue in place (same Text node).
+    updateAITelemetryHud(ai, host, {}, 1040);
+    assert.equal(mechSpeedEl.textContent, "115");
+    assert.equal(keyHeldEl.textContent, "유지 0.04초");
+    assert.equal(mechNextEl.textContent, "주행 경과 0.04초");
+    assert.equal(keyHeldEl.firstChild, heldNode);
+    assert.equal(mechSpeedEl.firstChild, speedNode);
+    assert.equal(mechNextEl.firstChild, nextNode);
+    assert.equal(keyHeldEl.textSetterCalls, initialHeldSetterCalls);
+    assert.equal(mechSpeedEl.textSetterCalls, initialSpeedSetterCalls);
+    assert.equal(mechNextEl.textSetterCalls, initialNextSetterCalls);
+
+    // Next discrete key/chip flip fires immediately even only +10ms after the prior update.
+    updateAITelemetryHud(ai, host, {}, 1090);
+    drifting = true;
+    kmh = 123;
+    updateAITelemetryHud(ai, host, {}, 1100);
+    assert.equal(shiftCap.classList.contains("is-held"), true);
+    assert.equal(driftChip.classList.contains("is-active"), true);
+    assert.equal(keyHeldEl.textContent, "유지 0.00초");
+    assert.equal(mechSpeedEl.textContent, "123");
+    assert.equal(keyHeldEl.firstChild, heldNode);
+    assert.equal(mechSpeedEl.firstChild, speedNode);
+    assert.equal(mechNextEl.firstChild, nextNode);
+    assert.equal(keyHeldEl.textSetterCalls, initialHeldSetterCalls);
+    assert.equal(mechSpeedEl.textSetterCalls, initialSpeedSetterCalls);
+    assert.equal(mechNextEl.textSetterCalls, initialNextSetterCalls);
   } finally {
     resetMasterViaBackquote(env);
     env.restore();

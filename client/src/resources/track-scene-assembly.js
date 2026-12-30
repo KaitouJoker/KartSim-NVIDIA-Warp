@@ -471,10 +471,13 @@ export async function assembleTrackScene(model, library, label, resolveTexture,
       candidate.geometryKind === "tri-strip", candidate.node.name || candidate.node.className);
     geometries.add(geometry);
     const property = candidate.node.vertexData?.property;
-    if (property && typeof property === "object" && property.kind === "morph-controller")
-      morphControllers.push(MorphController.fromParsed(property, geometry));
+    const morphController =
+      property && typeof property === "object" && property.kind === "morph-controller"
+        ? MorphController.fromParsed(property, geometry) : undefined;
+    if (morphController) morphControllers.push(morphController);
     const mesh = new Mesh(geometry, material);
     mesh.frustumCulled = false;
+    if (morphController) morphController.targetMesh = mesh;
     mesh.userData.batchKind = toon ? "toon" : isMorphGeometry(candidate) ? "morph"
       : candidate.state.alpha.value.blendEnable !== 0 ? "blend"
         : candidate.node.slotOccurrences[0] ? "visibility"
@@ -512,6 +515,7 @@ export async function assembleTrackScene(model, library, label, resolveTexture,
   }
 
   function dispose() {
+    morphControllers.forEach(controller => { controller.targetMesh = undefined; });
     geometries.forEach(geometry => geometry.dispose());
     toonMaterials.forEach(material => material.dispose());
     basicMaterials.forEach(material => material.dispose());
