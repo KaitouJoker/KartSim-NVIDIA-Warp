@@ -41,6 +41,7 @@ import kart_build
 import critic_viz
 import model_store
 import race_options
+import shortcut_start
 import virtual_walls
 import warp_backend
 from action_space import HEADS, checkpoint_heads, encode_actions, policy_weights, observation_weights
@@ -1186,6 +1187,10 @@ def main():
                     help="share of practice resets that start on a shortcut fork or its precursor (0 = off)")
     ap.add_argument("--shortcut-walls", action="store_true",
                     help="training-only: put invisible collision walls on the non-shortcut branch")
+    ap.add_argument("--shortcut-start", default="",
+                    help="targeted shortcut-start JSON config (basename in shortcut-starts/ or path; Warp GPU only)")
+    ap.add_argument("--shortcut-start-prob", type=float, default=0.0,
+                    help="probability of practice resets using --shortcut-start (0..1; eval unaffected)")
     ap.add_argument("--equal-branch-progress", action="store_true",
                     help="experimental for village_I02 only: score parallel paths equally at their merge")
     ap.add_argument("--ksv-reference", default="",
@@ -1219,6 +1224,9 @@ def main():
     args.flying_pet = race_options.pet_of(race_setting)
     if args.kart_build and args.kart == 0:
         ap.error("연습 카트는 튜닝할 수 없습니다. --kart로 카트를 선택해 주세요.")
+
+    if not (0.0 <= float(args.shortcut_start_prob) <= 1.0):
+        ap.error(f"--shortcut-start-prob must be within [0, 1] (got {args.shortcut_start_prob})")
 
     # Delegate Base / LoRA / non-default-backbone runs to the unified multi-backbone trainer.
     _delegate_unified = args.train_mode in ("base", "lora") or (args.arch and args.arch != "mlp_82")
@@ -1626,6 +1634,14 @@ def main():
                       virtual_wall_file=str(virtual_wall_file) if virtual_wall_file else "", remote=remote)
 
     use_warp = active_env_backend == "warp"
+    shortcut_start_cfg = None
+    shortcut_start_prob = 0.0
+    if args.shortcut_start and float(args.shortcut_start_prob) > 0.0:
+        if not use_warp:
+            raise SystemExit("--shortcut-start requires Warp GPU backend")
+        shortcut_start_cfg = shortcut_start.load_shortcut_start(args.shortcut_start, expected_track=args.map)
+        shortcut_start_prob = float(args.shortcut_start_prob)
+        print(shortcut_start.summary_line(shortcut_start_cfg, shortcut_start_prob), flush=True)
     if use_warp:
         WarpKartVecEnv, RolloutGraphRunner, ZeroSyncPpoLearner = warp_backend.load_warp_components()
         remote = []
@@ -1643,6 +1659,7 @@ def main():
             low_speed_exceed_reward=args.low_speed_exceed_reward, reverse_start=args.reverse_start,
             shortcut_reward=args.shortcut_reward, shortcut_penalty=args.shortcut_penalty,
             shortcut_practice=args.shortcut_practice, shortcut_walls=args.shortcut_walls,
+            shortcut_start=shortcut_start_cfg, shortcut_start_prob=shortcut_start_prob,
             race_booster=bool(race_options.booster(race_setting[0])),
             race_speed=int(race_options.speed(*race_setting)),
             race_version=str(race_setting[1]),

@@ -57,6 +57,9 @@ def zero_rl_stats_kernel(
     stat_ep_m_sum: wp.array(dtype=float),
     stat_ep_s_sum: wp.array(dtype=float),
     stat_ep_links_sum: wp.array(dtype=float),
+    stat_sc_episodes: wp.array(dtype=int),
+    stat_sc_passed: wp.array(dtype=int),
+    stat_sc_early_fail: wp.array(dtype=int),
     t_base: wp.array(dtype=int),
 ):
     if wp.tid() == 0:
@@ -66,6 +69,9 @@ def zero_rl_stats_kernel(
         stat_ep_m_sum[0] = 0.0
         stat_ep_s_sum[0] = 0.0
         stat_ep_links_sum[0] = 0.0
+        stat_sc_episodes[0] = 0
+        stat_sc_passed[0] = 0
+        stat_sc_early_fail[0] = 0
         t_base[0] = 0
 
 
@@ -237,6 +243,9 @@ def pack_round_stats_kernel(
     stat_ep_m_sum: wp.array(dtype=float),
     stat_ep_s_sum: wp.array(dtype=float),
     stat_ep_links_sum: wp.array(dtype=float),
+    stat_sc_episodes: wp.array(dtype=int),
+    stat_sc_passed: wp.array(dtype=int),
+    stat_sc_early_fail: wp.array(dtype=int),
     ret_var: wp.array(dtype=wp.float64),
     ret_count: wp.array(dtype=wp.float64),
     out_f64: wp.array(dtype=wp.float64),
@@ -250,6 +259,9 @@ def pack_round_stats_kernel(
         out_f64[9] = ret_var[0]
         out_f64[10] = ret_count[0]
         out_f64[11] = wp.float64(stat_ep_links_sum[0])
+        out_f64[12] = wp.float64(stat_sc_episodes[0])
+        out_f64[13] = wp.float64(stat_sc_passed[0])
+        out_f64[14] = wp.float64(stat_sc_early_fail[0])
 
 
 # ---------------------------------------------------------------------------
@@ -333,6 +345,8 @@ class WarpKartVecEnv:
         shortcut_penalty: float = 0.0,
         shortcut_practice: float = 0.0,
         shortcut_walls: bool = False,
+        shortcut_start: dict | None = None,
+        shortcut_start_prob: float = 0.0,
         race_booster: bool = False,
         race_speed: int = 7,
         race_version: str = "国服",
@@ -423,6 +437,13 @@ class WarpKartVecEnv:
             physics_ray_mode=self.physics_ray_mode,
         )
         self.route = RouteGpuData(assets, device=self.wp_device)
+        sc_prob = float(shortcut_start_prob)
+        if sc_prob < 0.0 or sc_prob > 1.0:
+            raise ValueError(f"shortcut_start_prob must be in [0.0, 1.0], got {sc_prob}")
+        if not self.eval_mode and shortcut_start is not None and sc_prob > 0.0:
+            self.route.set_custom_shortcut_spawns(shortcut_start, repeat=int(repeat), tick_ms=self.tick_ms)
+        else:
+            sc_prob = 0.0
         self.lap_length = float(self.route.lap_length)
         self.sim = WarpSimState(
             self.B, self.scene, self.route, assets,
@@ -458,6 +479,7 @@ class WarpKartVecEnv:
             "shortcut_reward": float(shortcut_reward),
             "shortcut_penalty": float(shortcut_penalty),
             "shortcut_practice": float(shortcut_practice),
+            "shortcut_start_prob": sc_prob,
             "ksv_reference": str(ksv_reference or ""),
             "ksv_time_reward": float(ksv_time_reward),
             "ksv_route_reward": float(ksv_route_reward),
@@ -652,6 +674,9 @@ class WarpKartVecEnv:
         self.rl.stat_ep_m_sum.zero_()
         self.rl.stat_ep_s_sum.zero_()
         self.rl.stat_ep_links_sum.zero_()
+        self.rl.stat_sc_episodes.zero_()
+        self.rl.stat_sc_passed.zero_()
+        self.rl.stat_sc_early_fail.zero_()
 
     def drain_round_stats(self) -> dict[str, Any]:
         """Read and reset GPU-accumulated episode outcome/distance/time counters (call once per round)."""
@@ -664,17 +689,26 @@ class WarpKartVecEnv:
         ep_m_sum = float(self.rl.stat_ep_m_sum.numpy()[0])
         ep_s_sum = float(self.rl.stat_ep_s_sum.numpy()[0])
         ep_links_sum = float(self.rl.stat_ep_links_sum.numpy()[0])
+        sc_episodes = int(self.rl.stat_sc_episodes.numpy()[0])
+        sc_passed = int(self.rl.stat_sc_passed.numpy()[0])
+        sc_early_fail = int(self.rl.stat_sc_early_fail.numpy()[0])
         self.rl.stat_ep_count.zero_()
         self.rl.stat_outcomes.zero_()
         self.rl.stat_ep_m_sum.zero_()
         self.rl.stat_ep_s_sum.zero_()
         self.rl.stat_ep_links_sum.zero_()
+        self.rl.stat_sc_episodes.zero_()
+        self.rl.stat_sc_passed.zero_()
+        self.rl.stat_sc_early_fail.zero_()
         return {
             "ep_count": ep_count,
             "outcomes": outcomes,
             "ep_m_sum": ep_m_sum,
             "ep_s_sum": ep_s_sum,
             "ep_links_sum": ep_links_sum,
+            "sc_episodes": sc_episodes,
+            "sc_passed": sc_passed,
+            "sc_early_fail": sc_early_fail,
         }
 
     def close(self) -> None:
@@ -810,9 +844,9 @@ class RolloutGraphRunner:
         self.ret_var_t = torch.tensor([1.0 if self.disable_ret_norm else float(ret_var)], dtype=torch.float64, device=self.device)
         self.ret_count_t = torch.tensor([float(ret_count)], dtype=torch.float64, device=self.device)
 
-        # Single round-end pinned D2H buffer (12 float64 = 96 bytes once per round)
-        self.stats_gpu_t = torch.zeros((12,), dtype=torch.float64, device=self.device)
-        self.stats_pin_t = torch.empty((12,), dtype=torch.float64, pin_memory=True)
+        # Single round-end pinned D2H buffer (15 float64 = 120 bytes once per round)
+        self.stats_gpu_t = torch.zeros((15,), dtype=torch.float64, device=self.device)
+        self.stats_pin_t = torch.empty((15,), dtype=torch.float64, pin_memory=True)
 
         # Persistent zero-copy Warp views (created ONCE before capture!)
         self.obs_buf_wp = wp.from_torch(self.obs_buf, requires_grad=False)
@@ -1007,6 +1041,9 @@ class RolloutGraphRunner:
                     self.env.rl.stat_ep_m_sum,
                     self.env.rl.stat_ep_s_sum,
                     self.env.rl.stat_ep_links_sum,
+                    self.env.rl.stat_sc_episodes,
+                    self.env.rl.stat_sc_passed,
+                    self.env.rl.stat_sc_early_fail,
                     self.t_base_wp,
                 ],
                 device=self.wp_device,
@@ -1023,7 +1060,7 @@ class RolloutGraphRunner:
                 with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=self.use_bf16):
                     self.last_value.copy_(self.policy.value(self.env.obs_t))
 
-            # Pack 11 round-end scalars into GPU scratch & queue single 88-byte pinned D2H
+            # Pack 14 round-end scalars into GPU scratch & queue single 120-byte pinned D2H
             wp.launch(
                 pack_round_stats_kernel,
                 dim=1,
@@ -1034,6 +1071,9 @@ class RolloutGraphRunner:
                     self.env.rl.stat_ep_m_sum,
                     self.env.rl.stat_ep_s_sum,
                     self.env.rl.stat_ep_links_sum,
+                    self.env.rl.stat_sc_episodes,
+                    self.env.rl.stat_sc_passed,
+                    self.env.rl.stat_sc_early_fail,
                     self.ret_var_wp,
                     self.ret_count_wp,
                     self.stats_gpu_wp,
@@ -1061,6 +1101,9 @@ class RolloutGraphRunner:
         ret_var = float(arr[9])
         ret_count = float(arr[10])
         ep_links_sum = float(arr[11])
+        sc_episodes = int(round(float(arr[12])))
+        sc_passed = int(round(float(arr[13])))
+        sc_early_fail = int(round(float(arr[14])))
         sim_s = float(self.ev_rollout_start.elapsed_time(self.ev_rollout_end)) / 1000.0
         return {
             "ep_count": ep_count,
@@ -1068,6 +1111,9 @@ class RolloutGraphRunner:
             "ep_m_sum": ep_m_sum,
             "ep_s_sum": ep_s_sum,
             "ep_links_sum": ep_links_sum,
+            "sc_episodes": sc_episodes,
+            "sc_passed": sc_passed,
+            "sc_early_fail": sc_early_fail,
             "ret_var": ret_var,
             "ret_count": ret_count,
             "sim_s": sim_s,
@@ -1146,9 +1192,9 @@ class ProRolloutGraphRunner:
         self.ret_var_t = torch.tensor([float(ret_var)], dtype=torch.float64, device=self.device)
         self.ret_count_t = torch.tensor([float(ret_count)], dtype=torch.float64, device=self.device)
 
-        # Single round-end pinned D2H buffer (12 float64 = 96 bytes once per round)
-        self.stats_gpu_t = torch.zeros((12,), dtype=torch.float64, device=self.device)
-        self.stats_pin_t = torch.empty((12,), dtype=torch.float64, pin_memory=True)
+        # Single round-end pinned D2H buffer (15 float64 = 120 bytes once per round)
+        self.stats_gpu_t = torch.zeros((15,), dtype=torch.float64, device=self.device)
+        self.stats_pin_t = torch.empty((15,), dtype=torch.float64, pin_memory=True)
 
         # Persistent zero-copy Warp views (created ONCE before capture)
         self.win_wp = wp.from_torch(self.win_t, requires_grad=False)
@@ -1336,6 +1382,9 @@ class ProRolloutGraphRunner:
                     self.env.rl.stat_ep_m_sum,
                     self.env.rl.stat_ep_s_sum,
                     self.env.rl.stat_ep_links_sum,
+                    self.env.rl.stat_sc_episodes,
+                    self.env.rl.stat_sc_passed,
+                    self.env.rl.stat_sc_early_fail,
                     self.t_base_wp,
                 ],
                 device=self.wp_device,
@@ -1361,6 +1410,9 @@ class ProRolloutGraphRunner:
                     self.env.rl.stat_ep_m_sum,
                     self.env.rl.stat_ep_s_sum,
                     self.env.rl.stat_ep_links_sum,
+                    self.env.rl.stat_sc_episodes,
+                    self.env.rl.stat_sc_passed,
+                    self.env.rl.stat_sc_early_fail,
                     self.ret_var_wp,
                     self.ret_count_wp,
                     self.stats_gpu_wp,
@@ -1386,6 +1438,9 @@ class ProRolloutGraphRunner:
         ret_var = float(arr[9])
         ret_count = float(arr[10])
         ep_links_sum = float(arr[11])
+        sc_episodes = int(round(float(arr[12])))
+        sc_passed = int(round(float(arr[13])))
+        sc_early_fail = int(round(float(arr[14])))
         sim_s = float(self.ev_rollout_start.elapsed_time(self.ev_rollout_end)) / 1000.0
         return {
             "ep_count": ep_count,
@@ -1393,6 +1448,9 @@ class ProRolloutGraphRunner:
             "ep_m_sum": ep_m_sum,
             "ep_s_sum": ep_s_sum,
             "ep_links_sum": ep_links_sum,
+            "sc_episodes": sc_episodes,
+            "sc_passed": sc_passed,
+            "sc_early_fail": sc_early_fail,
             "ret_var": ret_var,
             "ret_count": ret_count,
             "sim_s": sim_s,

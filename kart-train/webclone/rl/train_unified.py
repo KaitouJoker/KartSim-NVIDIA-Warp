@@ -42,6 +42,7 @@ import critic_viz
 import model_registry
 import model_store
 import race_options
+import shortcut_start
 import virtual_walls
 import warp_backend
 from action_space import HEADS, checkpoint_heads, encode_actions
@@ -627,6 +628,8 @@ class CohortEnvPool:
         args,
         spec: model_registry.BackboneSpec,
         use_native_obs: bool | None = None,
+        shortcut_start_cfg: dict | None = None,
+        shortcut_start_prob: float = 0.0,
     ):
         self.entries = list(entries)
         self.total_requested = max(1, int(total_envs))
@@ -636,6 +639,8 @@ class CohortEnvPool:
         self.args = args
         self.spec = spec
         self.use_native_obs = _resolve_use_native_obs(spec, args) if use_native_obs is None else bool(use_native_obs)
+        self.shortcut_start_cfg = shortcut_start_cfg
+        self.shortcut_start_prob = float(shortcut_start_prob) if shortcut_start_cfg is not None else 0.0
         self.cursor = 0
         self.rotation = 0
         self.slots: list[dict[str, Any]] = []
@@ -678,6 +683,8 @@ class CohortEnvPool:
                 finish_aware=True,
                 finish_drift_guard=bool(getattr(self.args, "finish_drift_guard", False)),
                 wall_speed_penalty=float(getattr(self.args, "wall_speed_penalty", 0.0)),
+                shortcut_start=self.shortcut_start_cfg,
+                shortcut_start_prob=self.shortcut_start_prob,
                 race_booster=bool(race_options.booster(race_setting[0])),
                 race_speed=int(race_options.speed(*race_setting)),
                 race_version=str(race_setting[1]),
@@ -1197,6 +1204,8 @@ def main(args=None) -> None:
         ap.add_argument("--wall-penalty", type=float, default=0.4)
         ap.add_argument("--wall-speed-penalty", type=float, default=0.0)
         ap.add_argument("--start-section", type=int, default=-1)
+        ap.add_argument("--shortcut-start", default="")
+        ap.add_argument("--shortcut-start-prob", type=float, default=0.0)
         ap.add_argument("--finish-drift-guard", action=argparse.BooleanOptionalAction, default=False)
         ap.add_argument("--mode", choices=race_options.MODES, default=race_options.DEFAULT_MODE)
         ap.add_argument("--speed-version", choices=tuple(race_options.SPEEDS), default=race_options.DEFAULT_VERSION)
@@ -1572,6 +1581,18 @@ def main(args=None) -> None:
         _load_trunc_append_kernels() if (use_warp and device.type == "cuda") else (None, None, None)
     )
 
+    sc_raw = str(getattr(args, "shortcut_start", "") or "").strip()
+    sc_prob = float(getattr(args, "shortcut_start_prob", 0.0) or 0.0)
+    if not (0.0 <= sc_prob <= 1.0):
+        raise SystemExit(f"--shortcut-start-prob must be within [0, 1] (got {sc_prob})")
+    sc_cfg = None
+    if sc_raw and sc_prob > 0.0:
+        if not use_warp:
+            raise SystemExit("--shortcut-start requires Warp GPU backend")
+        for _entry in entries:
+            sc_cfg = shortcut_start.load_shortcut_start(sc_raw, expected_track=_entry["track"])
+        print(shortcut_start.summary_line(sc_cfg, sc_prob), flush=True)
+
     total_envs = int(args.workers) * int(args.envs)
     if use_warp and total_envs < 64 and not any(f in sys.argv for f in ("--envs", "--workers")):
         total_envs = 256
@@ -1584,6 +1605,8 @@ def main(args=None) -> None:
         args=args,
         spec=spec,
         use_native_obs=use_native_obs,
+        shortcut_start_cfg=sc_cfg,
+        shortcut_start_prob=sc_prob if sc_cfg is not None else 0.0,
     )
 
     # Write config.json, cohort_spec.json, and initial manifest.json

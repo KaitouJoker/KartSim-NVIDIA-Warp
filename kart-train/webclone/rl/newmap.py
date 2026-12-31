@@ -41,6 +41,7 @@ import frequency
 import kart_build
 import model_store
 import race_options
+import shortcut_start
 import virtual_walls
 
 HERE = Path(__file__).resolve().parent
@@ -529,10 +530,27 @@ def kart_suffix(kart):
     return "" if kart == 0 else f"-k{kart}"
 
 
+def _resolve_and_append_shortcut_start(args: list[str], track: str, sc_name: str, sc_prob, copy_to_pack: bool = True):
+    name = str(sc_name or "").strip()
+    prob = float(0.0 if sc_prob is None else sc_prob)
+    if not (0.0 <= prob <= 1.0):
+        raise SystemExit(f"--shortcut-start-prob 값은 0~1 범위여야 합니다(현재 값: {prob:g}).")
+    if not name or prob <= 0.0:
+        return None
+    cfg = shortcut_start.load_shortcut_start(name, expected_track=track)
+    src = Path(cfg["path"])
+    if copy_to_pack:
+        farm.PACK.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(src, farm.PACK / src.name)
+    args += ["--shortcut-start", src.name, "--shortcut-start-prob", f"{prob:g}"]
+    return cfg, prob
+
+
 def cmd_train(command, key, machine, hours, local, kart=0, borrow_kart=None, from_first=None, seed=None,
               repeat=frequency.DEFAULT_REPEAT, race=race_options.DEFAULT, bf16=False, minibatch=None, lr=None,
               critic_loss="mse", critic_bins=None, critic_vmin=None, critic_vmax=None, critic_popart_reset="auto",
-              link_reward=None, link_min_kmh=None, link_reward_anneal=False):
+              link_reward=None, link_min_kmh=None, link_reward_anneal=False,
+              sc_start="", sc_prob=0.0):
     row = find_map(key)
     size = free_machine(machine, local)
     suffix = kart_suffix(kart) + race_options.tag(*race)
@@ -582,6 +600,7 @@ def cmd_train(command, key, machine, hours, local, kart=0, borrow_kart=None, fro
             args += ["--link-min-kmh", f"{lmk:g}"]
     if link_reward_anneal:
         args.append("--link-reward-anneal")
+    _resolve_and_append_shortcut_start(args, row["track"], sc_start, sc_prob, copy_to_pack=True)
     if command == "start":
         farm.pack([row["track"]])
         job = submit(machine, f"{row['track']}-s1{suffix}{rhythm}", [*args, "--gauge-reward", str(GAUGE_REWARD)])
@@ -651,7 +670,8 @@ def cmd_drill(key, machine, section, hours, local, flying=False, entropy=None, k
 
 def cmd_custom(key, machine, hours, local, kart=0, start=None, settings=None, switches=(), tag="", queue=False, dry_run=False,
                repeat=frequency.DEFAULT_REPEAT, race=race_options.DEFAULT, ksv_reference=None, critic_loss="mse",
-               arch="", min_repress_ticks=None, critic_popart_reset="auto", after=None, after_which="best"):
+               arch="", min_repress_ticks=None, critic_popart_reset="auto", after=None, after_which="best",
+               sc_start="", sc_prob=0.0):
     """自己配的一次训练：从哪起步、练多久、KNOBS 和 SWITCHES 里的设置都自己定，没给的和标准两步一样。
 
     With nothing set it submits exactly what start (no `start`) or next (a `start`) would, under another job name.
@@ -729,6 +749,7 @@ def cmd_custom(key, machine, hours, local, kart=0, start=None, settings=None, sw
         raise SystemExit("--critic-popart-reset 값은 auto, stats, full 또는 keep여야 합니다.")
     if critic_loss == "hl_gauss_popart" and popart_reset != "auto":
         args += ["--critic-popart-reset", popart_reset]
+    sc_info = _resolve_and_append_shortcut_start(args, row["track"], sc_start, sc_prob, copy_to_pack=(not dry_run))
     for name, _, kind, default, *_ in KNOBS:
         if name in settings and (name == "--gauge-reward" or settings[name] != default):
             args += [name, str(settings[name]) if kind is int else f"{settings[name]:g}"]
@@ -745,7 +766,8 @@ def cmd_custom(key, machine, hours, local, kart=0, start=None, settings=None, sw
                + ([f"키 입력 쿨다운 {int(min_repress_ticks)}틱"] if min_repress_ticks is not None else [])
                + (["크리틱 적응형 HL-Gauss" if critic_loss == "hl_gauss_popart" else "크리틱 HL-Gauss"] if critic_loss in ("hl_gauss", "hl_gauss_popart") else [])
                + ([f"PopArt 초기화 {popart_reset}"] if critic_loss == "hl_gauss_popart" and popart_reset != "auto" else [])
-               + ([f"KSV 참고 {reference.get('source', ksv_reference)}"] if ksv_reference else []))
+               + ([f"KSV 참고 {reference.get('source', ksv_reference)}"] if ksv_reference else [])
+               + ([f"지름길 시작 {sc_info[0]['file']} ({sc_info[1] * 100:g}%)"] if sc_info else []))
     base = f"{row['track']}-x{kart_suffix(kart)}{race_options.tag(*race)}{frequency.tag(repeat)}" \
         + ("-ksv" if ksv_reference else "") \
         + (f"-{tag}" if tag else "")
@@ -1207,7 +1229,26 @@ def main():
     train_link_reward = None
     train_link_min_kmh = None
     train_link_reward_anneal = False
+    train_sc_start = ""
+    train_sc_prob = 0.0
     if command in HOURS:
+        if "--shortcut-start" in rest:
+            at = rest.index("--shortcut-start")
+            if at + 1 >= len(rest):
+                raise SystemExit("--shortcut-start 뒤에 설정 파일명을 지정해야 합니다.")
+            train_sc_start = str(rest[at + 1]).strip()
+            rest = rest[:at] + rest[at + 2:]
+        if "--shortcut-start-prob" in rest:
+            at = rest.index("--shortcut-start-prob")
+            if at + 1 >= len(rest):
+                raise SystemExit("--shortcut-start-prob 뒤에 0~1 사이의 숫자를 지정해야 합니다.")
+            try:
+                train_sc_prob = float(rest[at + 1])
+            except ValueError:
+                raise SystemExit("--shortcut-start-prob 뒤에 0~1 사이의 숫자를 지정해야 합니다.")
+            if not 0.0 <= train_sc_prob <= 1.0:
+                raise SystemExit("--shortcut-start-prob 값은 0~1 범위여야 합니다.")
+            rest = rest[:at] + rest[at + 2:]
         if "--bf16" in rest:
             train_bf16 = True
             rest = [a for a in rest if a != "--bf16"]
@@ -1345,7 +1386,7 @@ def main():
         if borrow_kart is not None:
             raise SystemExit("custom 에서는 다른 카트의 모델을 빌려올 수 없습니다. 다른 카트의 주행 라인을 빌려오려면 next 에 --borrow-kart 를 사용하세요.")
         kinds = {name: kind for name, _, kind, *_ in KNOBS}
-        settings, switches, parts, chosen, words = {}, [], [], {"--from": None, "--after": None, "--after-which": "best", "--tag": "", "--ksv-reference": None, "--critic-loss": "mse", "--critic-popart-reset": "auto", "--arch": "", "--min-repress-ticks": None}, iter(rest)
+        settings, switches, parts, chosen, words = {}, [], [], {"--from": None, "--after": None, "--after-which": "best", "--tag": "", "--ksv-reference": None, "--critic-loss": "mse", "--critic-popart-reset": "auto", "--arch": "", "--min-repress-ticks": None, "--shortcut-start": "", "--shortcut-start-prob": None}, iter(rest)
         for word in words:
             if word in kinds or word in chosen:
                 value = next(words, None)
@@ -1381,11 +1422,20 @@ def main():
                 raise SystemExit("--min-repress-ticks 값은 0~60 범위여야 합니다.")
         if chosen["--after-which"] not in ("best", "last"):
             raise SystemExit("--after-which 값은 best 또는 last여야 합니다.")
+        sc_prob_val = 0.0
+        if chosen["--shortcut-start-prob"] is not None:
+            try:
+                sc_prob_val = float(chosen["--shortcut-start-prob"])
+            except ValueError:
+                raise SystemExit("--shortcut-start-prob 뒤에 0~1 사이의 숫자를 지정해야 합니다.")
+            if not 0.0 <= sc_prob_val <= 1.0:
+                raise SystemExit("--shortcut-start-prob 값은 0~1 범위여야 합니다.")
         cmd_custom(parts[0], parts[1], float(parts[2]) if len(parts) == 3 else 1.0, local, kart, chosen["--from"], settings, switches,
                    chosen["--tag"], "--queue" in flags, "--dry-run" in flags, repeat, race, chosen["--ksv-reference"],
                    critic_loss=chosen["--critic-loss"], arch=str(chosen["--arch"] or "").strip(), min_repress_ticks=mrt_val,
                    critic_popart_reset=chosen["--critic-popart-reset"],
-                   after=chosen["--after"], after_which=chosen["--after-which"])
+                   after=chosen["--after"], after_which=chosen["--after-which"],
+                   sc_start=str(chosen["--shortcut-start"] or "").strip(), sc_prob=sc_prob_val)
     elif command in HOURS and len(rest) in (2, 3):
         if borrow_kart == kart and not race_options.build_of(race):
             raise SystemExit("자기 자신에게 빌려올 수는 없습니다. --borrow-kart 에는 다른 카트 번호를 입력하세요.")
@@ -1395,7 +1445,8 @@ def main():
                   critic_bins=train_critic_bins, critic_vmin=train_critic_vmin, critic_vmax=train_critic_vmax,
                   critic_popart_reset=train_critic_popart_reset,
                   link_reward=train_link_reward, link_min_kmh=train_link_min_kmh,
-                  link_reward_anneal=train_link_reward_anneal)
+                  link_reward_anneal=train_link_reward_anneal,
+                  sc_start=train_sc_start, sc_prob=train_sc_prob)
     elif command == "status" and len(rest) <= 1:
         cmd_status(*rest)
     elif command == "replay" and (len(rest) == 1 or len(rest) == 3 and rest[1] == "--job"):

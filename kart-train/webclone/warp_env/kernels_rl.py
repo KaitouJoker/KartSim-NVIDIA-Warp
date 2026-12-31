@@ -168,6 +168,8 @@ class RlConfig:
     lap_distance: float
     num_starts: int
     num_sc_starts: int
+    num_custom_sc: int
+    shortcut_start_prob: float
     stall_decisions: int
     creep_decisions: int
     missing_ground_decisions: int
@@ -251,6 +253,11 @@ def build_rl_config(route: RouteGpuData, opts: dict[str, Any], ksv_data: dict[st
     c.lap_distance = route.lap_distance
     c.num_starts = route.num_starts
     c.num_sc_starts = route.num_sc_starts
+    c.num_custom_sc = int(route.sc_count)
+    sc_prob = float(opts.get("shortcut_start_prob", 0.0))
+    if sc_prob < 0.0 or sc_prob > 1.0:
+        raise ValueError(f"shortcut_start_prob must be in [0.0, 1.0], got {sc_prob}")
+    c.shortcut_start_prob = sc_prob if c.num_custom_sc > 0 else 0.0
     c.stall_decisions = _decisions_for(300, repeat)
     c.creep_decisions = _decisions_for(600, repeat)
     c.missing_ground_decisions = _decisions_for(120, repeat)
@@ -325,6 +332,12 @@ class WarpRlState:
         self.rl_mini_boost_act = wp.zeros(B, dtype=wp.int32, device=dev)
         self.rl_exceeding = wp.zeros(B, dtype=wp.int32, device=dev)
 
+        # Custom shortcut spawn & practice-only early-fail per-env state
+        self.rl_is_custom_sc = wp.zeros(B, dtype=wp.int32, device=dev)
+        self.rl_sc_entry = wp.zeros(B, dtype=wp.int32, device=dev)
+        self.rl_sc_steps = wp.zeros(B, dtype=wp.int32, device=dev)
+        self.rl_sc_passed = wp.zeros(B, dtype=wp.int32, device=dev)
+
         self.rl_prev_steer = wp.zeros(B, dtype=wp.float32, device=dev)
         self.rl_prev_accel = wp.zeros(B, dtype=wp.float32, device=dev)
         self.rl_prev_drift = wp.zeros(B, dtype=wp.float32, device=dev)
@@ -371,6 +384,9 @@ class WarpRlState:
         self.stat_ep_m_sum = wp.zeros(1, dtype=wp.float32, device=dev)
         self.stat_ep_s_sum = wp.zeros(1, dtype=wp.float32, device=dev)
         self.stat_ep_links_sum = wp.zeros(1, dtype=wp.float32, device=dev)
+        self.stat_sc_episodes = wp.zeros(1, dtype=wp.int32, device=dev)
+        self.stat_sc_passed = wp.zeros(1, dtype=wp.int32, device=dev)
+        self.stat_sc_early_fail = wp.zeros(1, dtype=wp.int32, device=dev)
 
     def zero_round_stats(self, stream=None) -> None:
         self.stat_ep_count.zero_()
@@ -378,6 +394,9 @@ class WarpRlState:
         self.stat_ep_m_sum.zero_()
         self.stat_ep_s_sum.zero_()
         self.stat_ep_links_sum.zero_()
+        self.stat_sc_episodes.zero_()
+        self.stat_sc_passed.zero_()
+        self.stat_sc_early_fail.zero_()
 
 
 # ---------------------------------------------------------------------------
@@ -2094,6 +2113,16 @@ def rl_decision_end_and_obs_kernel(
     rl_shaping_pot: wp.array(dtype=float),
     rl_link_step: wp.array(dtype=int),
     rl_link_count: wp.array(dtype=int),
+    # Custom shortcut spawn & early-fail arrays (1-elem sentinels when disabled)
+    sc_target_sec: wp.array(dtype=int),
+    sc_target_pos: wp.array(dtype=wp.vec3),
+    sc_target_radius_sq: wp.array(dtype=float),
+    sc_deadline_dec: wp.array(dtype=int),
+    sc_early_fail: wp.array(dtype=int),
+    rl_is_custom_sc: wp.array(dtype=int),
+    rl_sc_entry: wp.array(dtype=int),
+    rl_sc_steps: wp.array(dtype=int),
+    rl_sc_passed: wp.array(dtype=int),
     # Outputs
     obs_out: wp.array2d(dtype=float),
     final_obs_out: wp.array2d(dtype=float),
@@ -2108,6 +2137,9 @@ def rl_decision_end_and_obs_kernel(
     stat_ep_m_sum: wp.array(dtype=float),
     stat_ep_s_sum: wp.array(dtype=float),
     stat_ep_links_sum: wp.array(dtype=float),
+    stat_sc_episodes: wp.array(dtype=int),
+    stat_sc_passed: wp.array(dtype=int),
+    stat_sc_early_fail: wp.array(dtype=int),
 ):
     e = wp.tid()
     steps = rl_steps[e] + 1
@@ -2296,8 +2328,38 @@ def rl_decision_end_and_obs_kernel(
     mg = 0 if below_frac[e] <= 1.0 else (rl_missing_ground[e] + 1)
     rl_missing_ground[e] = mg
 
-    # 6-outcome termination priority (kartrl.ts:624-648)
     ended = rl_ended[e]
+
+    # Practice-only custom shortcut target tracking & early-fail check (Priority 3)
+    sc_active = int(0)
+    sc_ef_hit = int(0)
+    if rl_official[e] == 0 and rl_is_custom_sc[e] != 0:
+        sc_active = 1
+        sc_idx = rl_sc_entry[e]
+        sc_steps_now = rl_sc_steps[e] + 1
+        rl_sc_steps[e] = sc_steps_now
+        sc_pass = rl_sc_passed[e]
+        if sc_pass == 0:
+            t_sec = sc_target_sec[sc_idx]
+            if t_sec >= 0 and sec == t_sec:
+                sc_pass = 1
+            else:
+                t_rsq = sc_target_radius_sq[sc_idx]
+                if t_rsq > 0.0:
+                    tp = sc_target_pos[sc_idx]
+                    dx = p[0] - tp[0]
+                    dy = p[1] - tp[1]
+                    dz = p[2] - tp[2]
+                    if (dx * dx + dy * dy + dz * dz) <= t_rsq:
+                        sc_pass = 1
+            if sc_pass != 0:
+                rl_sc_passed[e] = 1
+        if sc_pass == 0 and sc_early_fail[sc_idx] != 0:
+            dl = sc_deadline_dec[sc_idx]
+            if rescued != 0 or ended == DONE_FELL or mg > cfg.missing_ground_decisions or (dl > 0 and sc_steps_now >= dl):
+                sc_ef_hit = 1
+
+    # 6-outcome termination priority (kartrl.ts:624-648)
     outcome = OUT_RUNNING
     done = int(0)
     step_limit = cfg.official_max_steps if rl_official[e] != 0 else cfg.max_steps
@@ -2327,6 +2389,10 @@ def rl_decision_end_and_obs_kernel(
     elif creeped != 0:
         outcome = OUT_NO_PROGRESS
         reward = reward - STALL_PENALTY
+        done = 1
+    elif sc_ef_hit != 0:
+        # Practice-only early failure termination: keep standard reward/rescue penalty without extra distortion
+        outcome = OUT_FELL if rescued != 0 else OUT_NO_PROGRESS
         done = 1
     elif steps >= step_limit:
         outcome = OUT_TRUNCATED
@@ -2381,6 +2447,12 @@ def rl_decision_end_and_obs_kernel(
         wp.atomic_add(stat_ep_m_sum, 0, prog)
         wp.atomic_add(stat_ep_s_sum, 0, float(steps * cfg.repeat) * 0.016)
         wp.atomic_add(stat_ep_links_sum, 0, float(rl_link_count[e]))
+        if sc_active != 0:
+            wp.atomic_add(stat_sc_episodes, 0, 1)
+            if rl_sc_passed[e] != 0:
+                wp.atomic_add(stat_sc_passed, 0, 1)
+            if sc_ef_hit != 0:
+                wp.atomic_add(stat_sc_early_fail, 0, 1)
     else:
         reset_mask[e] = 0
 
@@ -2475,6 +2547,15 @@ def rl_auto_reset_kernel(
     sc_starts_sec: wp.array(dtype=int),
     sc_starts_pos: wp.array(dtype=wp.vec3),
     sc_starts_fwd: wp.array(dtype=wp.vec3),
+    # Custom shortcut spawn pool (1-elem sentinels when disabled)
+    sc_pos: wp.array(dtype=wp.vec3),
+    sc_fwd: wp.array(dtype=wp.vec2),
+    sc_sec: wp.array(dtype=int),
+    sc_speed_mps: wp.array(dtype=wp.vec2),
+    sc_gauge: wp.array(dtype=wp.vec2),
+    sc_boosters: wp.array(dtype=wp.vec2i),
+    sc_noise: wp.array(dtype=wp.vec2),
+    sc_cdf: wp.array(dtype=float),
     # Sim state
     rng_state: wp.array(dtype=wp.uint32),
     reset_mask: wp.array(dtype=int),
@@ -2602,6 +2683,10 @@ def rl_auto_reset_kernel(
     warp_start_ms: wp.array(dtype=int),
     warp_dest_sec: wp.array(dtype=int),
     warp_pending_rail: wp.array(dtype=int),
+    rl_is_custom_sc: wp.array(dtype=int),
+    rl_sc_entry: wp.array(dtype=int),
+    rl_sc_steps: wp.array(dtype=int),
+    rl_sc_passed: wp.array(dtype=int),
 ):
     tid = wp.tid()
     n_iter = int(1)
@@ -2630,6 +2715,10 @@ def rl_auto_reset_kernel(
 
         reset_is_official[e] = official
         rl_official[e] = official
+        rl_is_custom_sc[e] = 0
+        rl_sc_entry[e] = 0
+        rl_sc_steps[e] = 0
+        rl_sc_passed[e] = 0
         done_code[e] = DONE_NONE
         wall_hit_frame[e] = 0
         race_ms[e] = 0
@@ -2701,106 +2790,98 @@ def rl_auto_reset_kernel(
             last_lap[e] = off_route_lap
             last_lap_at_ms[e] = off_start_at_ms
         else:
-            # Practice / shortcut start (kartrl.ts:305-341)
-            use_sc = 0
-            if cfg.start_section < 0 and cfg.shortcut_practice > 0.0 and cfg.num_sc_starts > 0:
-                if _pcg_uniform(rng_state, e) < cfg.shortcut_practice:
-                    use_sc = 1
-            s_sec = int(0)
-            s_pos = wp.vec3(0.0, 0.0, 0.0)
-            s_fwd = wp.vec3(0.0, 0.0, 1.0)
-            if use_sc != 0:
-                idx = int(wp.floor(_pcg_uniform(rng_state, e) * float(cfg.num_sc_starts))) % cfg.num_sc_starts
-                s_sec = sc_starts_sec[idx]
-                s_pos = sc_starts_pos[idx]
-                s_fwd = sc_starts_fwd[idx]
-            elif cfg.start_section >= 0:
-                # Find matching section in starts pool, else random from starts
-                match_cnt = int(0)
-                for k in range(cfg.num_starts):
-                    if starts_sec[k] == cfg.start_section:
-                        match_cnt += 1
-                if match_cnt > 0:
-                    pick = int(wp.floor(_pcg_uniform(rng_state, e) * float(match_cnt))) % match_cnt
-                    seen = int(0)
-                    for k in range(cfg.num_starts):
-                        if starts_sec[k] == cfg.start_section:
-                            if seen == pick:
-                                s_sec = starts_sec[k]
-                                s_pos = starts_pos[k]
-                                s_fwd = starts_fwd[k]
-                                break
-                            seen += 1
+            # Custom shortcut spawn (Option A Priority 1; practice-only) or standard practice/native shortcut start
+            use_custom_sc = int(0)
+            c_idx = int(0)
+            if cfg.shortcut_start_prob > 0.0 and cfg.num_custom_sc > 0:
+                if _pcg_uniform(rng_state, e) < cfg.shortcut_start_prob:
+                    use_custom_sc = 1
+                    uw = _pcg_uniform(rng_state, e)
+                    c_idx = cfg.num_custom_sc - 1
+                    for ci in range(cfg.num_custom_sc):
+                        if uw <= sc_cdf[ci]:
+                            c_idx = ci
+                            break
+
+            if use_custom_sc != 0:
+                rl_is_custom_sc[e] = 1
+                rl_sc_entry[e] = c_idx
+                s_sec = sc_sec[c_idx]
+                s_pos = sc_pos[c_idx]
+                sf = sc_fwd[c_idx]
+                s_fwd = wp.vec3(sf[0], 0.0, sf[1])
+                lat_n = sc_noise[c_idx][0]
+                yaw_n = sc_noise[c_idx][1]
+                side = (_pcg_uniform(rng_state, e) * 2.0 - 1.0) * lat_n
+                turn = (_pcg_uniform(rng_state, e) * 2.0 - 1.0) * yaw_n
+                rx = s_fwd[2]
+                rz = -s_fwd[0]
+                px = s_pos[0] + rx * side
+                pz = s_pos[2] + rz * side
+                fl_res = query_static_ray(
+                    strict_mode, mesh_all_id, mesh_floor_id, has_floor, floor_to_orig,
+                    tri_verts, tri_normals, cell_x0, cell_y0, cell_w, cell_h,
+                    cell_offsets, cell_tris, cell_min_y, cell_max_y,
+                    wp.vec3(px, s_pos[1] + 3.0, pz), wp.vec3(0.0, -7.0, 0.0), 0,
+                )
+                py = s_pos[1]
+                if fl_res[0] <= 1.0:
+                    py = s_pos[1] + 3.0 - 7.0 * fl_res[0]
                 else:
-                    idx = int(wp.floor(_pcg_uniform(rng_state, e) * float(cfg.num_starts))) % cfg.num_starts
-                    s_sec = starts_sec[idx]
-                    s_pos = starts_pos[idx]
-                    s_fwd = starts_fwd[idx]
-            else:
-                idx = int(wp.floor(_pcg_uniform(rng_state, e) * float(cfg.num_starts))) % cfg.num_starts
-                s_sec = starts_sec[idx]
-                s_pos = starts_pos[idx]
-                s_fwd = starts_fwd[idx]
+                    px = s_pos[0]
+                    pz = s_pos[2]
+                cs = wp.cos(turn)
+                sn = wp.sin(turn)
+                fx = s_fwd[0] * cs + rx * sn
+                fz = s_fwd[2] * cs + rz * sn
+                flen = wp.sqrt(fx * fx + fz * fz)
+                if flen > 1.0e-6:
+                    fx = fx / flen
+                    fz = fz / flen
+                f_vec = wp.vec3(fx, 0.0, fz)
+                _reset_vehicle_to_practice_base(
+                    e, wp.vec3(px, py, pz), f_vec, pra_gravity, tpl_pra_num, tpl_pra_i32, tpl_pra_flg, pra_speed_slots,
+                    pos, prev_pos, vel, ang, right, fwd, up, gravity, special_n, staged_f, staged_t,
+                    extra_f, vis_scale_a, ev_scale_pri, ev_scale_sec,
+                    wheel_hit, wheel_comp, wheel_delta, wheel_norm, wheel_avg_norm, wheel_surf_vel,
+                    wheel_aux, wheel_grounded, wheel_obs_hit, wheel_surf_code, wheel_road_factor,
+                    wheel_rail_id, wheel_cmd_kind, num, i32, flg, speed_slots, speed_slot_disabled,
+                    held_mask, acc_left, acc_right, acc_raw_drift, acc_derived_drift, acc_drift_started,
+                    acc_fwd_src, acc_rev_src, acc_raw_steer, anim_state, anim_entered_at, anim_override,
+                    last_phys_state, low_speed_reset_at, team_q_len, state_drifting, drift_time, drift_dir,
+                    boost_time, nitro, rail_has_frame, active_rail_id, rail_rel_0, rail_rel_1, rail_rel_2,
+                )
+                now_p = 10000 + 5 * cfg.tick_ms
+                clock_now_ms[e] = now_p
+                start_at_ms[e] = now_p - 60000
+                i32[I_CURRENT_UPDATE_MS, e] = now_p
 
-            side = (_pcg_uniform(rng_state, e) * 2.0 - 1.0) * 2.5
-            turn = (_pcg_uniform(rng_state, e) * 2.0 - 1.0) * 0.15
-            rx = s_fwd[2]
-            rz = -s_fwd[0]
-            px = s_pos[0] + rx * side
-            pz = s_pos[2] + rz * side
-            # floorY against static floor mesh
-            fl_res = query_static_ray(
-                strict_mode, mesh_all_id, mesh_floor_id, has_floor, floor_to_orig,
-                tri_verts, tri_normals, cell_x0, cell_y0, cell_w, cell_h,
-                cell_offsets, cell_tris, cell_min_y, cell_max_y,
-                wp.vec3(px, s_pos[1] + 3.0, pz), wp.vec3(0.0, -7.0, 0.0), 0,
-            )
-            py = s_pos[1]
-            if fl_res[0] <= 1.0:
-                py = s_pos[1] + 3.0 - 7.0 * fl_res[0]
-            else:
-                px = s_pos[0]
-                pz = s_pos[2]
-            cs = wp.cos(turn)
-            sn = wp.sin(turn)
-            dir_sign = -1.0 if cfg.reverse_start != 0 else 1.0
-            f_vec = wp.vec3(dir_sign * (s_fwd[0] * cs + rx * sn), 0.0, dir_sign * (s_fwd[2] * cs + rz * sn))
-            _reset_vehicle_to_practice_base(
-                e, wp.vec3(px, py, pz), f_vec, pra_gravity, tpl_pra_num, tpl_pra_i32, tpl_pra_flg, pra_speed_slots,
-                pos, prev_pos, vel, ang, right, fwd, up, gravity, special_n, staged_f, staged_t,
-                extra_f, vis_scale_a, ev_scale_pri, ev_scale_sec,
-                wheel_hit, wheel_comp, wheel_delta, wheel_norm, wheel_avg_norm, wheel_surf_vel,
-                wheel_aux, wheel_grounded, wheel_obs_hit, wheel_surf_code, wheel_road_factor,
-                wheel_rail_id, wheel_cmd_kind, num, i32, flg, speed_slots, speed_slot_disabled,
-                held_mask, acc_left, acc_right, acc_raw_drift, acc_derived_drift, acc_drift_started,
-                acc_fwd_src, acc_rev_src, acc_raw_steer, anim_state, anim_entered_at, anim_override,
-                last_phys_state, low_speed_reset_at, team_q_len, state_drifting, drift_time, drift_dir,
-                boost_time, nitro, rail_has_frame, active_rail_id, rail_rel_0, rail_rel_1, rail_rel_2,
-            )
-            now_p = 10000 + 5 * cfg.tick_ms
-            clock_now_ms[e] = now_p
-            start_at_ms[e] = now_p - 60000
-            i32[I_CURRENT_UPDATE_MS, e] = now_p
+                last_len = sec_length[cfg.last_section]
+                rlap = 1
+                if cfg.finish_aware != 0:
+                    rlap = 1 + (int(wp.floor(_pcg_uniform(rng_state, e) * float(cfg.laps))) % cfg.laps)
+                route_sec[e] = s_sec
+                route_lap[e] = rlap
+                route_local_d[e] = 0.0
+                route_comp_d[e] = -last_len
+                route_dist[e] = -last_len
+                last_lap[e] = 1
+                last_lap_at_ms[e] = now_p
 
-            # Route state: warpRouteToSection(s_sec), lap = 1 (or random 1..laps if finishAware)
-            last_len = sec_length[cfg.last_section]
-            rlap = 1
-            if cfg.finish_aware != 0:
-                rlap = 1 + (int(wp.floor(_pcg_uniform(rng_state, e) * float(cfg.laps))) % cfg.laps)
-            route_sec[e] = s_sec
-            route_lap[e] = rlap
-            route_local_d[e] = 0.0
-            route_comp_d[e] = -last_len
-            route_dist[e] = -last_len
-            last_lap[e] = 1
-            last_lap_at_ms[e] = now_p
-
-            if cfg.flying_start != 0:
-                spd = (120.0 + _pcg_uniform(rng_state, e) * 100.0) / 3.6
+                spd_min = sc_speed_mps[c_idx][0]
+                spd_max = sc_speed_mps[c_idx][1]
+                spd = spd_min + _pcg_uniform(rng_state, e) * wp.max(0.0, spd_max - spd_min)
                 vel[e] = wp.vec3(f_vec[0] * spd, 0.0, f_vec[2] * spd)
+                g_min = sc_gauge[c_idx][0]
+                g_max = sc_gauge[c_idx][1]
+                g_frac = g_min + _pcg_uniform(rng_state, e) * wp.max(0.0, g_max - g_min)
                 gmax = wp.max(tuning.drift_max_gauge, 1.0)
-                num[N_COMMITTED_GAUGE, e] = _pcg_uniform(rng_state, e) * 0.95 * gmax
-                nb = int(wp.floor(_pcg_uniform(rng_state, e) * 3.0))
+                num[N_COMMITTED_GAUGE, e] = wp.clamp(g_frac, 0.0, 1.0) * gmax
+                b_min = sc_boosters[c_idx][0]
+                b_max = sc_boosters[c_idx][1]
+                nb = b_min
+                if b_max > b_min:
+                    nb = b_min + (int(wp.floor(_pcg_uniform(rng_state, e) * float(b_max - b_min + 1))) % (b_max - b_min + 1))
                 sc = tuning.speed_slot_count
                 cnt = int(0)
                 for k in range(sc):
@@ -2810,6 +2891,116 @@ def rl_auto_reset_kernel(
                     if speed_slots[k, e] == 6:
                         cnt += 1
                 nitro[e] = cnt
+            else:
+                # Practice / shortcut start (kartrl.ts:305-341)
+                use_sc = 0
+                if cfg.start_section < 0 and cfg.shortcut_practice > 0.0 and cfg.num_sc_starts > 0:
+                    if _pcg_uniform(rng_state, e) < cfg.shortcut_practice:
+                        use_sc = 1
+                s_sec = int(0)
+                s_pos = wp.vec3(0.0, 0.0, 0.0)
+                s_fwd = wp.vec3(0.0, 0.0, 1.0)
+                if use_sc != 0:
+                    idx = int(wp.floor(_pcg_uniform(rng_state, e) * float(cfg.num_sc_starts))) % cfg.num_sc_starts
+                    s_sec = sc_starts_sec[idx]
+                    s_pos = sc_starts_pos[idx]
+                    s_fwd = sc_starts_fwd[idx]
+                elif cfg.start_section >= 0:
+                    # Find matching section in starts pool, else random from starts
+                    match_cnt = int(0)
+                    for k in range(cfg.num_starts):
+                        if starts_sec[k] == cfg.start_section:
+                            match_cnt += 1
+                    if match_cnt > 0:
+                        pick = int(wp.floor(_pcg_uniform(rng_state, e) * float(match_cnt))) % match_cnt
+                        seen = int(0)
+                        for k in range(cfg.num_starts):
+                            if starts_sec[k] == cfg.start_section:
+                                if seen == pick:
+                                    s_sec = starts_sec[k]
+                                    s_pos = starts_pos[k]
+                                    s_fwd = starts_fwd[k]
+                                    break
+                                seen += 1
+                    else:
+                        idx = int(wp.floor(_pcg_uniform(rng_state, e) * float(cfg.num_starts))) % cfg.num_starts
+                        s_sec = starts_sec[idx]
+                        s_pos = starts_pos[idx]
+                        s_fwd = starts_fwd[idx]
+                else:
+                    idx = int(wp.floor(_pcg_uniform(rng_state, e) * float(cfg.num_starts))) % cfg.num_starts
+                    s_sec = starts_sec[idx]
+                    s_pos = starts_pos[idx]
+                    s_fwd = starts_fwd[idx]
+
+                side = (_pcg_uniform(rng_state, e) * 2.0 - 1.0) * 2.5
+                turn = (_pcg_uniform(rng_state, e) * 2.0 - 1.0) * 0.15
+                rx = s_fwd[2]
+                rz = -s_fwd[0]
+                px = s_pos[0] + rx * side
+                pz = s_pos[2] + rz * side
+                # floorY against static floor mesh
+                fl_res = query_static_ray(
+                    strict_mode, mesh_all_id, mesh_floor_id, has_floor, floor_to_orig,
+                    tri_verts, tri_normals, cell_x0, cell_y0, cell_w, cell_h,
+                    cell_offsets, cell_tris, cell_min_y, cell_max_y,
+                    wp.vec3(px, s_pos[1] + 3.0, pz), wp.vec3(0.0, -7.0, 0.0), 0,
+                )
+                py = s_pos[1]
+                if fl_res[0] <= 1.0:
+                    py = s_pos[1] + 3.0 - 7.0 * fl_res[0]
+                else:
+                    px = s_pos[0]
+                    pz = s_pos[2]
+                cs = wp.cos(turn)
+                sn = wp.sin(turn)
+                dir_sign = -1.0 if cfg.reverse_start != 0 else 1.0
+                f_vec = wp.vec3(dir_sign * (s_fwd[0] * cs + rx * sn), 0.0, dir_sign * (s_fwd[2] * cs + rz * sn))
+                _reset_vehicle_to_practice_base(
+                    e, wp.vec3(px, py, pz), f_vec, pra_gravity, tpl_pra_num, tpl_pra_i32, tpl_pra_flg, pra_speed_slots,
+                    pos, prev_pos, vel, ang, right, fwd, up, gravity, special_n, staged_f, staged_t,
+                    extra_f, vis_scale_a, ev_scale_pri, ev_scale_sec,
+                    wheel_hit, wheel_comp, wheel_delta, wheel_norm, wheel_avg_norm, wheel_surf_vel,
+                    wheel_aux, wheel_grounded, wheel_obs_hit, wheel_surf_code, wheel_road_factor,
+                    wheel_rail_id, wheel_cmd_kind, num, i32, flg, speed_slots, speed_slot_disabled,
+                    held_mask, acc_left, acc_right, acc_raw_drift, acc_derived_drift, acc_drift_started,
+                    acc_fwd_src, acc_rev_src, acc_raw_steer, anim_state, anim_entered_at, anim_override,
+                    last_phys_state, low_speed_reset_at, team_q_len, state_drifting, drift_time, drift_dir,
+                    boost_time, nitro, rail_has_frame, active_rail_id, rail_rel_0, rail_rel_1, rail_rel_2,
+                )
+                now_p = 10000 + 5 * cfg.tick_ms
+                clock_now_ms[e] = now_p
+                start_at_ms[e] = now_p - 60000
+                i32[I_CURRENT_UPDATE_MS, e] = now_p
+
+                # Route state: warpRouteToSection(s_sec), lap = 1 (or random 1..laps if finishAware)
+                last_len = sec_length[cfg.last_section]
+                rlap = 1
+                if cfg.finish_aware != 0:
+                    rlap = 1 + (int(wp.floor(_pcg_uniform(rng_state, e) * float(cfg.laps))) % cfg.laps)
+                route_sec[e] = s_sec
+                route_lap[e] = rlap
+                route_local_d[e] = 0.0
+                route_comp_d[e] = -last_len
+                route_dist[e] = -last_len
+                last_lap[e] = 1
+                last_lap_at_ms[e] = now_p
+
+                if cfg.flying_start != 0:
+                    spd = (120.0 + _pcg_uniform(rng_state, e) * 100.0) / 3.6
+                    vel[e] = wp.vec3(f_vec[0] * spd, 0.0, f_vec[2] * spd)
+                    gmax = wp.max(tuning.drift_max_gauge, 1.0)
+                    num[N_COMMITTED_GAUGE, e] = _pcg_uniform(rng_state, e) * 0.95 * gmax
+                    nb = int(wp.floor(_pcg_uniform(rng_state, e) * 3.0))
+                    sc = tuning.speed_slot_count
+                    cnt = int(0)
+                    for k in range(sc):
+                        if nb > 0 and speed_slots[k, e] == -1:
+                            speed_slots[k, e] = 6
+                            nb -= 1
+                        if speed_slots[k, e] == 6:
+                            cnt += 1
+                    nitro[e] = cnt
 
         # Initialize RL episode fields
         sec = route_sec[e]
@@ -3799,10 +3990,13 @@ def launch_rl_decision_end(
             rl.ksv_anchor_ms, rl.ksv_anchor_race_ms,
             rl.dyn_weights, rl.rl_shaping_pot,
             st.rl_link_step, st.rl_link_count,
+            rt.sc_target_sec, rt.sc_target_pos, rt.sc_target_radius_sq, rt.sc_deadline_dec, rt.sc_early_fail,
+            rl.rl_is_custom_sc, rl.rl_sc_entry, rl.rl_sc_steps, rl.rl_sc_passed,
             obs_wp, final_obs_wp, rew_wp, done_wp, tail_wp, rl.reset_mask,
             rl.reset_ids, rl.reset_count,
             rl.stat_ep_count, rl.stat_outcomes, rl.stat_ep_m_sum, rl.stat_ep_s_sum,
             rl.stat_ep_links_sum,
+            rl.stat_sc_episodes, rl.stat_sc_passed, rl.stat_sc_early_fail,
         ],
         device=st.device,
         stream=stream,
@@ -3847,6 +4041,7 @@ def launch_rl_auto_reset(
             rt.sec_length, rt.gate_in_c, rt.gate_in_n, rt.gate_out_c, rt.gate_out_n,
             rt.chord, rt.branch_metres, rt.finish_reg, rt.finish_fin,
             rt.starts_sec, rt.starts_pos, rt.starts_fwd, rt.sc_starts_sec, rt.sc_starts_pos, rt.sc_starts_fwd,
+            rt.sc_pos, rt.sc_fwd, rt.sc_sec, rt.sc_speed_mps, rt.sc_gauge, rt.sc_boosters, rt.sc_noise, rt.sc_cdf,
             st.rng_state, rl.reset_mask, rl.reset_is_official,
             st.pos, st.prev_pos, st.vel, st.ang, st.right, st.fwd, st.up,
             st.gravity, st.special_n, st.staged_f, st.staged_t, st.extra_f,
@@ -3876,6 +4071,7 @@ def launch_rl_auto_reset(
             rl.dyn_weights, rl.rl_shaping_pot,
             st.rl_link_step, st.rl_link_count,
             st.warp_phase, st.warp_start_ms, st.warp_dest_sec, st.warp_pending_rail,
+            rl.rl_is_custom_sc, rl.rl_sc_entry, rl.rl_sc_steps, rl.rl_sc_passed,
         ],
         device=st.device,
         stream=stream,

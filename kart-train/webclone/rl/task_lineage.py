@@ -21,6 +21,8 @@ PARAMETERS = [
     ("epochs", "라운드당 업데이트 에폭 수"), ("minibatch", "업데이트 미니배치 크기"), ("eval_every", "타임어택 간격(라운드)"),
     ("equal_branch_progress", "분기 경로 진행도 동등화(실험)"), ("resume", "동일 작업 이어하기"),
     ("profile_digest", "차량 리소스 구성 요약"),
+    ("shortcut_start", "지름길 시작 설정"),
+    ("shortcut_start_prob", "지름길 스폰 비율"),
 ]
 PARAMETERS = [(key, label) for key, label in PARAMETERS if key not in HIDDEN]
 PARAMETERS = list(dict(PARAMETERS).items())

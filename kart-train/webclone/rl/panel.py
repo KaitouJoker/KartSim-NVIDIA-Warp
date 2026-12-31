@@ -155,6 +155,8 @@ HIDDEN_SETTINGS = {"--shortcut-reward", "--shortcut-penalty", "--shortcut-practi
 
 
 def visible_setting(flag):
+    if flag in ("--shortcut-start", "--shortcut-start-prob"):
+        return True
     return flag not in HIDDEN_SETTINGS and not flag.startswith("--shortcut-")
 
 
@@ -2213,6 +2215,7 @@ CUSTOM_PRESET_EXCLUDED_SWITCHES = frozenset({"--equal-branch-progress", "--fast-
 CUSTOM_PRESET_EXCLUDED_KEYS = frozenset({
     "track", "kart", "build", "pet", "singleArch", "start", "machine",
     "ksvRef", "mode", "speedVersion", "speedTier", "freq", "repeat",
+    "shortcutStart", "shortcutStartProb", "--shortcut-start", "--shortcut-start-prob",
     "--start-section", "--local-section-start", "--local-section-end",
     "--local-wall-penalty", "--ksv-time-reward", "--ksv-route-reward",
     "--seed",
@@ -2391,6 +2394,186 @@ BUILTIN_CUSTOM_PRESETS = (
             "--low-speed-exceed-reward": 0.1,
             "--entropy": 0.0025,
             "--lr": 0.000025,
+            "--critic-bins": 248,
+            "--official": 0.5,
+        },
+        "switches": {
+            "--explore": False,
+            "--flying-start": True,
+            "--split-grad-clip": True,
+            "--bf16": True,
+        },
+        "popartSigma": 6,
+        "popartReset": "full",
+        "hlGaussStep": None,
+        "criticLoss": "hl_gauss_popart",
+        "minRepress": "0",
+    },
+    {
+        "id": "dyn-guide-1",
+        "name": "동적 1 · 1단계 기초 완주 (2.5h · 게이지100 · LR 4e-4)",
+        "builtin": True,
+        "hours": 2.5,
+        "tag": "dynS1",
+        "phase": "stage1",
+        "ratioDivisor": 8,
+        "values": {
+            "--wall-penalty": 0.2,
+            "--wall-speed-penalty": 0.2,
+            "--gauge-reward": 100,
+            "--low-speed-exceed-reward": 0.1,
+            "--entropy": 0.01,
+            "--lr": 0.0004,
+            "--critic-bins": 248,
+            "--official": 0.25,
+        },
+        "switches": {
+            "--explore": True,
+            "--flying-start": True,
+            "--split-grad-clip": True,
+            "--bf16": True,
+        },
+        "popartSigma": 6,
+        "popartReset": "full",
+        "hlGaussStep": None,
+        "criticLoss": "hl_gauss_popart",
+        "minRepress": "0",
+    },
+    {
+        "id": "dyn-guide-2",
+        "name": "동적 2 · 1단계 탐색 유지 (5.1h · 게이지0 · LR 4e-4)",
+        "builtin": True,
+        "hours": 5.1,
+        "tag": "dynS2",
+        "phase": "stage1",
+        "ratioDivisor": 8,
+        "values": {
+            "--wall-penalty": 0.2,
+            "--wall-speed-penalty": 0.2,
+            "--gauge-reward": 0,
+            "--low-speed-exceed-reward": 0.1,
+            "--entropy": 0.01,
+            "--lr": 0.0004,
+            "--critic-bins": 248,
+            "--official": 0.25,
+        },
+        "switches": {
+            "--explore": True,
+            "--flying-start": True,
+            "--split-grad-clip": True,
+            "--bf16": True,
+        },
+        "popartSigma": 6,
+        "popartReset": "full",
+        "hlGaussStep": None,
+        "criticLoss": "hl_gauss_popart",
+        "minRepress": "0",
+    },
+    {
+        "id": "dyn-guide-3",
+        "name": "동적 3 · 2단계 중후반 정밀화 (5.1h · LR 2e-4)",
+        "builtin": True,
+        "hours": 5.1,
+        "tag": "dynS3",
+        "phase": "stage2",
+        "ratioDivisor": 16,
+        "values": {
+            "--wall-penalty": 0.2,
+            "--wall-speed-penalty": 0.2,
+            "--gauge-reward": 0,
+            "--low-speed-exceed-reward": 0.1,
+            "--entropy": 0.01,
+            "--lr": 0.0002,
+            "--critic-bins": 248,
+            "--official": 0.25,
+        },
+        "switches": {
+            "--explore": False,
+            "--flying-start": True,
+            "--split-grad-clip": True,
+            "--bf16": True,
+        },
+        "popartSigma": 6,
+        "popartReset": "full",
+        "hlGaussStep": None,
+        "criticLoss": "hl_gauss_popart",
+        "minRepress": "0",
+    },
+    {
+        "id": "dyn-guide-4",
+        "name": "동적 4 · 3단계 후반 정밀화 (5.1h · LR 1e-4)",
+        "builtin": True,
+        "hours": 5.1,
+        "tag": "dynS4",
+        "phase": "stage3",
+        "ratioDivisor": 32,
+        "values": {
+            "--wall-penalty": 0.2,
+            "--wall-speed-penalty": 0.2,
+            "--gauge-reward": 0,
+            "--low-speed-exceed-reward": 0.1,
+            "--entropy": 0.01,
+            "--lr": 0.0001,
+            "--critic-bins": 248,
+            "--official": 0.25,
+        },
+        "switches": {
+            "--explore": False,
+            "--flying-start": True,
+            "--split-grad-clip": True,
+            "--bf16": True,
+        },
+        "popartSigma": 6,
+        "popartReset": "full",
+        "hlGaussStep": None,
+        "criticLoss": "hl_gauss_popart",
+        "minRepress": "0",
+    },
+    {
+        "id": "dyn-guide-5",
+        "name": "동적 5 · 3단계 미세 조정 (5.1h · LR 5e-5 · 공식50%)",
+        "builtin": True,
+        "hours": 5.1,
+        "tag": "dynS5",
+        "phase": "stage3",
+        "ratioDivisor": 32,
+        "values": {
+            "--wall-penalty": 0.2,
+            "--wall-speed-penalty": 0.2,
+            "--gauge-reward": 0,
+            "--low-speed-exceed-reward": 0.1,
+            "--entropy": 0.005,
+            "--lr": 5e-05,
+            "--critic-bins": 248,
+            "--official": 0.5,
+        },
+        "switches": {
+            "--explore": False,
+            "--flying-start": True,
+            "--split-grad-clip": True,
+            "--bf16": True,
+        },
+        "popartSigma": 6,
+        "popartReset": "full",
+        "hlGaussStep": None,
+        "criticLoss": "hl_gauss_popart",
+        "minRepress": "0",
+    },
+    {
+        "id": "dyn-guide-6",
+        "name": "동적 6 · 3단계 초미세 조정 (5.1h · LR 2.5e-5 · 공식50%)",
+        "builtin": True,
+        "hours": 5.1,
+        "tag": "dynS6",
+        "phase": "stage3",
+        "ratioDivisor": 32,
+        "values": {
+            "--wall-penalty": 0.2,
+            "--wall-speed-penalty": 0.2,
+            "--gauge-reward": 0,
+            "--low-speed-exceed-reward": 0.1,
+            "--entropy": 0.0025,
+            "--lr": 2.5e-05,
             "--critic-bins": 248,
             "--official": 0.5,
         },
@@ -2996,7 +3179,7 @@ def handle_custom_presets(payload: dict) -> dict:
                 "presets": refreshed["presets"],
                 "errors": refreshed["errors"],
                 "dir": refreshed["dir"],
-                "text": "기본 가이드 프리셋 6개를 복원했습니다.",
+                "text": f"기본 가이드 프리셋 {len(BUILTIN_CUSTOM_PRESETS)}개를 복원했습니다.",
             }
     raise ValueError("알 수 없는 프리셋 작업입니다.")
 
@@ -3238,6 +3421,21 @@ def jobs(data):
             extras.append(f"아키텍처 {meta['arch']}")
         if meta["train_mode"] == "lora" and meta["base_model"]:
             extras.append(f"LoRA r={meta.get('lora_rank') or 16} · 베이스 모델 {meta['base_model']}")
+        job_sc_raw = str(newmap.option(job, "--shortcut-start", "") or "").strip()
+        job_sc_file = Path(job_sc_raw).name if job_sc_raw else ""
+        if job_sc_file and not _is_safe_shortcut_start_basename(job_sc_file):
+            job_sc_file = ""
+        try:
+            job_sc_prob = float(newmap.option(job, "--shortcut-start-prob", "0") or 0)
+        except (TypeError, ValueError):
+            job_sc_prob = 0.0
+        if not (math.isfinite(job_sc_prob) and 0.0 <= job_sc_prob <= 1.0):
+            job_sc_prob = 0.0
+        if job_sc_file and job_sc_prob > 0.0:
+            extras.append(f"지름길 시작 {job_sc_file} ({round(job_sc_prob * 100):g}%)")
+        else:
+            job_sc_file = ""
+            job_sc_prob = 0.0
         # The level a job drives at now: one race is a draw, and its best race is the luckiest of all its draws.
         recent = [seconds for _, outcome, seconds in races[-RECENT:] if outcome == "finished"]
         if queued_fresh:
@@ -3300,6 +3498,7 @@ def jobs(data):
                       "best": min(finished, default=None), "races": races, "collisions": collisions, "links": links,
                      "finishMode": finish_mode, "resources": resources,
                      "model": has_best, "extras": extras, "seed": seed,
+                     "shortcutStart": job_sc_file or None, "shortcutStartProb": job_sc_prob,
                      "evolution": evolution,
                      "last": has_last, "settings": settings, "switches": switches,
                      "init": newmap.option(job, "--init"), "start": newmap.start_of(job, data["jobs"]),
@@ -3324,7 +3523,8 @@ def overview_job(row, kart_names, map_names):
         "oldRules", "model", "last", "imported", "extras", "finishMode", "repeat", "frequency", "error",
         "mode", "speedVersion", "speedTier", "build", "buildLabel", "pet", "petLabel", "speed", "evolution",
         "trainMode", "arch", "baseModel", "loraRank", "cohortSummary", "modelDir", "outputDir",
-        "hasLoraBest", "hasLoraLast", "after", "afterWhich", "afterResolved", "waitReason")}
+        "hasLoraBest", "hasLoraLast", "after", "afterWhich", "afterResolved", "waitReason",
+        "shortcutStart", "shortcutStartProb")}
     result.update({
         "kartName": kart_names.get(row["kart"], f"카트 {row['kart']}"),
         "mapName": map_names.get(row["map"].lower(), row["map"]),
@@ -4453,7 +4653,8 @@ def overview(kart=0, global_only=False, race=race_options.DEFAULT):
                         "model", "lastUpdate", "repeat", "frequency", "mode", "speedVersion", "speedTier",
                         "build", "buildLabel", "pet", "petLabel", "speed", "evolution",
                         "trainMode", "arch", "baseModel", "loraRank", "cohortSummary", "modelDir", "outputDir",
-                        "hasLoraBest", "hasLoraLast", "after", "afterWhich", "afterResolved", "waitReason")}
+                        "hasLoraBest", "hasLoraLast", "after", "afterWhich", "afterResolved", "waitReason",
+                        "shortcutStart", "shortcutStartProb")}
                     | {"active": True, "lastRace": row["races"][-1] if row.get("races") else None,
                        "races": row.get("races") or [],
                        "recentTimes": [seconds for _, outcome, seconds in (row.get("races") or [])
@@ -5234,6 +5435,123 @@ def _parse_popart_reset(body):
     return mode, None
 
 
+def _load_shortcut_start_module():
+    try:
+        import shortcut_start
+        return shortcut_start
+    except ImportError:
+        return None
+
+
+def _validate_shortcut_start_basename(raw):
+    if not isinstance(raw, str):
+        raise ValueError("지름길 시작 설정 파일명이 올바르지 않습니다.")
+    name = raw.strip()
+    if (
+        not name
+        or name in (".", "..")
+        or "/" in name
+        or "\\" in name
+        or ".." in name
+        or ":" in name
+        or "\x00" in name
+        or Path(name).name != name
+        or not name.lower().endswith(".json")
+    ):
+        raise ValueError("지름길 시작 설정은 shortcut-starts 폴더 내의 .json 파일명만 허용됩니다.")
+    return name
+
+
+def _is_safe_shortcut_start_basename(raw):
+    try:
+        _validate_shortcut_start_basename(raw)
+        return True
+    except ValueError:
+        return False
+
+
+def _shortcut_start_dir(mod):
+    if mod is not None and hasattr(mod, "SHORTCUT_START_DIR"):
+        return Path(mod.SHORTCUT_START_DIR)
+    return HERE / "shortcut-starts"
+
+
+def list_shortcut_starts_api(track_id=""):
+    raw_track = str(track_id or "").strip()
+    if raw_track and (len(raw_track) > 128 or "/" in raw_track or "\\" in raw_track or ".." in raw_track or "\x00" in raw_track):
+        raise ValueError("트랙 ID 형식이 올바르지 않습니다.")
+    base_track = newmap.virtual_walls.base_track(raw_track) if raw_track else ""
+    mod = _load_shortcut_start_module()
+    if mod is None or not hasattr(mod, "list_shortcut_starts"):
+        return {"ok": True, "track": base_track, "items": []}
+    sc_dir = _shortcut_start_dir(mod).resolve()
+    items = []
+    for entry in mod.list_shortcut_starts(base_track or None) or []:
+        if not isinstance(entry, dict):
+            continue
+        raw_file = str(entry.get("file") or "").strip()
+        if not _is_safe_shortcut_start_basename(raw_file):
+            continue
+        candidate = (sc_dir / raw_file).resolve()
+        if candidate.parent != sc_dir or not candidate.is_file():
+            continue
+        items.append({
+            "name": str(entry.get("name") or Path(raw_file).stem),
+            "file": raw_file,
+            "track": str(entry.get("track") or ""),
+            "label": str(entry.get("label") or entry.get("name") or Path(raw_file).stem),
+            "spawns": int(entry.get("spawns") or 0),
+        })
+    return {"ok": True, "track": base_track, "items": items}
+
+
+def _parse_shortcut_start_args(body, track):
+    raw_file = body.get("shortcutStart")
+    raw_prob = body.get("shortcutStartProb")
+    if raw_file is None:
+        sc_file = ""
+    elif not isinstance(raw_file, str):
+        return None, "", 0.0, "지름길 시작 설정(shortcutStart) 형식이 올바르지 않습니다."
+    else:
+        sc_file = raw_file.strip()
+    if raw_prob is None or raw_prob == "":
+        sc_prob = 0.0
+    elif isinstance(raw_prob, bool):
+        return None, "", 0.0, "지름길 스폰 비율(shortcutStartProb)은 0~1 사이의 숫자여야 합니다."
+    else:
+        try:
+            sc_prob = float(raw_prob)
+        except (TypeError, ValueError):
+            return None, "", 0.0, "지름길 스폰 비율(shortcutStartProb)은 0~1 사이의 숫자여야 합니다."
+        if not math.isfinite(sc_prob) or not 0.0 <= sc_prob <= 1.0:
+            return None, "", 0.0, "지름길 스폰 비율(shortcutStartProb)은 0~1 사이의 숫자여야 합니다."
+    if not sc_file:
+        if sc_prob > 0.0:
+            return None, "", 0.0, "지름길 스폰 비율을 0보다 크게 설정하려면 지름길 시작 설정 파일을 먼저 선택해 주세요."
+        return [], "", 0.0, None
+    try:
+        sc_file = _validate_shortcut_start_basename(sc_file)
+    except ValueError as error:
+        return None, "", 0.0, str(error)
+    mod = _load_shortcut_start_module()
+    if mod is None or not hasattr(mod, "resolve_shortcut_start_path") or not hasattr(mod, "load_shortcut_start"):
+        return None, "", 0.0, "지름길 시작 로더(shortcut_start.py)를 찾을 수 없습니다."
+    sc_dir = _shortcut_start_dir(mod).resolve()
+    try:
+        resolved = Path(mod.resolve_shortcut_start_path(sc_file)).resolve()
+    except (ValueError, OSError) as error:
+        return None, "", 0.0, f"지름길 시작 설정을 찾을 수 없습니다: {error}"
+    if resolved.parent != sc_dir or not resolved.is_file():
+        return None, "", 0.0, "지름길 시작 설정은 shortcut-starts 폴더 내의 파일만 허용됩니다."
+    try:
+        mod.load_shortcut_start(str(resolved), expected_track=track)
+    except (ValueError, OSError) as error:
+        return None, "", 0.0, f"지름길 시작 설정이 유효하지 않습니다: {error}"
+    if sc_prob <= 0.0:
+        return [], sc_file, 0.0, None
+    return ["--shortcut-start", str(resolved), "--shortcut-start-prob", f"{sc_prob:g}"], sc_file, sc_prob, None
+
+
 def submit_base_job(body, data):
     """Validate and submit a Base Model (multi-track/kart/build/pet) training task."""
     _, popart_reset_err = _parse_popart_reset(body)
@@ -5652,10 +5970,23 @@ def act(body):
             settings, switches = coach_ai.apply(advised["advice"], settings, switches)
         job_arch = str(newmap.option(job, "--arch", "") or "").strip()
         job_critic_loss = newmap.option(job, "--critic-loss", "mse")
+        job_sc_raw = str(newmap.option(job, "--shortcut-start", "") or "").strip()
+        job_sc_file = Path(job_sc_raw).name if job_sc_raw else ""
+        try:
+            job_sc_prob = float(newmap.option(job, "--shortcut-start-prob", "0") or 0)
+        except (TypeError, ValueError):
+            job_sc_prob = 0.0
+        job_sc_extra = {}
+        if job_sc_file and _is_safe_shortcut_start_basename(job_sc_file) and math.isfinite(job_sc_prob) and 0.0 < job_sc_prob <= 1.0:
+            sc_mod = _load_shortcut_start_module()
+            sc_dir = _shortcut_start_dir(sc_mod).resolve()
+            if (sc_dir / job_sc_file).resolve().parent == sc_dir and (sc_dir / job_sc_file).is_file():
+                job_sc_extra = {"shortcutStart": job_sc_file, "shortcutStartProb": job_sc_prob}
         result = act({"action": "custom", "track": job_track, "machine": machine, "hours": hours, "kart": kart,
                       "start": start, "settings": settings, "switches": switches, "repeat": repeat,
                       **({"arch": job_arch} if job_arch and job_arch != "mlp_82" else {}),
                       **({"criticLoss": job_critic_loss} if job_critic_loss in ("hl_gauss", "hl_gauss_popart") else {}),
+                      **job_sc_extra,
                       **race_options.fields(race),
                       **({"tag": "coach"} if advised else {})})
         if advised and result.get("ok"):
@@ -5761,6 +6092,9 @@ def act(body):
                 link_args += ["--link-min-kmh", f"{float(raw_link_min_kmh):g}"]
         if body.get("linkRewardAnneal"):
             link_args.append("--link-reward-anneal")
+        sc_args, sc_file, sc_prob, sc_err = _parse_shortcut_start_args(body, track)
+        if sc_err:
+            return {"ok": False, "text": sc_err, "error": sc_err, "_http_status": 400}
         args = [action, track, body["machine"], f"{hours:g}"]
         args += race_options.cli_args(*race)
         if repeat != frequency.DEFAULT_REPEAT:
@@ -5813,6 +6147,12 @@ def act(body):
                 direct_args += ["--min-repress-ticks", str(mrt_val)]
             direct_args += link_args
             farm.pack([track])
+            if sc_args and sc_file and sc_prob > 0.0:
+                sc_src = (_shortcut_start_dir(_load_shortcut_start_module()).resolve() / sc_file).resolve()
+                sc_dst = farm.PACK / sc_file
+                sc_dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(sc_src, sc_dst)
+                direct_args += ["--shortcut-start", sc_file, "--shortcut-start-prob", f"{sc_prob:g}"]
             farm.ask({"cmd": "submit", "worker": body["machine"], "job": job_slug, "args": direct_args})
             mdir = model_store.resolve_model_dir(job_slug, {"train_mode": "single", "arch": arch}, runs_dir=farm.RUNS, create=True)
             return {"ok": True, "job": job_slug,
@@ -5852,6 +6192,7 @@ def act(body):
             if critic_loss == "hl_gauss_popart" and critic_popart_reset != "auto":
                 args += ["--critic-popart-reset", critic_popart_reset]
         args += link_args
+        args += sc_args
         seed = body.get("seed")
         if seed is None:
             seed = secrets.randbelow(1_000_000)
@@ -5958,6 +6299,10 @@ def act(body):
             args += ["--critic-loss", critic_loss]
             if critic_loss == "hl_gauss_popart" and critic_popart_reset != "auto":
                 args += ["--critic-popart-reset", critic_popart_reset]
+        sc_args, sc_file, sc_prob, sc_err = _parse_shortcut_start_args(body, track)
+        if sc_err:
+            return {"ok": False, "text": sc_err, "error": sc_err, "_http_status": 400}
+        args += sc_args
         if body.get("queue") or after:
             args.append("--queue")
         result = run(*args)
@@ -6166,6 +6511,11 @@ class Handler(BaseHTTPRequestHandler):
                 self.reply(200, {"settings": load_panel_settings()})
             elif url.path == "/api/custom-presets":
                 self.reply(200, load_custom_presets_with_errors())
+            elif url.path == "/api/shortcut-starts":
+                try:
+                    self.reply(200, list_shortcut_starts_api(query.get("track", "")))
+                except ValueError as error:
+                    self.reply(400, {"ok": False, "error": str(error)})
             elif url.path == "/api/live-progress":
                 self.reply(200, live_progress_snapshot())
             elif url.path == "/api/updates":
@@ -7062,7 +7412,9 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if self.path != "/api/do" or not is_allowed_origin(origin, host_header, server_port) or "application/json" not in self.headers.get("Content-Type", ""):
                 return self.reply(403, {"error": "forbidden"})
-            self.reply(200, act(json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")))
+            result = act(json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}"))
+            status = int(result.pop("_http_status", 200)) if isinstance(result, dict) else 200
+            self.reply(status, result)
         self.guarded(answer)
 
 

@@ -1260,6 +1260,8 @@ function customChanges() {
               ? `${knob.label}: ${positionLabel(customValue(knob))}` : `${knob.label} ${customStandard(knob)} → ${customValue(knob)}`),
           ...popartExtra,
           ...(S.custom.ksvRef ? [`KSV 참고: ${S.custom.ksvRef.source} (${sec(S.custom.ksvRef.seconds)}초)`] : []),
+          ...(S.custom.shortcutStart && Number(S.custom.shortcutStartProb) > 0
+            ? [`지름길 시작: ${S.custom.shortcutStart} (${Math.round(Number(S.custom.shortcutStartProb) * 100)}%)`] : []),
           ...S.d.switches.filter(item => S.custom.switches[item.name]).map(item => item.label)];
 }
 function customDiff() {
@@ -1674,7 +1676,8 @@ async function loadCustomPresets(force = false) {
 
 function customPresetBarHtml() {
   ensureCustomPresetState();
-  const builtins = S.customPresets.filter(p => p && p.builtin);
+  const staticBuiltins = S.customPresets.filter(p => p && p.builtin && !String(p.id || "").startsWith("dyn-guide-"));
+  const dynamicBuiltins = S.customPresets.filter(p => p && p.builtin && String(p.id || "").startsWith("dyn-guide-"));
   const users = S.customPresets.filter(p => p && !p.builtin);
   const sel = selectedCustomPreset();
   const dirLabel = S.customPresetDir || "kart-train/presets/*.jsonc";
@@ -1689,7 +1692,8 @@ function customPresetBarHtml() {
   return `<div class="row customPresetBar" style="margin:6px 0 8px;gap:6px">
       <select id="customPresetSelect" aria-label="훈련 프리셋 선택" title="${esc(selectTitle)}" style="min-width:220px;max-width:100%;flex:1 1 260px"${busyAttr}>
         <option value=""${!S.customPresetId ? " selected" : ""}>${S.customPresetsLoading ? "프리셋 불러오는 중…" : "프리셋 선택…"}</option>
-        ${builtins.length ? `<optgroup label="기본 프리셋 (Advanced Guide)">${builtins.map(optHtml).join("")}</optgroup>` : ""}
+        ${staticBuiltins.length ? `<optgroup label="기본 프리셋 (정적 · Advanced Guide)">${staticBuiltins.map(optHtml).join("")}</optgroup>` : ""}
+        ${dynamicBuiltins.length ? `<optgroup label="기본 프리셋 (동적 장애물 · ×1.27)">${dynamicBuiltins.map(optHtml).join("")}</optgroup>` : ""}
         ${users.length ? `<optgroup label="사용자 저장 프리셋">${users.map(optHtml).join("")}</optgroup>` : ""}
       </select>
       <button type="button" class="small" data-act="custom-preset-load"${disabledAttr}>불러오기</button>
@@ -1882,7 +1886,7 @@ async function deleteCustomPresetAction() {
 }
 
 async function restoreBuiltinCustomPresetsAction() {
-  if (!window.confirm("기본 프리셋(adv-guide-1~6.jsonc)을 기본값으로 덮어씁니다. 직접 수정한 기본 프리셋 내용은 사라지며, 사용자 .jsonc 파일은 유지됩니다. 복원할까요?")) return;
+  if (!window.confirm("기본 프리셋(adv-guide-1~6 / dyn-guide-1~6.jsonc)을 기본값으로 덮어씁니다. 직접 수정한 기본 프리셋 내용은 사라지며, 사용자 .jsonc 파일은 유지됩니다. 복원할까요?")) return;
   S.customPresetsBusy = true;
   renderCustom();
   try {
@@ -1905,6 +1909,11 @@ const PRESET_CHAIN_DEFAULT_BUILTIN_IDS = [
   "adv-guide-4", "adv-guide-5", "adv-guide-6",
 ];
 
+const PRESET_CHAIN_DYNAMIC_BUILTIN_IDS = [
+  "dyn-guide-1", "dyn-guide-2", "dyn-guide-3",
+  "dyn-guide-4", "dyn-guide-5", "dyn-guide-6",
+];
+
 function presetCompactSummary(preset) {
   const parts = [];
   const hrs = Number(preset?.hours);
@@ -1925,13 +1934,26 @@ function presetCompactSummary(preset) {
 
 function buildPresetChainOrder(presets) {
   const list = Array.isArray(presets) ? presets.filter(Boolean) : [];
+  const orderedIds = [...PRESET_CHAIN_DEFAULT_BUILTIN_IDS, ...PRESET_CHAIN_DYNAMIC_BUILTIN_IDS];
+  const defaultSet = new Set(PRESET_CHAIN_DEFAULT_BUILTIN_IDS);
   const builtinRank = p => {
-    const idx = PRESET_CHAIN_DEFAULT_BUILTIN_IDS.indexOf(p.id);
-    return idx >= 0 ? idx : PRESET_CHAIN_DEFAULT_BUILTIN_IDS.length;
+    const idx = orderedIds.indexOf(p.id);
+    return idx >= 0 ? idx : orderedIds.length;
   };
   const builtins = list.filter(p => p.builtin).sort((a, b) => builtinRank(a) - builtinRank(b));
   const users = list.filter(p => !p.builtin);
-  return [...builtins, ...users].map(p => ({ preset: p, checked: Boolean(p.builtin) }));
+  return [...builtins, ...users].map(p => ({ preset: p, checked: Boolean(p.builtin && defaultSet.has(p.id)) }));
+}
+
+function applyPresetChainGroupSelection(groupIds) {
+  const st = ensurePresetChainState();
+  if (st.busy) return;
+  const idSet = new Set(groupIds);
+  for (const item of st.items) {
+    item.checked = Boolean(item.preset && item.preset.builtin && idSet.has(item.preset.id));
+  }
+  st.errorText = "";
+  renderPresetChainDialog();
 }
 
 function firstStartShortLabel(startVal) {
@@ -1961,6 +1983,11 @@ function ensurePresetChainDialog() {
     </div>
     <div class="taskDialogBody" style="display:flex;flex-direction:column;gap:12px;padding:16px 20px 18px">
       <div id="presetChainTarget" class="dim" style="font-size:12px;line-height:1.45;padding:8px 10px;background:var(--raised);border:1px solid var(--line);border-radius:8px;word-break:break-word"></div>
+      <div class="row" style="gap:6px;align-items:center;justify-content:flex-end">
+        <span class="dim" style="font-size:12px;margin-right:auto">빠른 선택</span>
+        <button type="button" class="small" id="presetChainSelectStatic">정적 6종</button>
+        <button type="button" class="small" id="presetChainSelectDynamic">동적 6종</button>
+      </div>
       <div id="presetChainList" style="display:flex;flex-direction:column;gap:6px;max-height:min(48dvh,380px);overflow:auto"></div>
       <label style="display:flex;align-items:center;justify-content:space-between;gap:12px;font-size:12.5px;padding-top:4px;border-top:1px solid var(--line-soft)">
         <span><b>2단계 이후 연결 기준</b></span>
@@ -1984,6 +2011,12 @@ function ensurePresetChainDialog() {
   });
   dialog.querySelector("#presetChainCancel").addEventListener("click", () => {
     if (!ensurePresetChainState().busy) dialog.close();
+  });
+  dialog.querySelector("#presetChainSelectStatic").addEventListener("click", () => {
+    applyPresetChainGroupSelection(PRESET_CHAIN_DEFAULT_BUILTIN_IDS);
+  });
+  dialog.querySelector("#presetChainSelectDynamic").addEventListener("click", () => {
+    applyPresetChainGroupSelection(PRESET_CHAIN_DYNAMIC_BUILTIN_IDS);
   });
   dialog.addEventListener("cancel", event => {
     if (ensurePresetChainState().busy) event.preventDefault();
@@ -2085,8 +2118,12 @@ function renderPresetChainDialog() {
   const closeBtn = dialog.querySelector("#presetChainClose");
   const cancelBtn = dialog.querySelector("#presetChainCancel");
   const submitBtn = dialog.querySelector("#presetChainSubmit");
+  const selectStaticBtn = dialog.querySelector("#presetChainSelectStatic");
+  const selectDynamicBtn = dialog.querySelector("#presetChainSelectDynamic");
   if (closeBtn) closeBtn.disabled = st.busy;
   if (cancelBtn) cancelBtn.disabled = st.busy;
+  if (selectStaticBtn) selectStaticBtn.disabled = st.busy;
+  if (selectDynamicBtn) selectDynamicBtn.disabled = st.busy;
   if (submitBtn) {
     submitBtn.disabled = st.busy || stepNo === 0;
     submitBtn.textContent = st.busy ? (st.progressText || "등록 중…") : "일괄 큐 등록";
@@ -2194,10 +2231,121 @@ async function runPresetChainDialogSubmit() {
   note(true, `연속 큐 등록 완료: ${result.created.length}개 작업 (${chainText})`);
 }
 
+function baseTrackId(track) {
+  const raw = String(track || "").trim();
+  const idx = raw.toLowerCase().indexOf("-vw-");
+  return idx >= 0 ? raw.slice(0, idx) : raw;
+}
+
+function ensureShortcutStartState() {
+  if (!S.shortcutStarts) {
+    S.shortcutStarts = { track: "", baseTrack: "", loading: false, loaded: false, items: [], error: "", reqId: 0 };
+  }
+  if (S.custom) {
+    if (typeof S.custom.shortcutStart !== "string") S.custom.shortcutStart = "";
+    if (S.custom.shortcutStartProb == null || S.custom.shortcutStartProb === "") S.custom.shortcutStartProb = "0";
+  }
+  return S.shortcutStarts;
+}
+
+function shortcutStartHintText() {
+  const st = ensureShortcutStartState();
+  const file = S.custom?.shortcutStart || "";
+  if (st.error) return `목록 불러오기 실패: ${st.error}`;
+  if (file) {
+    const found = (st.items || []).find(item => item.file === file);
+    const spawnInfo = found ? ` · 스폰 ${found.spawns}개` : "";
+    return `선택됨: ${file}${spawnInfo} · 부스터 보장 스폰 및 연습 전용 조기 실패 종료 적용 (평가(eval)는 항상 정식 출발선 유지).`;
+  }
+  if (st.loading) return "지름길 시작 설정 목록을 불러오는 중…";
+  if (st.loaded && !(st.items || []).length) {
+    return `현재 트랙(${baseTrackId(S.track) || "-"})에 등록된 지름길 시작 설정이 없습니다. 부스터 보장 스폰·연습 전용 조기 실패 종료 기능(평가는 항상 정식 출발선 유지).`;
+  }
+  return "선택 시 부스터 보장 스폰 및 연습 전용 조기 실패 종료가 적용됩니다. 평가(eval) 및 정식 출발선은 항상 기존과 동일합니다.";
+}
+
+function syncShortcutStartDom() {
+  const st = ensureShortcutStartState();
+  const sel = $("#customShortcutStartSelect");
+  const probEl = $("#customShortcutStartProb");
+  const hint = $("#customShortcutStartHint");
+  const file = S.custom?.shortcutStart || "";
+  const probVal = Number(S.custom?.shortcutStartProb);
+  const active = Boolean(file && Number.isFinite(probVal) && probVal > 0);
+  if (sel) {
+    const opts = [`<option value=""${!file ? " selected" : ""}>사용 안 함</option>`]
+      .concat((st.items || []).map(item => {
+        const label = `${item.label || item.name || item.file} (${item.spawns || 0}개 · ${item.file})`;
+        return `<option value="${esc(item.file)}"${item.file === file ? " selected" : ""}>${esc(label)}</option>`;
+      }));
+    if (file && !(st.items || []).some(item => item.file === file)) {
+      opts.push(`<option value="${esc(file)}" selected>${esc(file)} (목록 외)</option>`);
+    }
+    sel.innerHTML = opts.join("");
+    sel.closest(".field")?.classList.toggle("changed", active);
+  }
+  if (probEl) {
+    probEl.closest(".field")?.classList.toggle("changed", active);
+  }
+  if (hint) hint.textContent = shortcutStartHintText();
+  const refreshBtn = document.querySelector('#custom [data-act="custom-shortcut-refresh"]');
+  if (refreshBtn) {
+    refreshBtn.disabled = Boolean(st.loading);
+    refreshBtn.textContent = st.loading ? "불러오는 중…" : "새로고침";
+  }
+}
+
+async function loadShortcutStarts(track = S.track, force = false) {
+  const st = ensureShortcutStartState();
+  const base = baseTrackId(track);
+  if (!base) {
+    st.track = "";
+    st.baseTrack = "";
+    st.loading = false;
+    st.loaded = false;
+    st.items = [];
+    st.error = "";
+    syncShortcutStartDom();
+    return;
+  }
+  if (!force && st.baseTrack === base && (st.loading || st.loaded)) return;
+  const reqId = (st.reqId || 0) + 1;
+  st.reqId = reqId;
+  st.track = String(track || "");
+  st.baseTrack = base;
+  st.loading = true;
+  st.error = "";
+  syncShortcutStartDom();
+  try {
+    const res = await get(`/api/shortcut-starts?track=${encodeURIComponent(track || base)}`);
+    if (st.reqId !== reqId) return;
+    st.items = Array.isArray(res?.items) ? res.items : [];
+    st.loaded = true;
+    st.loading = false;
+    st.error = "";
+    if (S.custom?.shortcutStart && !st.items.some(item => item.file === S.custom.shortcutStart)) {
+      S.custom.shortcutStart = "";
+      S.custom.shortcutStartProb = "0";
+      const probEl = $("#customShortcutStartProb");
+      if (probEl) probEl.value = "0";
+    }
+  } catch (error) {
+    if (st.reqId !== reqId) return;
+    st.items = [];
+    st.loaded = true;
+    st.loading = false;
+    st.error = error?.message || "요청 실패";
+  }
+  syncShortcutStartDom();
+  if ($("#customDiff")) customNote();
+}
+
 function renderCustom() {
   ensureCustomPhaseInit();
   ensureCustomPresetState();
+  ensureShortcutStartState();
   if (!S.customPresetsLoaded && !S.customPresetsLoading) void loadCustomPresets();
+  void loadShortcutStarts(S.track);
   const d = S.d, c = S.custom, modelStarts = customModelStarts(), chainedStarts = customChainedStarts(), starts = [...modelStarts, ...chainedStarts], machines = customMachines();
   if (d.outdated) return put("custom", `<h2>고급 훈련 설정</h2><p class="warnText" style="margin-top:8px">업데이트 이전에 실행된 패널 프로그램입니다. 콘솔 창을 닫고 start.bat을 다시 실행해야 이 영역과 작업 표의 새 버튼을 사용할 수 있습니다 (진행 중인 훈련에는 영향 없음).</p>`);
   if (c.start === undefined || (c.start && !starts.some(([value]) => value === c.start))) c.start = modelStarts.length ? modelStarts[0][0] : "";
@@ -2298,6 +2446,36 @@ function renderCustom() {
       <span>${c.ksvRef
         ? `로드됨: <b>${esc(c.ksvRef.source)}</b> · ${sec(c.ksvRef.seconds)} 초 (결승선 진행도 ${Math.round(c.ksvRef.finishProgress || 0)} m)`
         : "현재 트랙의 .ksv 리플레이를 경로/속도 참고용으로 업로드합니다. KSV 속도 보상 또는 KSV 경로 보상(> 0)과 함께 적용됩니다."}</span>
+    </div>
+    <div class="fields shortcutStartFields" style="margin:10px 0">
+      ${(() => {
+        const scSt = ensureShortcutStartState();
+        const scFile = c.shortcutStart || "";
+        const scProbText = c.shortcutStartProb ?? "0";
+        const scProbNum = Number(scProbText);
+        const scActive = Boolean(scFile && Number.isFinite(scProbNum) && scProbNum > 0);
+        const scOpts = (scSt.items || []).map(item => {
+          const label = `${item.label || item.name || item.file} (${item.spawns || 0}개 · ${item.file})`;
+          return `<option value="${esc(item.file)}"${item.file === scFile ? " selected" : ""}>${esc(label)}</option>`;
+        }).join("") + (scFile && !(scSt.items || []).some(item => item.file === scFile)
+          ? `<option value="${esc(scFile)}" selected>${esc(scFile)} (목록 외)</option>` : "");
+        return `<div class="field ${scActive ? "changed" : ""}">
+          <div class="fieldHead">
+            <label for="customShortcutStartSelect"><b>지름길 시작 설정 (shortcutStart)</b></label>
+            <button type="button" class="small" data-act="custom-shortcut-refresh" ${scSt.loading ? "disabled" : ""}>${scSt.loading ? "불러오는 중…" : "새로고침"}</button>
+          </div>
+          <select id="customShortcutStartSelect" aria-label="지름길 시작 설정">
+            <option value=""${!scFile ? " selected" : ""}>사용 안 함</option>
+            ${scOpts}
+          </select>
+          <span id="customShortcutStartHint">${esc(shortcutStartHintText())}</span>
+        </div>
+        <label class="field ${scActive ? "changed" : ""}">
+          <b>지름길 스폰 비율 (shortcutStartProb)</b>
+          <input type="number" id="customShortcutStartProb" min="0" max="1" step="0.05" value="${esc(scProbText)}" placeholder="0">
+          <span>0 ~ 1 (0.05 단위). 설정 선택 시 0이면 자동으로 0.4가 입력되며, '사용 안 함'으로 바꾸면 0으로 초기화됩니다.</span>
+        </label>`;
+      })()}
     </div>
     <details class="positionPicker" ${c.positionsOpen ? "open" : ""}><summary>고급 설정: 트랙 시작 구간 및 국소 벽 페널티</summary><div id="customPositions"></div></details>
     ${d.switches.filter(item => item.name !== "--bf16").map(item => `<label class="switch"><input type="checkbox" data-switch="${esc(item.name)}" ${c.switches[item.name] ? "checked" : ""}><span><b>${esc(item.label)}</b>${esc(item.help)}</span></label>`).join("")}
@@ -2432,6 +2610,14 @@ function buildCustomPayload(overrideStart, overridePreset, track = S.track) {
   const ksvWeights = (Number(settings["--ksv-time-reward"]) || 0) + (Number(settings["--ksv-route-reward"]) || 0);
   if (ksvWeights > 0 && !c.ksvRef?.id) problems.push("KSV 속도/경로 보상이 입력되었습니다. 먼저 참고 KSV를 업로드하세요");
   if (c.ksvRef?.id && ksvWeights <= 0) problems.push("참고 KSV가 업로드되었습니다. KSV 속도 보상 또는 경로 보상 중 하나 이상을 0보다 크게 설정하세요");
+  const scFile = String(c.shortcutStart || "").trim();
+  const scProbRaw = c.shortcutStartProb;
+  const scProb = scProbRaw == null || String(scProbRaw).trim() === "" ? 0 : Number(scProbRaw);
+  if (!Number.isFinite(scProb) || scProb < 0 || scProb > 1) problems.push("지름길 스폰 비율(shortcutStartProb)은 0~1 사이의 숫자를 입력하세요");
+  if (!scFile && scProb > 0) problems.push("지름길 스폰 비율이 0보다 큽니다. 먼저 지름길 시작 설정을 선택하세요");
+  const scPayload = scFile && Number.isFinite(scProb) && scProb > 0
+    ? { shortcutStart: scFile, shortcutStartProb: scProb }
+    : {};
   let chained = null;
   let startPayload;
   if (startIsObj) {
@@ -2466,6 +2652,7 @@ function buildCustomPayload(overrideStart, overridePreset, track = S.track) {
   const payload = {
     action: "custom", track, machine: c.machine, hours, kart: S.kart, ...startPayload, settings,
     ...(c.ksvRef?.id ? { ksvReference: c.ksvRef.id } : {}),
+    ...scPayload,
     repeat: taskRepeatNow(), ...taskRaceNow(),
     ...(criticLoss !== "mse" ? { criticLoss } : {}),
     ...(popartActive && popartReset !== "auto" ? { criticPopartReset: popartReset } : {}),
@@ -2542,6 +2729,13 @@ function customCopy(name, like) {
     }
   }
   c.switches = Object.fromEntries(job.switches.filter(flag => S.d.switches.some(item => item.name === flag)).map(flag => [flag, true]));
+  if (!crossKart && job.shortcutStart && Number(job.shortcutStartProb) > 0) {
+    c.shortcutStart = String(job.shortcutStart);
+    c.shortcutStartProb = String(job.shortcutStartProb);
+  } else {
+    c.shortcutStart = "";
+    c.shortcutStartProb = "0";
+  }
   if (job.arch) {
     S.singleArch = String(job.arch).trim() || "mlp_82";
     localStorage.setItem("panel.singleArch", S.singleArch);
@@ -4243,6 +4437,7 @@ document.addEventListener("click", event => {
       "custom-preset-restore": () => restoreBuiltinCustomPresetsAction(),
       "custom-preset-chain-open": () => openPresetChainDialog(),
       "custom-ksv-pick": () => $("#customKsvFile")?.click(),
+      "custom-shortcut-refresh": () => loadShortcutStarts(S.track, true),
       "custom-ksv-clear": () => {
         S.custom.ksvRef = null;
         delete S.custom.values["--ksv-time-reward"];
@@ -4421,6 +4616,14 @@ document.addEventListener("input", event => {
   }
   else if (event.target.id === "customHours") { S.custom.hours = parseFloat(event.target.value); syncTaskPrimary(); }
   else if (event.target.id === "customTag") S.custom.tag = event.target.value.trim();
+  else if (event.target.id === "customShortcutStartProb") {
+    ensureShortcutStartState();
+    S.custom.shortcutStartProb = event.target.value;
+    const active = Boolean(S.custom.shortcutStart && Number.isFinite(Number(event.target.value)) && Number(event.target.value) > 0);
+    event.target.closest(".field")?.classList.toggle("changed", active);
+    $("#customShortcutStartSelect")?.closest(".field")?.classList.toggle("changed", active);
+    customNote();
+  }
   else if (event.target.id === "continueHours") $("#continueHoursOut").textContent = hoursText(event.target.value);
   else if (event.target.id === "evolutionCount" && S.evolution) { S.evolution.countInput = event.target.value; S.evolution.userEdited = true; renderEvolutionDialog(); }
   else if (event.target.dataset.coachField && event.target.dataset.coachField !== "apiKey" && S.coachForm) S.coachForm[event.target.dataset.coachField] = event.target.value.trim();
@@ -4508,6 +4711,31 @@ document.addEventListener("change", event => {
   else if (event.target.id === "importBaseModelFile") { if (typeof importBaseModel === "function") importBaseModel(event.target.files[0]); }
   else if (event.target.id === "importTrajectoryFile") { renderKsvFile(); checkFingering(); }
   else if (event.target.id === "customKsvFile") { const file = event.target.files[0]; event.target.value = ""; if (file) uploadKsvReference(file); }
+  else if (event.target.id === "customShortcutStartSelect") {
+    ensureShortcutStartState();
+    const chosen = String(event.target.value || "").trim();
+    S.custom.shortcutStart = chosen;
+    const curProb = Number(S.custom.shortcutStartProb);
+    if (chosen) {
+      if (!Number.isFinite(curProb) || curProb <= 0) {
+        S.custom.shortcutStartProb = "0.4";
+        const probEl = $("#customShortcutStartProb");
+        if (probEl) probEl.value = "0.4";
+      }
+    } else {
+      S.custom.shortcutStartProb = "0";
+      const probEl = $("#customShortcutStartProb");
+      if (probEl) probEl.value = "0";
+    }
+    syncShortcutStartDom();
+    customNote();
+  }
+  else if (event.target.id === "customShortcutStartProb") {
+    ensureShortcutStartState();
+    S.custom.shortcutStartProb = event.target.value;
+    syncShortcutStartDom();
+    customNote();
+  }
   else if (event.target.id === "replaySelect") { S.replay = event.target.value; event.target.blur(); loadTraces(); }
   else if (event.target.id === "borrowSelect") {
     S.fromFirst = event.target.value === "__latest_first__";

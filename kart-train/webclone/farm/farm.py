@@ -1200,6 +1200,7 @@ PACK_PYTHON = (
     "train_unified.py",
     "farm_benchmark.py",
     "virtual_walls.py",
+    "shortcut_start.py",
     "warp_backend.py",
 )
 
@@ -1246,6 +1247,13 @@ def pack(maps):
     if stale.is_dir():
         shutil.rmtree(stale)
     for path in (walls.glob("*.json") if walls.is_dir() else ()):
+        shutil.copyfile(path, PACK / path.name)
+    # Targeted shortcut-start configs are also flattened next to train.py.
+    sc_starts = HERE.parent / "rl" / "shortcut-starts"
+    stale_sc = PACK / "shortcut-starts"
+    if stale_sc.is_dir():
+        shutil.rmtree(stale_sc)
+    for path in (sc_starts.glob("*.json") if sc_starts.is_dir() else ()):
         shutil.copyfile(path, PACK / path.name)
     shutil.copyfile(HERE.parent / "rl" / "sim-relay.mjs", PACK / "sim-relay.mjs")
     # Publish the importing trainer after its helper; an already-running hub may serve the package meanwhile.

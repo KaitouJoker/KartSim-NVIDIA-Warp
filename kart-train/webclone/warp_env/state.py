@@ -522,6 +522,22 @@ class RouteGpuData:
         self.sc_starts_pos = _v3("sc_starts_pos")
         self.sc_starts_fwd = _v3("sc_starts_fwd")
 
+        # Custom shortcut spawn config (Option A Priority 1 + 3; 1-elem sentinels when disabled)
+        self.sc_count = 0
+        self.sc_pos = wp.zeros(1, dtype=wp.vec3, device=device)
+        self.sc_fwd = wp.zeros(1, dtype=wp.vec2, device=device)
+        self.sc_sec = wp.zeros(1, dtype=wp.int32, device=device)
+        self.sc_speed_mps = wp.zeros(1, dtype=wp.vec2, device=device)
+        self.sc_gauge = wp.zeros(1, dtype=wp.vec2, device=device)
+        self.sc_boosters = wp.zeros(1, dtype=wp.vec2i, device=device)
+        self.sc_noise = wp.zeros(1, dtype=wp.vec2, device=device)
+        self.sc_target_sec = wp.full(1, -1, dtype=wp.int32, device=device)
+        self.sc_target_pos = wp.zeros(1, dtype=wp.vec3, device=device)
+        self.sc_target_radius_sq = wp.zeros(1, dtype=wp.float32, device=device)
+        self.sc_deadline_dec = wp.zeros(1, dtype=wp.int32, device=device)
+        self.sc_early_fail = wp.zeros(1, dtype=wp.int32, device=device)
+        self.sc_cdf = wp.ones(1, dtype=wp.float32, device=device)
+
         # Rail registry table (index 0 = unused, 1 = default, 2.. = named records)
         rails = meta.get("rails") or {"captureDistance": 4.0, "records": []}
         self.rail_capture_dist = float(np.float32(rails.get("captureDistance", 4.0)))
@@ -535,6 +551,179 @@ class RouteGpuData:
         self.rail_accel = wp.array(np.array([r["accelFactor"] for r in recs], dtype=np.float32), device=device)
         self.rail_resist = wp.array(np.array([r["resistFactor"] for r in recs], dtype=np.float32), device=device)
         self.rail_gravity = wp.array(np.array([r["gravityFactor"] for r in recs], dtype=np.float32), device=device)
+
+    def _resolve_nearest_section(
+        self,
+        pos_xyz: tuple[float, float, float],
+        frame_offsets_np: np.ndarray,
+        frame_pos_np: np.ndarray,
+        gate_in_np: np.ndarray,
+        gate_out_np: np.ndarray,
+    ) -> int:
+        px, py, pz = pos_xyz
+        best_sec = int(self.first_section)
+        best_d2 = float("inf")
+        for s in range(self.num_sections):
+            f0 = int(frame_offsets_np[s])
+            f1 = int(frame_offsets_np[s + 1])
+            if f1 > f0:
+                pts = frame_pos_np[f0:f1]
+                dx = pts[:, 0] - px
+                dy = pts[:, 1] - py
+                dz = pts[:, 2] - pz
+                d2 = float(np.min(dx * dx + dy * dy + dz * dz))
+            elif float(gate_in_np[s, 0] or gate_out_np[s, 0]):
+                mx = 0.5 * (float(gate_in_np[s, 0]) + float(gate_out_np[s, 0]))
+                my = 0.5 * (float(gate_in_np[s, 1]) + float(gate_out_np[s, 1]))
+                mz = 0.5 * (float(gate_in_np[s, 2]) + float(gate_out_np[s, 2]))
+                d2 = (mx - px) ** 2 + (my - py) ** 2 + (mz - pz) ** 2
+            else:
+                continue
+            if d2 < best_d2:
+                best_d2 = d2
+                best_sec = s
+        return best_sec
+
+    def set_custom_shortcut_spawns(
+        self,
+        shortcut_start: dict[str, Any] | None,
+        repeat: int = 2,
+        tick_ms: int = 16,
+    ) -> None:
+        """Upload custom shortcut spawn entries (Option A Priority 1 + 3) onto GPU."""
+        spawns = (shortcut_start or {}).get("spawns") or []
+        if not spawns:
+            self.sc_count = 0
+            self.sc_pos = wp.zeros(1, dtype=wp.vec3, device=self.device)
+            self.sc_fwd = wp.zeros(1, dtype=wp.vec2, device=self.device)
+            self.sc_sec = wp.zeros(1, dtype=wp.int32, device=self.device)
+            self.sc_speed_mps = wp.zeros(1, dtype=wp.vec2, device=self.device)
+            self.sc_gauge = wp.zeros(1, dtype=wp.vec2, device=self.device)
+            self.sc_boosters = wp.zeros(1, dtype=wp.vec2i, device=self.device)
+            self.sc_noise = wp.zeros(1, dtype=wp.vec2, device=self.device)
+            self.sc_target_sec = wp.full(1, -1, dtype=wp.int32, device=self.device)
+            self.sc_target_pos = wp.zeros(1, dtype=wp.vec3, device=self.device)
+            self.sc_target_radius_sq = wp.zeros(1, dtype=wp.float32, device=self.device)
+            self.sc_deadline_dec = wp.zeros(1, dtype=wp.int32, device=self.device)
+            self.sc_early_fail = wp.zeros(1, dtype=wp.int32, device=self.device)
+            self.sc_cdf = wp.ones(1, dtype=wp.float32, device=self.device)
+            return
+
+        need_resolve = any(int(e.get("section", -1)) < 0 for e in spawns)
+        if need_resolve:
+            frame_offsets_np = self.frame_offsets.numpy()
+            frame_pos_np = self.frame_pos.numpy()
+            gate_in_np = self.gate_in_c.numpy()
+            gate_out_np = self.gate_out_c.numpy()
+
+        n = len(spawns)
+        pos_np = np.zeros((n, 3), dtype=np.float32)
+        fwd_np = np.zeros((n, 2), dtype=np.float32)
+        sec_np = np.zeros(n, dtype=np.int32)
+        speed_np = np.zeros((n, 2), dtype=np.float32)
+        gauge_np = np.zeros((n, 2), dtype=np.float32)
+        boosters_np = np.zeros((n, 2), dtype=np.int32)
+        noise_np = np.zeros((n, 2), dtype=np.float32)
+        tsec_np = np.full(n, -1, dtype=np.int32)
+        tpos_np = np.zeros((n, 3), dtype=np.float32)
+        trsq_np = np.zeros(n, dtype=np.float32)
+        dl_np = np.zeros(n, dtype=np.int32)
+        ef_np = np.zeros(n, dtype=np.int32)
+        weights_np = np.zeros(n, dtype=np.float64)
+
+        dec_s = max(0.001, float(max(1, int(repeat))) * float(max(1, int(tick_ms))) * 0.001)
+        for i, entry in enumerate(spawns):
+            p = entry["pos"]
+            px, py, pz = float(p[0]), float(p[1]), float(p[2])
+            pos_np[i] = (px, py, pz)
+
+            fv = entry["fwd"]
+            fx, fz = float(fv[0]), float(fv[1])
+            flen = math.hypot(fx, fz)
+            if flen <= 1e-6:
+                fx, fz = 0.0, 1.0
+            else:
+                fx, fz = fx / flen, fz / flen
+            fwd_np[i] = (fx, fz)
+
+            sec = int(entry.get("section", -1))
+            if sec < 0:
+                sec = self._resolve_nearest_section(
+                    (px, py, pz), frame_offsets_np, frame_pos_np, gate_in_np, gate_out_np,
+                )
+            elif sec >= self.num_sections:
+                raise ValueError(f"shortcut_start spawn[{i}].section={sec} out of range [0, {self.num_sections - 1}]")
+            sec_np[i] = sec
+
+            spd_pair = entry.get("speed_kmh", (0.0, 0.0))
+            s0 = max(0.0, float(spd_pair[0])) / 3.6
+            s1 = max(0.0, float(spd_pair[1])) / 3.6
+            if s1 < s0:
+                s0, s1 = s1, s0
+            speed_np[i] = (s0, s1)
+
+            g_pair = entry.get("gauge", (0.0, 0.0))
+            g0 = max(0.0, min(1.0, float(g_pair[0])))
+            g1 = max(0.0, min(1.0, float(g_pair[1])))
+            if g1 < g0:
+                g0, g1 = g1, g0
+            gauge_np[i] = (g0, g1)
+
+            b_pair = entry.get("boosters", (0, 0))
+            b0 = max(0, min(4, int(b_pair[0])))
+            b1 = max(0, min(4, int(b_pair[1])))
+            if b1 < b0:
+                b0, b1 = b1, b0
+            boosters_np[i] = (b0, b1)
+
+            noise_np[i] = (
+                max(0.0, float(entry.get("lateral_noise_m", 0.0))),
+                max(0.0, float(entry.get("yaw_noise_rad", 0.0))),
+            )
+
+            tsec = entry.get("target_section", -1)
+            tsec_i = -1 if tsec is None else int(tsec)
+            if tsec_i >= self.num_sections:
+                raise ValueError(f"shortcut_start spawn[{i}].target_section={tsec_i} out of range [0, {self.num_sections - 1}]")
+            tsec_np[i] = tsec_i if tsec_i >= 0 else -1
+
+            tp = entry.get("target_pos")
+            tr = max(0.0, float(entry.get("target_radius_m", 0.0)))
+            if tp is not None and tr > 0.0:
+                tpos_np[i] = (float(tp[0]), float(tp[1]), float(tp[2]))
+                trsq_np[i] = tr * tr
+            else:
+                tpos_np[i] = (0.0, 0.0, 0.0)
+                trsq_np[i] = 0.0
+
+            dl_s = float(entry.get("deadline_s", 0.0))
+            dl_np[i] = int(math.ceil(dl_s / dec_s)) if dl_s > 0.0 else 0
+            ef_np[i] = 1 if bool(entry.get("early_fail", False)) else 0
+
+            w = float(entry.get("weight", 1.0))
+            if not math.isfinite(w) or w <= 0.0:
+                raise ValueError(f"shortcut_start spawn[{i}].weight must be finite and > 0, got {w}")
+            weights_np[i] = w
+
+        cdf = np.cumsum(weights_np)
+        cdf /= cdf[-1]
+        cdf[-1] = 1.0
+        cdf_np = cdf.astype(np.float32)
+
+        self.sc_count = n
+        self.sc_pos = wp.array(pos_np, dtype=wp.vec3, device=self.device)
+        self.sc_fwd = wp.array(fwd_np, dtype=wp.vec2, device=self.device)
+        self.sc_sec = wp.array(sec_np, dtype=wp.int32, device=self.device)
+        self.sc_speed_mps = wp.array(speed_np, dtype=wp.vec2, device=self.device)
+        self.sc_gauge = wp.array(gauge_np, dtype=wp.vec2, device=self.device)
+        self.sc_boosters = wp.array(boosters_np, dtype=wp.vec2i, device=self.device)
+        self.sc_noise = wp.array(noise_np, dtype=wp.vec2, device=self.device)
+        self.sc_target_sec = wp.array(tsec_np, dtype=wp.int32, device=self.device)
+        self.sc_target_pos = wp.array(tpos_np, dtype=wp.vec3, device=self.device)
+        self.sc_target_radius_sq = wp.array(trsq_np, dtype=wp.float32, device=self.device)
+        self.sc_deadline_dec = wp.array(dl_np, dtype=wp.int32, device=self.device)
+        self.sc_early_fail = wp.array(ef_np, dtype=wp.int32, device=self.device)
+        self.sc_cdf = wp.array(cdf_np, dtype=wp.float32, device=self.device)
 
 
 class WarpSimState:
