@@ -15,6 +15,12 @@ const DRAFT_PREFIX = "kart-virtual-walls:draft:";
 const DEG2RAD = Math.PI / 180;
 const RAD2DEG = 180 / Math.PI;
 const ROLL_EPS = 1e-6;
+const MAX_HISTORY = 100;
+const POS_INPUTS = [
+  { id: "wallPosX", axis: 0 },
+  { id: "wallPosY", axis: 1 },
+  { id: "wallPosZ", axis: 2 },
+];
 
 function clamp(value, low, high) { return Math.min(high, Math.max(low, value)); }
 
@@ -32,6 +38,10 @@ function roundAngle(deg, precision = 100) {
 function formatAngle(deg) {
   const rounded = roundAngle(deg, 10);
   return String(rounded);
+}
+
+function formatCoord(value) {
+  return String(roundAngle(value, 100));
 }
 
 function cross3(a, b) {
@@ -164,6 +174,8 @@ export function createWallEditor({ root, camera, renderer, overlay, pickMeshes, 
 
   let track = "", enabled = false, visible = false, walls = [], selectedIndex = -1, pending = null, pointerDown = null;
   let gizmoMode = "translate", targetMode = "wall", dragBase = null, syncingGizmo = false, gizmoDragging = false;
+  let history = [], dragUndoSnapshot = null, dragMutated = false;
+  const inputHistoryArmed = new Map();
   let meshes = [], edges = [];
   let preview = null;
   const cleanups = [];
@@ -192,10 +204,17 @@ export function createWallEditor({ root, camera, renderer, overlay, pickMeshes, 
   gizmo.addEventListener("dragging-changed", event => {
     gizmoDragging = !!event.value;
     onGizmoDrag(gizmoDragging);
-    if (!gizmoDragging) {
+    if (gizmoDragging) {
+      dragUndoSnapshot = snapshotState();
+      dragMutated = false;
+    } else {
+      if (dragMutated && dragUndoSnapshot) pushHistory(dragUndoSnapshot);
+      dragUndoSnapshot = null;
+      dragMutated = false;
       saveDraft();
       renderList();
       syncGizmoPose();
+      syncInputs(walls[selectedIndex] ?? null);
     }
   });
   gizmo.addEventListener("objectChange", applyGizmo);
@@ -222,6 +241,48 @@ export function createWallEditor({ root, camera, renderer, overlay, pickMeshes, 
       if (!raw) return null;
       return normalizeWallDocument(JSON.parse(raw), { track });
     } catch { return null; }
+  }
+
+  function snapshotState() {
+    return JSON.stringify({ walls, selectedIndex });
+  }
+
+  function pushHistory(snapshot = snapshotState()) {
+    if (history.length && history[history.length - 1] === snapshot) return;
+    history.push(snapshot);
+    if (history.length > MAX_HISTORY) history.shift();
+  }
+
+  function consumeInputHistory(id, { commit = false } = {}) {
+    if (inputHistoryArmed.has(id)) {
+      const snapshot = inputHistoryArmed.get(id);
+      if (snapshot !== null) {
+        pushHistory(snapshot);
+        inputHistoryArmed.set(id, null);
+      }
+      return;
+    }
+    pushHistory();
+    if (!commit) inputHistoryArmed.set(id, null);
+  }
+
+  function undo() {
+    if (!history.length) {
+      status("되돌릴 작업이 없습니다.");
+      return;
+    }
+    const prev = JSON.parse(history.pop());
+    walls = Array.isArray(prev.walls) ? prev.walls : [];
+    selectedIndex = Number.isInteger(prev.selectedIndex)
+      ? Math.min(prev.selectedIndex, walls.length - 1)
+      : walls.length - 1;
+    if (walls.length && selectedIndex < 0) selectedIndex = walls.length - 1;
+    pending = null;
+    preview.visible = false;
+    inputHistoryArmed.clear();
+    saveDraft();
+    rebuild();
+    status("이전 상태로 되돌렸습니다.", "ok");
   }
 
   function clearDraft() {
@@ -272,19 +333,33 @@ export function createWallEditor({ root, camera, renderer, overlay, pickMeshes, 
     const setVal = (id, text) => {
       if (id === skipId) return;
       const el = $(id);
-      if (el) el.value = text;
+      if (!el || document.activeElement === el) return;
+      el.value = text;
     };
+    const posLabel = $("wallPosLabel");
+    if (posLabel) {
+      posLabel.textContent = targetMode === "a" ? "끝점 A(m)" : (targetMode === "b" ? "끝점 B(m)" : "중심(m)");
+    }
+    for (const { id } of POS_INPUTS) {
+      const el = $(id);
+      if (el) el.disabled = !wall;
+    }
     if (!wall) {
+      for (const { id } of POS_INPUTS) setVal(id, "");
       const roll = Number($("wallRoll")?.value);
       syncFlatButton(Number.isFinite(roll) ? roll : 0);
       return;
     }
     const angles = wallAngles(wall);
+    const point = wallPoint(wall, targetMode);
     setVal("wallHeight", String(roundAngle(wall.height, 100)));
     setVal("wallThickness", String(roundAngle(wall.thickness, 1000)));
     setVal("wallYaw", formatAngle(angles.yaw));
     setVal("wallPitch", formatAngle(angles.pitch));
     setVal("wallRoll", formatAngle(angles.roll));
+    setVal("wallPosX", formatCoord(point[0]));
+    setVal("wallPosY", formatCoord(point[1]));
+    setVal("wallPosZ", formatCoord(point[2]));
     syncFlatButton(angles.roll);
   }
 
@@ -388,6 +463,7 @@ export function createWallEditor({ root, camera, renderer, overlay, pickMeshes, 
       wall.a = nextA;
       wall.b = nextB;
       setWallRoll(wall, cleanRoll);
+      dragMutated = true;
       updateWallVisual(selectedIndex);
       syncInputs(wall);
       requestRender();
@@ -405,13 +481,16 @@ export function createWallEditor({ root, camera, renderer, overlay, pickMeshes, 
     }
     wall.a = nextA;
     wall.b = nextB;
+    dragMutated = true;
     updateWallVisual(selectedIndex);
+    syncInputs(wall);
     requestRender();
   }
 
   function setGizmoMode(mode) {
     gizmoMode = mode === "rotate" ? "rotate" : "translate";
     updateModeButtons();
+    syncInputs(walls[selectedIndex] ?? null);
     attachGizmo();
   }
 
@@ -419,6 +498,7 @@ export function createWallEditor({ root, camera, renderer, overlay, pickMeshes, 
     targetMode = ["wall", "a", "b"].includes(mode) ? mode : "wall";
     gizmoMode = "translate";
     updateModeButtons();
+    syncInputs(walls[selectedIndex] ?? null);
     attachGizmo();
   }
 
@@ -459,6 +539,7 @@ export function createWallEditor({ root, camera, renderer, overlay, pickMeshes, 
       remove.type = "button"; remove.className = "wall-delete"; remove.textContent = "삭제";
       remove.addEventListener("click", event => {
         event.stopPropagation();
+        pushHistory();
         walls.splice(index, 1);
         if (selectedIndex >= walls.length) selectedIndex = walls.length - 1;
         changed();
@@ -529,6 +610,7 @@ export function createWallEditor({ root, camera, renderer, overlay, pickMeshes, 
       status(error.message, "error");
       return;
     }
+    pushHistory();
     walls.push(wall);
     pending = null;
     preview.visible = false;
@@ -581,6 +663,7 @@ export function createWallEditor({ root, camera, renderer, overlay, pickMeshes, 
       return true;
     }
     if ((event.key === "Delete" || event.key === "Backspace") && selectedIndex >= 0) {
+      pushHistory();
       walls.splice(selectedIndex, 1);
       pending = null; preview.visible = false;
       changed();
@@ -625,6 +708,10 @@ export function createWallEditor({ root, camera, renderer, overlay, pickMeshes, 
       $("wallHint").textContent = `${entry.name || entry.slug} 맵을 열었습니다. 수정 후 저장하면 같은 가상 맵에 덮어씁니다.`;
       status(`${entry.id} 불러오기 완료`, "ok");
       clearDraft();
+      history = [];
+      inputHistoryArmed.clear();
+      dragUndoSnapshot = null;
+      dragMutated = false;
       rebuild();
       await refreshVariants(entry.id);
     } catch (error) {
@@ -651,6 +738,7 @@ export function createWallEditor({ root, camera, renderer, overlay, pickMeshes, 
   }
 
   function newSet() {
+    if (walls.length) pushHistory();
     walls = []; selectedIndex = -1; pending = null; preview.visible = false;
     $("wallName").value = "walls";
     $("wallHint").textContent = "노면을 클릭해 점을 찍으세요. 벽을 선택한 뒤 XYZ 화살표를 끌어 이동할 수 있으며, 빈 구간은 현재 높이로 보간됩니다.";
@@ -668,6 +756,7 @@ export function createWallEditor({ root, camera, renderer, overlay, pickMeshes, 
   async function importJson(file) {
     try {
       const payload = normalizeWallDocument(JSON.parse(await file.text()), { track });
+      pushHistory();
       walls = payload.walls; selectedIndex = walls.length - 1;
       if (payload.name) $("wallName").value = payload.name;
       pending = null; preview.visible = false;
@@ -721,11 +810,19 @@ export function createWallEditor({ root, camera, renderer, overlay, pickMeshes, 
     let updated = false;
     if (id === "wallHeight") {
       const next = clamp(raw, 0.1, 20);
-      if (next !== wall.height) { wall.height = next; updated = true; }
+      if (next !== wall.height) {
+        consumeInputHistory(id, { commit });
+        wall.height = next;
+        updated = true;
+      }
       if (commit) $(id).value = String(roundAngle(next, 100));
     } else if (id === "wallThickness") {
       const next = clamp(raw, 0.02, 2);
-      if (next !== wall.thickness) { wall.thickness = next; updated = true; }
+      if (next !== wall.thickness) {
+        consumeInputHistory(id, { commit });
+        wall.thickness = next;
+        updated = true;
+      }
       if (commit) $(id).value = String(roundAngle(next, 1000));
     } else if (id === "wallYaw" || id === "wallPitch") {
       const angles = wallAngles(wall);
@@ -741,6 +838,7 @@ export function createWallEditor({ root, camera, renderer, overlay, pickMeshes, 
         }
         return;
       }
+      consumeInputHistory(id, { commit });
       wall.a = a;
       wall.b = b;
       updated = true;
@@ -754,6 +852,7 @@ export function createWallEditor({ root, camera, renderer, overlay, pickMeshes, 
         }
         return;
       }
+      consumeInputHistory(id, { commit });
       setWallRoll(wall, next);
       syncFlatButton(wall.roll ?? 0);
       updated = true;
@@ -766,6 +865,70 @@ export function createWallEditor({ root, camera, renderer, overlay, pickMeshes, 
     saveDraft();
     requestRender();
     if (commit) syncInputs(wall, { skipId: id });
+  }
+
+  function applyPosInput(id, axis, { commit = false } = {}) {
+    const wall = walls[selectedIndex];
+    const el = $(id);
+    if (!wall || !el) return;
+    const text = String(el.value ?? "").trim();
+    const curPoint = wallPoint(wall, targetMode);
+    if (!text) {
+      if (commit) el.value = formatCoord(curPoint[axis]);
+      return;
+    }
+    const raw = Number(text);
+    if (!Number.isFinite(raw)) {
+      if (commit) {
+        status("유효한 숫자를 입력하세요.", "error");
+        el.value = formatCoord(curPoint[axis]);
+      }
+      return;
+    }
+    if (commit && Math.abs(raw - roundAngle(curPoint[axis], 100)) < 1e-9) {
+      el.value = formatCoord(curPoint[axis]);
+      return;
+    }
+    if (Math.abs(raw - curPoint[axis]) < 1e-9) return;
+    const nextA = [...wall.a];
+    const nextB = [...wall.b];
+    if (targetMode === "wall") {
+      const delta = raw - curPoint[axis];
+      nextA[axis] += delta;
+      nextB[axis] += delta;
+    } else if (targetMode === "a") {
+      nextA[axis] = raw;
+    } else {
+      nextB[axis] = raw;
+    }
+    let validated;
+    try {
+      const options = {
+        id: wall.id,
+        height: wall.height,
+        thickness: wall.thickness,
+      };
+      if (isWallRolled(wall)) options.roll = wall.roll;
+      validated = wallFromPoints(nextA, nextB, options);
+    } catch (error) {
+      if (commit) {
+        status(error.message, "error");
+        el.value = formatCoord(curPoint[axis]);
+      }
+      return;
+    }
+    consumeInputHistory(id, { commit });
+    wall.a = validated.a;
+    wall.b = validated.b;
+    updateWallVisual(selectedIndex);
+    renderList();
+    syncGizmoPose();
+    saveDraft();
+    requestRender();
+    if (commit) {
+      el.value = formatCoord(wallPoint(wall, targetMode)[axis]);
+      syncInputs(wall, { skipId: id });
+    }
   }
 
   function toggleLayFlat() {
@@ -784,6 +947,7 @@ export function createWallEditor({ root, camera, renderer, overlay, pickMeshes, 
       status("수직 벽(Roll 0°)은 수평 길이가 0.05m 이상이어야 합니다.", "error");
       return;
     }
+    pushHistory();
     setWallRoll(wall, next);
     status(next === 90 ? "선택한 벽을 수평 발판(Roll 90°)으로 눕혔습니다." : "선택한 벽을 수직 벽(Roll 0°)으로 세웠습니다.", "ok");
     changed();
@@ -797,6 +961,10 @@ export function createWallEditor({ root, camera, renderer, overlay, pickMeshes, 
     pending = null; preview.visible = false;
     gizmoMode = "translate";
     targetMode = "wall";
+    history = [];
+    inputHistoryArmed.clear();
+    dragUndoSnapshot = null;
+    dragMutated = false;
     $("wallName").value = draft?.name || "walls";
     $("wallHeight").value = "1.6";
     $("wallThickness").value = "0.2";
@@ -813,8 +981,8 @@ export function createWallEditor({ root, camera, renderer, overlay, pickMeshes, 
   for (const [id, handler] of [
     ["wallSave", save],
     ["wallNew", newSet],
-    ["wallUndo", () => { walls.pop(); pending = null; preview.visible = false; changed(); }],
-    ["wallClear", () => { walls = []; pending = null; preview.visible = false; changed(); }],
+    ["wallUndo", undo],
+    ["wallClear", () => { if (walls.length) pushHistory(); walls = []; pending = null; preview.visible = false; changed(); }],
     ["wallExport", exportJson],
     ["wallImport", () => $("wallFile").click()],
     ["wallLayFlat", toggleLayFlat],
@@ -831,8 +999,28 @@ export function createWallEditor({ root, camera, renderer, overlay, pickMeshes, 
     event.target.value = "";
   });
   for (const id of ["wallHeight", "wallThickness", "wallYaw", "wallPitch", "wallRoll"]) {
-    listen($(id), "input", () => applyNumericInput(id, { commit: false }));
-    listen($(id), "change", () => applyNumericInput(id, { commit: true }));
+    const el = $(id);
+    if (!el) continue;
+    listen(el, "focus", () => { inputHistoryArmed.set(id, snapshotState()); });
+    listen(el, "blur", () => { inputHistoryArmed.delete(id); });
+    listen(el, "input", () => applyNumericInput(id, { commit: false }));
+    listen(el, "change", () => {
+      applyNumericInput(id, { commit: true });
+      if (document.activeElement === el) inputHistoryArmed.set(id, snapshotState());
+      else inputHistoryArmed.delete(id);
+    });
+  }
+  for (const { id, axis } of POS_INPUTS) {
+    const el = $(id);
+    if (!el) continue;
+    listen(el, "focus", () => { inputHistoryArmed.set(id, snapshotState()); });
+    listen(el, "blur", () => { inputHistoryArmed.delete(id); });
+    listen(el, "input", () => applyPosInput(id, axis, { commit: false }));
+    listen(el, "change", () => {
+      applyPosInput(id, axis, { commit: true });
+      if (document.activeElement === el) inputHistoryArmed.set(id, snapshotState());
+      else inputHistoryArmed.delete(id);
+    });
   }
 
   return {
@@ -841,7 +1029,10 @@ export function createWallEditor({ root, camera, renderer, overlay, pickMeshes, 
     isVisible: () => visible,
     pointerDown: pointerDownHandler, pointerMove: pointerMoveHandler, pointerUp: pointerUpHandler,
     keyDown: keyDownHandler,
-    clear() { walls = []; selectedIndex = -1; pending = null; preview.visible = false; },
+    clear() {
+      walls = []; selectedIndex = -1; pending = null; preview.visible = false;
+      history = []; inputHistoryArmed.clear(); dragUndoSnapshot = null; dragMutated = false;
+    },
     dispose() {
       for (const cleanup of cleanups.splice(0).reverse()) cleanup();
       group.visible = false;

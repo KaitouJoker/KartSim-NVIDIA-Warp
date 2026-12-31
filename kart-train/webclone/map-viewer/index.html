@@ -72,6 +72,12 @@
             <button type="button" class="wall-target" data-wall-move="a" aria-pressed="false">끝점 A</button>
             <button type="button" class="wall-target" data-wall-move="b" aria-pressed="false">끝점 B</button>
           </div>
+          <div class="wall-editor-row wall-pos-row">
+            <span id="wallPosLabel" class="wall-target-label wall-pos-label">중심(m)</span>
+            <label title="X 좌표 (m)">X <input id="wallPosX" type="number" step="0.1" disabled></label>
+            <label title="Y 좌표 (m)">Y <input id="wallPosY" type="number" step="0.1" disabled></label>
+            <label title="Z 좌표 (m)">Z <input id="wallPosZ" type="number" step="0.1" disabled></label>
+          </div>
           <div class="wall-editor-row">
             <select id="wallVariants" aria-label="저장된 가상 맵"><option value="">저장된 가상 맵이 없습니다</option></select>
             <button id="wallLoad" type="button">열기</button>
