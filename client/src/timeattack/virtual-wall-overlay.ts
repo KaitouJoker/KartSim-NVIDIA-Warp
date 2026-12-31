@@ -15,6 +15,7 @@ import {
   Mesh,
   MeshBasicMaterial,
 } from "three";
+import { Ao as markPostWorldRenderRecord } from "../generated/formats.js";
 
 export const VIRTUAL_WALL_VERSION = 1;
 export const DEFAULT_WALL_HEIGHT = 1.6;
@@ -456,6 +457,7 @@ export function buildVirtualWallDebugGroup(
   const fillMesh = new Mesh(fillGeometry, fillMaterial);
   fillMesh.name = `${name}:fill`;
   fillMesh.renderOrder = 2;
+  markPostWorldRenderRecord(fillMesh);
   group.add(fillMesh);
 
   const edgeGeometry = new BufferGeometry();
@@ -470,6 +472,7 @@ export function buildVirtualWallDebugGroup(
   const edgeLines = new LineSegments(edgeGeometry, edgeMaterial);
   edgeLines.name = `${name}:edges`;
   edgeLines.renderOrder = 3;
+  markPostWorldRenderRecord(edgeLines);
   group.add(edgeLines);
 
   return group;
