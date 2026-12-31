@@ -7,6 +7,7 @@ import { settleBrowserTimeAttackRun } from "./timeattack-settle";
 import { noteReplayRecorded, runRecordKey } from "./ready-replays";
 import { formulaOf } from "../formula/formula-runtime";
 import { aiRaceOf } from "./ai-race";
+import { isVirtualWallTestActive } from "./virtual-wall-overlay";
 
 interface Action2D {
   scheduleStart(atMs: number): void;
@@ -242,8 +243,9 @@ export function showTimeAttackResult(
     ? (aiIsNewRecord || aiPreviousBest === null ? elapsedMs : aiPreviousBest)
     : action.bestMs;
   result.show({ elapsedMs, bestMs, ...counts });
+  const vwTest = isVirtualWallTestActive();
   // The signed-in account's reward fills the RP/Lucci slots once the data service credits it.
-  if (!storyRaceOf(host.session.selection) && !ai) {
+  if (!storyRaceOf(host.session.selection) && !ai && !vwTest) {
     const trackId = (host.session.selection as { trackId?: unknown } | undefined)?.trackId;
     const ranked = rankedRaceOf(host.session.selection);
     const details = runDetails(stage, typeof trackId === "string" ? trackId : undefined, action.elapsedMs, counts);
@@ -254,13 +256,15 @@ export function showTimeAttackResult(
     if (ranked) ranked.settlement = settled.then(settlement => settlement && settlement.modeBestMs !== undefined
       ? { modeBestMs: settlement.modeBestMs, modeNewRecord: settlement.modeNewRecord === true,
         rank: settlement.rank ?? 0, topTen: settlement.topTen === true } : undefined);
+  } else if (vwTest && !storyRaceOf(host.session.selection) && !ai) {
+    host.hud.showDebugText("VW TEST 모드: 기록 저장 및 서버 제출을 건너뛰었습니다.", "error");
   }
   // Show the New Record banner when a normal run or AI run beats its previous best.
   if ((ai ? aiIsNewRecord : action.bestMs === action.elapsedMs) && !storyRaceOf(host.session.selection)) {
     stage.action2D.showNewRecord(host.session.lifecycle.effectiveTime(rawNowMs));
   }
-  // Story and AI races do not touch personal time attack records.
-  if (action.isNewRecord && !storyRaceOf(host.session.selection) && !ai) {
+  // Story, AI, and virtual-wall test races do not touch personal time attack records.
+  if (action.isNewRecord && !storyRaceOf(host.session.selection) && !ai && !vwTest) {
     const options = host.timeAttackReadyOptions as { speed: number; booster: number; version?: string;
       settingSpeed?: number } | undefined;
     const trackId = (host.session.selection as { trackId?: unknown } | undefined)?.trackId;

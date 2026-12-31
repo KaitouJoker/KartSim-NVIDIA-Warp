@@ -58,6 +58,24 @@ server {
         default_type application/json;
     }
 
+    # 虚拟墙训练地图 JSON（只读，禁止目录列表、路径穿越与非 .json 访问）。
+    location ^~ /virtual-walls/ {
+        autoindex off;
+        limit_except GET HEAD {
+            deny all;
+        }
+        location ~ ^/virtual-walls/((?!.*\.\.)[A-Za-z0-9_-][A-Za-z0-9._-]*\.json)$ {
+            autoindex off;
+            default_type application/json;
+            add_header Cache-Control "no-store" always;
+            limit_except GET HEAD {
+                deny all;
+            }
+            alias /srv/web/virtual-walls/$1;
+        }
+        return 404;
+    }
+
     # 游戏节点（全局大厅把比赛交给它时，浏览器经同源连接它；WebRTC 的 UDP 直连节点）。
     location = /multiplayer/ws {
         proxy_pass http://kart_game;

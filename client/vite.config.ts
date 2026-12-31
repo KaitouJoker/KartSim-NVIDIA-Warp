@@ -1,12 +1,15 @@
 import { defineConfig, type Plugin } from "vite";
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { createHash } from "node:crypto";
+import { resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 // Reuse the downloaded assets during development without copying 3.49 GiB
 // into the build output. The source project contains the application code.
 const projectDir = fileURLToPath(new URL(".", import.meta.url));
 const mirrorDir = fileURLToPath(new URL("../mirror", import.meta.url));
+const virtualWallsDir = fileURLToPath(new URL("../kart-train/webclone/rl/virtual-walls", import.meta.url));
+const virtualWallFileRe = /^\/((?!.*\.\.)[A-Za-z0-9_-][A-Za-z0-9._-]*\.json)$/;
 
 // run-lan.sh serves other devices over HTTPS: the game needs a secure context
 // (crypto.subtle, crypto.randomUUID, OPFS), and the services are proxied on
@@ -61,9 +64,62 @@ function mirrorCheck(): Plugin {
   };
 }
 
+/**
+ * Serves kart-train/webclone/rl/virtual-walls/*.json read-only under /virtual-walls/
+ * in dev mode, mirroring client/docker/default.conf.template.
+ */
+function virtualWallsDev(): Plugin {
+  const root = resolve(virtualWallsDir);
+  return {
+    name: "kart-virtual-walls",
+    configureServer(server) {
+      server.middlewares.use("/virtual-walls", (req, res) => {
+        const pathname = (req.url ?? "").split("?")[0] ?? "";
+        const filename = virtualWallFileRe.exec(pathname)?.[1];
+        if (!filename) {
+          res.statusCode = 404;
+          res.setHeader("Cache-Control", "no-store");
+          res.end();
+          return;
+        }
+        if (req.method !== "GET" && req.method !== "HEAD") {
+          res.statusCode = 403;
+          res.setHeader("Cache-Control", "no-store");
+          res.end();
+          return;
+        }
+        const filePath = resolve(root, filename);
+        if (!filePath.startsWith(root + sep)) {
+          res.statusCode = 404;
+          res.setHeader("Cache-Control", "no-store");
+          res.end();
+          return;
+        }
+        try {
+          if (!statSync(filePath).isFile()) {
+            res.statusCode = 404;
+            res.setHeader("Cache-Control", "no-store");
+            res.end();
+            return;
+          }
+          const body = readFileSync(filePath);
+          res.statusCode = 200;
+          res.setHeader("Content-Type", "application/json");
+          res.setHeader("Cache-Control", "no-store");
+          res.end(req.method === "HEAD" ? undefined : body);
+        } catch {
+          res.statusCode = 404;
+          res.setHeader("Cache-Control", "no-store");
+          res.end();
+        }
+      });
+    },
+  };
+}
+
 export default defineConfig({
   define: { __AI_RUNTIME_VERSION__: JSON.stringify(aiRuntimeVersion()) },
-  plugins: [mirrorCheck()],
+  plugins: [mirrorCheck(), virtualWallsDev()],
   publicDir: mirrorDir,
   build: {
     copyPublicDir: false, target: "es2022",

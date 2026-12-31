@@ -1,5 +1,6 @@
 /** Publication of a completed solo race and its optional Ghost recording. */
 import { canonicalKartName } from "../i18n/item-names";
+import { isVirtualWallTestActive } from "./virtual-wall-overlay";
 
 export interface RecordSelection {
   trackId?: string;
@@ -107,6 +108,10 @@ export function restoreRaceRecords(service: RecordService): unknown {
 /** Keep every host read in release order: the options may be live state. */
 export async function promoteRaceRecord(service: RecordService, elapsedMs: number,
   counts: RaceResultCounts, dependencies: RecordServiceDependencies): Promise<void> {
+  if (isVirtualWallTestActive()) {
+    service.host.reportError("VW TEST 모드에서는 타임어택 기록이 저장/업로드되지 않습니다.");
+    return;
+  }
   const selection = service.host.getSelection();
   const displayedKartName = service.host.getVehicleTitle();
   if (!selection || !displayedKartName) {

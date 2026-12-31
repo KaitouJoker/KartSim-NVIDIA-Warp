@@ -24,6 +24,7 @@ import { racePlaylistReady } from "./race-bgm-loading";
 import { FormulaRuntime } from "../formula/formula-runtime";
 import { aiRaceOf } from "./ai-race";
 import { decodeKartBuild, garageRecord } from "./ai-kart-build";
+import { applyAndAttachVirtualWalls, parseVirtualWallParam } from "./virtual-wall-overlay";
 
 function isOverlayImage(value: unknown): value is OverlayImage {
   if (!value || typeof value !== "object") return false;
@@ -305,6 +306,29 @@ async function buildLoadedSoloRace(
       map.skydome?.dispose();
       map.environment.dispose();
     };
+    let vwFile: string | null = null;
+    try {
+      vwFile = parseVirtualWallParam();
+    } catch (error) {
+      disposeMap();
+      closeNewAudio();
+      throw error;
+    }
+    if (vwFile) {
+      if (ai || selection.story) {
+        const msg = `VW TEST 무시됨 (?vw=${vwFile}): AI/스토리 모드에서는 가상 벽을 적용하지 않습니다.`;
+        console.warn(msg);
+        host.hud?.showDebugText?.(msg, "error");
+      } else {
+        try {
+          await applyAndAttachVirtualWalls(vwFile, map.data, selection.trackId, host.scene, map.renderScene);
+        } catch (error) {
+          disposeMap();
+          closeNewAudio();
+          throw new Error(`가상 벽 로드 실패 (?vw=${vwFile})：${error instanceof Error ? error.message : String(error)}`);
+        }
+      }
+    }
     let bgm = reuseAudio ? host.audio.bgm : undefined;
     try {
       if (bgm) {

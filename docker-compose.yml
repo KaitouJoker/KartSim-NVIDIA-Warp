@@ -141,6 +141,7 @@ services:
       - "${KART_BIND_ADDR:-0.0.0.0}:${KART_HTTPS_PORT:-8443}:8443"
     volumes:
       - ./mirror/p3553:/srv/web/p3553:ro
+      - ./kart-train/webclone/rl/virtual-walls:/srv/web/virtual-walls:ro
       # 직접 준비한 cert.pem과 key.pem을 넣으면 이를 사용하고, 없으면 자체 서명 인증서를 자동 생성합니다.
       - ./docker-data/tls:/etc/nginx/tls
     networks:
