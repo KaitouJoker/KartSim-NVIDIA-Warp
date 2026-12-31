@@ -151,6 +151,7 @@ export function createWallEditor({ root, camera, renderer, overlay, pickMeshes, 
   const raycaster = new Raycaster(), pointer = new Vector2();
   const group = new Group();
   group.name = "virtual-wall-editor";
+  group.visible = false;
   overlay.add(group);
 
   const fillMaterial = new MeshBasicMaterial({ color: "#ff7a00", side: DoubleSide, transparent: true,
@@ -161,8 +162,8 @@ export function createWallEditor({ root, camera, renderer, overlay, pickMeshes, 
   const selectedEdgeMaterial = new LineBasicMaterial({ color: "#9b6a00" });
   const previewMaterial = new LineBasicMaterial({ color: "#fff3b0" });
 
-  let track = "", enabled = false, walls = [], selectedIndex = -1, pending = null, pointerDown = null;
-  let gizmoMode = "translate", targetMode = "wall", dragBase = null, syncingGizmo = false;
+  let track = "", enabled = false, visible = false, walls = [], selectedIndex = -1, pending = null, pointerDown = null;
+  let gizmoMode = "translate", targetMode = "wall", dragBase = null, syncingGizmo = false, gizmoDragging = false;
   let meshes = [], edges = [];
   let preview = null;
   const cleanups = [];
@@ -189,8 +190,9 @@ export function createWallEditor({ root, camera, renderer, overlay, pickMeshes, 
   overlay.add(gizmoTarget);
   overlay.add(gizmoHelper);
   gizmo.addEventListener("dragging-changed", event => {
-    onGizmoDrag(!!event.value);
-    if (!event.value) {
+    gizmoDragging = !!event.value;
+    onGizmoDrag(gizmoDragging);
+    if (!gizmoDragging) {
       saveDraft();
       renderList();
       syncGizmoPose();
@@ -423,17 +425,19 @@ export function createWallEditor({ root, camera, renderer, overlay, pickMeshes, 
   function rebuild() {
     clearGroup();
     walls.forEach((wall, index) => {
-      const material = index === selectedIndex ? selectedMaterial : fillMaterial;
+      const isSelected = enabled && index === selectedIndex;
+      const material = isSelected ? selectedMaterial : fillMaterial;
       const mesh = new Mesh(triangleGeometry(wall), material);
       mesh.userData.wallIndex = index;
-      mesh.renderOrder = index === selectedIndex ? 12 : 10;
+      mesh.renderOrder = isSelected ? 12 : 10;
       group.add(mesh); meshes.push(mesh);
       const line = new LineSegments(edgeGeometry(wall),
-        index === selectedIndex ? selectedEdgeMaterial : edgeMaterial);
+        isSelected ? selectedEdgeMaterial : edgeMaterial);
       line.userData.wallIndex = index;
       line.renderOrder = 13;
       group.add(line); edges.push(line);
     });
+    group.visible = visible;
     renderList();
     syncInputs(walls[selectedIndex] ?? null);
     attachGizmo();
@@ -674,12 +678,28 @@ export function createWallEditor({ root, camera, renderer, overlay, pickMeshes, 
     }
   }
 
+  function setVisible(next) {
+    visible = Boolean(next);
+    group.visible = visible;
+    if (!visible) preview.visible = false;
+    requestRender();
+  }
+
   function setEnabled(next) {
-    enabled = !!next;
+    enabled = Boolean(next);
     $("wallEditor").hidden = !enabled;
-    group.visible = enabled;
+    group.visible = visible;
     if (!enabled) {
-      pending = null; preview.visible = false; selectedIndex = -1;
+      pending = null;
+      preview.visible = false;
+      pointerDown = null;
+      gizmo.detach();
+      gizmoHelper.visible = false;
+      dragBase = null;
+      if (gizmoDragging) {
+        gizmoDragging = false;
+        onGizmoDrag(false);
+      }
       rebuild();
     } else {
       if (selectedIndex < 0 && walls.length) selectedIndex = walls.length - 1;
@@ -816,13 +836,15 @@ export function createWallEditor({ root, camera, renderer, overlay, pickMeshes, 
   }
 
   return {
-    reset, setEnabled,
+    reset, setEnabled, setVisible,
     isEnabled: () => enabled,
+    isVisible: () => visible,
     pointerDown: pointerDownHandler, pointerMove: pointerMoveHandler, pointerUp: pointerUpHandler,
     keyDown: keyDownHandler,
     clear() { walls = []; selectedIndex = -1; pending = null; preview.visible = false; },
     dispose() {
       for (const cleanup of cleanups.splice(0).reverse()) cleanup();
+      group.visible = false;
       gizmo.detach();
       gizmo.dispose();
       overlay.remove(gizmoHelper);

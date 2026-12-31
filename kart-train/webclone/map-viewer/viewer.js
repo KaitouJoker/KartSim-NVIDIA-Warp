@@ -671,28 +671,43 @@ function wireControls() {
   listen(window, 'keydown', event => {
     if ($('mapPickerDialog')?.open || (root !== document && !root.contains(document.activeElement))) return;
     if (/^(INPUT|TEXTAREA|SELECT)$/.test(event.target.tagName) || event.ctrlKey || event.metaKey || event.altKey) return;
-    if (wallEditor?.keyDown(event)) { event.preventDefault(); return; }
+    if (wallEditor?.isEnabled() && wallEditor.keyDown(event)) { event.preventDefault(); return; }
     if (event.key.toLowerCase() === 'f') focusSelected();
     if (event.key === 'ArrowLeft' && selected.predecessors.length) { event.preventDefault(); selectSegment(selected.predecessors[0], true, 'keyboard'); }
     if (event.key === 'ArrowRight' && selected.successors.length) { event.preventDefault(); selectSegment(selected.successors[0], true, 'keyboard'); }
   });
   listen($('wallEdit'), 'change', () => {
     const on = $('wallEdit').checked;
-    if (on && shortcutEditor?.isEnabled()) {
-      shortcutEditor.setEnabled(false);
-      shortcutEditor.setVisible($('toggle-shortcuts').checked);
+    if (on) {
+      if (shortcutEditor?.isEnabled()) shortcutEditor.setEnabled(false);
+      shortcutEditor?.setVisible(Boolean($('toggle-shortcuts').checked));
+      wallEditor?.setVisible(true);
+      wallEditor?.setEnabled(true);
+    } else {
+      wallEditor?.setEnabled(false);
+      wallEditor?.setVisible(false);
+      if ($('toggle-shortcuts').checked && !shortcutEditor?.isEnabled()) {
+        shortcutEditor?.setVisible(true);
+        shortcutEditor?.setEnabled(true);
+      }
     }
-    wallEditor?.setEnabled(on);
     renderNeeded = true;
   });
   listen($('toggle-shortcuts'), 'change', () => {
     const on = $('toggle-shortcuts').checked;
-    if (on && wallEditor?.isEnabled()) {
-      $('wallEdit').checked = false;
-      wallEditor.setEnabled(false);
+    if (on) {
+      if (wallEditor?.isEnabled()) wallEditor.setEnabled(false);
+      wallEditor?.setVisible(Boolean($('wallEdit').checked));
+      shortcutEditor?.setVisible(true);
+      shortcutEditor?.setEnabled(true);
+    } else {
+      shortcutEditor?.setEnabled(false);
+      shortcutEditor?.setVisible(false);
+      if ($('wallEdit').checked && !wallEditor?.isEnabled()) {
+        wallEditor?.setVisible(true);
+        wallEditor?.setEnabled(true);
+      }
     }
-    shortcutEditor?.setVisible(on);
-    shortcutEditor?.setEnabled(on);
     renderNeeded = true;
   });
   listen($('copy-clicked-coord'), 'click', async () => {
@@ -786,7 +801,7 @@ function wireControls() {
   listen(renderer.domElement, 'pointerdown', event => {
     // Let wallEditor observe left-clicks; TransformControls listeners were registered
     // earlier inside createWallEditor so gizmo drags already set controls.enabled = false.
-    if (event.button === 0) wallEditor?.pointerDown(event);
+    if (event.button === 0 && wallEditor?.isEnabled()) wallEditor.pointerDown(event);
     if (!controls.enabled) return;
 
     if (event.button === 2) {
@@ -863,7 +878,7 @@ function wireControls() {
   });
 
   listen(renderer.domElement, 'pointermove', event => {
-    wallEditor?.pointerMove(event);
+    if (wallEditor?.isEnabled()) wallEditor.pointerMove(event);
     if (panState && event.pointerId === panState.pointerId) {
       pointerToNdc(event, panPointer);
       panRaycaster.setFromCamera(panPointer, panState.startCamera);
@@ -915,7 +930,7 @@ function wireControls() {
       orbitState = null;
     }
     if (event.type !== 'pointerup') return;
-    if (wallEditor?.pointerUp(event)) return;
+    if (wallEditor?.isEnabled() && wallEditor.pointerUp(event)) return;
     if (!wasOrbit || wasDrag) return;
     pointerToNdc(event, pointer);
     raycaster.setFromCamera(pointer, camera);
@@ -1156,11 +1171,13 @@ async function boot(library) {
   const syncOrbitLock = () => {
     if (controls) controls.enabled = !(wallGizmoDragging || shortcutGizmoDragging || shortcutEditor?.isDragging?.());
   };
+  const wallEditOn = Boolean($('wallEdit').checked);
   wallEditor = createWallEditor({ root, camera, renderer, overlay, pickMeshes,
     requestRender: () => { renderNeeded = true; }, fallbackHeight: () => controls.target.y,
     onGizmoDrag: active => { wallGizmoDragging = Boolean(active); syncOrbitLock(); }, notify: () => {} });
   wallEditor.reset(TRACK);
-  wallEditor.setEnabled($('wallEdit').checked);
+  wallEditor.setVisible(wallEditOn);
+  wallEditor.setEnabled(wallEditOn);
   shortcutEditor = createShortcutEditor({
     overlay,
     camera,
@@ -1172,18 +1189,18 @@ async function boot(library) {
     onOrbitLock: locked => { shortcutGizmoDragging = Boolean(locked); syncOrbitLock(); renderNeeded = true; },
     onActivate: () => {
       if (wallEditor?.isEnabled()) {
-        $('wallEdit').checked = false;
         wallEditor.setEnabled(false);
+        wallEditor.setVisible(Boolean($('wallEdit').checked));
       }
       renderNeeded = true;
     },
     onStatus: () => { renderNeeded = true; },
   });
   shortcutEditor.reset(TRACK);
-  const shortcutsOn = $('toggle-shortcuts').checked;
+  const shortcutsOn = Boolean($('toggle-shortcuts').checked);
   if (shortcutsOn && wallEditor.isEnabled()) {
-    $('wallEdit').checked = false;
     wallEditor.setEnabled(false);
+    wallEditor.setVisible(Boolean($('wallEdit').checked));
   }
   shortcutEditor.setVisible(shortcutsOn);
   shortcutEditor.setEnabled(shortcutsOn);
