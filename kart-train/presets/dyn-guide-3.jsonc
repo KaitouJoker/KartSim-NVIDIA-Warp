@@ -1,0 +1,46 @@
+// 훈련 프리셋 설정 파일 (.jsonc) — 직접 편집하고 저장하면 패널에 즉시 반영됩니다.
+// 제외 항목(프리셋에 저장되지 않음): 맵·차량·튜닝·펫·백본·조작 빈도·시작 모델·구간·KSV·시드
+{
+  // 프리셋 고유 ID (영문·숫자·._-, 파일명과 맞추는 것을 권장)
+  "id": "dyn-guide-3",
+  // 패널 목록에 표시되는 프리셋 이름 (1~64자)
+  "name": "동적 3 · 2단계 중후반 정밀화 (5.1h · LR 2e-4)",
+  // 기본 제공 가이드 프리셋 여부 (true: 복원 시 기본값으로 재작성됨)
+  "builtin": true,
+  // 학습 시간 (0.05~24, 단위: 시간)
+  "hours": 5.1,
+  // 작업 이름 메모 (영문 시작 영문·숫자 최대 16자, 빈 문자열 허용)
+  "tag": "dynS3",
+  // 훈련 단계 (stage1 | stage2 | stage3 | stage4 | manual)
+  "phase": "stage2",
+  // 미니배치 비율 분모 (4 | 8 | 16 | 32 | 64 | null=자동)
+  "ratioDivisor": 16,
+  // PopArt 정규화 sigma (3~7)
+  "popartSigma": 6,
+  // PopArt 초기화 방식 (auto | stats | full | keep)
+  "popartReset": "full",
+  // HL-Gauss 분포 간격 (0.01~100 | null=자동)
+  "hlGaussStep": null,
+  // 크리틱 손실 방식 (mse | hl_gauss | hl_gauss_popart | null=기본)
+  "criticLoss": "hl_gauss_popart",
+  // 키 입력 쿨다운 (auto | 0 | 5 | 10 | null=기본)
+  "minRepress": "0",
+  // 세부 수치 설정
+  "values": {
+    "--wall-penalty": 0.2, // 벽 충돌 페널티
+    "--wall-speed-penalty": 0.2, // 벽 충돌 감속 페널티
+    "--gauge-reward": 0, // 부스터 게이지 보상
+    "--low-speed-exceed-reward": 0.1, // 익시드 가속 보상
+    "--entropy": 0.01, // 탐색 강도 (Entropy)
+    "--lr": 0.0002, // 학습률 (LR)
+    "--critic-bins": 248, // HL-Gauss 분포 구간 수 (bins)
+    "--official": 0.25 // 정식 출발선 시작 비율
+  },
+  // 스위치 on/off 설정
+  "switches": {
+    "--explore": false, // 탐색 모드
+    "--flying-start": true, // 주행 중 출발 (Flying Start)
+    "--split-grad-clip": true, // 액터/크리틱 기울기 클리핑 분리
+    "--bf16": true // BF16 혼합정밀도 가속
+  }
+}
