@@ -569,9 +569,10 @@ class Hub:
         for arc, p in entries:
             try:
                 st = p.stat()
+                vw_hash = hashlib.sha256(p.read_bytes()).hexdigest()[:16] if (arc.endswith(".json") and "-vw-" in arc) else ""
             except OSError:
                 continue
-            stamp.append((arc, st.st_mtime_ns, st.st_size))
+            stamp.append((arc, st.st_mtime_ns, st.st_size, vw_hash))
         return stamp
 
     @staticmethod
@@ -579,8 +580,8 @@ class Hub:
         if not stamp:
             return ""
         digest = hashlib.sha256()
-        for arc, mtime_ns, size in stamp:
-            digest.update(f"{arc}\0{mtime_ns}\0{size}\n".encode())
+        for arc, mtime_ns, size, vw_hash in stamp:
+            digest.update(f"{arc}\0{mtime_ns}\0{size}\0{vw_hash}\n".encode())
         return digest.hexdigest()[:16]
 
     def _stage_dependency_checkpoint(self, job_name, ckpt, fname):
@@ -609,7 +610,7 @@ class Hub:
             entries = self._package_entries()
             stamp = self._package_stamp(entries)
             if stamp != self.packed[0]:
-                present = {arc for arc, _, _ in stamp}
+                present = {arc for arc, _, _, _ in stamp}
                 buffer = io.BytesIO()
                 with zipfile.ZipFile(buffer, "w") as archive:
                     for arc, p in entries:
@@ -1246,7 +1247,12 @@ def pack(maps):
     stale = PACK / "virtual-walls"
     if stale.is_dir():
         shutil.rmtree(stale)
-    for path in (walls.glob("*.json") if walls.is_dir() else ()):
+    wall_files = [p for p in (walls.glob("*.json") if walls.is_dir() else ()) if p.is_file()]
+    keep_vw = {p.name for p in wall_files}
+    for old in PACK.glob("*-vw-*.json"):
+        if old.is_file() and old.name not in keep_vw:
+            old.unlink()
+    for path in wall_files:
         shutil.copyfile(path, PACK / path.name)
     # Targeted shortcut-start configs are also flattened next to train.py.
     sc_starts = HERE.parent / "rl" / "shortcut-starts"

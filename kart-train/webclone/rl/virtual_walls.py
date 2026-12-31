@@ -10,6 +10,7 @@ route and rendering path sees the original map.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from pathlib import Path
@@ -89,9 +90,22 @@ def listing(track: str | None = None) -> list[dict]:
     return sorted(rows, key=lambda row: (row["updated"], row["id"]), reverse=True)
 
 
+def content_hash(path: Path, length: int = 12) -> str:
+    """Short lowercase SHA-256 hex digest of a wall file's raw bytes."""
+    return hashlib.sha256(path.read_bytes()).hexdigest()[:length]
+
+
 def stamp() -> tuple:
     """Cache key for the panel: changing any wall file must reload the map list."""
     if not FOLDER.is_dir():
-        return (0, 0)
-    files = [path for path in FOLDER.glob("*-vw-*.json") if path.is_file()]
-    return (len(files), max((path.stat().st_mtime_ns for path in files), default=0))
+        return ()
+    rows = []
+    for path in sorted(FOLDER.glob("*.json")):
+        if not path.is_file():
+            continue
+        try:
+            st = path.stat()
+            rows.append((path.name, st.st_mtime_ns, st.st_size, content_hash(path)))
+        except OSError:
+            continue
+    return tuple(rows)

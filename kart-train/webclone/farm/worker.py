@@ -604,7 +604,9 @@ class Training:
         say("학습 패키지 다운로드 중…")
         archive = zipfile.ZipFile(io.BytesIO(self.call("/package")))
         self.pack.mkdir(exist_ok=True)
-        for name in archive.namelist():
+        names = archive.namelist()
+        keep = set(names)
+        for name in names:
             if name == Path(name).name:
                 target_file = self.pack / name
             elif re.fullmatch(r"warp_env/[A-Za-z0-9_]+\.py", name):
@@ -613,6 +615,9 @@ class Training:
             else:
                 raise SystemExit("학습 패키지에 허용되지 않은 경로가 포함되어 거부되었습니다")
             target_file.write_bytes(archive.read(name))
+        for old in self.pack.glob("*-vw-*.json"):
+            if old.is_file() and old.name not in keep:
+                old.unlink()
         (self.pack / "VERSION").write_text(version)
 
     def start(self, job, version):

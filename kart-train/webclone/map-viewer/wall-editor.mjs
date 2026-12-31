@@ -222,6 +222,12 @@ export function createWallEditor({ root, camera, renderer, overlay, pickMeshes, 
     } catch { return null; }
   }
 
+  function clearDraft() {
+    try {
+      document.defaultView?.localStorage?.removeItem(draftKey());
+    } catch { /* private mode or file URL: the server save still works */ }
+  }
+
   function clearGroup() {
     for (const mesh of meshes) {
       group.remove(mesh);
@@ -614,7 +620,8 @@ export function createWallEditor({ root, camera, renderer, overlay, pickMeshes, 
       pending = null; preview.visible = false;
       $("wallHint").textContent = `${entry.name || entry.slug} 맵을 열었습니다. 수정 후 저장하면 같은 가상 맵에 덮어씁니다.`;
       status(`${entry.id} 불러오기 완료`, "ok");
-      changed();
+      clearDraft();
+      rebuild();
       await refreshVariants(entry.id);
     } catch (error) {
       status(error.message, "error");
@@ -631,6 +638,7 @@ export function createWallEditor({ root, camera, renderer, overlay, pickMeshes, 
       });
       const answer = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(answer.error || `저장 실패: HTTP ${response.status}`);
+      clearDraft();
       status(`저장 완료! 훈련 패널에서 '${answer.mapId}' 맵을 선택해 학습할 수 있습니다.`, "ok");
       await refreshVariants(answer.id);
     } catch (error) {

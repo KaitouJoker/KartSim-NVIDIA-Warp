@@ -147,18 +147,27 @@ def compute_cache_key(
     h = hashlib.sha256()
     h.update(f"schema:{SCHEMA_VERSION}\0".encode())
     h.update(track_path.read_bytes())
+    hashed_bench_dep = False
     for dep_name in ("export-warp-assets.ts", "kartenv.ts", "virtual-walls.mjs"):
         dep_src = BENCH / dep_name
         if dep_src.is_file():
             h.update(dep_src.read_bytes())
+            hashed_bench_dep = True
+    if not hashed_bench_dep:
+        bundle = client_dir / "export-warp-assets.mjs"
+        if bundle.is_file():
+            h.update(bundle.read_bytes())
     mark = client_dir.parent / ".kartshare-upstream"
     if mark.is_file():
         h.update(mark.read_bytes())
     profiles_sha = client_dir / "kart-profiles.sha256"
     if profiles_sha.is_file():
         h.update(profiles_sha.read_bytes())
-    if virtual_walls and Path(virtual_walls).is_file():
-        h.update(Path(virtual_walls).read_bytes())
+    if virtual_walls:
+        vw_path = Path(virtual_walls)
+        if not vw_path.is_file():
+            raise FileNotFoundError(f"virtual walls file not found: {virtual_walls}")
+        h.update(vw_path.read_bytes())
     cfg = {
         "trackId": canonical_track_id(track_id),
         "laps": int(laps),
@@ -285,6 +294,12 @@ def load_or_export_assets(
             str(int(flying_pet or 0)),
         ]
         _run_node(argv, client_dir)
+        vw_hash = hashlib.sha256(Path(virtual_walls).read_bytes()).hexdigest()[:16] if virtual_walls else ""
+        meta_data = json.loads(meta_file.read_text("utf-8"))
+        meta_data["virtualWallsHash"] = vw_hash
+        tmp_meta = meta_file.with_name(f"{meta_file.name}.{os.getpid()}.tmp")
+        tmp_meta.write_text(json.dumps(meta_data, ensure_ascii=False), "utf-8")
+        os.replace(tmp_meta, meta_file)
     return load_binary_bundle(prefix, key)
 
 

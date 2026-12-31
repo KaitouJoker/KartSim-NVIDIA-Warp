@@ -2133,11 +2133,29 @@ def static_catalog():
         return [newmap.blocker_label(blocker) for blocker in row.get("relaxedBlockers", [])
                 if blocker.split(":")[0] != "road-descriptor"]
 
+    vw = newmap.virtual_walls
+    vw_hash = getattr(vw, "content_hash", None)
+
+    def virtual_meta(row):
+        if not (row.get("virtual") or vw.is_virtual(row["track"])):
+            return {}
+        meta = {}
+        wall_path = vw.path_for(row["track"])
+        if wall_path is not None and wall_path.is_file():
+            try:
+                meta["virtualVersion"] = vw_hash(wall_path, 8) if callable(vw_hash) else hashlib.sha256(wall_path.read_bytes()).hexdigest()[:8]
+            except OSError:
+                pass
+        if isinstance(row.get("wallCount"), int):
+            meta["wallCount"] = row["wallCount"]
+        return meta
+
     maps = [{"track": row["track"], "name": row.get("name", ""), "laps": row.get("laps"),
              "kind": newmap.KINDS.get(row.get("gameType"), row.get("gameType", "")),
              "trainable": bool(row.get("trainable")),
              "why": "" if row.get("trainable") else newmap.why_not(row),
-             "notes": notes(row)} for row in rows]
+             "notes": notes(row),
+             **virtual_meta(row)} for row in rows]
     # The option tables of the 改装 editor (parts, cube functions, 迅 skills) come from the game's own library.
     raw_tables = kart_build.catalog(newmap.CLIENT).get("tables") or {}
     localized_tables = dict(raw_tables)
@@ -6917,7 +6935,12 @@ class Handler(BaseHTTPRequestHandler):
             # the validation and JSON layout here.
             if self.path.startswith("/maps/api/virtual-walls"):
                 self.path = self.path[len("/maps"):]
-                self.map_viewer().do_POST()
+                try:
+                    self.map_viewer().do_POST()
+                finally:
+                    with LOCK:
+                        CACHE.pop("maps", None)
+                        CACHE.pop("races", None)
                 return
             if self.path == "/api/critic-trace-eval":
                 if not is_allowed_origin(origin, host_header, server_port) or self.headers.get_content_type() != "application/json":
