@@ -1086,7 +1086,10 @@ def map_viewer_handler():
             spec = importlib.util.spec_from_file_location("panel_map_viewer", config.MAP_VIEWER / "serve.py")
             module = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(module)
-            MAP_VIEWER_HANDLER = module.make_handler(config.ROOT.resolve(), MAP_BUNDLE, {}, "village_R01")
+            MAP_VIEWER_HANDLER = module.make_handler(
+                config.ROOT.resolve(), MAP_BUNDLE, {}, "village_R01",
+                shortcut_dir=config.RL / "shortcut-starts",
+            )
         return MAP_VIEWER_HANDLER
 
 
@@ -6941,6 +6944,10 @@ class Handler(BaseHTTPRequestHandler):
                     with LOCK:
                         CACHE.pop("maps", None)
                         CACHE.pop("races", None)
+                return
+            if self.path.startswith("/maps/api/shortcut-starts"):
+                self.path = self.path[len("/maps"):]
+                self.map_viewer().do_POST()
                 return
             if self.path == "/api/critic-trace-eval":
                 if not is_allowed_origin(origin, host_header, server_port) or self.headers.get_content_type() != "application/json":

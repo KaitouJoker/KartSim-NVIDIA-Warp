@@ -23,6 +23,7 @@ import { createRampJumpAnalyzer } from './section-jumps.mjs';
 import { auditWallCoverage } from './section-coverage-audit.mjs';
 import { processSections } from './section-work.mjs';
 import { createWallEditor } from './wall-editor.mjs';
+import { createShortcutEditor } from './shortcut-editor.mjs';
 
 export function createSectionViewer({ root, signal, emit = () => {} }) {
 const document = root.ownerDocument ?? root, window = document.defaultView;
@@ -53,7 +54,9 @@ let sliceCeiling = Infinity;
 let selectionMesh, candidateMesh, selectedSurface, routeTopology, selectedGateLayout, topologyView;
 let cameraTransition;
 let viewerCatalog, loadingStage = 'catalog';
-let wallIndex, wallPromise, wallReady = false, wallUpdating = false, wallEditor;
+let wallIndex, wallPromise, wallReady = false, wallUpdating = false, wallEditor, shortcutEditor;
+let wallGizmoDragging = false, shortcutGizmoDragging = false;
+let lastClickedCoord = null;
 let jumpAnalyzer, selectedJumps = { routes: [], patches: [], skipped: null };
 const diagnostics = createDiagnosticReport();
 const report = () => ({ track: TRACK, stage: loadingStage, modelPath: map?.path,
@@ -673,7 +676,45 @@ function wireControls() {
     if (event.key === 'ArrowLeft' && selected.predecessors.length) { event.preventDefault(); selectSegment(selected.predecessors[0], true, 'keyboard'); }
     if (event.key === 'ArrowRight' && selected.successors.length) { event.preventDefault(); selectSegment(selected.successors[0], true, 'keyboard'); }
   });
-  listen($('wallEdit'), 'change', () => wallEditor?.setEnabled($('wallEdit').checked));
+  listen($('wallEdit'), 'change', () => {
+    const on = $('wallEdit').checked;
+    if (on && shortcutEditor?.isEnabled()) {
+      shortcutEditor.setEnabled(false);
+      shortcutEditor.setVisible($('toggle-shortcuts').checked);
+    }
+    wallEditor?.setEnabled(on);
+    renderNeeded = true;
+  });
+  listen($('toggle-shortcuts'), 'change', () => {
+    const on = $('toggle-shortcuts').checked;
+    if (on && wallEditor?.isEnabled()) {
+      $('wallEdit').checked = false;
+      wallEditor.setEnabled(false);
+    }
+    shortcutEditor?.setVisible(on);
+    shortcutEditor?.setEnabled(on);
+    renderNeeded = true;
+  });
+  listen($('copy-clicked-coord'), 'click', async () => {
+    if (!lastClickedCoord) return;
+    const text = `[${lastClickedCoord.point.map(v => v.toFixed(2)).join(', ')}]`;
+    const button = $('copy-clicked-coord');
+    try {
+      await window.navigator.clipboard.writeText(text);
+    } catch {
+      const temp = document.createElement('textarea');
+      temp.value = text;
+      temp.setAttribute('readonly', '');
+      temp.style.position = 'fixed';
+      temp.style.opacity = '0';
+      document.body.append(temp);
+      temp.select();
+      try { document.execCommand('copy'); } catch { /* ignore */ }
+      temp.remove();
+    }
+    button.textContent = '복사됨';
+    window.setTimeout(() => { if (button.textContent === '복사됨') button.textContent = '좌표 복사'; }, 1200);
+  });
 
   // Match heatmap-viewer camera controls:
   // - Left-drag: quaternion orbit around clicked 3D surface point (4 px drag threshold)
@@ -888,8 +929,18 @@ function wireControls() {
       if (occluder && occluder.distance < hit.distance - 0.4) return;
     }
     if (hit.object.userData.segmentId) {
-      emit('roadclick', { sectionId: hit.object.userData.segmentId, point: hit.point.toArray() });
-      selectSegment(hit.object.userData.segmentId, false, 'road');
+      const segmentId = hit.object.userData.segmentId;
+      const point = hit.point.toArray();
+      const seg = reference.segments.find(s => s.id === segmentId);
+      const engineSectionId = seg?.sectionIds?.[0] ?? null;
+      lastClickedCoord = { point, sectionId: engineSectionId ?? segmentId };
+      $('clicked-coord').textContent = `[${point.map(v => v.toFixed(2)).join(', ')}]`;
+      $('clicked-section').textContent = `section ${engineSectionId ?? segmentId}`;
+      $('copy-clicked-coord').disabled = false;
+      emit('roadclick', { sectionId: segmentId, point });
+      const consumed = shortcutEditor?.handleRoadClick({ sectionId: engineSectionId ?? segmentId, point });
+      renderNeeded = true;
+      if (!consumed) selectSegment(segmentId, false, 'road');
     }
   };
   listen(renderer.domElement, 'pointerup', endPointer);
@@ -1102,11 +1153,40 @@ async function boot(library) {
   loadingStage = 'surface';
   await buildRoadOverlay();
   assertActive();
+  const syncOrbitLock = () => {
+    if (controls) controls.enabled = !(wallGizmoDragging || shortcutGizmoDragging || shortcutEditor?.isDragging?.());
+  };
   wallEditor = createWallEditor({ root, camera, renderer, overlay, pickMeshes,
     requestRender: () => { renderNeeded = true; }, fallbackHeight: () => controls.target.y,
-    onGizmoDrag: active => { controls.enabled = !active; }, notify: () => {} });
+    onGizmoDrag: active => { wallGizmoDragging = Boolean(active); syncOrbitLock(); }, notify: () => {} });
   wallEditor.reset(TRACK);
   wallEditor.setEnabled($('wallEdit').checked);
+  shortcutEditor = createShortcutEditor({
+    overlay,
+    camera,
+    domElement: renderer.domElement,
+    container: viewport,
+    getRoadMeshes: () => [...(wallsActive() ? wallPickMeshes : pickMeshes).values()],
+    getTrackId: () => TRACK,
+    requestRender: () => { renderNeeded = true; },
+    onOrbitLock: locked => { shortcutGizmoDragging = Boolean(locked); syncOrbitLock(); renderNeeded = true; },
+    onActivate: () => {
+      if (wallEditor?.isEnabled()) {
+        $('wallEdit').checked = false;
+        wallEditor.setEnabled(false);
+      }
+      renderNeeded = true;
+    },
+    onStatus: () => { renderNeeded = true; },
+  });
+  shortcutEditor.reset(TRACK);
+  const shortcutsOn = $('toggle-shortcuts').checked;
+  if (shortcutsOn && wallEditor.isEnabled()) {
+    $('wallEdit').checked = false;
+    wallEditor.setEnabled(false);
+  }
+  shortcutEditor.setVisible(shortcutsOn);
+  shortcutEditor.setEnabled(shortcutsOn);
   wireControls();
   for (const id of ['overview', 'focus']) $(id).disabled = false;
   selectSegment(reference.startSegment, false, 'initial');
@@ -1201,6 +1281,7 @@ function dispose() {
   release(() => controls?.dispose());
   release(() => topologyView?.dispose());
   release(() => wallEditor?.dispose());
+  release(() => shortcutEditor?.dispose());
   const geometries = new Set(), materials = new Set();
   const collect = object => {
     if (object.geometry) geometries.add(object.geometry);
@@ -1227,12 +1308,14 @@ function dispose() {
   reference = map = world = renderer = camera = controls = scene = overlay = null;
   selectionMesh = candidateMesh = selectedSurface = routeTopology = selectedGateLayout = topologyView = null;
   selected = selectedBounds = cameraTransition = debug = resizeObserver = null;
-  triangles = []; wallIndex = wallPromise = null; wallEditor = null;
+  triangles = []; wallIndex = wallPromise = null; wallEditor = null; shortcutEditor = null;
+  wallGizmoDragging = false; shortcutGizmoDragging = false; lastClickedCoord = null;
   for (const id of ['sections', 'topology-scroll', 'branch-choices', 'diagnostics-list']) $(id).replaceChildren();
-  for (const id of ['overview', 'focus', 'previous', 'next', 'topology-locate']) $(id).disabled = true;
+  for (const id of ['overview', 'focus', 'previous', 'next', 'topology-locate', 'copy-clicked-coord']) $(id).disabled = true;
   for (const id of ['selection-note', 'sample-note', 'wall-note', 'jump-note', 'raw-samples-control', 'side-surfaces-control', 'route-note', 'remote-control', 'branch-choices']) $(id).hidden = true;
   $('jump-note').replaceChildren();
-  for (const id of ['engine-id', 'length', 'height', 'triangles', 'count']) $(id).textContent = '—';
+  for (const id of ['engine-id', 'length', 'height', 'triangles', 'count', 'clicked-coord']) $(id).textContent = '—';
+  $('clicked-section').textContent = 'section —';
   for (const id of ['remote-gates', 'raw-samples']) $(id).checked = false;
   $('slice').disabled = false;
   $('search').value = ''; $('connections').textContent = ''; $('model-source').textContent = '';

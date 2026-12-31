@@ -40,7 +40,7 @@
     <main>
       <div class="toolbar">
         <div class="button-group"><button id="overview" disabled>전체 보기</button><button id="focus" disabled>선택 구간 포커스 <kbd>F</kbd></button></div>
-        <div class="toggles"><label><input id="colors" type="checkbox" checked>구간 색상</label><label><input id="scenery" type="checkbox" checked>게임 배경</label><label><input id="slice" type="checkbox" checked>상층 단면 자르기</label><label><input id="gates" type="checkbox" checked>입·출구</label><label title="기본 꺼짐: 실제 정적 충돌 벽 기준으로 노란색 영역을 좁혀 표시합니다"><input id="walls" type="checkbox">벽면 제약 (실험)</label><label title="기본 꺼짐: 경사로에서 하류 구간으로의 점프 착지 후보를 탐색합니다"><input id="jumps" type="checkbox">구간 점프 (실험)</label><label title="훈련 전용: 노면 위에 투명 벽을 배치해 저장하면 새 작업에서 가상 맵으로 선택할 수 있습니다"><input id="wallEdit" type="checkbox">가상 벽</label></div>
+        <div class="toggles"><label><input id="colors" type="checkbox" checked>구간 색상</label><label><input id="scenery" type="checkbox" checked>게임 배경</label><label><input id="slice" type="checkbox" checked>상층 단면 자르기</label><label><input id="gates" type="checkbox" checked>입·출구</label><label title="기본 꺼짐: 실제 정적 충돌 벽 기준으로 노란색 영역을 좁혀 표시합니다"><input id="walls" type="checkbox">벽면 제약 (실험)</label><label title="기본 꺼짐: 경사로에서 하류 구간으로의 점프 착지 후보를 탐색합니다"><input id="jumps" type="checkbox">구간 점프 (실험)</label><label title="훈련 전용: 노면 위에 투명 벽을 배치해 저장하면 새 작업에서 가상 맵으로 선택할 수 있습니다"><input id="wallEdit" type="checkbox">가상 벽</label><label title="훈련 전용: 지름길 시작 스폰과 목표 지점을 3D 노면 위에 표시하고 배치·저장합니다"><input id="toggle-shortcuts" type="checkbox">지름길 스폰</label></div>
       </div>
       <details id="diagnostics" class="diagnostics"><summary id="diagnostics-summary">맵 미로드 · 공용 리소스는 유휴 시 준비됩니다</summary><ul id="diagnostics-list"></ul></details>
       <div id="viewport">
@@ -94,6 +94,7 @@
         <div class="detail-heading"><div><span class="eyebrow" id="route-role">현재 구간</span><h2 id="selected-id">미선택</h2></div><div class="button-group"><button id="previous" aria-label="이전 구간" disabled>← 이전 구간</button><button id="next" aria-label="다음 구간" disabled>다음 구간 →</button></div></div>
         <div class="detail-body" role="region" aria-label="구간 정보 및 안내" tabindex="0">
         <div class="detail-grid"><div><span>원본 section</span><strong id="engine-id">—</strong></div><div><span>구간 길이</span><strong id="length">—</strong></div><div><span id="height-label">노면 높이 범위</span><strong id="height">—</strong></div><div><span>하이라이트 노면 삼각형</span><strong id="triangles">—</strong></div></div>
+        <div id="clicked-coord-bar" class="clicked-coord-bar" aria-live="polite"><span class="clicked-coord-label">클릭 좌표</span><code id="clicked-coord">—</code><span id="clicked-section" class="clicked-coord-section">section —</span><button id="copy-clicked-coord" type="button" disabled>좌표 복사</button></div>
         <p id="selection-note" class="selection-note" hidden>현재 입·출구와 국소 경로로 확정된 노면이 없어 실제 중심선과 입·출구만 표시했습니다.</p>
         <p id="sample-note" class="selection-note" hidden></p>
         <p id="wall-note" class="route-note" hidden></p>

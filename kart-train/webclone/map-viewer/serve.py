@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import importlib.util
 import json
 import math
 import mimetypes
@@ -36,6 +37,128 @@ def runtime_section_payload(track):
 VIRTUAL_WALL_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,95}-vw-[A-Za-z0-9_-]{1,32}$")
 VIRTUAL_SLUG = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
 VIRTUAL_WALL_LIMIT = 1 << 20
+SHORTCUT_START_LIMIT = 1 << 20
+_SHORTCUT_VW_ID = re.compile(r"^([A-Za-z0-9][A-Za-z0-9_-]*)-vw-[A-Za-z0-9_-]{1,32}$")
+_SHORTCUT_SAFE_FILENAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}\.json$")
+_SHORTCUT_START_MOD = None
+_SHORTCUT_START_MOD_LOADED = False
+
+
+def _load_shortcut_start_module():
+    global _SHORTCUT_START_MOD, _SHORTCUT_START_MOD_LOADED
+    if _SHORTCUT_START_MOD_LOADED:
+        return _SHORTCUT_START_MOD
+    _SHORTCUT_START_MOD_LOADED = True
+    try:
+        import shortcut_start
+        _SHORTCUT_START_MOD = shortcut_start
+        return _SHORTCUT_START_MOD
+    except ImportError:
+        pass
+    candidate = ROOT / "webclone" / "rl" / "shortcut_start.py"
+    if candidate.is_file():
+        spec = importlib.util.spec_from_file_location("map_viewer_shortcut_start", candidate)
+        if spec is not None and spec.loader is not None:
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            _SHORTCUT_START_MOD = module
+    return _SHORTCUT_START_MOD
+
+
+def _shortcut_base_track(track):
+    mod = _load_shortcut_start_module()
+    if mod is not None and hasattr(mod, "base_track"):
+        return mod.base_track(track)
+    text = str(track or "").strip()
+    match = _SHORTCUT_VW_ID.fullmatch(text)
+    return match[1] if match else text
+
+
+def _is_safe_shortcut_basename(raw):
+    if not isinstance(raw, str):
+        return False
+    name = raw.strip()
+    return (
+        bool(name)
+        and name not in (".", "..")
+        and "/" not in name
+        and "\\" not in name
+        and ".." not in name
+        and ":" not in name
+        and "\x00" not in name
+        and Path(name).name == name
+        and _SHORTCUT_SAFE_FILENAME.fullmatch(name) is not None
+    )
+
+
+def _shortcut_slug(name):
+    text = str(name or "").strip()
+    if not text:
+        return "shortcut"
+    slug = re.sub(r"[^A-Za-z0-9_-]+", "-", text).strip("-_").lower()[:32]
+    if VIRTUAL_SLUG.fullmatch(slug):
+        return slug
+    # Non-ASCII names are common; keep a stable ASCII ID instead of rejecting them.
+    value = 2166136261
+    for byte in text.encode("utf-8"):
+        value ^= byte
+        value = (value * 16777619) & 0xFFFFFFFF
+    alphabet = "0123456789abcdefghijklmnopqrstuvwxyz"
+    encoded = ""
+    while True:
+        encoded = alphabet[value % 36] + encoded
+        value //= 36
+        if value == 0:
+            break
+    return f"s{encoded}"[:32]
+
+
+def _validate_shortcut_boosters_raw(spawns, max_slots):
+    """Reject out-of-range boosters before shortcut_start._as_range_int clamps them."""
+    if not isinstance(spawns, list):
+        return
+    for idx, entry in enumerate(spawns):
+        if not isinstance(entry, dict) or entry.get("boosters") is None:
+            continue
+        raw = entry["boosters"]
+        if isinstance(raw, (list, tuple)):
+            if len(raw) != 2:
+                raise ValueError(f"spawns[{idx}].boosters must be an integer or [min, max] pair")
+            vals = raw
+        else:
+            vals = [raw]
+        parsed = []
+        for j, item in enumerate(vals):
+            if isinstance(item, bool) or not isinstance(item, (int, float)) or not math.isfinite(item):
+                raise ValueError(f"spawns[{idx}].boosters[{j}] must be a finite integer, got {item!r}")
+            if int(item) != item:
+                raise ValueError(f"spawns[{idx}].boosters[{j}] must be an integer, got {item!r}")
+            iv = int(item)
+            if not 0 <= iv <= max_slots:
+                raise ValueError(
+                    f"spawns[{idx}].boosters must be within [0, {max_slots}], got {raw!r}"
+                )
+            parsed.append(iv)
+        if len(parsed) == 2 and parsed[0] > parsed[1]:
+            raise ValueError(f"spawns[{idx}].boosters min must be <= max, got {raw!r}")
+
+
+def _validate_shortcut_doc(doc, expected_track, filename):
+    mod = _load_shortcut_start_module()
+    if mod is None or not hasattr(mod, "load_shortcut_start"):
+        raise RuntimeError("shortcut_start.py validator is unavailable")
+    max_slots = int(getattr(mod, "MAX_BOOSTER_SLOTS", 2))
+    _validate_shortcut_boosters_raw(doc.get("spawns"), max_slots)
+    with tempfile.TemporaryDirectory(prefix="shortcut-validate-") as tmp:
+        tmp_path = Path(tmp) / filename
+        tmp_path.write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
+        validated = mod.load_shortcut_start(str(tmp_path), expected_track=expected_track)
+    return {
+        "version": int(validated["version"]),
+        "track": expected_track,
+        "name": validated["name"],
+        "spawns": validated["spawns"],
+    }
 
 
 def virtual_slug(name):
@@ -134,7 +257,7 @@ def byte_range(header, size):
     return start, end, True
 
 
-def make_handler(resource_root, bundle, sections, default_track="beach_R04", virtual_dir=None):
+def make_handler(resource_root, bundle, sections, default_track="beach_R04", virtual_dir=None, shortcut_dir=None):
     if not valid_track_id(default_track):
         raise ValueError("Invalid default track ID")
     catalog = json.dumps({"defaultTrack": default_track, "discovery": "native-resource-library",
@@ -150,6 +273,7 @@ def make_handler(resource_root, bundle, sections, default_track="beach_R04", vir
     # standalone viewer may point --resource-root at another checkout, so the
     # caller decides; the panel passes the same checkout either way.
     virtual_dir = (virtual_dir or resource_root / "webclone" / "rl" / "virtual-walls").resolve()
+    shortcut_dir = (shortcut_dir or resource_root / "webclone" / "rl" / "shortcut-starts").resolve()
     maps_file = virtual_dir.parent / "maps.json"
     maps_cache = {"mtime": None, "trainable": {}}
 
@@ -247,9 +371,145 @@ def make_handler(resource_root, bundle, sections, default_track="beach_R04", vir
                             continue
             self._json(200, {"track": track, "maps": entries}, head)
 
+        def _shortcut_starts(self, request, head=False):
+            query = parse_qs(request.query)
+            track = query.get("track", [default_track])[0]
+            if not valid_track_id(track):
+                self._json(400, {"error": "Invalid track ID"}, head)
+                return
+            canonical = resolve_canonical_track(_shortcut_base_track(track))
+            mod = _load_shortcut_start_module()
+            if mod is None or not hasattr(mod, "load_shortcut_start"):
+                self._json(500, {"error": "shortcut_start.py validator is unavailable"}, head)
+                return
+            items = []
+            if shortcut_dir.is_dir():
+                want = canonical.lower()
+                for path in sorted(shortcut_dir.glob("*.json")):
+                    if not _is_safe_shortcut_basename(path.name):
+                        continue
+                    try:
+                        resolved = path.resolve()
+                        if resolved.parent != shortcut_dir or not resolved.is_file():
+                            continue
+                        cfg = mod.load_shortcut_start(str(resolved), expected_track=None)
+                    except (OSError, ValueError, FileNotFoundError):
+                        continue
+                    if _shortcut_base_track(cfg["track"]).lower() != want:
+                        continue
+                    data = {
+                        "version": int(cfg["version"]),
+                        "track": canonical,
+                        "name": cfg["name"],
+                        "spawns": cfg["spawns"],
+                    }
+                    items.append({
+                        "id": resolved.stem,
+                        "file": resolved.name,
+                        "name": cfg["name"],
+                        "track": canonical,
+                        "spawns": len(cfg["spawns"]),
+                        "updated": int(resolved.stat().st_mtime_ns // 1_000_000),
+                        "data": data,
+                    })
+            self._json(200, {"track": canonical, "items": items}, head)
+
+        def _save_shortcut_start(self, request):
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+            except ValueError:
+                length = 0
+            if length <= 0 or length > SHORTCUT_START_LIMIT:
+                self._json(413, {"error": "shortcut-start request is empty or exceeds 1 MB"})
+                return
+            try:
+                body = json.loads(self.rfile.read(length).decode("utf-8"))
+                if not isinstance(body, dict):
+                    raise ValueError("shortcut-start request must be a JSON object")
+                query_track = parse_qs(request.query).get("track", [None])[0]
+                body_track = body.get("track")
+                if body_track is not None and not isinstance(body_track, str):
+                    raise ValueError("track must be a string")
+                raw_track = query_track if query_track is not None else (body_track or "")
+                raw_track = str(raw_track or "").strip()
+                if not valid_track_id(raw_track):
+                    raise ValueError("Invalid track ID")
+                canonical = resolve_canonical_track(_shortcut_base_track(raw_track))
+                if body_track is not None and body_track.strip():
+                    body_canonical = resolve_canonical_track(_shortcut_base_track(body_track))
+                    if body_canonical.lower() != canonical.lower():
+                        raise ValueError(
+                            f"shortcut-start track mismatch: body is for {body_canonical!r}, query is for {canonical!r}"
+                        )
+                raw_file = body.get("file")
+                if raw_file is None or (isinstance(raw_file, str) and not raw_file.strip()):
+                    slug = _shortcut_slug(body.get("name"))
+                    filename = f"{canonical}-{slug}.json"
+                else:
+                    if not isinstance(raw_file, str):
+                        raise ValueError("file must be a string")
+                    candidate_name = raw_file.strip()
+                    if not _is_safe_shortcut_basename(candidate_name):
+                        raise ValueError(
+                            f"Invalid shortcut-start filename {candidate_name!r}: must be a bare safe .json basename"
+                        )
+                    if candidate_name.lower().startswith(f"{canonical.lower()}-"):
+                        filename = candidate_name
+                    else:
+                        stem_slug = _shortcut_slug(Path(candidate_name).stem)
+                        filename = f"{canonical}-{stem_slug}.json"
+                if not _is_safe_shortcut_basename(filename):
+                    raise ValueError(f"Invalid shortcut-start output filename: {filename!r}")
+                raw_name = body.get("name")
+                if raw_name is not None and not isinstance(raw_name, str):
+                    raise ValueError("name must be a string")
+                name = str(raw_name or "").strip() or Path(filename).stem
+                candidate_doc = {
+                    "version": body.get("version", 1),
+                    "track": body_track if (body_track is not None and body_track.strip()) else canonical,
+                    "name": name,
+                    "spawns": body.get("spawns"),
+                }
+                document = _validate_shortcut_doc(candidate_doc, canonical, filename)
+            except (ValueError, UnicodeDecodeError) as error:
+                self._json(400, {"error": str(error)})
+                return
+            except RuntimeError as error:
+                self._json(500, {"error": str(error)})
+                return
+            shortcut_dir.mkdir(parents=True, exist_ok=True)
+            path = (shortcut_dir / filename).resolve()
+            if path.parent != shortcut_dir:
+                self._json(400, {"error": "Invalid shortcut-start output path"})
+                return
+            temporary = None
+            try:
+                with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=shortcut_dir,
+                                                 prefix=".shortcut-starts-", suffix=".tmp", delete=False) as handle:
+                    json.dump(document, handle, ensure_ascii=False, indent=2)
+                    handle.write("\n")
+                    temporary = Path(handle.name)
+                temporary.replace(path)
+            except OSError as error:
+                if temporary is not None:
+                    temporary.unlink(missing_ok=True)
+                self._json(500, {"error": f"Save failed: {error}"})
+                return
+            self._json(200, {
+                "ok": True,
+                "id": path.stem,
+                "file": path.name,
+                "track": canonical,
+                "name": document["name"],
+                "data": document,
+            })
+
         def do_POST(self):
             request = urlsplit(self.path)
             route = unquote(request.path)
+            if route == "/api/shortcut-starts":
+                self._save_shortcut_start(request)
+                return
             if route != "/api/virtual-walls":
                 self.send_error(501)
                 return
@@ -297,6 +557,9 @@ def make_handler(resource_root, bundle, sections, default_track="beach_R04", vir
                 return
             if route == "/api/virtual-walls":
                 self._virtual_walls(request, head)
+                return
+            if route == "/api/shortcut-starts":
+                self._shortcut_starts(request, head)
                 return
             if route in ("/api/sections", "/api/tracks"):
                 if route == "/api/tracks":
@@ -436,7 +699,9 @@ def main():
     subprocess.run([node_command, str(HERE / "build.mjs"), str(client), str(bundle)],
                    cwd=ROOT, check=True)
     server = ThreadingHTTPServer(("127.0.0.1", args.port), make_handler(
-        resource_root, bundle, sections, args.track, ROOT / "webclone" / "rl" / "virtual-walls"))
+        resource_root, bundle, sections, args.track,
+        ROOT / "webclone" / "rl" / "virtual-walls",
+        ROOT / "webclone" / "rl" / "shortcut-starts"))
     print(f"3D section viewer: http://127.0.0.1:{args.port}/", flush=True)
     print(f"Read-only game/resources: {resource_root}", flush=True)
     print("Maps: discovered from mounted native resource metadata; runtime snapshots stay in browser memory", flush=True)
