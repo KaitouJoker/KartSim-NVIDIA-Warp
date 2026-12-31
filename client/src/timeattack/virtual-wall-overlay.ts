@@ -384,7 +384,12 @@ function stripVwSuffix(value: string): string {
   return virtualMapBase(value)?.track ?? value;
 }
 
-/** Validate that both filename and document `track` match the selected trackId (case-insensitive). */
+function normalizeTrackMatchKey(value: string): string {
+  // Match regional canonical prefixes used by kart-train (serve.py: tw_, cn_, kr_).
+  return stripVwSuffix(value).toLowerCase().replace(/^(?:tw|cn|kr)_/, "");
+}
+
+/** Validate that both filename and document `track` match the selected trackId (ignoring -vw- and tw_/cn_/kr_). */
 export function resolveVirtualWallTrack(
   file: string,
   rawDoc: unknown,
@@ -392,8 +397,8 @@ export function resolveVirtualWallTrack(
 ): string {
   const stem = file.replace(/\.json$/i, "");
   const fileBaseTrack = stripVwSuffix(stem);
-  const selectedLower = selectedTrackId.toLowerCase();
-  if (fileBaseTrack.toLowerCase() !== selectedLower) {
+  const selectedKey = normalizeTrackMatchKey(selectedTrackId);
+  if (normalizeTrackMatchKey(fileBaseTrack) !== selectedKey) {
     throw new Error(
       `가상 벽 트랙 불일치 (Track mismatch): 파일 "${file}" (${fileBaseTrack}) ≠ 선택된 트랙 "${selectedTrackId}".`,
     );
@@ -405,7 +410,7 @@ export function resolveVirtualWallTrack(
       : undefined;
   if (sourceTrack) {
     const docBaseTrack = stripVwSuffix(sourceTrack);
-    if (docBaseTrack.toLowerCase() !== selectedLower) {
+    if (normalizeTrackMatchKey(docBaseTrack) !== selectedKey) {
       throw new Error(
         `가상 벽 트랙 불일치 (Track mismatch): 문서 track="${sourceTrack}" (${docBaseTrack}) ≠ 선택된 트랙 "${selectedTrackId}".`,
       );
