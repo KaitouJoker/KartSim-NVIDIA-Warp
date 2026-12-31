@@ -2250,15 +2250,15 @@ def rl_decision_end_and_obs_kernel(
                 closeness = 2.0 * wp.exp(-(dist_ln * dist_ln) / 32.0) - 1.0
                 reward = reward + REWARD_PER_M * cfg.ksv_route_reward * ai_delta * closeness
 
-    # Gauge reward (live-annealable via dyn_weights[0])
+    # Gauge reward (live-annealable via dyn_weights[0]; disabled inside custom shortcut-start practice)
+    gmax = wp.max(tuning.drift_max_gauge, 1.0)
+    g_now = wp.min(1.0, wp.min(gmax, num[N_COMMITTED_GAUGE, e] + num[N_PENDING_GAUGE, e]) / gmax)
+    b_now = nitro[e]
     gauge_r = dyn_weights[0]
-    if gauge_r != 0.0:
-        gmax = wp.max(tuning.drift_max_gauge, 1.0)
-        g_now = wp.min(1.0, wp.min(gmax, num[N_COMMITTED_GAUGE, e] + num[N_PENDING_GAUGE, e]) / gmax)
-        b_now = nitro[e]
+    if gauge_r != 0.0 and (rl_official[e] != 0 or rl_is_custom_sc[e] == 0):
         reward = reward + REWARD_PER_M * gauge_r * ((g_now - rl_gauge[e]) + float(wp.max(0, b_now - rl_boosters[e])))
-        rl_gauge[e] = g_now
-        rl_boosters[e] = b_now
+    rl_gauge[e] = g_now
+    rl_boosters[e] = b_now
 
     # Mini-boost reward
     mb = 1 if i32[I_PHYSICS_STATE, e] == 2 else 0

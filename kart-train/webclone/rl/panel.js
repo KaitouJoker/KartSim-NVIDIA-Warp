@@ -1179,6 +1179,19 @@ function customModelStarts() {
     job.model && job.best != null ? [job.name, `${job.name} · 최고 기록 ${sec(job.best)}초`] : null,
     job.last ? [job.name + ":last", job.imported ? `가져옴 · ${job.imported.filename} (마지막 모델, 미검증)` : `${job.name} · 마지막 네트워크`] : null]).filter(Boolean);
 }
+function customVariantModelStarts(sibling) {
+  return [...(S.d?.variantModels || [])]
+    .filter(job => Boolean(job.isSiblingVariant) === sibling && jobAtSelection(job))
+    .flatMap(job => {
+      const prefix = job.map ? `[${job.map}] ` : "";
+      return [
+        job.model && job.imported ? [job.name, `${prefix}가져옴 · ${job.imported.filename} (best, 미검증)`] :
+        job.model && job.best != null ? [job.name, `${prefix}${job.name} · best (${sec(job.best)}초)`] :
+        job.model ? [job.name, `${prefix}${job.name} · best`] : null,
+        job.last ? [job.name + ":last", job.imported ? `${prefix}가져옴 · ${job.imported.filename} (last, 미검증)` : `${prefix}${job.name} · last`] : null,
+      ];
+    }).filter(Boolean);
+}
 function customChainedJobs() {
   const byName = new Map();
   for (const job of [...(S.d?.jobs || []), ...(S.o?.activeJobs || [])]) {
@@ -1208,7 +1221,7 @@ function customChainedStarts() {
 }
 // [value, label] of every model or chained active/queued job of this map and kart a run can start from.
 function customStarts() {
-  return [...customModelStarts(), ...customChainedStarts()];
+  return [...customModelStarts(), ...customVariantModelStarts(true), ...customVariantModelStarts(false), ...customChainedStarts()];
 }
 
 async function importModel(file) {
@@ -2346,7 +2359,7 @@ function renderCustom() {
   ensureShortcutStartState();
   if (!S.customPresetsLoaded && !S.customPresetsLoading) void loadCustomPresets();
   void loadShortcutStarts(S.track);
-  const d = S.d, c = S.custom, modelStarts = customModelStarts(), chainedStarts = customChainedStarts(), starts = [...modelStarts, ...chainedStarts], machines = customMachines();
+  const d = S.d, c = S.custom, modelStarts = customModelStarts(), siblingStarts = customVariantModelStarts(true), otherTrackStarts = customVariantModelStarts(false), chainedStarts = customChainedStarts(), starts = [...modelStarts, ...siblingStarts, ...otherTrackStarts, ...chainedStarts], machines = customMachines();
   if (d.outdated) return put("custom", `<h2>고급 훈련 설정</h2><p class="warnText" style="margin-top:8px">업데이트 이전에 실행된 패널 프로그램입니다. 콘솔 창을 닫고 start.bat을 다시 실행해야 이 영역과 작업 표의 새 버튼을 사용할 수 있습니다 (진행 중인 훈련에는 영향 없음).</p>`);
   if (c.start === undefined || (c.start && !starts.some(([value]) => value === c.start))) c.start = modelStarts.length ? modelStarts[0][0] : "";
   if (!machines.some(m => m.name === c.machine)) c.machine = (machines.find(m => freeSlots(m) > 0) || machines[0] || {}).name || null;
@@ -2374,6 +2387,8 @@ function renderCustom() {
     <div class="fields">
       <div class="field"><div class="fieldHead"><label for="customStart"><b>이어서 훈련할 모델</b></label><button class="small" data-act="custom-refresh" aria-label="모델 목록 새로고침" ${S.listsRefreshing ? "disabled" : ""}>${S.listsRefreshing ? "새로고침 중…" : "새로고침"}</button></div><select id="customStart"><option value="" ${c.start === "" ? "selected" : ""}>처음부터 시작 (1단계와 동일)</option>
         ${modelStarts.map(([value, label]) => `<option value="${esc(value)}" ${value === c.start ? "selected" : ""}>${esc(label)}</option>`).join("")}
+        ${siblingStarts.length ? `<optgroup label="같은 기본 트랙 변형 (-vw-) 모델">${siblingStarts.map(([value, label]) => `<option value="${esc(value)}" ${value === c.start ? "selected" : ""}>${esc(label)}</option>`).join("")}</optgroup>` : ""}
+        ${otherTrackStarts.length ? `<optgroup label="다른 트랙 모델">${otherTrackStarts.map(([value, label]) => `<option value="${esc(value)}" ${value === c.start ? "selected" : ""}>${esc(label)}</option>`).join("")}</optgroup>` : ""}
         ${chainedStarts.length ? `<optgroup label="진행/대기 중 작업 완료 후 이어서 훈련">${chainedStarts.map(([value, label]) => `<option value="${esc(value)}" ${value === c.start ? "selected" : ""}>${esc(label)}</option>`).join("")}</optgroup>` : ""}</select>
         <span>${isChainedStart(c.start) ? "선행 작업이 완료되고 체크포인트가 저장된 뒤 자동 시작됩니다. 선행 작업이 실패/중지되면 이 작업도 자동 중단됩니다." : "기본적으로 최고 기록 모델에서 이어가며, 가져온 PT나 마지막 모델도 선택 가능합니다."}</span></div>
       <div class="field"><div class="fieldHead"><label for="customMachine"><b>로컬 실행 위치</b></label><button class="small" data-act="custom-refresh" aria-label="로컬 워커 상태 새로고침" ${S.listsRefreshing ? "disabled" : ""}>${S.listsRefreshing ? "새로고침 중…" : "새로고침"}</button></div><select id="customMachine">${machineOptions}</select>

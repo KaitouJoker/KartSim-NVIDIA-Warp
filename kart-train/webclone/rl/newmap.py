@@ -334,13 +334,15 @@ def start_of(job, names):
     return None
 
 
-def model_of(start, track, kart, data=None, repeat=None, race=None):
-    """(job, "best" or "last", model file) for 任务 or 任务:last: a job of this map, kart, rhythm and race."""
+def model_of(start, track, kart, data=None, repeat=None, race=None, allow_other_maps=False):
+    """(job, "best" or "last", model file) for 任务 or 任务:last: a job of this kart, rhythm and race (and this map unless allow_other_maps)."""
     name, _, which = start.partition(":")
     which = which or "best"
     job = (hub() if data is None else data)["jobs"].get(name)
-    if which not in ("best", "last") or not job or option(job, "--map", "village_R01").lower() != track.lower() or kart_of(job) != kart:
-        raise SystemExit(f"{start}: 작업명 또는 작업명:last 형식으로 입력해야 하며, 이 트랙과 이 카트의 작업이어야 합니다(python newmap.py status {track} 로 확인).")
+    map_mismatch = not job or (not allow_other_maps and option(job, "--map", "village_R01").lower() != track.lower())
+    if which not in ("best", "last") or map_mismatch or kart_of(job) != kart:
+        scope = "이 카트의 작업이어야 합니다" if allow_other_maps else "이 트랙과 이 카트의 작업이어야 합니다"
+        raise SystemExit(f"{start}: 작업명 또는 작업명:last 형식으로 입력해야 하며, {scope}(python newmap.py status {track} 로 확인).")
     if repeat is not None and repeat_of(job) != repeat:
         raise SystemExit(f"{start}은(는) {frequency.label(repeat_of(job))} 작업이므로 {frequency.label(repeat)} 훈련에 사용할 수 없습니다. "
                          "같은 조작 빈도의 모델을 선택하세요.")
@@ -698,7 +700,7 @@ def cmd_custom(key, machine, hours, local, kart=0, start=None, settings=None, sw
         source, which, model = None, None, None
         queue = True
     else:
-        source, which, model = model_of(start, row["track"], kart, data, repeat=repeat, race=race) if start else (None, None, None)
+        source, which, model = model_of(start, row["track"], kart, data, repeat=repeat, race=race, allow_other_maps=True) if start else (None, None, None)
     size = free_machine(machine, local, queue)
     waiting = [name for name, entry in data["jobs"].items() if entry["worker"] == machine and entry["status"] in farm.ACTIVE]
     settings.setdefault("--gauge-reward", standard("--gauge-reward", bool(source or after)))
@@ -779,9 +781,11 @@ def cmd_custom(key, machine, hours, local, kart=0, start=None, settings=None, sw
         shutil.copyfile(model, farm.PACK / args[args.index("--init") + 1])
     job = submit(machine, base, args, after=after, after_which=after_which)
     seconds = best_seconds(source) if source and which == "best" else None
+    source_map = option(data["jobs"][source], "--map", "village_R01") if source else ""
+    map_note = f" [{source_map}]" if source_map and source_map.lower() != row["track"].lower() else ""
     origin = (f"{after} 완료 후 " + ("마지막 모델" if after_which == "last" else "최고 기록 모델") + "에서 시작 예정"
               if after else "처음부터 시작" if not source
-              else f"{source}의 " + ("마지막 모델" if which == "last" else "최고 기록 모델")
+              else f"{source}{map_note}의 " + ("마지막 모델" if which == "last" else "최고 기록 모델")
               + (f"({seconds:.2f}초)" if seconds is not None else "") + "에서 시작")
     print(f"RESULT {machine}에 배포됨: 작업 {job} ({row['name']}, 커스텀, {hours:g}시간), {origin}."
           + (f" 기본 설정과의 차이: {', '.join(changed)}." if changed else " 기본 설정과 동일합니다.")

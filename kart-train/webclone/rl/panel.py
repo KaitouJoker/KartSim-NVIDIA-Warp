@@ -4920,8 +4920,42 @@ def detail(track, kart=0, repeat=frequency.DEFAULT_REPEAT, race=race_options.DEF
               for path, _, ms in newmap.probe_replays(kart, track, repeat=repeat, race=race)]
     first = newmap.latest_first_job(track, kart, data, repeat=repeat, race=race)
     first_checkpoint = newmap.latest_first_checkpoint(track, kart, data, repeat=repeat, race=race)
+    base_track_lc = newmap.virtual_walls.base_track(track).lower()
+    variant_models = [
+        {
+            "name": job["name"],
+            "map": job["map"],
+            "kart": job["kart"],
+            "repeat": job["repeat"],
+            "mode": job["mode"],
+            "speedVersion": job["speedVersion"],
+            "speedTier": job["speedTier"],
+            "build": job["build"],
+            "pet": job["pet"],
+            "model": bool(job.get("model")),
+            "last": bool(job.get("last")),
+            "best": job["best"],
+            "imported": job.get("imported"),
+            "submitted": job.get("submitted"),
+            "isSiblingVariant": newmap.virtual_walls.base_track(job["map"]).lower() == base_track_lc,
+        }
+        for job in all_jobs_list
+        if job["map"].lower() != track_lc
+        and job.get("trainMode") != "base"
+        and job["kart"] == kart
+        and job["repeat"] == repeat
+        and row_race(job) == race
+        and (job.get("model") or job.get("last"))
+    ]
+    variant_models.sort(key=lambda item: (
+        not item["isSiblingVariant"],
+        item["best"] if item["best"] is not None else math.inf,
+        -(item["submitted"] or 0),
+        item["name"],
+    ))
     return {"track": track, "name": row["name"], "laps": row["laps"], "kind": newmap.KINDS.get(row["gameType"], row["gameType"]),
             "jobs": rows, "allJobs": race_rows, "allKarts": all_karts, "mapBest": map_best,
+            "variantModels": variant_models,
             "verified": verified_drivers(kart).get((track_lc, repeat, *race)),
             # What 自己配一个训练 offers: every option newmap.py custom takes, with the value the standard steps give it.
             "knobs": [{"name": flag, "label": label, "integer": kind is int, "standard": default, "low": low, "high": high, "help": text}
@@ -6259,8 +6293,17 @@ def act(body):
             args += ["--after", after, "--after-which", after_which]
         elif body.get("start"):
             name, _, which = str(body["start"]).partition(":")
-            if name not in data["jobs"] or which not in ("", "last"):
+            start_job = data["jobs"].get(name)
+            if not start_job or which not in ("", "last"):
                 return {"ok": False, "text": "패널에서 시작점 작업을 찾을 수 없습니다. 페이지를 새로고침한 뒤 다시 선택해 주세요."}
+            if newmap.kart_of(start_job) != kart:
+                return {"ok": False, "text": "다른 카트의 모델은 이어서 훈련할 수 없습니다."}
+            if job_repeat(start_job) != repeat:
+                return {"ok": False, "text": "조작 빈도가 다른 모델은 이어서 훈련할 수 없습니다."}
+            if job_race(start_job) != race:
+                return {"ok": False, "text": "경기 모드/속도/튜닝/펫 설정이 다른 모델은 이어서 훈련할 수 없습니다."}
+            if newmap.option(start_job, "--train-mode", "single") == "base":
+                return {"ok": False, "text": "베이스 모델은 트랙 커스텀 시작점으로 사용할 수 없습니다."}
             args += ["--from", str(body["start"])]
         kinds = {flag: kind for flag, _, kind, *_ in newmap.KNOBS}
         settings = dict(body.get("settings") or {})

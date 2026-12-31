@@ -777,6 +777,9 @@ class CohortEnvPool:
         ep_s_sum = 0.0
         ep_links_sum = 0.0
         has_links = False
+        sc_episodes = 0
+        sc_passed = 0
+        sc_early_fail = 0
         if self.use_warp:
             for slot in self.slots:
                 env = slot["env"]
@@ -789,6 +792,9 @@ class CohortEnvPool:
                 if st.get("ep_links_sum") is not None:
                     ep_links_sum += float(st["ep_links_sum"])
                     has_links = True
+                sc_episodes += int(st.get("sc_episodes", 0))
+                sc_passed += int(st.get("sc_passed", 0))
+                sc_early_fail += int(st.get("sc_early_fail", 0))
                 for oi in range(min(6, len(st["outcomes"]))):
                     outcomes[oi] += int(st["outcomes"][oi])
         return {
@@ -797,6 +803,9 @@ class CohortEnvPool:
             "ep_m_sum": ep_m_sum,
             "ep_s_sum": ep_s_sum,
             "ep_links_sum": ep_links_sum if has_links else None,
+            "sc_episodes": sc_episodes,
+            "sc_passed": sc_passed,
+            "sc_early_fail": sc_early_fail,
         }
 
     def step_all(self, actions: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, list[dict]]:
@@ -2693,6 +2702,9 @@ def main(args=None) -> None:
                 ep_m_sum = float(w_stats["ep_m_sum"])
                 ep_s_sum = float(w_stats["ep_s_sum"])
                 ep_links_sum = w_stats.get("ep_links_sum")
+                sc_episodes = int(w_stats.get("sc_episodes", 0))
+                sc_passed = int(w_stats.get("sc_passed", 0))
+                sc_early_fail = int(w_stats.get("sc_early_fail", 0))
                 for oi in range(min(6, len(w_stats["outcomes"]))):
                     outcomes[oi] += int(w_stats["outcomes"][oi])
             else:
@@ -2700,6 +2712,9 @@ def main(args=None) -> None:
                 ep_m_sum = float(np.sum(ep_m)) if ep_m else 0.0
                 ep_s_sum = float(np.sum(ep_s)) if ep_s else 0.0
                 ep_links_sum = None
+                sc_episodes = 0
+                sc_passed = 0
+                sc_early_fail = 0
             ep_links_mean = (float(ep_links_sum) / ep_count) if (ep_links_sum is not None and ep_count > 0) else None
             mean_ep_m = ep_m_sum / ep_count if ep_count > 0 else 0.0
             speed = ep_m_sum / max(ep_s_sum, 1e-6) if ep_count > 0 else 0.0
@@ -2723,6 +2738,8 @@ def main(args=None) -> None:
                 line += f" link_r={cur_link_reward:.3f}"
             if is_popart_hl:
                 line += format_popart_log(policy, clip_rate=locals().get("popart_clip_rate"))
+            if sc_episodes > 0:
+                line += f" sc={sc_passed}/{sc_episodes}({100.0 * sc_passed / sc_episodes:.1f}%) ef={sc_early_fail}"
 
             if state["rounds"] % eval_every == 0 or (max_rounds > 0 and state["rounds"] == max_rounds):
                 _save_checkpoints(policy, optim, state, args, heads, arch, train_mode, base_name, lora_cfg, weight_dir, "last")

@@ -1990,6 +1990,9 @@ def main():
             entropies = [ent_m] if mb_cnt > 0 else []
             outcomes = rstats["outcomes"]
             ep_count = rstats["ep_count"]
+            sc_episodes = int(rstats.get("sc_episodes", 0))
+            sc_passed = int(rstats.get("sc_passed", 0))
+            sc_early_fail = int(rstats.get("sc_early_fail", 0))
             speed = float(rstats["ep_m_sum"] / max(rstats["ep_s_sum"], 1e-6)) if ep_count > 0 else 0.0
             mean_ep_m = float(rstats["ep_m_sum"] / ep_count) if ep_count > 0 else 0.0
             episodes = max(1, ep_count)
@@ -2078,6 +2081,9 @@ def main():
             speed = float(np.sum(ep_m) / max(np.sum(ep_s), 1e-6)) if ep_m else 0.0
             mean_ep_m = float(np.mean(ep_m)) if ep_m else 0.0
             episodes = max(1, len(ep_m))
+            sc_episodes = 0
+            sc_passed = 0
+            sc_early_fail = 0
         state["steps"] += T * B
         state["rounds"] += 1
         round_s = time.time() - round_start
@@ -2097,6 +2103,8 @@ def main():
             _pcr = getattr(policy, "_last_popart_clip_rate", None)
             _pcr_str = f",zclip={float(_pcr.detach().float().cpu().item()) * 100:.2f}%" if isinstance(_pcr, torch.Tensor) else ""
             line += f" popart(mu={_pmu:.2f},std={_psd:.2f}{_pcr_str})"
+        if sc_episodes > 0:
+            line += f" sc={sc_passed}/{sc_episodes}({100.0 * sc_passed / sc_episodes:.1f}%) ef={sc_early_fail}"
         cpu_end = system_cpu_times()
         if cpu_start and cpu_end and cpu_end[1] > cpu_start[1]:
             load = 1 - (cpu_end[0] - cpu_start[0]) / (cpu_end[1] - cpu_start[1])
