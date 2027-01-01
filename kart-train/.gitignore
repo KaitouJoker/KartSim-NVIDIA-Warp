@@ -32,6 +32,7 @@ node_modules/
 /webclone/rl/runs/
 /webclone/rl/for-game/
 /webclone/rl/virtual-walls/*.json
+/webclone/rl/shortcut-starts/*.json
 /webclone/farm/state/
 /webclone/farm/pack/
 /webclone/farm/local-worker/
