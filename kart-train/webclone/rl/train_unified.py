@@ -630,6 +630,7 @@ class CohortEnvPool:
         use_native_obs: bool | None = None,
         shortcut_start_cfg: dict | None = None,
         shortcut_start_prob: float = 0.0,
+        shortcut_target_progress: bool = False,
     ):
         self.entries = list(entries)
         self.total_requested = max(1, int(total_envs))
@@ -641,6 +642,7 @@ class CohortEnvPool:
         self.use_native_obs = _resolve_use_native_obs(spec, args) if use_native_obs is None else bool(use_native_obs)
         self.shortcut_start_cfg = shortcut_start_cfg
         self.shortcut_start_prob = float(shortcut_start_prob) if shortcut_start_cfg is not None else 0.0
+        self.shortcut_target_progress = bool(shortcut_target_progress)
         self.cursor = 0
         self.rotation = 0
         self.slots: list[dict[str, Any]] = []
@@ -685,6 +687,7 @@ class CohortEnvPool:
                 wall_speed_penalty=float(getattr(self.args, "wall_speed_penalty", 0.0)),
                 shortcut_start=self.shortcut_start_cfg,
                 shortcut_start_prob=self.shortcut_start_prob,
+                shortcut_target_progress=self.shortcut_target_progress,
                 race_booster=bool(race_options.booster(race_setting[0])),
                 race_speed=int(race_options.speed(*race_setting)),
                 race_version=str(race_setting[1]),
@@ -1215,6 +1218,7 @@ def main(args=None) -> None:
         ap.add_argument("--start-section", type=int, default=-1)
         ap.add_argument("--shortcut-start", default="")
         ap.add_argument("--shortcut-start-prob", type=float, default=0.0)
+        ap.add_argument("--shortcut-target-progress", action=argparse.BooleanOptionalAction, default=False)
         ap.add_argument("--finish-drift-guard", action=argparse.BooleanOptionalAction, default=False)
         ap.add_argument("--mode", choices=race_options.MODES, default=race_options.DEFAULT_MODE)
         ap.add_argument("--speed-version", choices=tuple(race_options.SPEEDS), default=race_options.DEFAULT_VERSION)
@@ -1616,6 +1620,7 @@ def main(args=None) -> None:
         use_native_obs=use_native_obs,
         shortcut_start_cfg=sc_cfg,
         shortcut_start_prob=sc_prob if sc_cfg is not None else 0.0,
+        shortcut_target_progress=bool(getattr(args, "shortcut_target_progress", False)),
     )
 
     # Write config.json, cohort_spec.json, and initial manifest.json

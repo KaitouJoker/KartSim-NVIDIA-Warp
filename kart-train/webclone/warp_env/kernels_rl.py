@@ -170,6 +170,7 @@ class RlConfig:
     num_sc_starts: int
     num_custom_sc: int
     shortcut_start_prob: float
+    shortcut_target_progress: int
     stall_decisions: int
     creep_decisions: int
     missing_ground_decisions: int
@@ -258,6 +259,7 @@ def build_rl_config(route: RouteGpuData, opts: dict[str, Any], ksv_data: dict[st
     if sc_prob < 0.0 or sc_prob > 1.0:
         raise ValueError(f"shortcut_start_prob must be in [0.0, 1.0], got {sc_prob}")
     c.shortcut_start_prob = sc_prob if c.num_custom_sc > 0 else 0.0
+    c.shortcut_target_progress = 1 if (opts.get("shortcut_target_progress", False) and c.num_custom_sc > 0) else 0
     c.stall_decisions = _decisions_for(300, repeat)
     c.creep_decisions = _decisions_for(600, repeat)
     c.missing_ground_decisions = _decisions_for(120, repeat)
@@ -337,6 +339,7 @@ class WarpRlState:
         self.rl_sc_entry = wp.zeros(B, dtype=wp.int32, device=dev)
         self.rl_sc_steps = wp.zeros(B, dtype=wp.int32, device=dev)
         self.rl_sc_passed = wp.zeros(B, dtype=wp.int32, device=dev)
+        self.rl_sc_dist = wp.zeros(B, dtype=wp.float32, device=dev)
 
         self.rl_prev_steer = wp.zeros(B, dtype=wp.float32, device=dev)
         self.rl_prev_accel = wp.zeros(B, dtype=wp.float32, device=dev)
@@ -2123,6 +2126,7 @@ def rl_decision_end_and_obs_kernel(
     rl_sc_entry: wp.array(dtype=int),
     rl_sc_steps: wp.array(dtype=int),
     rl_sc_passed: wp.array(dtype=int),
+    rl_sc_dist: wp.array(dtype=float),
     # Outputs
     obs_out: wp.array2d(dtype=float),
     final_obs_out: wp.array2d(dtype=float),
@@ -2191,7 +2195,23 @@ def rl_decision_end_and_obs_kernel(
         if (sec_b >= cfg.local_sec_start and sec_b <= cfg.local_sec_end) or (sec >= cfg.local_sec_start and sec <= cfg.local_sec_end):
             local_wall = 1
     wpen = (cfg.wall_penalty + (cfg.local_wall_penalty if local_wall != 0 else 0.0)) * (float(cfg.repeat) / PENALTY_TICKS)
-    reward = REWARD_PER_M * (pot - rl_potential[e]) - (REWARD_PER_M * wpen if wall != 0 else 0.0)
+    prog_delta = pot - rl_potential[e]
+    if (
+        cfg.shortcut_target_progress != 0
+        and rl_official[e] == 0
+        and rl_is_custom_sc[e] != 0
+        and rl_sc_passed[e] == 0
+    ):
+        sc_idx_p = rl_sc_entry[e]
+        if sc_target_radius_sq[sc_idx_p] > 0.0:
+            tp_p = sc_target_pos[sc_idx_p]
+            pdx = p[0] - tp_p[0]
+            pdy = p[1] - tp_p[1]
+            pdz = p[2] - tp_p[2]
+            d_now = wp.sqrt(pdx * pdx + pdy * pdy + pdz * pdz)
+            prog_delta = rl_sc_dist[e] - d_now
+            rl_sc_dist[e] = d_now
+    reward = REWARD_PER_M * prog_delta - (REWARD_PER_M * wpen if wall != 0 else 0.0)
 
     if rescued != 0:
         reward = reward - REWARD_PER_M * RESCUE_PENALTY_M * float(rescued)
@@ -2687,6 +2707,9 @@ def rl_auto_reset_kernel(
     rl_sc_entry: wp.array(dtype=int),
     rl_sc_steps: wp.array(dtype=int),
     rl_sc_passed: wp.array(dtype=int),
+    rl_sc_dist: wp.array(dtype=float),
+    sc_target_pos: wp.array(dtype=wp.vec3),
+    sc_target_radius_sq: wp.array(dtype=float),
 ):
     tid = wp.tid()
     n_iter = int(1)
@@ -2719,6 +2742,7 @@ def rl_auto_reset_kernel(
         rl_sc_entry[e] = 0
         rl_sc_steps[e] = 0
         rl_sc_passed[e] = 0
+        rl_sc_dist[e] = 0.0
         done_code[e] = DONE_NONE
         wall_hit_frame[e] = 0
         race_ms[e] = 0
@@ -2891,6 +2915,12 @@ def rl_auto_reset_kernel(
                     if speed_slots[k, e] == 6:
                         cnt += 1
                 nitro[e] = cnt
+                if sc_target_radius_sq[c_idx] > 0.0:
+                    tp0 = sc_target_pos[c_idx]
+                    d0x = px - tp0[0]
+                    d0y = py - tp0[1]
+                    d0z = pz - tp0[2]
+                    rl_sc_dist[e] = wp.sqrt(d0x * d0x + d0y * d0y + d0z * d0z)
             else:
                 # Practice / shortcut start (kartrl.ts:305-341)
                 use_sc = 0
@@ -3991,7 +4021,7 @@ def launch_rl_decision_end(
             rl.dyn_weights, rl.rl_shaping_pot,
             st.rl_link_step, st.rl_link_count,
             rt.sc_target_sec, rt.sc_target_pos, rt.sc_target_radius_sq, rt.sc_deadline_dec, rt.sc_early_fail,
-            rl.rl_is_custom_sc, rl.rl_sc_entry, rl.rl_sc_steps, rl.rl_sc_passed,
+            rl.rl_is_custom_sc, rl.rl_sc_entry, rl.rl_sc_steps, rl.rl_sc_passed, rl.rl_sc_dist,
             obs_wp, final_obs_wp, rew_wp, done_wp, tail_wp, rl.reset_mask,
             rl.reset_ids, rl.reset_count,
             rl.stat_ep_count, rl.stat_outcomes, rl.stat_ep_m_sum, rl.stat_ep_s_sum,
@@ -4071,7 +4101,8 @@ def launch_rl_auto_reset(
             rl.dyn_weights, rl.rl_shaping_pot,
             st.rl_link_step, st.rl_link_count,
             st.warp_phase, st.warp_start_ms, st.warp_dest_sec, st.warp_pending_rail,
-            rl.rl_is_custom_sc, rl.rl_sc_entry, rl.rl_sc_steps, rl.rl_sc_passed,
+            rl.rl_is_custom_sc, rl.rl_sc_entry, rl.rl_sc_steps, rl.rl_sc_passed, rl.rl_sc_dist,
+            rt.sc_target_pos, rt.sc_target_radius_sq,
         ],
         device=st.device,
         stream=stream,
