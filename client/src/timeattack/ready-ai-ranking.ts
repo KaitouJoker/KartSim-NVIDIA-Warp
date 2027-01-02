@@ -27,6 +27,7 @@ import type { RankingRow } from "./timeattack-api";
 import { isXmasTrack, XMAS_BGM_THEME } from "../resources/xmas-theme";
 import { decodeBgmResource, raceBgmArchiveTracks, selectRaceBgmTheme, type BgmArchiveLibrary, type BgmResource, type BgmTrackMetadata } from "./race-bgm-resources";
 import {
+  AI_RECORD_BITRATES,
   AI_RECORD_CAPTURE_MODES,
   AI_RECORD_CONTAINERS,
   AI_RECORD_FPS_OPTIONS,
@@ -37,6 +38,7 @@ import {
   getAIRecorderPrefs,
   getSupportedAIRecordCodecs,
   saveAIRecorderPrefs,
+  type AIRecordBitrateMbps,
   type AIRecordCaptureMode,
   type AIRecordCodecId,
   type AIRecordContainerId,
@@ -49,7 +51,8 @@ const BGM_PICKER_STYLE_ID = "ai-bgm-picker-style";
 const TAB_RES_DISABLED_TOOLTIP = "탭 전체 캡처는 현재 브라우저 창 해상도로 녹화됩니다";
 const REC_TOOLTIP =
   "캔버스: 고해상도(1080p/1440p/4K), 기본 게임 HUD 포함(플로팅 DOM AI 패널 제외) / " +
-  "탭 전체: 키 입력·메커니즘 등 모든 HUD 포함, 창 해상도, 공유 허용 1회 필요. " +
+  "탭 전체 (HUD 포함): #app 16:9 영역 자동 크롭(CropTarget 지원 브라우저에서 공유 바·래터박스 제거) + 키 입력·메커니즘 HUD 포함. " +
+  "안정적 60fps 권장: MP4 + H.264 + 50~80 Mbps (AV1은 브라우저에 따라 CPU 폴백으로 30~50fps 저하 가능). " +
   "MKV는 네이티브 Matroska 미지원 시 WebM/EBML 호환 컨테이너로 .mkv 저장됩니다.";
 const BGM_PICKER_CSS = `
 .ai-ready-bottom-dock{position:absolute;left:9%;bottom:1.8%;z-index:2;display:inline-flex;align-items:center;gap:6px 8px;max-width:min(1140px,84%);flex-wrap:wrap;pointer-events:none}
@@ -536,6 +539,21 @@ function mountRecorderPicker(
     codecSelect.value = supportedIds.has(preferred) ? preferred : "auto";
   };
   refreshCodecOptions(prefs.container, prefs.codecId);
+  const bitrateLabel = doc.createElement("label");
+  const bitrateTitle = doc.createElement("span");
+  bitrateTitle.className = "ai-rec-label";
+  bitrateTitle.textContent = "화질";
+  const bitrateSelect = doc.createElement("select");
+  bitrateSelect.setAttribute("aria-label", "녹화 화질 (비트레이트)");
+  bitrateSelect.title = REC_TOOLTIP;
+  for (const preset of AI_RECORD_BITRATES) {
+    const option = doc.createElement("option");
+    option.value = String(preset.value);
+    option.textContent = preset.label;
+    bitrateSelect.append(option);
+  }
+  bitrateSelect.value = String(prefs.bitrateMbps ?? 0);
+  bitrateLabel.append(bitrateTitle, bitrateSelect);
   const startButton = doc.createElement("button");
   startButton.type = "button";
   startButton.className = "ai-rec-start";
@@ -543,7 +561,7 @@ function mountRecorderPicker(
   startButton.title = REC_TOOLTIP;
   startButton.setAttribute("aria-label", "AI 주행 녹화 시작");
   startButton.disabled = initialDisabled;
-  wrapper.append(label, resSelect, fpsSelect, containerSelect, codecSelect, startButton);
+  wrapper.append(label, resSelect, fpsSelect, containerSelect, codecSelect, bitrateLabel, startButton);
   const stop = (event: Event) => event.stopPropagation();
   wrapper.addEventListener("pointerdown", stop);
   wrapper.addEventListener("click", stop);
@@ -554,6 +572,7 @@ function mountRecorderPicker(
     resolutionId: resSelect.value as AIRecordResolutionId,
     fps: Number(fpsSelect.value) as AIRecordFps,
     codecId: (codecSelect.value || "auto") as AIRecordCodecId,
+    bitrateMbps: Number(bitrateSelect.value) as AIRecordBitrateMbps,
   });
   const persistPrefs = (): void => {
     saveAIRecorderPrefs(readCurrentPrefs());
@@ -579,6 +598,10 @@ function mountRecorderPicker(
     controller.host.getInterfaceAudio()?.playClick();
   });
   codecSelect.addEventListener("change", () => {
+    persistPrefs();
+    controller.host.getInterfaceAudio()?.playClick();
+  });
+  bitrateSelect.addEventListener("change", () => {
     persistPrefs();
     controller.host.getInterfaceAudio()?.playClick();
   });

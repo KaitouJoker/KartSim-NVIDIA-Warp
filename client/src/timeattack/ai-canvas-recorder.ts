@@ -42,9 +42,25 @@ export interface AIRecordResolutionPreset {
 
 export const AI_RECORD_RESOLUTIONS: readonly AIRecordResolutionPreset[] = [
   { id: "native", label: "현재 화면", width: 0, height: 0, bitrate: 20_000_000 },
-  { id: "1080p", label: "1080p (FHD)", width: 1920, height: 1080, bitrate: 20_000_000 },
-  { id: "1440p", label: "1440p (QHD)", width: 2560, height: 1440, bitrate: 35_000_000 },
-  { id: "4k", label: "4K (UHD)", width: 3840, height: 2160, bitrate: 60_000_000 },
+  { id: "1080p", label: "1080p (FHD)", width: 1920, height: 1080, bitrate: 30_000_000 },
+  { id: "1440p", label: "1440p (QHD)", width: 2560, height: 1440, bitrate: 50_000_000 },
+  { id: "4k", label: "4K (UHD)", width: 3840, height: 2160, bitrate: 80_000_000 },
+] as const;
+
+export type AIRecordBitrateMbps = 0 | 20 | 35 | 50 | 80 | 120;
+
+export interface AIRecordBitratePreset {
+  readonly value: AIRecordBitrateMbps;
+  readonly label: string;
+}
+
+export const AI_RECORD_BITRATES = [
+  { value: 0, label: "자동" },
+  { value: 20, label: "20 Mbps" },
+  { value: 35, label: "35 Mbps" },
+  { value: 50, label: "50 Mbps" },
+  { value: 80, label: "80 Mbps" },
+  { value: 120, label: "120 Mbps" },
 ] as const;
 
 export const AI_RECORD_FPS_OPTIONS = [60, 30] as const;
@@ -132,6 +148,7 @@ export interface AIRecorderPrefs {
   codecId?: AIRecordCodecId;
   captureMode?: AIRecordCaptureMode;
   container?: AIRecordContainerId;
+  bitrateMbps?: AIRecordBitrateMbps;
 }
 
 export interface AIRecordFormatRequest {
@@ -175,6 +192,7 @@ const DEFAULT_PREFS: Required<AIRecorderPrefs> = {
   codecId: "auto",
   captureMode: "canvas",
   container: "auto",
+  bitrateMbps: 0,
 };
 const RECORDER_TIMESLICE_MS = 1_000;
 const STATUS_TICK_MS = 500;
@@ -200,12 +218,15 @@ interface ActiveRecording {
   captureMode: AIRecordCaptureMode;
   preset: AIRecordResolutionPreset;
   fps: AIRecordFps;
+  bitrate: number;
   trackId: string;
   label: string | undefined;
   startedAtMs: number;
   appliedResolutionOverride: boolean;
   registeredFrameHook: boolean;
   trackEndedCleanup: (() => void) | null;
+  cancelled: boolean;
+  cropPromise: Promise<void> | null;
   suppressDownload: boolean;
   stopPromise: Promise<Blob | null> | null;
   pillEl: HTMLDivElement | null;
@@ -240,6 +261,10 @@ function isContainerId(value: unknown): value is AIRecordContainerId {
   return AI_RECORD_CONTAINERS.some((container) => container.id === value);
 }
 
+function isBitrateMbps(value: unknown): value is AIRecordBitrateMbps {
+  return AI_RECORD_BITRATES.some((preset) => preset.value === value);
+}
+
 function normalizePrefs(input?: Partial<AIRecorderPrefs> | null): Required<AIRecorderPrefs> {
   const resolutionId = isResolutionId(input?.resolutionId)
     ? input.resolutionId
@@ -252,7 +277,40 @@ function normalizePrefs(input?: Partial<AIRecorderPrefs> | null): Required<AIRec
   const container = isContainerId(input?.container)
     ? input.container
     : DEFAULT_PREFS.container;
-  return { resolutionId, fps, codecId, captureMode, container };
+  const bitrateMbps = isBitrateMbps(input?.bitrateMbps)
+    ? input.bitrateMbps
+    : DEFAULT_PREFS.bitrateMbps;
+  return { resolutionId, fps, codecId, captureMode, container, bitrateMbps };
+}
+
+/** Resolve target video bitrate (bps) from explicit preference or actual recording dimensions. */
+export function resolveAIRecordBitrate(
+  bitrateMbps: AIRecordBitrateMbps | undefined,
+  width: number,
+  height: number,
+): number {
+  if (isBitrateMbps(bitrateMbps) && bitrateMbps > 0) {
+    return bitrateMbps * 1_000_000;
+  }
+  const maxDim = Math.max(Number(width) || 0, Number(height) || 0);
+  if (maxDim >= 3840) return 80_000_000;
+  if (maxDim >= 2560) return 50_000_000;
+  if (maxDim >= 1920) return 30_000_000;
+  return 20_000_000;
+}
+
+function formatBitrateLabel(bitrateBps: number): string {
+  const mbps = Math.max(1, Math.round(bitrateBps / 1_000_000));
+  return `${mbps}Mbps`;
+}
+
+function resolveTabCropElement(host: AIRecorderHost): HTMLElement | null {
+  if (typeof HTMLElement === "undefined") return null;
+  if (host.root instanceof HTMLElement) return host.root;
+  const renderer = host.renderer as { domElement?: HTMLCanvasElement | null } | null | undefined;
+  const parent = renderer?.domElement?.parentElement;
+  if (parent instanceof HTMLElement) return parent;
+  return null;
 }
 
 function codecPresetForId(id: AIRecordCodecId): AIRecordCodecPreset {
@@ -439,7 +497,7 @@ function codecTagForMime(mimeType: string, fallbackCodecId: AIRecordCodecId): st
 
 function formatPillStatus(state: ActiveRecording, elapsedMs: number): string {
   const codecSuffix = state.codecTag ? ` ${state.codecTag}` : "";
-  return `REC ${formatDuration(elapsedMs)} · ${shortPresetLabel(state.preset)} ${state.fps}fps${codecSuffix}`;
+  return `REC ${formatDuration(elapsedMs)} · ${shortPresetLabel(state.preset)} ${state.fps}fps ${formatBitrateLabel(state.bitrate)}${codecSuffix}`;
 }
 
 function presetForId(id: AIRecordResolutionId): AIRecordResolutionPreset {
@@ -706,16 +764,38 @@ function createMediaRecorder(
   bitrate: number,
 ): MediaRecorder {
   if (mimeType) {
-    try {
-      return new MediaRecorder(stream, {
+    const mimeAttempts: MediaRecorderOptions[] = [
+      {
         mimeType,
         videoBitsPerSecond: bitrate,
-      });
-    } catch {
-      // Fall back to browser default container/codec when negotiation fails.
+        videoBitrateMode: "constant",
+      } as unknown as MediaRecorderOptions,
+      { mimeType, videoBitsPerSecond: bitrate },
+      { mimeType },
+    ];
+    for (const options of mimeAttempts) {
+      try {
+        return new MediaRecorder(stream, options);
+      } catch {
+        // Retry with less strict MediaRecorder options.
+      }
     }
   }
-  return new MediaRecorder(stream, { videoBitsPerSecond: bitrate });
+  const fallbackAttempts: MediaRecorderOptions[] = [
+    {
+      videoBitsPerSecond: bitrate,
+      videoBitrateMode: "constant",
+    } as unknown as MediaRecorderOptions,
+    { videoBitsPerSecond: bitrate },
+  ];
+  for (const options of fallbackAttempts) {
+    try {
+      return new MediaRecorder(stream, options);
+    } catch {
+      // Retry without unsupported options.
+    }
+  }
+  return new MediaRecorder(stream);
 }
 
 export function getAIRecorderPrefs(): Required<AIRecorderPrefs> {
@@ -858,6 +938,7 @@ export async function acquireAIRecordingTabStream(
   const normalized = normalizePrefs(prefs ?? getAIRecorderPrefs());
   const constraints = {
     video: {
+      displaySurface: "browser",
       frameRate: { ideal: normalized.fps, max: normalized.fps },
     },
     audio: false,
@@ -937,6 +1018,7 @@ export function startAIRecordingIfArmed(
     let videoTracks: MediaStreamTrack[] = [];
     let targetWidth = 0;
     let targetHeight = 0;
+    let cropEl: HTMLElement | null = null;
 
     if (captureMode === "tab") {
       if (!preAcquiredStream) {
@@ -947,10 +1029,19 @@ export function startAIRecordingIfArmed(
       if (videoTracks.length === 0) {
         throw new Error("탭 공유가 종료되었습니다. 다시 녹화 시작을 눌러 주세요.");
       }
+      cropEl = resolveTabCropElement(host);
       const settings = videoTracks[0]?.getSettings?.();
       targetWidth = Number(settings?.width) || 0;
       targetHeight = Number(settings?.height) || 0;
-      if (targetWidth === 0 && typeof window !== "undefined") {
+      if ((targetWidth === 0 || targetHeight === 0) && cropEl) {
+        const dpr = (typeof window !== "undefined" ? window.devicePixelRatio : 1) || 1;
+        const rect = cropEl.getBoundingClientRect?.();
+        if (rect && rect.width > 0 && rect.height > 0) {
+          targetWidth = Math.round(rect.width * dpr);
+          targetHeight = Math.round(rect.height * dpr);
+        }
+      }
+      if ((targetWidth === 0 || targetHeight === 0) && typeof window !== "undefined") {
         const dpr = window.devicePixelRatio || 1;
         targetWidth = Math.round(window.innerWidth * dpr);
         targetHeight = Math.round(window.innerHeight * dpr);
@@ -1044,7 +1135,8 @@ export function startAIRecordingIfArmed(
       height: targetHeight,
       fps: prefs.fps,
     });
-    const recorder = createMediaRecorder(combinedStream, format.mimeType, effectivePreset.bitrate);
+    const bitrate = resolveAIRecordBitrate(prefs.bitrateMbps, targetWidth, targetHeight);
+    const recorder = createMediaRecorder(combinedStream, format.mimeType, bitrate);
     const effectiveMime = recorder.mimeType || format.mimeType || "video/webm";
     const outputExtension =
       prefs.container === "mkv"
@@ -1067,12 +1159,15 @@ export function startAIRecordingIfArmed(
       captureMode,
       preset: effectivePreset,
       fps: prefs.fps,
+      bitrate,
       trackId: sanitizeTrackId(meta?.trackId),
       label: meta?.label,
       startedAtMs: Date.now(),
       appliedResolutionOverride,
       registeredFrameHook,
       trackEndedCleanup: null,
+      cancelled: false,
+      cropPromise: null,
       suppressDownload: false,
       stopPromise: null,
       pillEl: null,
@@ -1107,6 +1202,7 @@ export function startAIRecordingIfArmed(
     });
 
     const onBeforeUnload = () => {
+      state.cancelled = true;
       clearTimers(state);
       removePill(state);
       detachTrackEndedListeners(state);
@@ -1129,35 +1225,86 @@ export function startAIRecordingIfArmed(
       window.addEventListener("beforeunload", onBeforeUnload);
     }
 
-    recorder.start(RECORDER_TIMESLICE_MS);
-    active = state;
-
-    // Keep the recorded viewport spotless in tab capture mode (Chrome shows its native stop bar).
-    if (captureMode === "canvas") {
-      const pill = buildStatusPill(state);
-      if (pill) {
-        state.pillEl = pill.pillEl;
-        state.timerEl = pill.timerEl;
-        state.timerId = setInterval(() => {
-          if (!state.timerEl || active !== state) return;
-          state.timerEl.textContent = formatPillStatus(state, Date.now() - state.startedAtMs);
-        }, STATUS_TICK_MS);
+    const finalizeStart = () => {
+      // Keep the recorded viewport spotless in tab capture mode (Chrome shows its native stop bar).
+      if (captureMode === "canvas") {
+        const pill = buildStatusPill(state);
+        if (pill) {
+          state.pillEl = pill.pillEl;
+          state.timerEl = pill.timerEl;
+          state.timerId = setInterval(() => {
+            if (!state.timerEl || active !== state) return;
+            state.timerEl.textContent = formatPillStatus(state, Date.now() - state.startedAtMs);
+          }, STATUS_TICK_MS);
+        }
       }
-    }
 
-    const notices: string[] = [];
-    const fpsCap = loadRenderFpsCap();
-    if (fpsCap > 0 && fpsCap < prefs.fps) {
-      notices.push(`렌더 주사율(${fpsCap}Hz) 제한으로 출력 FPS가 제한될 수 있습니다`);
-    }
-    if (format.fallbackNote) {
-      notices.push(format.fallbackNote);
-    }
-    if (captureMode === "tab") {
-      notices.push("탭 녹화 중 — 공유 중지 또는 완주 시 자동 저장");
-    }
-    if (notices.length > 0) {
-      notifyHud(host, notices.join(" · "), "info");
+      const notices: string[] = [];
+      const fpsCap = loadRenderFpsCap();
+      if (fpsCap > 0 && fpsCap < prefs.fps) {
+        notices.push(`렌더 주사율(${fpsCap}Hz) 제한으로 출력 FPS가 제한될 수 있습니다`);
+      }
+      if (format.fallbackNote) {
+        notices.push(format.fallbackNote);
+      }
+      const streamTag = `${formatBitrateLabel(state.bitrate)}${state.codecTag ? ` ${state.codecTag}` : ""}`;
+      if (captureMode === "tab") {
+        notices.push(`탭 녹화 중 (${streamTag}) — 공유 중지 또는 완주 시 자동 저장`);
+      } else {
+        notices.push(`녹화 시작 (${shortPresetLabel(effectivePreset)} ${prefs.fps}fps · ${streamTag})`);
+      }
+      if (notices.length > 0) {
+        notifyHud(host, notices.join(" · "), "info");
+      }
+    };
+
+    const primaryVideoTrack = videoTracks[0] as
+      | (MediaStreamTrack & { cropTo?: (target: unknown) => Promise<void> })
+      | undefined;
+    const CropTargetCtor = (globalThis as {
+      CropTarget?: { fromElement?: (el: Element) => Promise<unknown> };
+    }).CropTarget;
+    const canRegionCapture =
+      captureMode === "tab" &&
+      cropEl !== null &&
+      typeof CropTargetCtor?.fromElement === "function" &&
+      typeof primaryVideoTrack?.cropTo === "function";
+
+    active = state;
+    if (canRegionCapture && cropEl && primaryVideoTrack && CropTargetCtor?.fromElement) {
+      state.cropPromise = (async () => {
+        try {
+          const target = await CropTargetCtor.fromElement!(cropEl);
+          if (state.cancelled || active !== state) return;
+          await primaryVideoTrack.cropTo!(target);
+        } catch (err) {
+          console.warn("[ai-recorder] Region Capture cropTo failed:", err);
+        }
+        if (state.cancelled || active !== state) return;
+        try {
+          state.startedAtMs = Date.now();
+          recorder.start(RECORDER_TIMESLICE_MS);
+          finalizeStart();
+        } catch (error) {
+          state.cancelled = true;
+          if (!state.stopPromise) {
+            clearTimers(state);
+            detachBeforeUnload(state);
+            detachTrackEndedListeners(state);
+            removePill(state);
+            stopStreamTracks(state.combinedStream);
+            stopStreamTracks(state.sourceStream);
+            stopStreamTracks(state.audioDest?.stream);
+            disconnectAudioTap(state.audioMaster, state.audioDest);
+            if (active === state) active = null;
+          }
+          console.error("[ai-recorder] failed to start recording:", error);
+          notifyHud(host, `녹화 시작 실패: ${errorMessage(error)}`, "error");
+        }
+      })();
+    } else {
+      recorder.start(RECORDER_TIMESLICE_MS);
+      finalizeStart();
     }
 
     return true;
@@ -1201,6 +1348,7 @@ export function stopAIRecording(
   if (!state) return Promise.resolve(null);
 
   if (!download) state.suppressDownload = true;
+  state.cancelled = true;
   if (state.stopPromise) return state.stopPromise;
 
   const targetHost = host ?? state.host;
@@ -1213,6 +1361,9 @@ export function stopAIRecording(
 
   const stopPromise = (async (): Promise<Blob | null> => {
     try {
+      if (state.cropPromise) {
+        await state.cropPromise;
+      }
       await waitForRecorderStop(state.recorder);
     } finally {
       stopStreamTracks(state.combinedStream);
