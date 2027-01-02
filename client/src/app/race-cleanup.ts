@@ -1,3 +1,5 @@
+import { cancelAIRecording, isAIRecording, isAIRecordingArmed } from "../timeattack/ai-canvas-recorder";
+
 /** Resources owned by a race are released before the Ready stage is entered. */
 interface Disposable {
   dispose(argument?: boolean): void;
@@ -100,6 +102,9 @@ export function releaseRaceForReady(
   const host = presenter.host;
   const session = host.session;
   const hadTrack = !!session.track;
+  if (isAIRecording() || isAIRecordingArmed()) {
+    void cancelAIRecording(host);
+  }
   dependencies.setToonLinesEnabled(true);
   host.hud.finishPerformanceRace();
   host.shell.enterReady();

@@ -7,6 +7,7 @@ import { settleBrowserTimeAttackRun } from "./timeattack-settle";
 import { noteReplayRecorded, runRecordKey } from "./ready-replays";
 import { formulaOf } from "../formula/formula-runtime";
 import { aiRaceOf } from "./ai-race";
+import { scheduleAIRecordingFinishStop, startAIRecordingIfArmed } from "./ai-canvas-recorder";
 import { isVirtualWallTestActive } from "./virtual-wall-overlay";
 
 interface Action2D {
@@ -100,6 +101,13 @@ export function dispatchTimeAttackActions(
     if (action.kind === "schedule-start-effect") {
       stage.action2D.scheduleStart(action.atMs);
       continue;
+    }
+    if (
+      aiRaceOf(host.session.selection) &&
+      ((action.kind === "countdown-number" && action.value === 3) || action.kind === "countdown-go")
+    ) {
+      const trackId = (host.session.selection as { trackId?: unknown } | undefined)?.trackId;
+      startAIRecordingIfArmed(host, typeof trackId === "string" ? { trackId } : undefined);
     }
     if (action.kind === "countdown-number" && action.value === 2) {
       host.session.flyingPet?.launch();
@@ -195,6 +203,9 @@ export function handleTimeAttackFinishAction(
       // 未完成 (retire@zz) instead of 完成 when the mission failed, as the rider school stages do.
       if (cleared !== false || !showRetire(stage.action2D, nowMs)) stage.action2D.showFinish(nowMs);
       if (cleared !== undefined) stage.action2D.showMissionResult?.(cleared, nowMs);
+      if (aiRaceOf(host.session.selection)) {
+        scheduleAIRecordingFinishStop(2500);
+      }
       host.session.lifecycle.acceptLocalCompletion();
       return true;
     }

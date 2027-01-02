@@ -26,22 +26,44 @@ import { downloadReplayFile } from "./replay-file";
 import type { RankingRow } from "./timeattack-api";
 import { isXmasTrack, XMAS_BGM_THEME } from "../resources/xmas-theme";
 import { decodeBgmResource, raceBgmArchiveTracks, selectRaceBgmTheme, type BgmArchiveLibrary, type BgmResource, type BgmTrackMetadata } from "./race-bgm-resources";
+import {
+  AI_RECORD_CODECS,
+  AI_RECORD_FPS_OPTIONS,
+  AI_RECORD_RESOLUTIONS,
+  armAIRecording,
+  disarmAIRecording,
+  getAIRecorderPrefs,
+  getSupportedAIRecordCodecs,
+  saveAIRecorderPrefs,
+  type AIRecordCodecId,
+  type AIRecordFps,
+  type AIRecordResolutionId,
+} from "./ai-canvas-recorder";
 
 const BGM_OVERRIDE_KEY = "kartsim.bgmOverride";
 const BGM_PICKER_STYLE_ID = "ai-bgm-picker-style";
+const REC_TOOLTIP = "WebGL 캔버스 + 기본 게임 HUD/오디오를 지정 해상도로 녹화해 WebM으로 다운로드합니다 (플로팅 DOM AI 패널 제외).";
 const BGM_PICKER_CSS = `
-.ai-bgm-picker{position:absolute;left:9%;bottom:1.8%;z-index:2;display:inline-flex;align-items:center;gap:6px;max-width:min(540px,54%);padding:4px 8px;border:1px solid rgba(115,152,186,.62);border-radius:7px;background:rgba(12,24,42,.9);color:#e8f1f3;box-shadow:0 4px 14px rgba(0,0,0,.45);font:12px/1.2 "KartSim Main Menu","Pretendard","Malgun Gothic",sans-serif;user-select:none;pointer-events:auto}
-.ai-bgm-picker label{display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
-.ai-bgm-picker .ai-bgm-label{font-weight:700;color:#cfe4f7;letter-spacing:.3px}
-.ai-bgm-picker select{font:inherit;min-width:136px;max-width:240px;padding:3px 6px;border:1px solid #4e6f8c;border-radius:5px;background:#12243a;color:#eef6ff;cursor:pointer}
-.ai-bgm-picker select:hover{border-color:#7fd4f5}
-.ai-bgm-picker select:focus-visible{outline:2px solid #8ae7ff;outline-offset:1px}
+.ai-ready-bottom-dock{position:absolute;left:9%;bottom:1.8%;z-index:2;display:inline-flex;align-items:center;gap:8px;max-width:min(1040px,84%);flex-wrap:wrap;pointer-events:none}
+.ai-bgm-picker,.ai-rec-picker{display:inline-flex;align-items:center;gap:6px;padding:4px 8px;border:1px solid rgba(115,152,186,.62);border-radius:7px;background:rgba(12,24,42,.9);color:#e8f1f3;box-shadow:0 4px 14px rgba(0,0,0,.45);font:12px/1.2 "KartSim Main Menu","Pretendard","Malgun Gothic",sans-serif;user-select:none;pointer-events:auto}
+.ai-bgm-picker{max-width:min(540px,100%)}
+.ai-bgm-picker label,.ai-rec-picker label{display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
+.ai-bgm-picker .ai-bgm-label,.ai-rec-picker .ai-rec-label{font-weight:700;color:#cfe4f7;letter-spacing:.3px}
+.ai-bgm-picker select,.ai-rec-picker select{font:inherit;padding:3px 6px;border:1px solid #4e6f8c;border-radius:5px;background:#12243a;color:#eef6ff;cursor:pointer}
+.ai-bgm-picker select{min-width:136px;max-width:240px}
+.ai-rec-picker select{min-width:64px}
+.ai-bgm-picker select:hover,.ai-rec-picker select:hover{border-color:#7fd4f5}
+.ai-bgm-picker select:focus-visible,.ai-rec-picker select:focus-visible{outline:2px solid #8ae7ff;outline-offset:1px}
 .ai-bgm-picker .ai-bgm-preview{display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;padding:0;border:1px solid #4e6f8c;border-radius:5px;background:#12243a;color:#eef6ff;font:12px/1 sans-serif;cursor:pointer;flex:0 0 auto}
 .ai-bgm-picker .ai-bgm-preview:hover:not(:disabled){border-color:#7fd4f5;background:#1a3554}
 .ai-bgm-picker .ai-bgm-preview:focus-visible{outline:2px solid #8ae7ff;outline-offset:1px}
 .ai-bgm-picker .ai-bgm-preview[aria-pressed="true"]{border-color:#7fd4f5;background:#1b3b5c;color:#8ae7ff}
 .ai-bgm-picker .ai-bgm-preview:disabled{opacity:.42;cursor:not-allowed}
 .ai-bgm-picker .ai-bgm-url-note{font-size:11px;color:#ffd166;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:220px}
+.ai-rec-picker .ai-rec-start{display:inline-flex;align-items:center;gap:4px;height:24px;padding:0 10px;border:1px solid #f87171;border-radius:5px;background:linear-gradient(180deg,#dc2626 0%,#991b1b 100%);color:#fff5f5;font:700 12px/1 "KartSim Main Menu","Pretendard","Malgun Gothic",sans-serif;cursor:pointer;white-space:nowrap;flex:0 0 auto}
+.ai-rec-picker .ai-rec-start:hover:not(:disabled){border-color:#fca5a5;background:linear-gradient(180deg,#ef4444 0%,#b91c1c 100%)}
+.ai-rec-picker .ai-rec-start:focus-visible{outline:2px solid #fca5a5;outline-offset:1px}
+.ai-rec-picker .ai-rec-start:disabled{opacity:.45;cursor:not-allowed}
 `;
 
 interface Prepared { file: File; input: AIInputRecording; track: ReadyTrack; kart: AIKart; requestId: string; vizBundle?: AIBundleAssets }
@@ -52,7 +74,9 @@ interface State {
   busy: boolean; generation: number; message: string; owner: string; saving: Map<string, Promise<void>>;
   /** The 对战 result box over the window; closing the window closes it. */
   popup?: AbortController;
+  bottomDock?: HTMLElement;
   bgmPicker?: { dispose(restoreLobby?: boolean): void; refresh(trackId: string): Promise<void> };
+  recPicker?: { dispose(): void; setDisabled(disabled: boolean): void };
   rows: Map<RankingRow, AIRunRow>;
 }
 const states = new WeakMap<ReadyHomeController, State>();
@@ -128,10 +152,10 @@ async function publish(state: State, entry: PendingAIResult): Promise<void> {
 }
 async function execute(state: State, action: () => Promise<void>): Promise<void> {
   if (state.busy || state.choice || state.records) return;
-  state.busy = true; state.window?.updateAI({ busy: true });
+  state.busy = true; state.window?.updateAI({ busy: true }); state.recPicker?.setDisabled(true);
   try { await action(); }
   catch (error) { notice(state, error instanceof Error ? error.message : String(error)); }
-  finally { state.busy = false; state.window?.updateAI({ busy: false }); }
+  finally { state.busy = false; state.window?.updateAI({ busy: false }); state.recPicker?.setDisabled(false); }
 }
 function readSavedBgmOverride(): string {
   try { return localStorage.getItem(BGM_OVERRIDE_KEY)?.trim() ?? ""; }
@@ -425,9 +449,109 @@ function mountBgmPicker(controller: ReadyHomeController, hostElement: HTMLElemen
     },
   };
 }
+function mountRecorderPicker(
+  controller: ReadyHomeController,
+  hostElement: HTMLElement,
+  onStartRecord: () => void,
+  initialDisabled: boolean,
+): { dispose(): void; setDisabled(disabled: boolean): void } {
+  const doc = hostElement.ownerDocument;
+  const wrapper = doc.createElement("div");
+  wrapper.className = "ai-rec-picker";
+  wrapper.title = REC_TOOLTIP;
+  const label = doc.createElement("label");
+  const title = doc.createElement("span");
+  title.className = "ai-rec-label";
+  title.textContent = "녹화";
+  const prefs = getAIRecorderPrefs();
+  const resSelect = doc.createElement("select");
+  resSelect.setAttribute("aria-label", "녹화 해상도");
+  resSelect.title = REC_TOOLTIP;
+  for (const preset of AI_RECORD_RESOLUTIONS) {
+    const option = doc.createElement("option");
+    option.value = preset.id;
+    option.textContent = preset.label;
+    resSelect.append(option);
+  }
+  resSelect.value = prefs.resolutionId;
+  label.append(title, resSelect);
+  const fpsSelect = doc.createElement("select");
+  fpsSelect.setAttribute("aria-label", "녹화 프레임률");
+  fpsSelect.title = REC_TOOLTIP;
+  for (const fps of AI_RECORD_FPS_OPTIONS) {
+    const option = doc.createElement("option");
+    option.value = String(fps);
+    option.textContent = `${fps}fps`;
+    fpsSelect.append(option);
+  }
+  fpsSelect.value = String(prefs.fps);
+  const codecSelect = doc.createElement("select");
+  codecSelect.setAttribute("aria-label", "녹화 코덱");
+  codecSelect.title = REC_TOOLTIP;
+  const supportedIds = new Set(getSupportedAIRecordCodecs().map(codec => codec.id));
+  const codecOptions = AI_RECORD_CODECS.filter(codec => supportedIds.has(codec.id));
+  for (const codec of codecOptions) {
+    const option = doc.createElement("option");
+    option.value = codec.id;
+    option.textContent = codec.label;
+    codecSelect.append(option);
+  }
+  const initialCodecId: AIRecordCodecId =
+    prefs.codecId && supportedIds.has(prefs.codecId) ? prefs.codecId : "auto";
+  codecSelect.value = initialCodecId;
+  const startButton = doc.createElement("button");
+  startButton.type = "button";
+  startButton.className = "ai-rec-start";
+  startButton.textContent = "● 녹화 시작";
+  startButton.title = REC_TOOLTIP;
+  startButton.setAttribute("aria-label", "AI 주행 녹화 시작");
+  startButton.disabled = initialDisabled;
+  wrapper.append(label, fpsSelect, codecSelect, startButton);
+  const stop = (event: Event) => event.stopPropagation();
+  wrapper.addEventListener("pointerdown", stop);
+  wrapper.addEventListener("click", stop);
+  wrapper.addEventListener("keydown", stop);
+  const readCurrentPrefs = () => ({
+    resolutionId: resSelect.value as AIRecordResolutionId,
+    fps: Number(fpsSelect.value) as AIRecordFps,
+    codecId: (codecSelect.value || "auto") as AIRecordCodecId,
+  });
+  const persistPrefs = (): void => {
+    saveAIRecorderPrefs(readCurrentPrefs());
+  };
+  resSelect.addEventListener("change", () => {
+    persistPrefs();
+    controller.host.getInterfaceAudio()?.playClick();
+  });
+  fpsSelect.addEventListener("change", () => {
+    persistPrefs();
+    controller.host.getInterfaceAudio()?.playClick();
+  });
+  codecSelect.addEventListener("change", () => {
+    persistPrefs();
+    controller.host.getInterfaceAudio()?.playClick();
+  });
+  startButton.addEventListener("click", () => {
+    if (startButton.disabled) return;
+    persistPrefs();
+    controller.host.getInterfaceAudio()?.playClick();
+    onStartRecord();
+  });
+  hostElement.append(wrapper);
+  return {
+    setDisabled(disabled: boolean) {
+      startButton.disabled = disabled;
+    },
+    dispose() {
+      wrapper.remove();
+    },
+  };
+}
 function close(controller: ReadyHomeController, state: State, restoreBgm = true): void {
   state.popup?.abort(); state.popup = undefined;
   state.bgmPicker?.dispose(restoreBgm); state.bgmPicker = undefined;
+  state.recPicker?.dispose(); state.recPicker = undefined;
+  state.bottomDock?.remove(); state.bottomDock = undefined;
   state.choice?.dispose(); state.choice = undefined;
   state.records?.dispose(); state.records = undefined;
   state.preview?.dispose(); state.preview = undefined;
@@ -729,6 +853,41 @@ async function buildReadyAIRanking(controller: ReadyHomeController): Promise<voi
     state.settings = ruleSettings(); state.laps = await trackLaps(controller, state.track.id);
   }
   const s = state;
+  const launchRun = (window: RankingReadyWindow, record: boolean): void => {
+    void execute(s, async () => {
+      if (!record) disarmAIRecording();
+      if (!s.prepared) {
+        const file = await chooseFile(controller.host.root); if (!file || window.closed) return;
+        if (file.size > MAX_AI_BUNDLE_BYTES) throw new Error("AI 번들(.zip) 크기는 128 MB를 초과할 수 없습니다.");
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        if (isZipBytes(bytes, file.name)) {
+          const vizBundle = parseAiBundleZip(bytes);
+          const jsonName = /\.zip$/i.test(file.name) ? file.name.replace(/\.zip$/i, ".json") : `${file.name}.json`;
+          const uploadFile = new File([Uint8Array.from(vizBundle.keysBytes)], jsonName, { type: "application/json" });
+          s.prepared = { file: uploadFile, ...await identify(controller, vizBundle.keysBytes, config(s)), requestId: newRequestId(), vizBundle };
+        } else {
+          if (file.size > MAX_AI_FILE_BYTES) throw new Error("指法 JSON 不能超过 8 MB。");
+          s.prepared = { file, ...await identify(controller, bytes, config(s)), requestId: newRequestId() };
+        }
+      }
+      if (window.closed) return;
+      const prepared = s.prepared;
+      notice(s, record ? "指法 업로드 중 · 완료되면 녹화와 함께 주행을 시작합니다…" : "正在上传指法，上传完成后自动开始跑图…");
+      const row = await uploadAIInput(sessionFor(s), prepared.file, prepared.file.name, prepared.requestId, config(s)).catch(error => {
+        // A 指法 the AI 榜 already has is not sent again: the next 开始 asks for another file.
+        if (error instanceof AIRunError && error.code === AI_RUN_DUPLICATE && s.prepared === prepared) s.prepared = undefined;
+        throw error;
+      });
+      if (window.closed) return;
+      if (record) armAIRecording(getAIRecorderPrefs());
+      try {
+        await start(controller, s, prepared, row.id);
+      } catch (error) {
+        if (record) disarmAIRecording();
+        throw error;
+      }
+    });
+  };
   s.opening = (async () => {
     const window = await RankingReadyWindow.open({ library: library as unknown as BmlLibrary, root: controller.host.root,
       trackId: s.track.id, trackTitle: trackDisplayTitle(s.track.id), trackPath: s.track.path, settings: s.settings, hasGhost: () => false,
@@ -744,32 +903,7 @@ async function buildReadyAIRanking(controller: ReadyHomeController): Promise<voi
         const kart = await chooseKart(controller, s); if (!kart || window.closed) return;
         s.kart = kart; s.prepared = undefined; window.updateAI({ kartTitle: translateItemName(kart.title) }); await loadPreview(controller, s);
       }); },
-      onStart: () => { void execute(s, async () => {
-        if (!s.prepared) {
-          const file = await chooseFile(controller.host.root); if (!file || window.closed) return;
-          if (file.size > MAX_AI_BUNDLE_BYTES) throw new Error("AI 번들(.zip) 크기는 128 MB를 초과할 수 없습니다.");
-          const bytes = new Uint8Array(await file.arrayBuffer());
-          if (isZipBytes(bytes, file.name)) {
-            const vizBundle = parseAiBundleZip(bytes);
-            const jsonName = /\.zip$/i.test(file.name) ? file.name.replace(/\.zip$/i, ".json") : `${file.name}.json`;
-            const uploadFile = new File([Uint8Array.from(vizBundle.keysBytes)], jsonName, { type: "application/json" });
-            s.prepared = { file: uploadFile, ...await identify(controller, vizBundle.keysBytes, config(s)), requestId: newRequestId(), vizBundle };
-          } else {
-            if (file.size > MAX_AI_FILE_BYTES) throw new Error("指法 JSON 不能超过 8 MB。");
-            s.prepared = { file, ...await identify(controller, bytes, config(s)), requestId: newRequestId() };
-          }
-        }
-        if (window.closed) return;
-        const prepared = s.prepared;
-        notice(s, "正在上传指法，上传完成后自动开始跑图…");
-        const row = await uploadAIInput(sessionFor(s), prepared.file, prepared.file.name, prepared.requestId, config(s)).catch(error => {
-          // A 指法 the AI 榜 already has is not sent again: the next 开始 asks for another file.
-          if (error instanceof AIRunError && error.code === AI_RUN_DUPLICATE && s.prepared === prepared) s.prepared = undefined;
-          throw error;
-        });
-        if (window.closed) return;
-        await start(controller, s, prepared, row.id);
-      }); },
+      onStart: () => { launchRun(window, false); },
       onReplay: row => { const run = s.rows.get(row); if (run) void openRun(controller, s, run); },
       ai: { kartTitle: translateItemName(s.kart.title), laps: s.laps, busy: s.busy, pending: 0, message: s.message,
         onRecords: mine => { void execute(s, () => openRecords(controller, s, mine)); },
@@ -778,7 +912,14 @@ async function buildReadyAIRanking(controller: ReadyHomeController): Promise<voi
     });
     if (controller.disposed || !controller.activeHome || window.closed) { window.dispose(); return; }
     s.window = window; controller.aiRankingWindow = window;
-    if (window.element) s.bgmPicker = mountBgmPicker(controller, window.element, s.track.id);
+    if (window.element) {
+      const dock = window.element.ownerDocument.createElement("div");
+      dock.className = "ai-ready-bottom-dock";
+      window.element.append(dock);
+      s.bottomDock = dock;
+      s.bgmPicker = mountBgmPicker(controller, dock, s.track.id);
+      s.recPicker = mountRecorderPicker(controller, dock, () => launchRun(window, true), s.busy);
+    }
     void Promise.all([refreshPending(s), loadRanking(s), loadPreview(controller, s)]);
   })().finally(() => { s.opening = undefined; });
   return s.opening;
