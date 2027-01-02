@@ -171,63 +171,6 @@ export function handleApplicationShortcut(host: ApplicationControlHost,
 // multiply every fragment's cost, even though the game uses a fixed camera size.
 // Interface canvases keep their independent, native-resolution backing buffers.
 const MAX_APPLICATION_RENDER_PIXELS = 1920 * 1080;
-const MAX_RECORDING_RENDER_WIDTH = 3840;
-const MAX_RECORDING_RENDER_HEIGHT = 2160;
-const renderResolutionOverrides = new WeakMap<object, { width: number; height: number }>();
-const lastBackbufferConfigs = new WeakMap<object, {
-  host: ApplicationControlHost;
-  dimensions: { width: number; height: number };
-  scaleForViewport: (width: number, height: number, pixelRatio: number,
-    targetWidth: number, targetHeight: number) => number;
-  pixelRatio: number;
-}>();
-
-function resolutionOverrideKey(host: any): object {
-  return host.renderer && typeof host.renderer === "object" ? host.renderer : host;
-}
-
-function normalizeResolutionOverride(
-  override: { width: number; height: number } | null | undefined,
-): { width: number; height: number } | null {
-  if (!override) return null;
-  const width = Math.floor(override.width);
-  const height = Math.floor(override.height);
-  if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
-    return null;
-  }
-  return {
-    width: Math.min(width, MAX_RECORDING_RENDER_WIDTH),
-    height: Math.min(height, MAX_RECORDING_RENDER_HEIGHT),
-  };
-}
-
-/** Set or clear a per-renderer render backbuffer resolution override (e.g. for recording). */
-export function setApplicationRenderResolutionOverride(
-  host: any,
-  override: { width: number; height: number } | null,
-): void {
-  if (!host || typeof host !== "object") return;
-  const key = resolutionOverrideKey(host);
-  const normalized = normalizeResolutionOverride(override);
-  if (normalized) {
-    renderResolutionOverrides.set(key, normalized);
-  } else {
-    renderResolutionOverrides.delete(key);
-  }
-  if (typeof host.configureBackbuffer === "function") {
-    host.configureBackbuffer();
-    return;
-  }
-  const last = lastBackbufferConfigs.get(key);
-  if (last) {
-    configureApplicationBackbuffer(
-      last.host,
-      last.dimensions,
-      last.scaleForViewport,
-      last.pixelRatio,
-    );
-  }
-}
 
 /** Resize the renderer and reapply the active camera's projection. */
 export function configureApplicationBackbuffer(host: ApplicationControlHost,
@@ -235,29 +178,14 @@ export function configureApplicationBackbuffer(host: ApplicationControlHost,
   scaleForViewport: (width: number, height: number, pixelRatio: number,
     targetWidth: number, targetHeight: number) => number,
   pixelRatio: number): void {
-  const key = resolutionOverrideKey(host);
-  lastBackbufferConfigs.set(key, { host, dimensions, scaleForViewport, pixelRatio });
   const rect = host.root.getBoundingClientRect();
   host.activeBlackBar?.setViewportHeight(rect.height);
-  const override = renderResolutionOverrides.get(key);
-  if (override) {
-    const scale = scaleForViewport(
-      override.width,
-      override.height,
-      1,
-      dimensions.width,
-      dimensions.height,
-    );
-    host.renderer.setDrawingBufferSize(dimensions.width, dimensions.height, scale);
-    host.camera.aspect = dimensions.width / dimensions.height;
-  } else {
-    const nativeScale = scaleForViewport(rect.width, rect.height, pixelRatio,
-      dimensions.width, dimensions.height);
-    const scale = Math.min(nativeScale,
-      Math.sqrt(MAX_APPLICATION_RENDER_PIXELS / (dimensions.width * dimensions.height)));
-    host.renderer.setDrawingBufferSize(dimensions.width, dimensions.height, scale);
-    host.camera.aspect = dimensions.width / dimensions.height;
-  }
+  const nativeScale = scaleForViewport(rect.width, rect.height, pixelRatio,
+    dimensions.width, dimensions.height);
+  const scale = Math.min(nativeScale,
+    Math.sqrt(MAX_APPLICATION_RENDER_PIXELS / (dimensions.width * dimensions.height)));
+  host.renderer.setDrawingBufferSize(dimensions.width, dimensions.height, scale);
+  host.camera.aspect = dimensions.width / dimensions.height;
   if (host.session.cameraMode === "drive" && host.session.driveCameraState) {
     host.cameras.drive.apply(host.camera, host.session.driveCameraState);
   } else if (host.session.cameraMode === "surround" && host.session.surroundCameraState) {

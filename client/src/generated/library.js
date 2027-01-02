@@ -1195,13 +1195,12 @@ function BQ(n) {
 }
 
 function S9(n, e, t = "fx", i, r) {
-  const s = va(n),
-    m = getAudioMasterTap(n) ?? n.destination;
+  const s = va(n);
   if (t === "fx" && !i) {
     let a = s.fxBus;
     (a ||
       ((a = n.createGain()),
-      a.connect(m),
+      a.connect(n.destination),
       VR(a.gain, s.options.fxEnabled ? s.options.fxVolume : 0, n.currentTime),
       (s.fxBus = a)),
       r ? e.connect(r).connect(a) : e.connect(a));
@@ -1212,8 +1211,8 @@ function S9(n, e, t = "fx", i, r) {
   (s.sounds.add(o),
     Zp.set(g.gain, o),
     r
-      ? e.connect(r).connect(g).connect(m)
-      : e.connect(g).connect(m),
+      ? e.connect(r).connect(g).connect(n.destination)
+      : e.connect(g).connect(n.destination),
     Z6(o),
     e.addEventListener(
       "ended",
@@ -1224,23 +1223,11 @@ function S9(n, e, t = "fx", i, r) {
     ));
 }
 
-function getAudioMasterTap(n) {
-  if (!n) return null;
-  const e = va(n);
-  if (e.masterGain) return e.masterGain;
-  if (typeof n.createGain !== "function" || !n.destination) return null;
-  const t = n.createGain();
-  if (t.gain && typeof t.gain.value === "number") t.gain.value = 1;
-  t.connect(n.destination);
-  e.masterGain = t;
-  return t;
-}
-
 function va(n) {
   let e = HM.get(n);
   return (
     e ||
-      ((e = { options: GQ, sounds: new Set(), bgmTransition: !1, masterGain: null }),
+      ((e = { options: GQ, sounds: new Set(), bgmTransition: !1 }),
       HM.set(n, e)),
     e
   );
@@ -8019,4 +8006,4 @@ function u10(n, e, t) {
   return { mass: s, halfWidth: o, halfLength: a };
 }
 
-export { $f0, $w, Aa, BI, BJ, BQ, Bo, C20, C8, CI, Ca, Cw, DI, Dw, E20, EI, Er, Ew, F9, FI, FR, G20, GI, GJ, Gw, HI, Hf0, II, Io, Iw, Jl, Jp, KI, Kf0, Kl, LI, Lo, MI, Ma, N90, NR, Nf0, Nw, OQ, OR, Of0, Os, Ow, Ox, PR, Q00, Q6, Q9, Qc, Ql, RI, Ro, Rw, S20, S9, SI, Sw, T20, TI, TJ, Tr, Tw, U1, Uf0, Vf0, Vw, WQ, WR, Wf0, Ww, X2, X6, XR, Xf0, Yc, Yi, Z00, Zl, _I, _J, _w, a20, aI, bI, ba, c7, dI, e6, eI, el, f20, fn, g20, getAudioMasterTap, h2, h20, hI, he, i3, i7, jM, jR, jf0, k20, ko, mI, n20, n7, o20, oI, oS, p20, p5, pQ, qI, qM, qf0, qn, r20, r7, rg, s20, sg, sh, t20, t6, t7, tI, te, u10, u20, u5, un, v90, vI, vJ, w90, wI, wa, x20, x4, xI, xa, xs, y20, yI, ya, z20, zQ, zf0, zw, zx };
+export { $f0, $w, Aa, BI, BJ, BQ, Bo, C20, C8, CI, Ca, Cw, DI, Dw, E20, EI, Er, Ew, F9, FI, FR, G20, GI, GJ, Gw, HI, Hf0, II, Io, Iw, Jl, Jp, KI, Kf0, Kl, LI, Lo, MI, Ma, N90, NR, Nf0, Nw, OQ, OR, Of0, Os, Ow, Ox, PR, Q00, Q6, Q9, Qc, Ql, RI, Ro, Rw, S20, S9, SI, Sw, T20, TI, TJ, Tr, Tw, U1, Uf0, Vf0, Vw, WQ, WR, Wf0, Ww, X2, X6, XR, Xf0, Yc, Yi, Z00, Zl, _I, _J, _w, a20, aI, bI, ba, c7, dI, e6, eI, el, f20, fn, g20, h2, h20, hI, he, i3, i7, jM, jR, jf0, k20, ko, mI, n20, n7, o20, oI, oS, p20, p5, pQ, qI, qM, qf0, qn, r20, r7, rg, s20, sg, sh, t20, t6, t7, tI, te, u10, u20, u5, un, v90, vI, vJ, w90, wI, wa, x20, x4, xI, xa, xs, y20, yI, ya, z20, zQ, zf0, zw, zx };

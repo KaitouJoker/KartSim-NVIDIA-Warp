@@ -169,7 +169,6 @@ const HUD_CSS = `
   transform-origin: bottom left;
 }
 .ai-key-hud.is-positioned { bottom: auto; transform-origin: top left; }
-.ai-key-hud.ai-hud-in-stage, .ai-mechanic-hud.ai-hud-in-stage { position: absolute; }
 .ai-key-hud.is-pinned, .ai-mechanic-hud.is-pinned {
   pointer-events: none; cursor: default;
 }
@@ -679,12 +678,9 @@ class AITelemetryHud {
     this.keyTrack = buildKeyTrack(ai.input.ticks, ai.input.tickMs);
     this.prefs = loadHudPrefs();
 
-    const inStage = container !== document.body;
-
     // 1. 좌측 하단 키 뷰어 HUD
     this.keyRoot = document.createElement("div");
     this.keyRoot.className = "ai-key-hud";
-    if (inStage) this.keyRoot.classList.add("ai-hud-in-stage");
     this.keyRoot.setAttribute("aria-label", "AI 키 입력");
 
     const keyHead = document.createElement("div");
@@ -760,7 +756,6 @@ class AITelemetryHud {
     // 2. 우측 하단 메커니즘 HUD
     this.mechRoot = document.createElement("div");
     this.mechRoot.className = "ai-mechanic-hud";
-    if (inStage) this.mechRoot.classList.add("ai-hud-in-stage");
     this.mechRoot.setAttribute("aria-label", "주행 메커니즘");
 
     const mechHead = document.createElement("div");
@@ -973,15 +968,14 @@ class AITelemetryHud {
       if ((event.target as HTMLElement | null)?.closest("button")) return;
       event.preventDefault();
       const rect = el.getBoundingClientRect();
-      const cRect = this.getContainerRect(el);
       dragging = true;
       pointerId = event.pointerId;
       startX = event.clientX;
       startY = event.clientY;
-      originLeft = rect.left - cRect.left;
-      originTop = rect.top - cRect.top;
+      originLeft = rect.left;
+      originTop = rect.top;
 
-      const currentPos = this.clampPos(el, originLeft, originTop, cRect);
+      const currentPos = this.clampPos(el, originLeft, originTop);
       this.prefs[which].pos = currentPos;
       this.applyPos(el, currentPos);
       el.classList.add("is-dragging");
@@ -1021,26 +1015,12 @@ class AITelemetryHud {
     });
   }
 
-  private getContainerRect(el: HTMLElement): { left: number; top: number; width: number; height: number } {
-    const parent = el.parentElement;
-    if (parent && parent !== document.body) {
-      const rect = parent.getBoundingClientRect();
-      if (rect.width > 0 && rect.height > 0) return rect;
-    }
-    return { left: 0, top: 0, width: window.innerWidth, height: window.innerHeight };
-  }
-
-  private clampPos(
-    el: HTMLElement,
-    left: number,
-    top: number,
-    cRect = this.getContainerRect(el),
-  ): HudPos {
+  private clampPos(el: HTMLElement, left: number, top: number): HudPos {
     const rect = el.getBoundingClientRect();
-    const visibleW = Math.min(rect.width, Math.max(80, cRect.width - 40));
-    const visibleH = Math.min(rect.height, Math.max(40, cRect.height - 40));
-    const maxLeft = Math.max(0, cRect.width - visibleW);
-    const maxTop = Math.max(0, cRect.height - visibleH);
+    const visibleW = Math.min(rect.width, Math.max(80, window.innerWidth - 40));
+    const visibleH = Math.min(rect.height, Math.max(40, window.innerHeight - 40));
+    const maxLeft = Math.max(0, window.innerWidth - visibleW);
+    const maxTop = Math.max(0, window.innerHeight - visibleH);
     return {
       left: Math.round(Math.max(0, Math.min(maxLeft, left))),
       top: Math.round(Math.max(0, Math.min(maxTop, top))),
@@ -1104,8 +1084,7 @@ class AITelemetryHud {
     // 고정 시 현재 위치가 아직 저장되지 않았다면 현재 화면 좌표를 기록
     if (pref.pinned && !pref.pos && !el.hidden) {
       const rect = el.getBoundingClientRect();
-      const cRect = this.getContainerRect(el);
-      pref.pos = this.clampPos(el, rect.left - cRect.left, rect.top - cRect.top, cRect);
+      pref.pos = this.clampPos(el, rect.left, rect.top);
     }
     saveHudPrefs(this.prefs);
     this.applyPanelState(which);

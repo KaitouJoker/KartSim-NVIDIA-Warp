@@ -1,7 +1,6 @@
 import { storyRaceOf, storyRaceOutcome } from "../story/story-race";
 import { rankedRaceOf } from "../timeattack/ranked-race";
 import { aiRaceOf, captureAIResult, type AIRaceResultHost } from "../timeattack/ai-race";
-import { cancelAIRecording, isAIRecording, isAIRecordingArmed } from "../timeattack/ai-canvas-recorder";
 import type { ReadySelection } from "../timeattack/ready-flow";
 
 interface Disposable {
@@ -123,9 +122,6 @@ export async function returnToReady(
       const app = application as RaceApplication & AIRaceResultHost & { records?: { currentEquipment(): Record<string, unknown> } };
       captureAIResult({ session: app.session, ghostRecorder: app.ghostRecorder,
         currentGhostEquipment: () => app.records?.currentEquipment() ?? {} }, true);
-    }
-    if (isAIRecording() || isAIRecordingArmed()) {
-      void cancelAIRecording(application);
     }
     // A 排位计时赛 run likewise returns to the ranking window (TIMEATTACK.md).
     const ranked = story ? undefined : rankedRaceOf(session?.selection);
