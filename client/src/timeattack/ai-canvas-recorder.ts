@@ -1,6 +1,34 @@
-/** Browser-native WebGL canvas + Web Audio recorder for AI time-attack races. */
+/** Browser-native WebGL canvas / tab + Web Audio recorder for AI time-attack races. */
 import { setApplicationRenderResolutionOverride } from "../app/application-controls";
+import { setPostRenderFrameHook } from "../app/frame-loop";
+import { loadRenderFpsCap } from "../app/render-fps-cap";
 import { getAudioMasterTap } from "../generated/library.js";
+
+export type AIRecordCaptureMode = "canvas" | "tab";
+
+export interface AIRecordCaptureModePreset {
+  readonly id: AIRecordCaptureMode;
+  readonly label: string;
+}
+
+export const AI_RECORD_CAPTURE_MODES: readonly AIRecordCaptureModePreset[] = [
+  { id: "canvas", label: "캔버스 (고해상도·HUD 제외)" },
+  { id: "tab", label: "탭 전체 (HUD 포함)" },
+] as const;
+
+export type AIRecordContainerId = "auto" | "mp4" | "webm" | "mkv";
+
+export interface AIRecordContainerPreset {
+  readonly id: AIRecordContainerId;
+  readonly label: string;
+}
+
+export const AI_RECORD_CONTAINERS: readonly AIRecordContainerPreset[] = [
+  { id: "auto", label: "자동" },
+  { id: "mp4", label: "MP4 (.mp4)" },
+  { id: "webm", label: "WebM (.webm)" },
+  { id: "mkv", label: "MKV (.mkv)" },
+] as const;
 
 export type AIRecordResolutionId = "native" | "1080p" | "1440p" | "4k";
 
@@ -22,7 +50,7 @@ export const AI_RECORD_RESOLUTIONS: readonly AIRecordResolutionPreset[] = [
 export const AI_RECORD_FPS_OPTIONS = [60, 30] as const;
 export type AIRecordFps = (typeof AI_RECORD_FPS_OPTIONS)[number];
 
-export type AIRecordCodecId = "auto" | "av1" | "vp9" | "h264" | "vp8";
+export type AIRecordCodecId = "auto" | "h264" | "vp9" | "av1" | "vp8";
 
 export interface AIRecordCodecPreset {
   readonly id: AIRecordCodecId;
@@ -35,11 +63,48 @@ export const AI_RECORD_CODECS: readonly AIRecordCodecPreset[] = [
     id: "auto",
     label: "자동",
     mimeCandidates: [
+      "video/mp4;codecs=avc1.640033,mp4a.40.2",
+      "video/mp4;codecs=avc1.4D4033,mp4a.40.2",
+      "video/mp4;codecs=avc1.42E01E,mp4a.40.2",
+      "video/mp4;codecs=avc1.640033",
+      "video/mp4;codecs=avc1.4D4033",
+      "video/mp4;codecs=avc1.42E01E",
+      "video/webm;codecs=h264,opus",
+      "video/webm;codecs=h264",
       "video/webm;codecs=vp9,opus",
-      "video/webm;codecs=av01.0.08M.08,opus",
-      "video/webm;codecs=vp8,opus",
       "video/webm;codecs=vp9",
+      "video/webm;codecs=vp8,opus",
+      "video/webm;codecs=vp8",
+      "video/webm;codecs=av01.0.08M.08,opus",
+      "video/webm;codecs=av01.0.08M.08",
+      "video/mp4;codecs=av01.0.08M.08,mp4a.40.2",
+      "video/mp4;codecs=av01.0.08M.08",
       "video/webm",
+    ],
+  },
+  {
+    id: "h264",
+    label: "H.264",
+    mimeCandidates: [
+      "video/mp4;codecs=avc1.640033,mp4a.40.2",
+      "video/mp4;codecs=avc1.4D4033,mp4a.40.2",
+      "video/mp4;codecs=avc1.42E01E,mp4a.40.2",
+      "video/mp4;codecs=avc1.640033",
+      "video/mp4;codecs=avc1.4D4033",
+      "video/mp4;codecs=avc1.42E01E",
+      "video/mp4",
+      "video/webm;codecs=h264,opus",
+      "video/webm;codecs=h264",
+    ],
+  },
+  {
+    id: "vp9",
+    label: "VP9",
+    mimeCandidates: [
+      "video/webm;codecs=vp9,opus",
+      "video/webm;codecs=vp9",
+      "video/mp4;codecs=vp09.00.51.08,mp4a.40.2",
+      "video/mp4;codecs=vp09.00.51.08",
     ],
   },
   {
@@ -47,24 +112,11 @@ export const AI_RECORD_CODECS: readonly AIRecordCodecPreset[] = [
     label: "AV1",
     mimeCandidates: [
       "video/webm;codecs=av01.0.08M.08,opus",
+      "video/webm;codecs=av01.0.08M.08",
       "video/webm;codecs=av01,opus",
       "video/webm;codecs=av01",
       "video/mp4;codecs=av01.0.08M.08,mp4a.40.2",
-    ],
-  },
-  {
-    id: "vp9",
-    label: "VP9",
-    mimeCandidates: ["video/webm;codecs=vp9,opus", "video/webm;codecs=vp9"],
-  },
-  {
-    id: "h264",
-    label: "H.264",
-    mimeCandidates: [
-      "video/webm;codecs=h264,opus",
-      "video/webm;codecs=h264",
-      "video/mp4;codecs=avc1.42E01E,mp4a.40.2",
-      "video/mp4",
+      "video/mp4;codecs=av01.0.08M.08",
     ],
   },
   {
@@ -78,6 +130,22 @@ export interface AIRecorderPrefs {
   resolutionId: AIRecordResolutionId;
   fps: AIRecordFps;
   codecId?: AIRecordCodecId;
+  captureMode?: AIRecordCaptureMode;
+  container?: AIRecordContainerId;
+}
+
+export interface AIRecordFormatRequest {
+  codecId?: AIRecordCodecId;
+  container?: AIRecordContainerId;
+  width?: number;
+  height?: number;
+  fps?: number;
+}
+
+export interface AIRecordFormatResult {
+  mimeType: string;
+  extension: "mp4" | "webm" | "mkv";
+  fallbackNote?: string;
 }
 
 export interface AIRecordStartMeta {
@@ -105,28 +173,39 @@ const DEFAULT_PREFS: Required<AIRecorderPrefs> = {
   resolutionId: "1080p",
   fps: 60,
   codecId: "auto",
+  captureMode: "canvas",
+  container: "auto",
 };
 const RECORDER_TIMESLICE_MS = 1_000;
 const STATUS_TICK_MS = 500;
 const REVOKE_URL_DELAY_MS = 30_000;
 const STOP_TIMEOUT_MS = 5_000;
+const MKV_FALLBACK_NOTE = "WebM/EBML 호환 .mkv 저장";
+
+type CanvasCaptureTrackWithRequestFrame = MediaStreamTrack & {
+  requestFrame?: () => void;
+};
 
 interface ActiveRecording {
   host: AIRecorderHost;
   recorder: MediaRecorder;
-  canvasStream: MediaStream;
+  sourceStream: MediaStream;
   combinedStream: MediaStream;
   audioMaster: GainNode | null;
   audioDest: MediaStreamAudioDestinationNode | null;
   chunks: Blob[];
   mimeType: string;
+  extension: "mp4" | "webm" | "mkv";
   codecTag: string;
+  captureMode: AIRecordCaptureMode;
   preset: AIRecordResolutionPreset;
   fps: AIRecordFps;
   trackId: string;
   label: string | undefined;
   startedAtMs: number;
   appliedResolutionOverride: boolean;
+  registeredFrameHook: boolean;
+  trackEndedCleanup: (() => void) | null;
   suppressDownload: boolean;
   stopPromise: Promise<Blob | null> | null;
   pillEl: HTMLDivElement | null;
@@ -137,7 +216,8 @@ interface ActiveRecording {
 }
 
 let armed = false;
-let armedPrefs: AIRecorderPrefs | null = null;
+let armedPrefs: Required<AIRecorderPrefs> | null = null;
+let armedStream: MediaStream | null = null;
 let active: ActiveRecording | null = null;
 
 function isResolutionId(value: unknown): value is AIRecordResolutionId {
@@ -152,17 +232,184 @@ function isCodecId(value: unknown): value is AIRecordCodecId {
   return AI_RECORD_CODECS.some((codec) => codec.id === value);
 }
 
+function isCaptureMode(value: unknown): value is AIRecordCaptureMode {
+  return AI_RECORD_CAPTURE_MODES.some((mode) => mode.id === value);
+}
+
+function isContainerId(value: unknown): value is AIRecordContainerId {
+  return AI_RECORD_CONTAINERS.some((container) => container.id === value);
+}
+
 function normalizePrefs(input?: Partial<AIRecorderPrefs> | null): Required<AIRecorderPrefs> {
   const resolutionId = isResolutionId(input?.resolutionId)
     ? input.resolutionId
     : DEFAULT_PREFS.resolutionId;
   const fps = isRecordFps(input?.fps) ? input.fps : DEFAULT_PREFS.fps;
   const codecId = isCodecId(input?.codecId) ? input.codecId : DEFAULT_PREFS.codecId;
-  return { resolutionId, fps, codecId };
+  const captureMode = isCaptureMode(input?.captureMode)
+    ? input.captureMode
+    : DEFAULT_PREFS.captureMode;
+  const container = isContainerId(input?.container)
+    ? input.container
+    : DEFAULT_PREFS.container;
+  return { resolutionId, fps, codecId, captureMode, container };
 }
 
 function codecPresetForId(id: AIRecordCodecId): AIRecordCodecPreset {
   return AI_RECORD_CODECS.find((codec) => codec.id === id) ?? AI_RECORD_CODECS[0]!;
+}
+
+/** Pick an AV1 level string large enough for the target resolution. */
+function av1CodecForSize(width: number, height: number, _fps: number): string {
+  const maxDim = Math.max(Number(width) || 0, Number(height) || 0);
+  if (maxDim >= 3840 || maxDim > 2560) return "av01.0.13M.08"; // Level 5.1
+  if (maxDim >= 2560) return "av01.0.12M.08"; // Level 5.0
+  return "av01.0.08M.08"; // Level 4.0
+}
+
+function candidatesForCodecInContainer(
+  codecId: AIRecordCodecId,
+  container: "mp4" | "webm" | "mkv",
+  av1Codec: string,
+): string[] {
+  if (container === "mp4") {
+    switch (codecId) {
+      case "h264":
+        return [
+          "video/mp4;codecs=avc1.640033,mp4a.40.2",
+          "video/mp4;codecs=avc1.4D4033,mp4a.40.2",
+          "video/mp4;codecs=avc1.42E01E,mp4a.40.2",
+          "video/mp4;codecs=avc1.640033",
+          "video/mp4;codecs=avc1.4D4033",
+          "video/mp4;codecs=avc1.42E01E",
+          "video/mp4",
+        ];
+      case "vp9":
+        return [
+          "video/mp4;codecs=vp09.00.51.08,mp4a.40.2",
+          "video/mp4;codecs=vp09.00.51.08",
+          "video/mp4;codecs=vp9,mp4a.40.2",
+          "video/mp4;codecs=vp9",
+        ];
+      case "av1":
+        return [
+          `video/mp4;codecs=${av1Codec},mp4a.40.2`,
+          `video/mp4;codecs=${av1Codec}`,
+          "video/mp4;codecs=av01,mp4a.40.2",
+          "video/mp4;codecs=av01",
+        ];
+      case "vp8":
+        return [];
+      case "auto":
+        return [
+          ...candidatesForCodecInContainer("h264", "mp4", av1Codec).slice(0, -1),
+          ...candidatesForCodecInContainer("vp9", "mp4", av1Codec),
+          ...candidatesForCodecInContainer("av1", "mp4", av1Codec),
+          "video/mp4",
+        ];
+    }
+  }
+
+  if (container === "webm") {
+    switch (codecId) {
+      case "h264":
+        return ["video/webm;codecs=h264,opus", "video/webm;codecs=h264"];
+      case "vp9":
+        return ["video/webm;codecs=vp9,opus", "video/webm;codecs=vp9"];
+      case "vp8":
+        return ["video/webm;codecs=vp8,opus", "video/webm;codecs=vp8"];
+      case "av1":
+        return [
+          `video/webm;codecs=${av1Codec},opus`,
+          `video/webm;codecs=${av1Codec}`,
+          "video/webm;codecs=av01,opus",
+          "video/webm;codecs=av01",
+        ];
+      case "auto":
+        return [
+          ...candidatesForCodecInContainer("h264", "webm", av1Codec),
+          ...candidatesForCodecInContainer("vp9", "webm", av1Codec),
+          ...candidatesForCodecInContainer("vp8", "webm", av1Codec),
+          ...candidatesForCodecInContainer("av1", "webm", av1Codec),
+          "video/webm",
+        ];
+    }
+  }
+
+  // container === "mkv"
+  switch (codecId) {
+    case "h264":
+      return [
+        "video/x-matroska;codecs=avc1.640033,opus",
+        "video/x-matroska;codecs=avc1.4D4033,opus",
+        "video/x-matroska;codecs=avc1.42E01E,opus",
+        "video/x-matroska;codecs=h264,opus",
+        "video/x-matroska;codecs=avc1,opus",
+        "video/x-matroska;codecs=h264",
+        "video/x-matroska",
+      ];
+    case "vp9":
+      return ["video/x-matroska;codecs=vp9,opus", "video/x-matroska;codecs=vp9"];
+    case "vp8":
+      return ["video/x-matroska;codecs=vp8,opus", "video/x-matroska;codecs=vp8"];
+    case "av1":
+      return [
+        `video/x-matroska;codecs=${av1Codec},opus`,
+        `video/x-matroska;codecs=${av1Codec}`,
+        "video/x-matroska;codecs=av01,opus",
+        "video/x-matroska;codecs=av01",
+      ];
+    case "auto":
+      return [
+        ...candidatesForCodecInContainer("h264", "mkv", av1Codec).slice(0, -1),
+        ...candidatesForCodecInContainer("vp9", "mkv", av1Codec),
+        ...candidatesForCodecInContainer("vp8", "mkv", av1Codec),
+        ...candidatesForCodecInContainer("av1", "mkv", av1Codec),
+        "video/x-matroska",
+      ];
+  }
+}
+
+function autoContainerCandidatesForCodec(codecId: AIRecordCodecId, av1Codec: string): string[] {
+  switch (codecId) {
+    case "h264":
+      return [
+        ...candidatesForCodecInContainer("h264", "mp4", av1Codec),
+        ...candidatesForCodecInContainer("h264", "webm", av1Codec),
+      ];
+    case "vp9":
+      return [
+        ...candidatesForCodecInContainer("vp9", "webm", av1Codec),
+        ...candidatesForCodecInContainer("vp9", "mp4", av1Codec),
+      ];
+    case "vp8":
+      return candidatesForCodecInContainer("vp8", "webm", av1Codec);
+    case "av1":
+      return [
+        ...candidatesForCodecInContainer("av1", "webm", av1Codec),
+        ...candidatesForCodecInContainer("av1", "mp4", av1Codec),
+      ];
+    case "auto":
+      // HW-friendly priority: H.264/MP4 -> H.264/WebM -> VP9/WebM -> VP8/WebM -> AV1 -> video/webm
+      return [
+        ...candidatesForCodecInContainer("h264", "mp4", av1Codec).slice(0, -1),
+        ...candidatesForCodecInContainer("h264", "webm", av1Codec),
+        ...candidatesForCodecInContainer("vp9", "webm", av1Codec),
+        ...candidatesForCodecInContainer("vp8", "webm", av1Codec),
+        `video/webm;codecs=${av1Codec},opus`,
+        `video/webm;codecs=${av1Codec}`,
+        `video/mp4;codecs=${av1Codec},mp4a.40.2`,
+        `video/mp4;codecs=${av1Codec}`,
+        "video/webm",
+      ];
+  }
+}
+
+function firstSupportedMime(candidates: readonly string[]): string {
+  for (const mime of candidates) {
+    if (isMimeSupported(mime)) return mime;
+  }
+  return "";
 }
 
 function isMimeSupported(mime: string): boolean {
@@ -183,7 +430,7 @@ function extensionForMime(mimeType: string): "mp4" | "webm" {
 function codecTagForMime(mimeType: string, fallbackCodecId: AIRecordCodecId): string {
   const lower = mimeType.toLowerCase();
   if (lower.includes("av01")) return "AV1";
-  if (lower.includes("vp9")) return "VP9";
+  if (lower.includes("vp9") || lower.includes("vp09")) return "VP9";
   if (lower.includes("h264") || lower.includes("avc1")) return "H.264";
   if (lower.includes("vp8")) return "VP8";
   if (fallbackCodecId !== "auto") return codecPresetForId(fallbackCodecId).label;
@@ -280,6 +527,25 @@ function restoreResolutionOverride(host: AIRecorderHost, applied: boolean): void
   } catch {
     // Ignore restoration errors during teardown/unload.
   }
+}
+
+function clearPostRenderFrameHook(registered: boolean): void {
+  if (!registered) return;
+  try {
+    setPostRenderFrameHook(null);
+  } catch {
+    // Ignore teardown errors.
+  }
+}
+
+function detachTrackEndedListeners(state: ActiveRecording): void {
+  if (!state.trackEndedCleanup) return;
+  try {
+    state.trackEndedCleanup();
+  } catch {
+    // Ignore listener cleanup errors.
+  }
+  state.trackEndedCleanup = null;
 }
 
 function clearTimers(state: ActiveRecording): void {
@@ -452,7 +718,7 @@ function createMediaRecorder(
   return new MediaRecorder(stream, { videoBitsPerSecond: bitrate });
 }
 
-export function getAIRecorderPrefs(): AIRecorderPrefs {
+export function getAIRecorderPrefs(): Required<AIRecorderPrefs> {
   try {
     if (typeof localStorage === "undefined") return { ...DEFAULT_PREFS };
     const raw = localStorage.getItem(PREFS_STORAGE_KEY);
@@ -464,7 +730,7 @@ export function getAIRecorderPrefs(): AIRecorderPrefs {
   }
 }
 
-export function saveAIRecorderPrefs(prefs: Partial<AIRecorderPrefs>): AIRecorderPrefs {
+export function saveAIRecorderPrefs(prefs: Partial<AIRecorderPrefs>): Required<AIRecorderPrefs> {
   const next = normalizePrefs({ ...getAIRecorderPrefs(), ...prefs });
   try {
     if (typeof localStorage !== "undefined") {
@@ -476,41 +742,161 @@ export function saveAIRecorderPrefs(prefs: Partial<AIRecorderPrefs>): AIRecorder
   return next;
 }
 
-export function getSupportedAIRecordCodecs(): readonly AIRecordCodecPreset[] {
-  return AI_RECORD_CODECS.filter(
-    (codec) =>
-      codec.id === "auto" || codec.mimeCandidates.some((mime) => isMimeSupported(mime)),
-  );
+export function getSupportedAIRecordCodecs(
+  container: AIRecordContainerId = "auto",
+): readonly AIRecordCodecPreset[] {
+  const normalizedContainer = isContainerId(container) ? container : "auto";
+  const defaultAv1 = "av01.0.08M.08";
+  return AI_RECORD_CODECS.filter((codec) => {
+    if (codec.id === "auto") return true;
+    const candidates =
+      normalizedContainer === "auto"
+        ? autoContainerCandidatesForCodec(codec.id, defaultAv1)
+        : normalizedContainer === "mkv"
+          ? [
+              ...candidatesForCodecInContainer(codec.id, "mkv", defaultAv1),
+              ...candidatesForCodecInContainer(codec.id, "webm", defaultAv1),
+            ]
+          : candidatesForCodecInContainer(codec.id, normalizedContainer, defaultAv1);
+    return candidates.some((mime) => isMimeSupported(mime));
+  });
+}
+
+/** Pick the best supported MIME type, output extension, and optional fallback note. */
+export function pickSupportedFormat(request: AIRecordFormatRequest = {}): AIRecordFormatResult {
+  const codecId: AIRecordCodecId = isCodecId(request.codecId) ? request.codecId : "auto";
+  const container: AIRecordContainerId = isContainerId(request.container) ? request.container : "auto";
+  const av1Codec = av1CodecForSize(request.width ?? 0, request.height ?? 0, request.fps ?? 60);
+
+  if (typeof MediaRecorder === "undefined" || typeof MediaRecorder.isTypeSupported !== "function") {
+    if (container === "mkv") {
+      return { mimeType: "", extension: "mkv", fallbackNote: MKV_FALLBACK_NOTE };
+    }
+    if (container === "mp4") {
+      return { mimeType: "", extension: "mp4" };
+    }
+    return { mimeType: "", extension: "webm" };
+  }
+
+  if (container === "mp4") {
+    const primary = firstSupportedMime(candidatesForCodecInContainer(codecId, "mp4", av1Codec));
+    if (primary) return { mimeType: primary, extension: "mp4" };
+    if (codecId !== "auto") {
+      const anyMp4 = firstSupportedMime(candidatesForCodecInContainer("auto", "mp4", av1Codec));
+      if (anyMp4) return { mimeType: anyMp4, extension: "mp4" };
+    }
+    const fallbackMime = firstSupportedMime(autoContainerCandidatesForCodec("auto", av1Codec));
+    return {
+      mimeType: fallbackMime,
+      extension: extensionForMime(fallbackMime),
+      fallbackNote: "MP4 미지원 — WebM 저장",
+    };
+  }
+
+  if (container === "webm") {
+    const primary = firstSupportedMime(candidatesForCodecInContainer(codecId, "webm", av1Codec));
+    if (primary) return { mimeType: primary, extension: "webm" };
+    if (codecId !== "auto") {
+      const anyWebm = firstSupportedMime(candidatesForCodecInContainer("auto", "webm", av1Codec));
+      if (anyWebm) return { mimeType: anyWebm, extension: "webm" };
+    }
+    const fallbackMime = firstSupportedMime(autoContainerCandidatesForCodec("auto", av1Codec));
+    return {
+      mimeType: fallbackMime,
+      extension: extensionForMime(fallbackMime),
+      ...(fallbackMime.toLowerCase().startsWith("video/mp4")
+        ? { fallbackNote: "WebM 미지원 — MP4 저장" }
+        : {}),
+    };
+  }
+
+  if (container === "mkv") {
+    const nativeMkv = firstSupportedMime(candidatesForCodecInContainer(codecId, "mkv", av1Codec));
+    if (nativeMkv) return { mimeType: nativeMkv, extension: "mkv" };
+    if (codecId !== "auto") {
+      const anyMkv = firstSupportedMime(candidatesForCodecInContainer("auto", "mkv", av1Codec));
+      if (anyMkv) return { mimeType: anyMkv, extension: "mkv" };
+    }
+    const ebmlWebm =
+      firstSupportedMime(candidatesForCodecInContainer(codecId, "webm", av1Codec)) ||
+      firstSupportedMime(candidatesForCodecInContainer("auto", "webm", av1Codec));
+    return {
+      mimeType: ebmlWebm,
+      extension: "mkv",
+      fallbackNote: MKV_FALLBACK_NOTE,
+    };
+  }
+
+  // container === "auto"
+  const primary = firstSupportedMime(autoContainerCandidatesForCodec(codecId, av1Codec));
+  if (primary) return { mimeType: primary, extension: extensionForMime(primary) };
+  if (codecId !== "auto") {
+    const fallbackMime = firstSupportedMime(autoContainerCandidatesForCodec("auto", av1Codec));
+    if (fallbackMime) return { mimeType: fallbackMime, extension: extensionForMime(fallbackMime) };
+  }
+  return { mimeType: "", extension: "webm" };
 }
 
 export function pickSupportedMimeType(codecId: AIRecordCodecId = "auto"): string {
-  if (typeof MediaRecorder === "undefined" || typeof MediaRecorder.isTypeSupported !== "function") {
-    return "";
+  return pickSupportedFormat({ codecId, container: "auto" }).mimeType;
+}
+
+/**
+ * Acquire a current-tab display stream for `"tab"` capture mode.
+ * MUST be invoked directly inside the user's `녹화 시작` click gesture.
+ */
+export async function acquireAIRecordingTabStream(
+  prefs?: Partial<AIRecorderPrefs>,
+): Promise<MediaStream> {
+  if (
+    typeof navigator === "undefined" ||
+    !navigator.mediaDevices ||
+    typeof navigator.mediaDevices.getDisplayMedia !== "function"
+  ) {
+    throw new Error("이 브라우저에서는 탭 전체 캡처(getDisplayMedia)를 지원하지 않습니다.");
   }
-  const primary = codecPresetForId(isCodecId(codecId) ? codecId : "auto");
-  for (const mime of primary.mimeCandidates) {
-    if (isMimeSupported(mime)) return mime;
+  const normalized = normalizePrefs(prefs ?? getAIRecorderPrefs());
+  const constraints = {
+    video: {
+      frameRate: { ideal: normalized.fps, max: normalized.fps },
+    },
+    audio: false,
+    preferCurrentTab: true,
+    selfBrowserSurface: "include",
+  };
+  const stream = await navigator.mediaDevices.getDisplayMedia(
+    constraints as DisplayMediaStreamOptions,
+  );
+  if (stream.getVideoTracks().length === 0) {
+    stopStreamTracks(stream);
+    throw new Error("공유할 탭 비디오 트랙을 가져오지 못했습니다.");
   }
-  if (primary.id !== "auto") {
-    for (const mime of AI_RECORD_CODECS[0]!.mimeCandidates) {
-      if (isMimeSupported(mime)) return mime;
-    }
-  }
-  return "";
+  return stream;
 }
 
 /** Arm recording for the next AI race without capturing lobby/loading frames. */
-export function armAIRecording(prefs?: Partial<AIRecorderPrefs>): AIRecorderPrefs {
+export function armAIRecording(
+  prefs?: Partial<AIRecorderPrefs>,
+  preAcquiredStream?: MediaStream | null,
+): Required<AIRecorderPrefs> {
   const nextPrefs = normalizePrefs(prefs ?? getAIRecorderPrefs());
+  if (armedStream && armedStream !== preAcquiredStream) {
+    stopStreamTracks(armedStream);
+  }
   armed = true;
   armedPrefs = nextPrefs;
+  armedStream = preAcquiredStream ?? null;
   return nextPrefs;
 }
 
-/** Cancel armed recording before the AI race starts. */
+/** Cancel armed recording before the AI race starts and release any pre-acquired stream. */
 export function disarmAIRecording(): void {
   armed = false;
   armedPrefs = null;
+  if (armedStream) {
+    stopStreamTracks(armedStream);
+    armedStream = null;
+  }
 }
 
 export function isAIRecordingArmed(): boolean {
@@ -528,38 +914,96 @@ export function startAIRecordingIfArmed(
 ): boolean {
   if (!armed || active !== null) return false;
   const prefs = armedPrefs ?? getAIRecorderPrefs();
+  const preAcquiredStream = armedStream;
   armed = false;
   armedPrefs = null;
+  armedStream = null;
 
-  const preset = presetForId(prefs.resolutionId);
+  const captureMode: AIRecordCaptureMode = prefs.captureMode;
+  const requestedPreset = presetForId(prefs.resolutionId);
+  const effectivePreset = captureMode === "tab" ? presetForId("native") : requestedPreset;
   let appliedResolutionOverride = false;
-  let canvasStream: MediaStream | null = null;
+  let registeredFrameHook = false;
+  let sourceStream: MediaStream | null = null;
   let combinedStream: MediaStream | null = null;
   let audioMaster: GainNode | null = null;
   let audioDest: MediaStreamAudioDestinationNode | null = null;
 
   try {
-    const renderer = host.renderer as { domElement?: HTMLCanvasElement | null } | null | undefined;
-    const canvas = renderer?.domElement;
-    if (!canvas || typeof canvas.captureStream !== "function") {
-      throw new Error("WebGL 캔버스 captureStream API를 사용할 수 없습니다.");
-    }
     if (typeof MediaRecorder === "undefined") {
       throw new Error("이 브라우저에서는 MediaRecorder를 지원하지 않습니다.");
     }
 
-    if (preset.width > 0 && preset.height > 0) {
-      setApplicationRenderResolutionOverride(host, {
-        width: preset.width,
-        height: preset.height,
-      });
-      appliedResolutionOverride = true;
-    }
+    let videoTracks: MediaStreamTrack[] = [];
+    let targetWidth = 0;
+    let targetHeight = 0;
 
-    canvasStream = canvas.captureStream(prefs.fps);
-    const videoTracks = canvasStream.getVideoTracks();
-    if (videoTracks.length === 0) {
-      throw new Error("캔버스 비디오 트랙을 생성하지 못했습니다.");
+    if (captureMode === "tab") {
+      if (!preAcquiredStream) {
+        throw new Error("탭 공유 스트림이 준비되지 않았습니다. 다시 녹화 시작을 눌러 주세요.");
+      }
+      sourceStream = preAcquiredStream;
+      videoTracks = sourceStream.getVideoTracks().filter((track) => track.readyState !== "ended");
+      if (videoTracks.length === 0) {
+        throw new Error("탭 공유가 종료되었습니다. 다시 녹화 시작을 눌러 주세요.");
+      }
+      const settings = videoTracks[0]?.getSettings?.();
+      targetWidth = Number(settings?.width) || 0;
+      targetHeight = Number(settings?.height) || 0;
+      if (targetWidth === 0 && typeof window !== "undefined") {
+        const dpr = window.devicePixelRatio || 1;
+        targetWidth = Math.round(window.innerWidth * dpr);
+        targetHeight = Math.round(window.innerHeight * dpr);
+      }
+    } else {
+      if (preAcquiredStream) {
+        stopStreamTracks(preAcquiredStream);
+      }
+      const renderer = host.renderer as { domElement?: HTMLCanvasElement | null } | null | undefined;
+      const canvas = renderer?.domElement;
+      if (!canvas || typeof canvas.captureStream !== "function") {
+        throw new Error("WebGL 캔버스 captureStream API를 사용할 수 없습니다.");
+      }
+
+      if (requestedPreset.width > 0 && requestedPreset.height > 0) {
+        setApplicationRenderResolutionOverride(host, {
+          width: requestedPreset.width,
+          height: requestedPreset.height,
+        });
+        appliedResolutionOverride = true;
+        targetWidth = requestedPreset.width;
+        targetHeight = requestedPreset.height;
+      } else {
+        targetWidth = canvas.width || 0;
+        targetHeight = canvas.height || 0;
+      }
+
+      const probeStream = canvas.captureStream(0);
+      const probeTracks = probeStream.getVideoTracks();
+      if (probeTracks.length === 0) {
+        stopStreamTracks(probeStream);
+        throw new Error("캔버스 비디오 트랙을 생성하지 못했습니다.");
+      }
+      const primaryTrack = probeTracks[0] as CanvasCaptureTrackWithRequestFrame;
+      if (typeof primaryTrack.requestFrame === "function") {
+        sourceStream = probeStream;
+        videoTracks = probeTracks;
+        setPostRenderFrameHook(() => {
+          try {
+            primaryTrack.requestFrame?.();
+          } catch {
+            // Ignore if the track ended before teardown completed.
+          }
+        });
+        registeredFrameHook = true;
+      } else {
+        stopStreamTracks(probeStream);
+        sourceStream = canvas.captureStream(prefs.fps);
+        videoTracks = sourceStream.getVideoTracks();
+        if (videoTracks.length === 0) {
+          throw new Error("캔버스 비디오 트랙을 생성하지 못했습니다.");
+        }
+      }
     }
 
     combinedStream = new MediaStream();
@@ -593,25 +1037,42 @@ export function startAIRecordingIfArmed(
     }
 
     const selectedCodecId: AIRecordCodecId = isCodecId(prefs.codecId) ? prefs.codecId : "auto";
-    const negotiatedMime = pickSupportedMimeType(selectedCodecId);
-    const recorder = createMediaRecorder(combinedStream, negotiatedMime, preset.bitrate);
-    const effectiveMime = recorder.mimeType || negotiatedMime || "video/webm";
+    const format = pickSupportedFormat({
+      codecId: selectedCodecId,
+      container: prefs.container,
+      width: targetWidth,
+      height: targetHeight,
+      fps: prefs.fps,
+    });
+    const recorder = createMediaRecorder(combinedStream, format.mimeType, effectivePreset.bitrate);
+    const effectiveMime = recorder.mimeType || format.mimeType || "video/webm";
+    const outputExtension =
+      prefs.container === "mkv"
+        ? "mkv"
+        : format.mimeType
+          ? format.extension
+          : extensionForMime(effectiveMime);
+
     const state: ActiveRecording = {
       host,
       recorder,
-      canvasStream,
+      sourceStream,
       combinedStream,
       audioMaster,
       audioDest,
       chunks: [],
       mimeType: effectiveMime,
+      extension: outputExtension,
       codecTag: codecTagForMime(effectiveMime, selectedCodecId),
-      preset,
+      captureMode,
+      preset: effectivePreset,
       fps: prefs.fps,
       trackId: sanitizeTrackId(meta?.trackId),
       label: meta?.label,
       startedAtMs: Date.now(),
       appliedResolutionOverride,
+      registeredFrameHook,
+      trackEndedCleanup: null,
       suppressDownload: false,
       stopPromise: null,
       pillEl: null,
@@ -620,6 +1081,21 @@ export function startAIRecordingIfArmed(
       finishTimerId: null,
       onBeforeUnload: null,
     };
+
+    if (captureMode === "tab") {
+      const onTrackEnded = () => {
+        if (active !== state) return;
+        void stopAIRecording(state.host, { download: true });
+      };
+      for (const track of videoTracks) {
+        track.addEventListener?.("ended", onTrackEnded, { once: true });
+      }
+      state.trackEndedCleanup = () => {
+        for (const track of videoTracks) {
+          track.removeEventListener?.("ended", onTrackEnded);
+        }
+      };
+    }
 
     recorder.addEventListener("dataavailable", (event) => {
       if (event.data && event.data.size > 0) state.chunks.push(event.data);
@@ -633,13 +1109,16 @@ export function startAIRecordingIfArmed(
     const onBeforeUnload = () => {
       clearTimers(state);
       removePill(state);
+      detachTrackEndedListeners(state);
+      clearPostRenderFrameHook(state.registeredFrameHook);
+      state.registeredFrameHook = false;
       try {
         if (state.recorder.state !== "inactive") state.recorder.stop();
       } catch {
         // Best-effort shutdown on unload.
       }
       stopStreamTracks(state.combinedStream);
-      stopStreamTracks(state.canvasStream);
+      stopStreamTracks(state.sourceStream);
       stopStreamTracks(state.audioDest?.stream);
       disconnectAudioTap(state.audioMaster, state.audioDest);
       restoreResolutionOverride(state.host, state.appliedResolutionOverride);
@@ -653,20 +1132,39 @@ export function startAIRecordingIfArmed(
     recorder.start(RECORDER_TIMESLICE_MS);
     active = state;
 
-    const pill = buildStatusPill(state);
-    if (pill) {
-      state.pillEl = pill.pillEl;
-      state.timerEl = pill.timerEl;
-      state.timerId = setInterval(() => {
-        if (!state.timerEl || active !== state) return;
-        state.timerEl.textContent = formatPillStatus(state, Date.now() - state.startedAtMs);
-      }, STATUS_TICK_MS);
+    // Keep the recorded viewport spotless in tab capture mode (Chrome shows its native stop bar).
+    if (captureMode === "canvas") {
+      const pill = buildStatusPill(state);
+      if (pill) {
+        state.pillEl = pill.pillEl;
+        state.timerEl = pill.timerEl;
+        state.timerId = setInterval(() => {
+          if (!state.timerEl || active !== state) return;
+          state.timerEl.textContent = formatPillStatus(state, Date.now() - state.startedAtMs);
+        }, STATUS_TICK_MS);
+      }
+    }
+
+    const notices: string[] = [];
+    const fpsCap = loadRenderFpsCap();
+    if (fpsCap > 0 && fpsCap < prefs.fps) {
+      notices.push(`렌더 주사율(${fpsCap}Hz) 제한으로 출력 FPS가 제한될 수 있습니다`);
+    }
+    if (format.fallbackNote) {
+      notices.push(format.fallbackNote);
+    }
+    if (captureMode === "tab") {
+      notices.push("탭 녹화 중 — 공유 중지 또는 완주 시 자동 저장");
+    }
+    if (notices.length > 0) {
+      notifyHud(host, notices.join(" · "), "info");
     }
 
     return true;
   } catch (error) {
+    clearPostRenderFrameHook(registeredFrameHook);
     stopStreamTracks(combinedStream);
-    stopStreamTracks(canvasStream);
+    stopStreamTracks(sourceStream ?? preAcquiredStream);
     stopStreamTracks(audioDest?.stream);
     disconnectAudioTap(audioMaster, audioDest);
     restoreResolutionOverride(host, appliedResolutionOverride);
@@ -708,6 +1206,9 @@ export function stopAIRecording(
   const targetHost = host ?? state.host;
   clearTimers(state);
   detachBeforeUnload(state);
+  detachTrackEndedListeners(state);
+  clearPostRenderFrameHook(state.registeredFrameHook);
+  state.registeredFrameHook = false;
   removePill(state);
 
   const stopPromise = (async (): Promise<Blob | null> => {
@@ -715,7 +1216,7 @@ export function stopAIRecording(
       await waitForRecorderStop(state.recorder);
     } finally {
       stopStreamTracks(state.combinedStream);
-      stopStreamTracks(state.canvasStream);
+      stopStreamTracks(state.sourceStream);
       stopStreamTracks(state.audioDest?.stream);
       disconnectAudioTap(state.audioMaster, state.audioDest);
       restoreResolutionOverride(targetHost, state.appliedResolutionOverride);
@@ -733,10 +1234,11 @@ export function stopAIRecording(
 
     try {
       const blobType = state.mimeType || "video/webm";
-      const ext = extensionForMime(blobType);
+      const ext = state.extension;
       const blob = new Blob(state.chunks, { type: blobType });
+      const sizeTag = state.captureMode === "tab" ? "tab" : state.preset.id;
       const filename =
-        `${state.trackId}-${state.preset.id}-${state.fps}fps-${formatTimestamp(new Date())}.${ext}`;
+        `${state.trackId}-${sizeTag}-${state.fps}fps-${formatTimestamp(new Date())}.${ext}`;
       triggerBlobDownload(blob, filename);
       notifyHud(targetHost, `녹화 저장 완료 (${formatFileSizeMb(blob.size)})`, "info");
       return blob;

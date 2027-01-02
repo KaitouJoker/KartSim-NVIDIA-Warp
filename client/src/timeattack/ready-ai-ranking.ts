@@ -27,32 +27,42 @@ import type { RankingRow } from "./timeattack-api";
 import { isXmasTrack, XMAS_BGM_THEME } from "../resources/xmas-theme";
 import { decodeBgmResource, raceBgmArchiveTracks, selectRaceBgmTheme, type BgmArchiveLibrary, type BgmResource, type BgmTrackMetadata } from "./race-bgm-resources";
 import {
-  AI_RECORD_CODECS,
+  AI_RECORD_CAPTURE_MODES,
+  AI_RECORD_CONTAINERS,
   AI_RECORD_FPS_OPTIONS,
   AI_RECORD_RESOLUTIONS,
+  acquireAIRecordingTabStream,
   armAIRecording,
   disarmAIRecording,
   getAIRecorderPrefs,
   getSupportedAIRecordCodecs,
   saveAIRecorderPrefs,
+  type AIRecordCaptureMode,
   type AIRecordCodecId,
+  type AIRecordContainerId,
   type AIRecordFps,
   type AIRecordResolutionId,
 } from "./ai-canvas-recorder";
 
 const BGM_OVERRIDE_KEY = "kartsim.bgmOverride";
 const BGM_PICKER_STYLE_ID = "ai-bgm-picker-style";
-const REC_TOOLTIP = "WebGL 캔버스 + 기본 게임 HUD/오디오를 지정 해상도로 녹화해 WebM으로 다운로드합니다 (플로팅 DOM AI 패널 제외).";
+const TAB_RES_DISABLED_TOOLTIP = "탭 전체 캡처는 현재 브라우저 창 해상도로 녹화됩니다";
+const REC_TOOLTIP =
+  "캔버스: 고해상도(1080p/1440p/4K), 기본 게임 HUD 포함(플로팅 DOM AI 패널 제외) / " +
+  "탭 전체: 키 입력·메커니즘 등 모든 HUD 포함, 창 해상도, 공유 허용 1회 필요. " +
+  "MKV는 네이티브 Matroska 미지원 시 WebM/EBML 호환 컨테이너로 .mkv 저장됩니다.";
 const BGM_PICKER_CSS = `
-.ai-ready-bottom-dock{position:absolute;left:9%;bottom:1.8%;z-index:2;display:inline-flex;align-items:center;gap:8px;max-width:min(1040px,84%);flex-wrap:wrap;pointer-events:none}
-.ai-bgm-picker,.ai-rec-picker{display:inline-flex;align-items:center;gap:6px;padding:4px 8px;border:1px solid rgba(115,152,186,.62);border-radius:7px;background:rgba(12,24,42,.9);color:#e8f1f3;box-shadow:0 4px 14px rgba(0,0,0,.45);font:12px/1.2 "KartSim Main Menu","Pretendard","Malgun Gothic",sans-serif;user-select:none;pointer-events:auto}
+.ai-ready-bottom-dock{position:absolute;left:9%;bottom:1.8%;z-index:2;display:inline-flex;align-items:center;gap:6px 8px;max-width:min(1140px,84%);flex-wrap:wrap;pointer-events:none}
+.ai-bgm-picker,.ai-rec-picker{display:inline-flex;align-items:center;gap:5px 6px;padding:4px 8px;border:1px solid rgba(115,152,186,.62);border-radius:7px;background:rgba(12,24,42,.9);color:#e8f1f3;box-shadow:0 4px 14px rgba(0,0,0,.45);font:12px/1.2 "KartSim Main Menu","Pretendard","Malgun Gothic",sans-serif;user-select:none;pointer-events:auto}
 .ai-bgm-picker{max-width:min(540px,100%)}
-.ai-bgm-picker label,.ai-rec-picker label{display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
+.ai-rec-picker{flex-wrap:wrap;max-width:100%}
+.ai-bgm-picker label,.ai-rec-picker label{display:inline-flex;align-items:center;gap:4px;white-space:nowrap}
 .ai-bgm-picker .ai-bgm-label,.ai-rec-picker .ai-rec-label{font-weight:700;color:#cfe4f7;letter-spacing:.3px}
 .ai-bgm-picker select,.ai-rec-picker select{font:inherit;padding:3px 6px;border:1px solid #4e6f8c;border-radius:5px;background:#12243a;color:#eef6ff;cursor:pointer}
 .ai-bgm-picker select{min-width:136px;max-width:240px}
-.ai-rec-picker select{min-width:64px}
-.ai-bgm-picker select:hover,.ai-rec-picker select:hover{border-color:#7fd4f5}
+.ai-rec-picker select{min-width:60px}
+.ai-rec-picker select:disabled{opacity:.45;cursor:not-allowed}
+.ai-bgm-picker select:hover:not(:disabled),.ai-rec-picker select:hover:not(:disabled){border-color:#7fd4f5}
 .ai-bgm-picker select:focus-visible,.ai-rec-picker select:focus-visible{outline:2px solid #8ae7ff;outline-offset:1px}
 .ai-bgm-picker .ai-bgm-preview{display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;padding:0;border:1px solid #4e6f8c;border-radius:5px;background:#12243a;color:#eef6ff;font:12px/1 sans-serif;cursor:pointer;flex:0 0 auto}
 .ai-bgm-picker .ai-bgm-preview:hover:not(:disabled){border-color:#7fd4f5;background:#1a3554}
@@ -464,9 +474,19 @@ function mountRecorderPicker(
   title.className = "ai-rec-label";
   title.textContent = "녹화";
   const prefs = getAIRecorderPrefs();
+  const captureSelect = doc.createElement("select");
+  captureSelect.setAttribute("aria-label", "캡처 대상");
+  captureSelect.title = REC_TOOLTIP;
+  for (const mode of AI_RECORD_CAPTURE_MODES) {
+    const option = doc.createElement("option");
+    option.value = mode.id;
+    option.textContent = mode.label;
+    captureSelect.append(option);
+  }
+  captureSelect.value = prefs.captureMode;
+  label.append(title, captureSelect);
   const resSelect = doc.createElement("select");
   resSelect.setAttribute("aria-label", "녹화 해상도");
-  resSelect.title = REC_TOOLTIP;
   for (const preset of AI_RECORD_RESOLUTIONS) {
     const option = doc.createElement("option");
     option.value = preset.id;
@@ -474,7 +494,12 @@ function mountRecorderPicker(
     resSelect.append(option);
   }
   resSelect.value = prefs.resolutionId;
-  label.append(title, resSelect);
+  const syncResolutionState = (): void => {
+    const isTab = captureSelect.value === "tab";
+    resSelect.disabled = isTab;
+    resSelect.title = isTab ? TAB_RES_DISABLED_TOOLTIP : REC_TOOLTIP;
+  };
+  syncResolutionState();
   const fpsSelect = doc.createElement("select");
   fpsSelect.setAttribute("aria-label", "녹화 프레임률");
   fpsSelect.title = REC_TOOLTIP;
@@ -485,20 +510,32 @@ function mountRecorderPicker(
     fpsSelect.append(option);
   }
   fpsSelect.value = String(prefs.fps);
+  const containerSelect = doc.createElement("select");
+  containerSelect.setAttribute("aria-label", "녹화 형식");
+  containerSelect.title = REC_TOOLTIP;
+  for (const container of AI_RECORD_CONTAINERS) {
+    const option = doc.createElement("option");
+    option.value = container.id;
+    option.textContent = container.label;
+    containerSelect.append(option);
+  }
+  containerSelect.value = prefs.container;
   const codecSelect = doc.createElement("select");
   codecSelect.setAttribute("aria-label", "녹화 코덱");
   codecSelect.title = REC_TOOLTIP;
-  const supportedIds = new Set(getSupportedAIRecordCodecs().map(codec => codec.id));
-  const codecOptions = AI_RECORD_CODECS.filter(codec => supportedIds.has(codec.id));
-  for (const codec of codecOptions) {
-    const option = doc.createElement("option");
-    option.value = codec.id;
-    option.textContent = codec.label;
-    codecSelect.append(option);
-  }
-  const initialCodecId: AIRecordCodecId =
-    prefs.codecId && supportedIds.has(prefs.codecId) ? prefs.codecId : "auto";
-  codecSelect.value = initialCodecId;
+  const refreshCodecOptions = (container: AIRecordContainerId, preferred: AIRecordCodecId): void => {
+    const codecOptions = getSupportedAIRecordCodecs(container);
+    const supportedIds = new Set(codecOptions.map(codec => codec.id));
+    codecSelect.replaceChildren();
+    for (const codec of codecOptions) {
+      const option = doc.createElement("option");
+      option.value = codec.id;
+      option.textContent = codec.label;
+      codecSelect.append(option);
+    }
+    codecSelect.value = supportedIds.has(preferred) ? preferred : "auto";
+  };
+  refreshCodecOptions(prefs.container, prefs.codecId);
   const startButton = doc.createElement("button");
   startButton.type = "button";
   startButton.className = "ai-rec-start";
@@ -506,12 +543,14 @@ function mountRecorderPicker(
   startButton.title = REC_TOOLTIP;
   startButton.setAttribute("aria-label", "AI 주행 녹화 시작");
   startButton.disabled = initialDisabled;
-  wrapper.append(label, fpsSelect, codecSelect, startButton);
+  wrapper.append(label, resSelect, fpsSelect, containerSelect, codecSelect, startButton);
   const stop = (event: Event) => event.stopPropagation();
   wrapper.addEventListener("pointerdown", stop);
   wrapper.addEventListener("click", stop);
   wrapper.addEventListener("keydown", stop);
   const readCurrentPrefs = () => ({
+    captureMode: (captureSelect.value || "canvas") as AIRecordCaptureMode,
+    container: (containerSelect.value || "auto") as AIRecordContainerId,
     resolutionId: resSelect.value as AIRecordResolutionId,
     fps: Number(fpsSelect.value) as AIRecordFps,
     codecId: (codecSelect.value || "auto") as AIRecordCodecId,
@@ -519,11 +558,23 @@ function mountRecorderPicker(
   const persistPrefs = (): void => {
     saveAIRecorderPrefs(readCurrentPrefs());
   };
+  captureSelect.addEventListener("change", () => {
+    syncResolutionState();
+    persistPrefs();
+    controller.host.getInterfaceAudio()?.playClick();
+  });
   resSelect.addEventListener("change", () => {
     persistPrefs();
     controller.host.getInterfaceAudio()?.playClick();
   });
   fpsSelect.addEventListener("change", () => {
+    persistPrefs();
+    controller.host.getInterfaceAudio()?.playClick();
+  });
+  containerSelect.addEventListener("change", () => {
+    const nextContainer = (containerSelect.value || "auto") as AIRecordContainerId;
+    const currentCodec = (codecSelect.value || "auto") as AIRecordCodecId;
+    refreshCodecOptions(nextContainer, currentCodec);
     persistPrefs();
     controller.host.getInterfaceAudio()?.playClick();
   });
@@ -853,38 +904,81 @@ async function buildReadyAIRanking(controller: ReadyHomeController): Promise<voi
     state.settings = ruleSettings(); state.laps = await trackLaps(controller, state.track.id);
   }
   const s = state;
+  const stopStream = (stream: MediaStream | null): void => {
+    if (!stream) return;
+    for (const track of stream.getTracks()) {
+      try { track.stop(); } catch { /* Already stopped. */ }
+    }
+  };
+  const isShareCancelledError = (error: unknown): boolean => {
+    if (!error || typeof error !== "object") return false;
+    const name = "name" in error ? String((error as { name?: unknown }).name ?? "") : "";
+    return name === "NotAllowedError" || name === "AbortError";
+  };
   const launchRun = (window: RankingReadyWindow, record: boolean): void => {
+    if (s.busy || s.choice || s.records) return;
+    const prefs = record ? getAIRecorderPrefs() : null;
+    // Call getDisplayMedia synchronously inside the click gesture before any await.
+    const tabStreamPromise: Promise<MediaStream> | null =
+      record && prefs?.captureMode === "tab"
+        ? acquireAIRecordingTabStream(prefs)
+        : null;
     void execute(s, async () => {
-      if (!record) disarmAIRecording();
-      if (!s.prepared) {
-        const file = await chooseFile(controller.host.root); if (!file || window.closed) return;
-        if (file.size > MAX_AI_BUNDLE_BYTES) throw new Error("AI 번들(.zip) 크기는 128 MB를 초과할 수 없습니다.");
-        const bytes = new Uint8Array(await file.arrayBuffer());
-        if (isZipBytes(bytes, file.name)) {
-          const vizBundle = parseAiBundleZip(bytes);
-          const jsonName = /\.zip$/i.test(file.name) ? file.name.replace(/\.zip$/i, ".json") : `${file.name}.json`;
-          const uploadFile = new File([Uint8Array.from(vizBundle.keysBytes)], jsonName, { type: "application/json" });
-          s.prepared = { file: uploadFile, ...await identify(controller, vizBundle.keysBytes, config(s)), requestId: newRequestId(), vizBundle };
-        } else {
-          if (file.size > MAX_AI_FILE_BYTES) throw new Error("指法 JSON 不能超过 8 MB。");
-          s.prepared = { file, ...await identify(controller, bytes, config(s)), requestId: newRequestId() };
-        }
-      }
-      if (window.closed) return;
-      const prepared = s.prepared;
-      notice(s, record ? "指法 업로드 중 · 완료되면 녹화와 함께 주행을 시작합니다…" : "正在上传指法，上传完成后自动开始跑图…");
-      const row = await uploadAIInput(sessionFor(s), prepared.file, prepared.file.name, prepared.requestId, config(s)).catch(error => {
-        // A 指法 the AI 榜 already has is not sent again: the next 开始 asks for another file.
-        if (error instanceof AIRunError && error.code === AI_RUN_DUPLICATE && s.prepared === prepared) s.prepared = undefined;
-        throw error;
-      });
-      if (window.closed) return;
-      if (record) armAIRecording(getAIRecorderPrefs());
+      let tabStream: MediaStream | null = null;
+      let armedWithStream = false;
       try {
-        await start(controller, s, prepared, row.id);
-      } catch (error) {
-        if (record) disarmAIRecording();
-        throw error;
+        if (!record) {
+          disarmAIRecording();
+        } else if (tabStreamPromise) {
+          try {
+            tabStream = await tabStreamPromise;
+          } catch (error) {
+            if (isShareCancelledError(error)) {
+              notice(s, "탭 공유가 취소되어 녹화를 시작하지 않았습니다.");
+              return;
+            }
+            throw error;
+          }
+        }
+        if (window.closed) return;
+        if (!s.prepared) {
+          const file = await chooseFile(controller.host.root); if (!file || window.closed) return;
+          if (file.size > MAX_AI_BUNDLE_BYTES) throw new Error("AI 번들(.zip) 크기는 128 MB를 초과할 수 없습니다.");
+          const bytes = new Uint8Array(await file.arrayBuffer());
+          if (isZipBytes(bytes, file.name)) {
+            const vizBundle = parseAiBundleZip(bytes);
+            const jsonName = /\.zip$/i.test(file.name) ? file.name.replace(/\.zip$/i, ".json") : `${file.name}.json`;
+            const uploadFile = new File([Uint8Array.from(vizBundle.keysBytes)], jsonName, { type: "application/json" });
+            s.prepared = { file: uploadFile, ...await identify(controller, vizBundle.keysBytes, config(s)), requestId: newRequestId(), vizBundle };
+          } else {
+            if (file.size > MAX_AI_FILE_BYTES) throw new Error("指法 JSON 不能超过 8 MB。");
+            s.prepared = { file, ...await identify(controller, bytes, config(s)), requestId: newRequestId() };
+          }
+        }
+        if (window.closed) return;
+        const prepared = s.prepared;
+        notice(s, record ? "指法 업로드 중 · 완료되면 녹화와 함께 주행을 시작합니다…" : "正在上传指法，上传完成后自动开始跑图…");
+        const row = await uploadAIInput(sessionFor(s), prepared.file, prepared.file.name, prepared.requestId, config(s)).catch(error => {
+          // A 指法 the AI 榜 already has is not sent again: the next 开始 asks for another file.
+          if (error instanceof AIRunError && error.code === AI_RUN_DUPLICATE && s.prepared === prepared) s.prepared = undefined;
+          throw error;
+        });
+        if (window.closed) return;
+        if (record && prefs) {
+          armAIRecording(prefs, tabStream);
+          armedWithStream = true;
+          tabStream = null;
+        }
+        try {
+          await start(controller, s, prepared, row.id);
+        } catch (error) {
+          if (record) disarmAIRecording();
+          throw error;
+        }
+      } finally {
+        if (tabStream && !armedWithStream) {
+          stopStream(tabStream);
+        }
       }
     });
   };

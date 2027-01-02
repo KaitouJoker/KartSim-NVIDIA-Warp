@@ -241,8 +241,15 @@ export function configureApplicationBackbuffer(host: ApplicationControlHost,
   host.activeBlackBar?.setViewportHeight(rect.height);
   const override = renderResolutionOverrides.get(key);
   if (override) {
-    host.renderer.setDrawingBufferSize(override.width, override.height, 1);
-    host.camera.aspect = override.width / override.height;
+    const scale = scaleForViewport(
+      override.width,
+      override.height,
+      1,
+      dimensions.width,
+      dimensions.height,
+    );
+    host.renderer.setDrawingBufferSize(dimensions.width, dimensions.height, scale);
+    host.camera.aspect = dimensions.width / dimensions.height;
   } else {
     const nativeScale = scaleForViewport(rect.width, rect.height, pixelRatio,
       dimensions.width, dimensions.height);

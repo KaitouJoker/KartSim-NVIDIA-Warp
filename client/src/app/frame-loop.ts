@@ -1,5 +1,10 @@
 import { schedulePresentationFrame, type PresentationLoopPresenter } from "./presentation-scheduler";
 
+let postRenderFrameHook: (() => void) | null = null;
+export function setPostRenderFrameHook(hook: (() => void) | null): void {
+  postRenderFrameHook = hook;
+}
+
 export interface PresentationFrame {
   nowMs: number;
   rawMs: number;
@@ -161,6 +166,7 @@ export function renderPresentationFrame(
     }
     if (presents) {
       presenter.stages.render();
+      if (postRenderFrameHook) postRenderFrameHook();
       host.hud.updateEngine(presenter.fps);
       if (presenter.nextFrameCallbacks.length > 0) {
         for (const callback of presenter.nextFrameCallbacks.splice(0)) callback.run();
